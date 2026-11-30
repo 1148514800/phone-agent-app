@@ -1,6 +1,6 @@
-# Agent App Protocol (AAP) v0.1 Specification
+# Agent App Protocol (AAP) v0.1 Specification (Revision v0.1.1)
 
-Status: Draft v0.1 (Phase 0 Baseline)  
+Status: Phase 0.1 Hardened Baseline (`v0.1.1`, wire `protocolVersion: "0.1"`)  
 Encoding: UTF-8 JSON  
 Framing: JSON-RPC 2.0 (strict request/response subset)  
 Platform Dependency: None (platform- and transport-agnostic)
@@ -78,7 +78,13 @@ Error response:
 }
 ```
 
-- Response `id` MUST match the request `id`. Only when the request could not be parsed (`PARSE_ERROR`) or had an invalid/missing `id` (`INVALID_REQUEST`) is response `id` set to `null`.
+- Response `id` MUST match the request `id`. Only when the request could not be parsed (`PARSE_ERROR`), exceeded payload limits (`PAYLOAD_TOO_LARGE`), or had an invalid/missing `id` (`INVALID_REQUEST`) is response `id` set to `null`.
+- Clients MUST strictly validate every response before trusting or returning it:
+  - UTF-8 byte length <= `65536` bytes.
+  - Top-level JSON object containing ONLY `jsonrpc`, `id`, and strictly one of `result` OR `error` (even `{"result": null, "error": {...}}` is invalid).
+  - Exact `jsonrpc == "2.0"` and strict `id` equality against the outgoing request `id`.
+  - Exact `protocolVersion` match in method results; `tools/list` `appId` MUST match `app/describe` `appId`; `tools/call` `toolName` MUST match the requested tool name.
+  - Any response failing validation MUST be surfaced as a structured `EXECUTION_FAILED` error and MUST NOT crash the caller.
 
 ---
 
@@ -205,28 +211,34 @@ Result:
 
 ---
 
-## 5. Enforced JSON Schema Subset (v0.1 Profile)
+## 5. Enforced JSON Schema Subset (v0.1.1 Profile)
 
-Every schema declared in `tools/list` MUST be actively enforced at runtime. AAP v0.1 defines and enforces the following JSON Schema keywords:
+Every schema declared in `tools/list` MUST be actively enforced at runtime AND validated against the supported keyword allowlist. **Unsupported schema constraint keywords MUST be rejected** at registration and discovery time rather than silently ignored.
 
 | Keyword | Applies To | Enforcement Rule |
 |---|---|---|
-| `type` | Any | Exact JSON type: `object`, `string`, `integer`, `number`, `boolean`, `array`, `null`. `integer` rejects floats, strings, and booleans. |
+| `type` | Any | Exact JSON type: `object`, `string`, `integer`, `number`, `boolean`, `array`, `null`. |
 | `properties` | `object` | Recursively validates present keys against declared sub-schemas. |
-| `required` | `object` | Every listed property name MUST exist and not be `null` (unless property schema allows `null`). |
-| `additionalProperties` | `object` | When `false`, any undeclared property key MUST be rejected. |
-| `minLength` / `maxLength` | `string` | Inclusive string length bounds. |
-| `pattern` | `string` | Regular expression match via full or partial regex (`Regex.containsMatchIn`; schemas should anchor with `^...$`). |
-| `minimum` / `maximum` | `integer`, `number` | Inclusive numeric bounds. |
-| `enum` | Any | Value MUST equal one of the JSON literals in `enum`. |
-| `items` | `array` | Every element MUST satisfy the `items` sub-schema. |
-| `minItems` / `maxItems` | `array` | Inclusive array length bounds. |
+| `required` | `object` | Every listed property name MUST exist. |
+| `additionalProperties` | `object` | MUST be boolean (`true` or `false`). When `false`, any undeclared property key MUST be rejected. |
+| `minLength` / `maxLength` | `string` | Non-negative integer bounds (`minLength <= maxLength`). |
+| `pattern` | `string` | Valid regular expression match (`Regex.containsMatchIn`; schemas should anchor with `^...$`). |
+| `minimum` / `maximum` | `integer`, `number` | Finite exact decimal bounds (`minimum <= maximum`). |
+| `enum` | Any | Non-empty array; value MUST equal one of the JSON literals in `enum`. |
+| `items` | `array` | Schema object; every element MUST satisfy the `items` sub-schema. |
+| `minItems` / `maxItems` | `array` | Non-negative integer bounds (`minItems <= maxItems`). |
+| `title` / `description` | Any | Optional informational annotations only. |
 
-Keywords outside this table (such as `$ref`, `oneOf`, `anyOf`, `allOf`, `format`) are out of scope for v0.1 and MUST NOT be relied upon for security validation.
+### Unified Numeric & Default-Value Rules (v0.1.1)
+
+- **Strict `integer`**: MUST be an unquoted JSON number matching `^-?(0|[1-9][0-9]*)$` within signed 64-bit integer range (32-bit where tool handler requires `Int`). Decimals (`10.0`, `10.5`), scientific notation (`1e1`), strings (`"10"`), and booleans MUST be rejected uniformly by both schema validation and tool parsers.
+- **Finite `number`**: Accepts integer, decimal, and scientific notation representable as a finite IEEE-754 double; rejects `NaN`/infinity and strings.
+- **No Silent Default Substitution**: Tool handlers MUST NOT silently fall back to a default value when an optional argument key is present in `arguments` with an invalid representation. Defaults apply strictly when the key is absent.
+- **Unsupported Constraints Rejected**: Keywords outside the table above (such as `$ref`, `oneOf`, `anyOf`, `allOf`, `not`, `format`, `const`, `multipleOf`, `uniqueItems`, or object-valued `additionalProperties`) are explicitly rejected.
 
 ---
 
-## 6. Idempotency and Timeout Semantics
+## 6. Idempotency, Timeout, and Permission Revocation Semantics
 
 ### 6.1 Persistent Idempotency for Writes
 
@@ -239,9 +251,15 @@ Keywords outside this table (such as `$ref`, `oneOf`, `anyOf`, `allOf`, `format`
 
 ### 6.2 Timeout Semantics
 
-- A transport or gateway timeout returns `-32006` (`EXECUTION_TIMEOUT`).
-- **A timeout does NOT imply that the remote operation was cancelled or rolled back.** The provider may still have committed the write.
+- A transport or gateway timeout returns `-32006` (`EXECUTION_TIMEOUT`, `retryable: true`).
+- **A timeout does NOT imply that the remote operation was cancelled or rolled back.** The provider may still commit the write after the client returns `EXECUTION_TIMEOUT`.
 - Callers retrying a timed-out write operation MUST reuse the **exact same `idempotencyKey` and arguments**, NEVER generate a fresh `idempotencyKey` blindly.
+
+### 6.3 Permission Revocation Semantics
+
+- Permission grants are read atomically by the Gateway when a `tools/call` is initiated.
+- Revoking a permission immediately rejects all **newly initiated** calls with `-32003` (`PERMISSION_DENIED`).
+- Calls already **in flight** across IPC at the instant of revocation are not forcibly cancelled mid-transaction (consistent with non-cancellation timeout semantics).
 
 ---
 

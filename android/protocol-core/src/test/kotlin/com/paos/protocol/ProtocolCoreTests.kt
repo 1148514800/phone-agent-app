@@ -246,7 +246,7 @@ class ProtocolCoreTests {
     }
 
     @Test
-    fun strictIntegerValidationRejectsFloatAndString() {
+    fun strictIntegerValidationRejectsFloatExponentAndString() {
         val schema = buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -255,7 +255,141 @@ class ProtocolCoreTests {
         }
         assertTrue(JsonSchemaValidator.validate(schema, buildJsonObject { put("limit", 10) }).isEmpty())
         assertFalse(JsonSchemaValidator.validate(schema, buildJsonObject { put("limit", 10.5) }).isEmpty())
+        assertFalse(JsonSchemaValidator.validate(schema, buildJsonObject { put("limit", 10.0) }).isEmpty())
+        val expElem = AapCodec.json.parseToJsonElement("""{"limit": 1e1}""")
+        assertFalse("Exponent 1e1 must be rejected as strict integer", JsonSchemaValidator.validate(schema, expElem).isEmpty())
         assertFalse(JsonSchemaValidator.validate(schema, buildJsonObject { put("limit", "10") }).isEmpty())
         assertFalse(JsonSchemaValidator.validate(schema, buildJsonObject { put("limit", true) }).isEmpty())
+
+        // Verify number type accepts decimal & finite scientific notation
+        val numSchema = buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject {
+                put("score", buildJsonObject { put("type", "number"); put("minimum", 0); put("maximum", 100) })
+            })
+        }
+        assertTrue(JsonSchemaValidator.validate(numSchema, AapCodec.json.parseToJsonElement("""{"score": 1e1}""")).isEmpty())
+        assertTrue(JsonSchemaValidator.validate(numSchema, AapCodec.json.parseToJsonElement("""{"score": 12.5}""")).isEmpty())
+        assertFalse(JsonSchemaValidator.validate(numSchema, AapCodec.json.parseToJsonElement("""{"score": 1e5}""")).isEmpty())
+    }
+
+    @Test
+    fun rejectsUnsupportedSchemaConstraints() {
+        val unsupportedRef = buildJsonObject {
+            put("type", "object")
+            put("\$ref", "#/defs/Foo")
+        }
+        assertFalse(JsonSchemaValidator.validateSchemaDefinition(unsupportedRef).isEmpty())
+
+        val unsupportedFormat = buildJsonObject {
+            put("type", "string")
+            put("format", "email")
+        }
+        assertFalse(JsonSchemaValidator.validateSchemaDefinition(unsupportedFormat).isEmpty())
+
+        val invertedBounds = buildJsonObject {
+            put("type", "string")
+            put("minLength", 10)
+            put("maxLength", 5)
+        }
+        assertFalse(JsonSchemaValidator.validateSchemaDefinition(invertedBounds).isEmpty())
+
+        val objectAdditionalProps = buildJsonObject {
+            put("type", "object")
+            put("additionalProperties", buildJsonObject { put("type", "string") })
+        }
+        assertFalse(JsonSchemaValidator.validateSchemaDefinition(objectAdditionalProps).isEmpty())
+
+        // AapDispatcher must fail fast on unsupported schema constraints
+        var threw = false
+        try {
+            AapDispatcher(
+                appInfo = AppDescribeResult(appId = "paos.bad", appName = "Bad", appVersion = "0.1.0"),
+                handlers = listOf(object : AapToolHandler {
+                    override val descriptor = ToolDescriptor(
+                        name = "bad.tool",
+                        description = "Uses unsupported oneOf",
+                        inputSchema = buildJsonObject {
+                            put("type", "object")
+                            put("oneOf", JsonArray(emptyList()))
+                        },
+                        outputSchema = buildJsonObject { put("type", "object") },
+                        requiredPermissions = emptyList(),
+                        sideEffect = SideEffect.READ_ONLY,
+                        idempotency = IdempotencySpec(required = false)
+                    )
+                    override suspend fun execute(context: ToolExecutionContext) = ToolExecutionOutcome(buildJsonObject {})
+                })
+            )
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue("Dispatcher must reject unsupported schema keyword at registration", threw)
+    }
+
+    @Test
+    fun clientRejectsMalformedMismatchedAndOversizedResponsesWithoutCrash() = runTest {
+        val caller = CallerContext("test", setOf("notes.read"))
+
+        fun clientReturning(rawReply: String): AapClient = AapClient(object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String = rawReply
+        })
+
+        // 1. Mismatched response ID
+        val wrongIdResp = clientReturning(
+            """{"jsonrpc":"2.0","id":"wrong-id","result":{"protocolVersion":"0.1","toolName":"notes.list","output":{}}}"""
+        ).callTool(caller, "notes.list", buildJsonObject {})
+        assertTrue(wrongIdResp.isError)
+        assertEquals(AapErrorType.EXECUTION_FAILED.name, wrongIdResp.error?.data?.errorType)
+
+        // 2. Both result (null) and error present -> violates mutual exclusion
+        val bothKeysResp = AapClient(object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                val id = AapCodec.parseRequest(requestJson).getOrThrow().id
+                return """{"jsonrpc":"2.0","id":$id,"result":null,"error":{"code":-32001,"message":"x","data":{"errorType":"TOOL_NOT_FOUND","retryable":false}}}"""
+            }
+        }).callTool(caller, "notes.list", buildJsonObject {})
+        assertTrue(bothKeysResp.isError)
+        assertEquals(AapErrorType.EXECUTION_FAILED.name, bothKeysResp.error?.data?.errorType)
+
+        // 3. Wrong toolName in tools/call result
+        val wrongToolResp = AapClient(object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                val id = AapCodec.parseRequest(requestJson).getOrThrow().id
+                return """{"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":"0.1","toolName":"notes.other","output":{}}}"""
+            }
+        }).callTool(caller, "notes.list", buildJsonObject {})
+        assertTrue(wrongToolResp.isError)
+        assertEquals(AapErrorType.EXECUTION_FAILED.name, wrongToolResp.error?.data?.errorType)
+
+        // 4. Wrong protocolVersion in tools/call result
+        val wrongVerResp = AapClient(object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                val id = AapCodec.parseRequest(requestJson).getOrThrow().id
+                return """{"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":"9.9","toolName":"notes.list","output":{}}}"""
+            }
+        }).callTool(caller, "notes.list", buildJsonObject {})
+        assertTrue(wrongVerResp.isError)
+        assertEquals(AapErrorType.EXECUTION_FAILED.name, wrongVerResp.error?.data?.errorType)
+
+        // 5. Oversized >64 KiB response
+        val oversizedResp = clientReturning("x".repeat(AapConstants.MAX_PAYLOAD_BYTES + 128))
+            .callTool(caller, "notes.list", buildJsonObject {})
+        assertTrue(oversizedResp.isError)
+        assertEquals(AapErrorType.EXECUTION_FAILED.name, oversizedResp.error?.data?.errorType)
+
+        // 6. Malformed JSON & throwing transport never crash caller
+        val brokenJson = clientReturning("{not-json").callTool(caller, "notes.list", buildJsonObject {})
+        assertTrue(brokenJson.isError)
+        assertEquals(AapErrorType.EXECUTION_FAILED.name, brokenJson.error?.data?.errorType)
+
+        val throwingClient = AapClient(object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                throw IllegalStateException("unexpected transport crash")
+            }
+        })
+        val crashHandled = throwingClient.callTool(caller, "notes.list", buildJsonObject {})
+        assertTrue(crashHandled.isError)
+        assertEquals(AapErrorType.EXECUTION_FAILED.name, crashHandled.error?.data?.errorType)
     }
 }

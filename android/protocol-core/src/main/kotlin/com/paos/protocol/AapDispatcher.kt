@@ -44,6 +44,8 @@ class AapDispatcher(
         }
         handlers.forEach { handler ->
             val d = handler.descriptor
+            JsonSchemaValidator.requireSupportedSchema(d.inputSchema, "inputSchema for '${d.name}'")
+            JsonSchemaValidator.requireSupportedSchema(d.outputSchema, "outputSchema for '${d.name}'")
             if (d.sideEffect != SideEffect.READ_ONLY) {
                 require(d.idempotency.required) {
                     "Non-read-only tool '${d.name}' MUST require idempotency in AAP v0.1"

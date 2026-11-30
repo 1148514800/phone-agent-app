@@ -3,7 +3,8 @@
 Date: 2026-11-30  
 Host: macOS 27.2.1 (`arm64`, 16 GiB RAM, HVF enabled)  
 Test Target: Isolated Android 15 (API 35) ARM64 Emulator (`paos_api35_arm64_v8a`, `emulator-5560`)  
-Overall Phase 0 Verdict: **PASS (12 / 12 Acceptance Criteria Verified — 0 FAIL, 0 BLOCKED)**
+Overall Phase 0 Verdict: **PASS (12 / 12 Acceptance Criteria Verified — 0 FAIL, 0 BLOCKED)**  
+Phase 0.1 (`v0.1.1`) Closure Update: All external audit P1/P2 findings and 10 supplementary UI/IPC/security acceptance checks have been resolved and verified in [PHASE0_1_REPORT.md](PHASE0_1_REPORT.md).
 
 ---
 

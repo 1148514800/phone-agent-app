@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -74,6 +75,7 @@ import com.paos.gateway.DiscoveredApp
 import com.paos.gateway.GatewayCallResult
 import com.paos.gateway.PhoneGateway
 import com.paos.gateway.RejectedEndpoint
+import com.paos.gateway.TrustedAppIdentity
 import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.protocol.AapConstants
 import com.paos.protocol.SideEffect
@@ -150,7 +152,7 @@ private fun PhoneAgentRoot(gateway: PhoneGateway) {
             gateway = gateway,
             app = currentInvoke.first,
             tool = currentInvoke.second,
-            grantedPermissions = grants[currentInvoke.first.appId].orEmpty(),
+            grantedPermissions = grants[currentInvoke.first.identity.grantScopeKey].orEmpty(),
             onBack = { invokeTarget = null }
         )
         return
@@ -176,7 +178,10 @@ private fun PhoneAgentRoot(gateway: PhoneGateway) {
                             strokeWidth = 2.dp
                         )
                     } else {
-                        IconButton(onClick = { triggerRescan() }) {
+                        IconButton(
+                            onClick = { triggerRescan() },
+                            modifier = Modifier.testTag("btn_rescan")
+                        ) {
                             Icon(Icons.Default.Refresh, contentDescription = "Rescan Apps")
                         }
                     }
@@ -189,18 +194,21 @@ private fun PhoneAgentRoot(gateway: PhoneGateway) {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
+                    modifier = Modifier.testTag("tab_apps"),
                     icon = { Icon(Icons.Default.Apps, contentDescription = null) },
                     label = { Text("Apps (${apps.size})") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
+                    modifier = Modifier.testTag("tab_permissions"),
                     icon = { Icon(Icons.Default.Security, contentDescription = null) },
                     label = { Text("Permissions") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
+                    modifier = Modifier.testTag("tab_history"),
                     icon = { Icon(Icons.Default.History, contentDescription = null) },
                     label = { Text("History (${history.size})") }
                 )
@@ -223,11 +231,11 @@ private fun PhoneAgentRoot(gateway: PhoneGateway) {
                 1 -> PermissionsTab(
                     apps = apps,
                     grants = grants,
-                    onToggle = { appId, perm, enabled ->
-                        if (enabled) gateway.permissionStore.grant(appId, perm)
-                        else gateway.permissionStore.revoke(appId, perm)
+                    onToggle = { identity, perm, enabled ->
+                        if (enabled) gateway.permissionStore.grant(identity, perm)
+                        else gateway.permissionStore.revoke(identity, perm)
                     },
-                    onRevokeAll = { appId -> gateway.permissionStore.revokeAll(appId) }
+                    onRevokeAll = { identity -> gateway.permissionStore.revokeAll(identity) }
                 )
                 2 -> HistoryTab(
                     history = history,
@@ -279,10 +287,10 @@ private fun AppsAndToolsTab(
             }
         }
 
-        items(apps, key = { it.appId + ":" + it.packageName }) { app ->
+        items(apps, key = { it.identity.grantScopeKey + ":" + it.serviceName }) { app ->
             AppCard(
                 app = app,
-                grantedPermissions = grants[app.appId].orEmpty(),
+                grantedPermissions = grants[app.identity.grantScopeKey].orEmpty(),
                 onInvokeTool = { tool -> onInvokeTool(app, tool) }
             )
         }
@@ -327,7 +335,10 @@ private fun AppCard(
     val statusColor = when (app.status) {
         AppConnectionStatus.CONNECTED -> Color(0xFF15803D)
         AppConnectionStatus.DISCONNECTED -> Color(0xFFB45309)
-        AppConnectionStatus.UNAVAILABLE, AppConnectionStatus.INCOMPATIBLE_PROTOCOL -> Color(0xFFB91C1C)
+        AppConnectionStatus.UNAVAILABLE,
+        AppConnectionStatus.INCOMPATIBLE_PROTOCOL,
+        AppConnectionStatus.IDENTITY_CONFLICT,
+        AppConnectionStatus.INVALID_MANIFEST -> Color(0xFFB91C1C)
     }
 
     Card(
@@ -401,7 +412,10 @@ private fun AppCard(
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Button(onClick = { onInvokeTool(tool) }) {
+                                Button(
+                                    onClick = { onInvokeTool(tool) },
+                                    modifier = Modifier.testTag("btn_invoke_${tool.name}")
+                                ) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                                     Spacer(Modifier.width(4.dp))
                                     Text("Invoke")
@@ -460,8 +474,8 @@ private fun AppCard(
 private fun PermissionsTab(
     apps: List<DiscoveredApp>,
     grants: Map<String, Set<String>>,
-    onToggle: (appId: String, permission: String, granted: Boolean) -> Unit,
-    onRevokeAll: (appId: String) -> Unit
+    onToggle: (identity: TrustedAppIdentity, permission: String, granted: Boolean) -> Unit,
+    onRevokeAll: (identity: TrustedAppIdentity) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier
@@ -472,13 +486,13 @@ private fun PermissionsTab(
         item {
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Default policy is DENY. Permissions are enforced by Gateway and verified by target APP services.",
+                text = "Default policy is DENY. Permissions are cryptographically bound to verified app identity (package + cert + appId).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        items(apps, key = { it.appId }) { app ->
-            val appGrants = grants[app.appId].orEmpty()
+        items(apps.filter { it.status == AppConnectionStatus.CONNECTED }, key = { it.identity.grantScopeKey }) { app ->
+            val appGrants = grants[app.identity.grantScopeKey].orEmpty()
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = Color.White)
@@ -491,10 +505,17 @@ private fun PermissionsTab(
                     ) {
                         Column {
                             Text(app.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(app.appId, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                            Text(
+                                "${app.appId} (${app.packageName})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace
+                            )
                         }
                         if (appGrants.isNotEmpty()) {
-                            TextButton(onClick = { onRevokeAll(app.appId) }) {
+                            TextButton(
+                                onClick = { onRevokeAll(app.identity) },
+                                modifier = Modifier.testTag("btn_revoke_all_${app.appId}")
+                            ) {
                                 Text("Revoke All")
                             }
                         }
@@ -521,7 +542,8 @@ private fun PermissionsTab(
                                 }
                                 Switch(
                                     checked = checked,
-                                    onCheckedChange = { onToggle(app.appId, perm, it) }
+                                    onCheckedChange = { onToggle(app.identity, perm, it) },
+                                    modifier = Modifier.testTag("switch_perm_${app.appId}_$perm")
                                 )
                             }
                         }
@@ -544,7 +566,7 @@ private fun HistoryTab(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Local Call History (private note bodies redacted)",
+                text = "Local Call History (metadata only; argument values & raw errors omitted)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -580,7 +602,7 @@ private fun HistoryTab(
                                     text = when {
                                         entry.success && entry.replayed -> "REPLAYED (${entry.durationMs}ms)"
                                         entry.success -> "OK (${entry.durationMs}ms)"
-                                        else -> "${entry.errorType} (${entry.durationMs}ms)"
+                                        else -> "${entry.errorType} [${entry.errorCode ?: ""}] (${entry.durationMs}ms)"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
@@ -589,19 +611,11 @@ private fun HistoryTab(
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = entry.argumentsSummary,
+                                text = if (entry.argumentKeys.isEmpty()) "keys: (none)" else "keys: ${entry.argumentKeys.joinToString(", ")}",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (!entry.errorMessage.isNullOrBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = entry.errorMessage!!,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFB91C1C)
-                                )
-                            }
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = entry.timestampIso,
@@ -677,7 +691,7 @@ private fun ToolInvocationScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
@@ -741,7 +755,7 @@ private fun ToolInvocationScreen(
                         onValueChange = { fieldValues[key] = it },
                         label = { Text("$key ($typeName)") },
                         minLines = if (key == "content") 3 else 1,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("input_arg_$key")
                     )
                 }
             }
@@ -808,7 +822,7 @@ private fun ToolInvocationScreen(
                     }
                 },
                 enabled = !running,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().testTag("btn_execute_tool")
             ) {
                 if (running) {
                     CircularProgressIndicator(modifier = Modifier.height(18.dp).width(18.dp), strokeWidth = 2.dp)
@@ -823,7 +837,7 @@ private fun ToolInvocationScreen(
             if (result != null) {
                 val isErr = result.envelope.isError
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("card_tool_result"),
                     colors = CardDefaults.cardColors(
                         containerColor = if (isErr) Color(0xFFFEF2F2) else Color(0xFFF0FDF4)
                     )
@@ -836,7 +850,8 @@ private fun ToolInvocationScreen(
                                 "SUCCESS • ${result.durationMs}ms"
                             },
                             fontWeight = FontWeight.Bold,
-                            color = if (isErr) Color(0xFF991B1B) else Color(0xFF166534)
+                            color = if (isErr) Color(0xFF991B1B) else Color(0xFF166534),
+                            modifier = Modifier.testTag("txt_tool_result_header")
                         )
                         Spacer(Modifier.height(8.dp))
                         val formatted = remember(result.rawResponseJson) {

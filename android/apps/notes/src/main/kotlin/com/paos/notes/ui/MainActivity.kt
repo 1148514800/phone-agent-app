@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -122,7 +123,10 @@ private fun NotesAppScreen(repository: NotesRepository) {
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateDialog = true }) {
+            FloatingActionButton(
+                onClick = { showCreateDialog = true },
+                modifier = Modifier.testTag("fab_new_note")
+            ) {
                 Icon(Icons.Default.Add, contentDescription = "Create Note")
             }
         }
@@ -307,7 +311,7 @@ private fun CreateNoteDialog(
                     onValueChange = { title = it; errorMsg = null },
                     label = { Text("Title (1-${NotesRepository.MAX_TITLE_LENGTH} chars)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("input_note_title")
                 )
                 OutlinedTextField(
                     value = content,
@@ -315,7 +319,7 @@ private fun CreateNoteDialog(
                     label = { Text("Content") },
                     minLines = 4,
                     maxLines = 8,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("input_note_content")
                 )
                 if (errorMsg != null) {
                     Text(
@@ -327,7 +331,10 @@ private fun CreateNoteDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(title, content) { errorMsg = it } }) {
+            TextButton(
+                onClick = { onSave(title, content) { errorMsg = it } },
+                modifier = Modifier.testTag("btn_save_note")
+            ) {
                 Text("Save")
             }
         },

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs pure-JVM protocol/conformance tests, Android JVM unit tests,
-# and (when an Android device/emulator is online) Android instrumented integration tests.
+# and (ONLY when the dedicated PAOS project emulator is online) Android integration tests.
+# Never automatically targets personal devices or other projects' emulators.
 
 set -euo pipefail
 
@@ -37,23 +38,25 @@ if [ "$RUN_ANDROID_TESTS" = "no" ]; then
   exit 0
 fi
 
-ONLINE_DEVICES="$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}')"
-if [ -z "$ONLINE_DEVICES" ]; then
+PAOS_SERIAL="$("$SCRIPT_DIR/emulator.sh" serial 2>/dev/null || true)"
+if [ -z "$PAOS_SERIAL" ]; then
   if [ "$RUN_ANDROID_TESTS" = "yes" ]; then
-    echo "ERROR: --with-android requested, but no online Android emulator/device found." >&2
+    echo "ERROR: --with-android requested, but dedicated PAOS project emulator ($PAOS_AVD_NAME) is not running." >&2
+    echo "Start it via: ./scripts/emulator.sh start --headless" >&2
     exit 1
   else
     echo ""
-    echo "=== 3. Android Instrumented Tests: SKIPPED (no online emulator/device) ==="
-    echo "Start project emulator via: ./scripts/emulator.sh start"
+    echo "=== 3. Android Instrumented Tests: SKIPPED (dedicated PAOS emulator '$PAOS_AVD_NAME' not running) ==="
+    echo "Note: Non-project devices/emulators are intentionally ignored."
+    echo "Start project emulator via: ./scripts/emulator.sh start --headless"
     exit 0
   fi
 fi
 
 echo ""
-echo "=== 3. Running Android Instrumented Integration Tests ==="
-echo "Online device(s): $ONLINE_DEVICES"
-./gradlew \
+echo "=== 3. Running Android Instrumented Integration Tests on Verified PAOS Emulator ($PAOS_SERIAL) ==="
+"$SCRIPT_DIR/emulator.sh" verify-serial "$PAOS_SERIAL"
+ANDROID_SERIAL="$PAOS_SERIAL" ./gradlew \
   :android:apps:notes:connectedDebugAndroidTest \
   :android:phone-agent:connectedDebugAndroidTest \
   --console=plain

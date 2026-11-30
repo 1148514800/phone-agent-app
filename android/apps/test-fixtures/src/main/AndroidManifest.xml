@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Same-signed non-Gateway test app requesting BIND_AGENT_APP to prove
+         AgentAapService enforces strict Gateway package allowlisting even when
+         Android grants the signature-level permission. -->
+    <uses-permission android:name="com.paos.permission.BIND_AGENT_APP" />
+
+    <queries>
+        <package android:name="com.paos.notes" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:label="PAOS Test Fixtures">
+
+        <!-- Test-only APK installed solely during the Phase 0.1 E2E fixture block and uninstalled afterward -->
+        <service
+            android:name=".DuplicateAppIdFixtureService"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="com.paos.permission.BIND_AGENT_APP">
+            <intent-filter>
+                <action android:name="com.paos.action.AAP_SERVICE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".SlowBinderFixtureService"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="com.paos.permission.BIND_AGENT_APP">
+            <intent-filter>
+                <action android:name="com.paos.action.AAP_SERVICE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".MalformedBinderFixtureService"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="com.paos.permission.BIND_AGENT_APP">
+            <intent-filter>
+                <action android:name="com.paos.action.AAP_SERVICE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

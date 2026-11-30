@@ -7,11 +7,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 object AapCodec {
+    private val ALLOWED_RESPONSE_KEYS = setOf("jsonrpc", "id", "result", "error")
+    private val ALLOWED_ERROR_KEYS = setOf("code", "message", "data")
+
     val json: Json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = false
@@ -118,56 +119,153 @@ object AapCodec {
         return encoded
     }
 
-    fun parseResponse(rawJson: String): AapResponseEnvelope {
+    /**
+     * Strictly parses and validates an AAP v0.1 JSON-RPC 2.0 response envelope.
+     * Verifies payload size, key whitelist, strict result/error mutual exclusion,
+     * strict field types, and (when provided) exact request/response ID matching.
+     */
+    fun parseResponse(rawJson: String, expectedId: JsonElement? = null): AapResponseEnvelope {
         val byteLen = rawJson.toByteArray(Charsets.UTF_8).size
         if (byteLen > AapConstants.MAX_PAYLOAD_BYTES) {
             throw AapException(
                 errorType = AapErrorType.EXECUTION_FAILED,
-                message = "Response payload size $byteLen exceeds ${AapConstants.MAX_PAYLOAD_BYTES} bytes"
+                message = "Response payload size $byteLen exceeds ${AapConstants.MAX_PAYLOAD_BYTES} bytes",
+                details = buildJsonObject {
+                    put("reason", "responseSizeLimitExceeded")
+                    put("sizeBytes", byteLen)
+                }
             )
         }
-        val obj = try {
-            json.parseToJsonElement(rawJson).jsonObject
+
+        val parsedElem = try {
+            json.parseToJsonElement(rawJson)
         } catch (e: Exception) {
             throw AapException(AapErrorType.EXECUTION_FAILED, "Invalid JSON in AAP response", cause = e)
+        }
+        val obj = parsedElem as? JsonObject
+            ?: throw AapException(AapErrorType.EXECUTION_FAILED, "AAP response must be a JSON object")
+
+        val unexpectedKeys = obj.keys - ALLOWED_RESPONSE_KEYS
+        if (unexpectedKeys.isNotEmpty()) {
+            throw AapException(
+                AapErrorType.EXECUTION_FAILED,
+                "AAP response contains unexpected envelope field(s): ${unexpectedKeys.joinToString()}"
+            )
         }
 
         val rpc = (obj["jsonrpc"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         if (rpc != AapConstants.JSON_RPC_VERSION) {
-            throw AapException(AapErrorType.EXECUTION_FAILED, "Response missing jsonrpc=2.0")
+            throw AapException(AapErrorType.EXECUTION_FAILED, "Response missing exact jsonrpc='2.0'")
         }
 
-        val id = obj["id"] ?: JsonNull
-        val resultObj = obj["result"] as? JsonObject
-        val errorObj = obj["error"] as? JsonObject
+        if (!obj.containsKey("id")) {
+            throw AapException(AapErrorType.EXECUTION_FAILED, "Response missing required 'id' field")
+        }
+        val id = obj.getValue("id")
+        val idIsNull = id is JsonNull
+        if (!idIsNull && validateRequestId(id) == null) {
+            throw AapException(AapErrorType.EXECUTION_FAILED, "Response 'id' must be non-empty string, integer, or null")
+        }
 
-        if ((resultObj == null) == (errorObj == null)) {
+        val hasResultKey = obj.containsKey("result")
+        val hasErrorKey = obj.containsKey("error")
+        if (hasResultKey == hasErrorKey) {
             throw AapException(
                 AapErrorType.EXECUTION_FAILED,
                 "Response must contain strictly one of 'result' or 'error'"
             )
         }
 
-        return if (resultObj != null) {
+        return if (hasResultKey) {
+            if (idIsNull) {
+                throw AapException(AapErrorType.EXECUTION_FAILED, "Success response cannot have null 'id'")
+            }
+            if (expectedId != null && id != expectedId) {
+                throw AapException(
+                    AapErrorType.EXECUTION_FAILED,
+                    "Response ID mismatch: expected $expectedId, got $id",
+                    details = buildJsonObject { put("reason", "responseIdMismatch") }
+                )
+            }
+            val resultObj = obj["result"] as? JsonObject
+                ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Response 'result' must be a JSON object")
             AapResponseEnvelope(id = id, result = resultObj, error = null)
         } else {
-            val code = (errorObj!!["code"] as? JsonPrimitive)?.intOrNull
-                ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Error object missing integer 'code'")
+            val errorObj = obj["error"] as? JsonObject
+                ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Response 'error' must be a JSON object")
+            val unexpectedErrKeys = errorObj.keys - ALLOWED_ERROR_KEYS
+            if (unexpectedErrKeys.isNotEmpty()) {
+                throw AapException(
+                    AapErrorType.EXECUTION_FAILED,
+                    "Error object contains unexpected field(s): ${unexpectedErrKeys.joinToString()}"
+                )
+            }
+            val code = AapJsonNumbers.parseStrictInt(errorObj["code"])
+                ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Error object missing strict integer 'code'")
             val message = (errorObj["message"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Error object missing string 'message'")
             val dataObj = errorObj["data"] as? JsonObject
-            val errorType = (dataObj?.get("errorType") as? JsonPrimitive)?.takeIf { it.isString }?.content
-                ?: AapErrorType.EXECUTION_FAILED.name
-            val retryable = (dataObj?.get("retryable") as? JsonPrimitive)?.booleanOrNull ?: false
-            val details = dataObj?.get("details") as? JsonObject
+                ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Error object missing object 'data'")
+            val errorTypeStr = (dataObj["errorType"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Error data missing string 'errorType'")
+            if (AapErrorType.fromNameOrNull(errorTypeStr) == null) {
+                throw AapException(AapErrorType.EXECUTION_FAILED, "Unknown AAP errorType '$errorTypeStr'")
+            }
+            val retryableElem = dataObj["retryable"] as? JsonPrimitive
+            val retryable = retryableElem?.takeIf { !it.isString }?.booleanOrNull
+                ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Error data missing boolean 'retryable'")
+            val detailsElem = dataObj["details"]
+            val details = when (detailsElem) {
+                null, is JsonNull -> null
+                is JsonObject -> detailsElem
+                else -> throw AapException(AapErrorType.EXECUTION_FAILED, "Error data 'details' must be a JSON object")
+            }
+
+            if (expectedId != null && id != expectedId) {
+                val allowNullId = idIsNull && (errorTypeStr == AapErrorType.PARSE_ERROR.name ||
+                    errorTypeStr == AapErrorType.INVALID_REQUEST.name ||
+                    errorTypeStr == AapErrorType.PAYLOAD_TOO_LARGE.name)
+                if (!allowNullId) {
+                    throw AapException(
+                        AapErrorType.EXECUTION_FAILED,
+                        "Error response ID mismatch: expected $expectedId, got $id",
+                        details = buildJsonObject { put("reason", "responseIdMismatch") }
+                    )
+                }
+            }
+
             AapResponseEnvelope(
                 id = id,
                 result = null,
                 error = AapErrorObject(
                     code = code,
                     message = message,
-                    data = AapErrorData(errorType = errorType, retryable = retryable, details = details)
+                    data = AapErrorData(errorType = errorTypeStr, retryable = retryable, details = details)
                 )
+            )
+        }
+    }
+
+    /**
+     * Never throws on malformed/oversized/mismatched responses; returns structured EXECUTION_FAILED.
+     */
+    fun parseResponseSafe(rawJson: String, expectedId: JsonElement? = null): AapResponseEnvelope {
+        return try {
+            parseResponse(rawJson, expectedId)
+        } catch (e: AapException) {
+            AapResponseEnvelope.error(
+                id = expectedId ?: JsonNull,
+                errorType = e.errorType,
+                message = e.message,
+                details = e.details,
+                retryable = false
+            )
+        } catch (_: Exception) {
+            AapResponseEnvelope.error(
+                id = expectedId ?: JsonNull,
+                errorType = AapErrorType.EXECUTION_FAILED,
+                message = "Malformed AAP protocol response",
+                retryable = false
             )
         }
     }
@@ -187,6 +285,6 @@ object AapCodec {
         if (elem.isString) {
             return if (elem.content.isNotEmpty()) elem else null
         }
-        return if (JsonSchemaValidator.isStrictJsonInteger(elem)) elem else null
+        return if (AapJsonNumbers.parseStrictLong(elem) != null) elem else null
     }
 }

@@ -104,3 +104,4 @@ Interactive walkthrough:
 - [Isolated macOS Environment Guide](docs/ENVIRONMENT.md)
 - [Phased Development Roadmap](docs/ROADMAP.md)
 - [Phase 0 Acceptance Report](docs/PHASE0_REPORT.md)
+- [Phase 0.1 (`v0.1.1`) Closure & Acceptance Report](docs/PHASE0_1_REPORT.md)

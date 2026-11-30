@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Executes the complete Phase 0 end-to-end acceptance verification suite on the
-# project-scoped Android emulator and records logs in $PAOS_LOGS_DIR.
+# Executes the complete Phase 0 + Phase 0.1 end-to-end acceptance verification suite
+# strictly on the verified project-scoped PAOS Android emulator.
+#
+# Safety guarantees:
+# - Auto-builds ALL required debug and androidTest APKs before running.
+# - Refuses to run any `adb uninstall` on any device that fails `emulator.sh verify-serial`.
+# - Strictly verifies BOTH instrumentation success status AND exact expected test count.
 
 set -euo pipefail
 
@@ -27,28 +32,62 @@ cleanup() {
 }
 trap cleanup EXIT
 
-run_instrument() {
+# Safe uninstall helper: refuses unless target is verified PAOS dedicated emulator
+safe_uninstall() {
   local serial="$1"
-  shift
-  local out
-  out="$(adb -s "$serial" shell am instrument -w -r "$@" 2>&1)"
-  echo "$out"
-  if echo "$out" | grep -qE "FAILURES!!!|Process crashed|INSTRUMENTATION_CODE: 0|shortMsg=Process crashed"; then
-    echo "ERROR: Instrumentation test failed!" >&2
-    return 1
-  fi
-  if ! echo "$out" | grep -qE "OK \([0-9]+ tests?\)|INSTRUMENTATION_STATUS_CODE: 0"; then
-    echo "ERROR: Unexpected instrumentation output!" >&2
-    return 1
-  fi
+  local pkg="$2"
+  ./scripts/emulator.sh verify-serial "$serial" >/dev/null
+  adb -s "$serial" uninstall "$pkg" >/dev/null 2>&1 || true
 }
 
-echo "=== PAOS Phase 0 End-to-End Acceptance Verification ==="
-echo "Log file: $LOG_FILE"
+# Strict instrumentation runner: requires exact expected test count + OK + zero failure/crash markers
+run_instrument() {
+  local serial="$1"
+  local expected_count="$2"
+  shift 2
 
-./scripts/emulator.sh start --headless
-SERIAL="$(./scripts/emulator.sh serial)"
-echo "Using PAOS emulator: $SERIAL"
+  local out rc
+  set +e
+  out="$(adb -s "$serial" shell am instrument -w -r "$@" 2>&1)"
+  rc=$?
+  set -e
+  echo "$out"
+
+  if [ "$rc" -ne 0 ]; then
+    echo "ERROR: adb shell am instrument exited with code $rc" >&2
+    return 1
+  fi
+  if echo "$out" | grep -qE "FAILURES!!!|Process crashed|INSTRUMENTATION_FAILED|shortMsg=Process crashed|Tests run: 0|INSTRUMENTATION_CODE: 0"; then
+    echo "ERROR: Instrumentation reported failure, crash, or zero tests!" >&2
+    return 1
+  fi
+
+  local expected_ok
+  if [ "$expected_count" = "1" ]; then
+    expected_ok="OK (1 test)"
+  else
+    expected_ok="OK (${expected_count} tests)"
+  fi
+
+  if ! echo "$out" | grep -Fq "$expected_ok"; then
+    echo "ERROR: Expected exact instrumentation summary '$expected_ok' not found!" >&2
+    return 1
+  fi
+  echo "[PASS] Verified exact instrumentation summary: $expected_ok"
+}
+
+echo "=== PAOS Phase 0 + 0.1 End-to-End Acceptance Verification ==="
+echo "Git HEAD : $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+echo "Log file : $LOG_FILE"
+
+echo ""
+echo "=== [Step 0] Building All Required Debug & Instrumentation Test APKs ==="
+./gradlew \
+  :android:phone-agent:assembleDebug :android:phone-agent:assembleDebugAndroidTest \
+  :android:apps:notes:assembleDebug :android:apps:notes:assembleDebugAndroidTest \
+  :android:apps:untrusted-caller:assembleDebug :android:apps:untrusted-caller:assembleDebugAndroidTest \
+  :android:apps:test-fixtures:assembleDebug :android:apps:test-fixtures:assembleDebugAndroidTest \
+  --console=plain
 
 PHONE_AGENT_APK="android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk"
 PHONE_AGENT_TEST_APK="android/phone-agent/build/outputs/apk/androidTest/debug/phone-agent-debug-androidTest.apk"
@@ -56,11 +95,26 @@ NOTES_APK="android/apps/notes/build/outputs/apk/debug/notes-debug.apk"
 NOTES_TEST_APK="android/apps/notes/build/outputs/apk/androidTest/debug/notes-debug-androidTest.apk"
 UNTRUSTED_APK="android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk"
 UNTRUSTED_TEST_APK="android/apps/untrusted-caller/build/outputs/apk/androidTest/debug/untrusted-caller-debug-androidTest.apk"
+FIXTURES_APK="android/apps/test-fixtures/build/outputs/apk/debug/test-fixtures-debug.apk"
+FIXTURES_TEST_APK="android/apps/test-fixtures/build/outputs/apk/androidTest/debug/test-fixtures-debug-androidTest.apk"
 
-# Clean slate
+./scripts/emulator.sh start --headless
+SERIAL="$(./scripts/emulator.sh serial)"
+./scripts/emulator.sh verify-serial "$SERIAL"
+
+# Disable animations for deterministic Compose UI tests
+adb -s "$SERIAL" shell settings put global window_animation_scale 0 || true
+adb -s "$SERIAL" shell settings put global transition_animation_scale 0 || true
+adb -s "$SERIAL" shell settings put global animator_duration_scale 0 || true
+
+# Clean slate strictly on verified PAOS emulator
 adb -s "$SERIAL" logcat -c || true
-for pkg in com.paos.notes com.paos.notes.test com.paos.phoneagent com.paos.phoneagent.test com.paos.untrusted.caller com.paos.untrusted.caller.test; do
-  adb -s "$SERIAL" uninstall "$pkg" >/dev/null 2>&1 || true
+for pkg in \
+  com.paos.notes com.paos.notes.test \
+  com.paos.phoneagent com.paos.phoneagent.test \
+  com.paos.untrusted.caller com.paos.untrusted.caller.test \
+  com.paos.test.fixtures com.paos.test.fixtures.test; do
+  safe_uninstall "$SERIAL" "$pkg"
 done
 
 echo ""
@@ -73,7 +127,6 @@ adb -s "$SERIAL" install -r "$NOTES_TEST_APK"
 adb -s "$SERIAL" shell am start -W -n com.paos.phoneagent/.ui.MainActivity
 adb -s "$SERIAL" shell am start -W -n com.paos.notes/.ui.MainActivity
 sleep 2
-echo "--- Running PAOS processes ---"
 adb -s "$SERIAL" shell ps -A | grep com.paos
 AGENT_UID="$(adb -s "$SERIAL" shell dumpsys package com.paos.phoneagent | awk '/(userId|appId)=/ {print $1; exit}')"
 NOTES_UID="$(adb -s "$SERIAL" shell dumpsys package com.paos.notes | awk '/(userId|appId)=/ {print $1; exit}')"
@@ -82,102 +135,133 @@ echo "Phone Agent UID: $AGENT_UID | Notes UID: $NOTES_UID"
 
 echo ""
 echo "=== [Notes Room + Atomic Transaction Test] ==="
-run_instrument "$SERIAL" -e class com.paos.notes.NotesRoomTransactionTest \
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.notes.NotesRoomTransactionTest \
   com.paos.notes.test/androidx.test.runner.AndroidJUnitRunner
 
 echo ""
-echo "=== [Criteria B, C, F, H, K] Cross-APK Binder E2E + Shared Conformance Vectors ==="
-run_instrument "$SERIAL" -e class com.paos.phoneagent.PhoneAgentE2eBinderTest \
+echo "=== [Criteria B, C, F, H, K] Cross-APK Binder E2E + Shared 19-Vector Conformance Suite ==="
+run_instrument "$SERIAL" 2 \
+  -e class com.paos.phoneagent.PhoneAgentE2eBinderTest \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
 echo ""
-echo "=== [Criteria C (UI), D (Manual->Agent), E (Process Restart Persistence)] ==="
-run_instrument "$SERIAL" \
-  -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#createPersistentMarkerNoteOverBinder \
-  -e markerTitle "PAOS_Restart_Marker_Note" \
-  -e markerContent "Must_survive_Notes_and_Phone_Agent_process_restarts" \
+echo "=== [Phase 0.1 #2] Real Notes Compose UI Input & Save ==="
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.notes.NotesUiComposeTest#createNoteThroughRealNotesComposeUi \
+  com.paos.notes.test/androidx.test.runner.AndroidJUnitRunner
+
+echo ""
+echo "=== [Phase 0.1 #1 & #3a] Real Phone Agent Compose UI: Grant, Create Note, Verify Privacy History ==="
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.PhoneAgentUiAndPersistenceTest#uiGrantCreateNoteAndVerifyPrivacySafeHistory \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
-# Verify Notes APP UI visibly renders the note created via Phone Agent Binder IPC
+# Verify Notes APP UI visibly renders note created via Phone Agent UI
 adb -s "$SERIAL" shell am start -W -n com.paos.notes/.ui.MainActivity
 sleep 2
 adb -s "$SERIAL" shell uiautomator dump /sdcard/notes_ui.xml
 UI_XML="$(adb -s "$SERIAL" shell cat /sdcard/notes_ui.xml)"
-if echo "$UI_XML" | grep -Fq "PAOS_Restart_Marker_Note"; then
-  echo "[OK] Notes APP Compose UI displays 'PAOS_Restart_Marker_Note' created by Phone Agent!"
+if echo "$UI_XML" | grep -Fq "UI_Agent_Created_Note"; then
+  echo "[PASS] Notes APP Compose UI displays 'UI_Agent_Created_Note' created via Phone Agent UI!"
 else
-  echo "ERROR: Notes APP UI dump did not contain 'PAOS_Restart_Marker_Note'" >&2
+  echo "ERROR: Notes APP UI dump did not contain 'UI_Agent_Created_Note'" >&2
   exit 1
 fi
 
-# Create a manual note directly inside Notes APP persistent Room DB
-run_instrument "$SERIAL" \
-  -e class com.paos.notes.NotesManualFlowTest#createManualNoteInPersistentDatabase \
-  -e manualTitle "Manual_User_Note" \
-  -e manualContent "Created_inside_Notes_APP_manual_flow" \
-  com.paos.notes.test/androidx.test.runner.AndroidJUnitRunner
-
-# Force-stop BOTH APPs to simulate process termination & restart
+echo ""
+echo "=== [Phase 0.1 #3b & Criteria D, E] Force-Stop Both APPs -> Verify Persisted Grant & Read Notes UI Note -> Revoke via UI ==="
 adb -s "$SERIAL" shell am force-stop com.paos.notes
 adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
 sleep 1
 echo "Processes after force-stop: $(adb -s "$SERIAL" shell ps -A | grep com.paos || echo 'none (both terminated)')"
 
-# Verify BOTH notes survive restart and Phone Agent queries them over Binder (notes.list + notes.get)
-run_instrument "$SERIAL" \
-  -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#verifyExpectedNoteVisibleOverBinderAfterRestart \
-  -e expectedTitle "PAOS_Restart_Marker_Note" \
-  -e expectedContent "Must_survive_Notes_and_Phone_Agent_process_restarts" \
-  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
-
-run_instrument "$SERIAL" \
-  -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#verifyExpectedNoteVisibleOverBinderAfterRestart \
-  -e expectedTitle "Manual_User_Note" \
-  -e expectedContent "Created_inside_Notes_APP_manual_flow" \
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.PhoneAgentUiAndPersistenceTest#verifyPersistedGrantAfterRestartReadsUiNoteAndRevokesViaUi \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
 echo ""
-echo "=== [Criterion G] Untrusted Different-Signature Caller Blocked ==="
+echo "=== [Phase 0.1 #3c] Force-Stop Phone Agent -> Verify Persisted Revocation Still Blocks Calls ==="
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+sleep 1
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.PhoneAgentUiAndPersistenceTest#verifyPersistedRevocationAfterRestartBlocksCalls \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+echo ""
+echo "=== [Phase 0.1 #7] Live Binder Connection Process-Death Recovery ==="
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#verifyBinderProcessDeathRecoveryOnLiveConnection \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+echo ""
+echo "=== [Phase 0.1 #4, #5, #6, #8, #9] Same-Signed Non-Gateway Caller, Duplicate appId, Slow Binder Timeout+Retry, Malformed Responses ==="
+adb -s "$SERIAL" install -r "$FIXTURES_APK"
+adb -s "$SERIAL" install -r "$FIXTURES_TEST_APK"
+
+# #4: Same-signed non-Gateway caller rejected by NotesAgentService
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByNotesAgentService \
+  com.paos.test.fixtures.test/androidx.test.runner.AndroidJUnitRunner
+
+# #5: DuplicateAppIdFixtureService collides with pinned com.paos.notes -> quarantined as IDENTITY_CONFLICT
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#verifyDuplicateAppIdCannotOverwritePinnedNotesOrInheritPermissions \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+# #8 & #9: SlowBinderFixtureService -> prompt EXECUTION_TIMEOUT + same-key idempotent retry (zero duplicates)
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#verifySlowBinderTimeoutAndIdempotentWriteRetry \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+# #6: MalformedBinderFixtureService -> wrong-ID/wrong-tool/both-keys/oversized/broken-JSON rejected without crash
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#verifyMalformedBinderResponsesRejectedWithoutCrash \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+safe_uninstall "$SERIAL" com.paos.test.fixtures
+safe_uninstall "$SERIAL" com.paos.test.fixtures.test
+
+echo ""
+echo "=== [Criterion G] Differently Signed Untrusted Caller Blocked & Decoy Service Rejected ==="
 adb -s "$SERIAL" install -r "$UNTRUSTED_APK"
 adb -s "$SERIAL" install -r "$UNTRUSTED_TEST_APK"
 
-run_instrument "$SERIAL" \
+run_instrument "$SERIAL" 1 \
   -e class com.paos.untrusted.caller.UntrustedCallerSecurityTest#differentlySignedCallerCannotBindToNotesService \
   com.paos.untrusted.caller.test/androidx.test.runner.AndroidJUnitRunner
 
-run_instrument "$SERIAL" \
+run_instrument "$SERIAL" 1 \
   -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#untrustedDecoyServiceIsRejectedDuringDiscovery \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
-adb -s "$SERIAL" uninstall com.paos.untrusted.caller
-adb -s "$SERIAL" uninstall com.paos.untrusted.caller.test
+safe_uninstall "$SERIAL" com.paos.untrusted.caller
+safe_uninstall "$SERIAL" com.paos.untrusted.caller.test
 
 echo ""
 echo "=== [Criterion I] Notes APP Uninstalled -> APP_UNAVAILABLE (No Crash) -> Reinstalled -> Re-discovered ==="
-adb -s "$SERIAL" uninstall com.paos.notes
+safe_uninstall "$SERIAL" com.paos.notes
 
-run_instrument "$SERIAL" \
+run_instrument "$SERIAL" 1 \
   -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#missingNotesAppReturnsAppUnavailableWithoutCrash \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
 adb -s "$SERIAL" install -r "$NOTES_APK"
 
-run_instrument "$SERIAL" \
+run_instrument "$SERIAL" 1 \
   -e class com.paos.phoneagent.PhoneAgentE2eBinderTest#endToEndDiscoveryPermissionsCrudIdempotencyAndNegativeCasesOverBinder \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
 echo ""
 echo "=== [Privacy Check] Verify Private Note Bodies Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
-if echo "$LOGCAT_DUMP" | grep -Fq "Must_survive_Notes_and_Phone_Agent_process_restarts"; then
-  echo "ERROR: Private note body leaked into logcat!" >&2
-  exit 1
-fi
-if echo "$LOGCAT_DUMP" | grep -Fq "Created_inside_Notes_APP_manual_flow"; then
-  echo "ERROR: Manual note body leaked into logcat!" >&2
-  exit 1
-fi
-echo "[OK] Zero private note content bodies found in Logcat."
+for secret in "Typed_via_real_Notes_Compose_UI" "Created_via_Phone_Agent_UI"; do
+  if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
+    echo "ERROR: Private note body '$secret' leaked into logcat!" >&2
+    exit 1
+  fi
+done
+echo "[PASS] Zero private note content bodies found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 E2E VERIFICATION CHECKS PASSED ==="

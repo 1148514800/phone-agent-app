@@ -36,6 +36,10 @@ case "$PAOS_ENV_ROOT" in
 esac
 export PAOS_ENV_ROOT
 
+# Deterministic per-env hash prevents same-name AVD collisions across different checkouts/projects
+_PAOS_ENV_HASH="$(printf '%s' "$PAOS_ENV_ROOT" | shasum -a 256 | awk '{print substr($1,1,8)}')"
+export PAOS_ENV_HASH="$_PAOS_ENV_HASH"
+
 # Host CPU architecture
 _PAOS_HOST_ARCH="$(uname -m)"
 export PAOS_HOST_ARCH="$_PAOS_HOST_ARCH"
@@ -44,7 +48,8 @@ if [ "$_PAOS_HOST_ARCH" = "arm64" ]; then
 else
   export PAOS_AVD_ABI="x86_64"
 fi
-export PAOS_AVD_NAME="${PAOS_AVD_NAME_PREFIX}_${PAOS_AVD_ABI//-/_}"
+export PAOS_AVD_NAME="${PAOS_AVD_NAME_PREFIX}_${PAOS_AVD_ABI//-/_}_${PAOS_ENV_HASH}"
+export PAOS_AVD_PATH="$PAOS_ENV_ROOT/avd/${PAOS_AVD_NAME}.avd"
 export PAOS_SYSTEM_IMAGE="system-images;android-${PAOS_ANDROID_AVD_API};${PAOS_ANDROID_AVD_TAG};${PAOS_AVD_ABI}"
 
 # Isolated tool directories
@@ -81,5 +86,5 @@ _paos_prepend_path "$ANDROID_HOME/cmdline-tools/latest/bin"
 _paos_prepend_path "$JAVA_HOME/bin"
 export PATH
 
-unset _PAOS_THIS_FILE _PAOS_SCRIPT_DIR _PAOS_HOST_ARCH
+unset _PAOS_THIS_FILE _PAOS_SCRIPT_DIR _PAOS_HOST_ARCH _PAOS_ENV_HASH
 unset -f _paos_prepend_path

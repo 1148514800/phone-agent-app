@@ -123,8 +123,8 @@ done
 
 echo ""
 echo "=== Emulator & Connected Devices ==="
-if [ -d "$ANDROID_AVD_HOME/${PAOS_AVD_NAME}.avd" ]; then
-  ok "Project AVD '$PAOS_AVD_NAME' exists in $ANDROID_AVD_HOME"
+if [ -d "$PAOS_AVD_PATH" ]; then
+  ok "Project AVD '$PAOS_AVD_NAME' exists at $PAOS_AVD_PATH"
 else
   warn "Project AVD '$PAOS_AVD_NAME' not created yet (run ./scripts/emulator.sh create)"
 fi

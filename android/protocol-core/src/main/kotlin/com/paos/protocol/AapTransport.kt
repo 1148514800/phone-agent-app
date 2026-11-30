@@ -5,6 +5,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
@@ -12,8 +14,6 @@ import java.util.UUID
 
 /**
  * Transport-agnostic abstraction for exchanging AAP v0.1 UTF-8 JSON messages.
- * Implementations: InMemoryAapTransport (JVM/testing), BinderAapTransport (Android IPC),
- * and future HTTPS / Relay transports in later phases.
  */
 interface AapTransport {
     suspend fun sendRaw(
@@ -65,8 +65,16 @@ class InMemoryAapTransport(
     }
 }
 
+data class VerifiedClientResponse(
+    val envelope: AapResponseEnvelope,
+    val rawResponseJson: String
+)
+
 /**
  * High-level typed AAP v0.1 client over any [AapTransport].
+ * Strictly validates response ID, result/error mutual exclusion, field types,
+ * protocolVersion, toolName consistency, and schema support.
+ * Never crashes callers with uncaught parsing exceptions.
  */
 class AapClient(private val transport: AapTransport) {
 
@@ -75,25 +83,84 @@ class AapClient(private val transport: AapTransport) {
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
         timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
     ): AapResponseEnvelope {
+        val reqId = "desc-${UUID.randomUUID()}"
         val req = AapCodec.buildRequestJson(
-            id = "desc-${UUID.randomUUID()}",
+            id = reqId,
             method = AapConstants.METHOD_APP_DESCRIBE,
             params = buildJsonObject { put("protocolVersion", protocolVersion) }
         )
-        return AapCodec.parseResponse(transport.sendRaw(req, caller, timeoutMs))
+        val env = sendAndValidateEnvelope(req, JsonPrimitive(reqId), caller, timeoutMs).envelope
+        if (env.isError) return env
+
+        val decoded = runCatching { decodeDescribe(env) }.getOrElse {
+            return protocolViolation(JsonPrimitive(reqId), "Malformed app/describe result: ${it.message}")
+        }
+        if (decoded.protocolVersion != protocolVersion) {
+            return protocolViolation(
+                JsonPrimitive(reqId),
+                "app/describe protocolVersion mismatch: expected '$protocolVersion', got '${decoded.protocolVersion}'"
+            )
+        }
+        if (decoded.appId.isBlank() || decoded.appName.isBlank() || decoded.appVersion.isBlank()) {
+            return protocolViolation(JsonPrimitive(reqId), "app/describe returned blank identity metadata")
+        }
+        return env
     }
 
     suspend fun listTools(
         caller: CallerContext,
+        expectedAppId: String? = null,
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
         timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
     ): AapResponseEnvelope {
+        val reqId = "list-${UUID.randomUUID()}"
         val req = AapCodec.buildRequestJson(
-            id = "list-${UUID.randomUUID()}",
+            id = reqId,
             method = AapConstants.METHOD_TOOLS_LIST,
             params = buildJsonObject { put("protocolVersion", protocolVersion) }
         )
-        return AapCodec.parseResponse(transport.sendRaw(req, caller, timeoutMs))
+        val env = sendAndValidateEnvelope(req, JsonPrimitive(reqId), caller, timeoutMs).envelope
+        if (env.isError) return env
+
+        val decoded = runCatching { decodeToolsList(env) }.getOrElse {
+            return protocolViolation(JsonPrimitive(reqId), "Malformed tools/list result: ${it.message}")
+        }
+        if (decoded.protocolVersion != protocolVersion) {
+            return protocolViolation(
+                JsonPrimitive(reqId),
+                "tools/list protocolVersion mismatch: expected '$protocolVersion', got '${decoded.protocolVersion}'"
+            )
+        }
+        if (decoded.appId.isBlank()) {
+            return protocolViolation(JsonPrimitive(reqId), "tools/list returned blank appId")
+        }
+        if (expectedAppId != null && decoded.appId != expectedAppId) {
+            return protocolViolation(
+                JsonPrimitive(reqId),
+                "tools/list appId '${decoded.appId}' does not match app/describe appId '$expectedAppId'"
+            )
+        }
+        val names = mutableSetOf<String>()
+        for (tool in decoded.tools) {
+            if (tool.name.isBlank() || !names.add(tool.name)) {
+                return protocolViolation(JsonPrimitive(reqId), "Invalid or duplicate tool name '${tool.name}'")
+            }
+            val inViolations = JsonSchemaValidator.validateSchemaDefinition(tool.inputSchema)
+            if (inViolations.isNotEmpty()) {
+                return protocolViolation(
+                    JsonPrimitive(reqId),
+                    "Tool '${tool.name}' declared unsupported inputSchema: ${inViolations.first().message}"
+                )
+            }
+            val outViolations = JsonSchemaValidator.validateSchemaDefinition(tool.outputSchema)
+            if (outViolations.isNotEmpty()) {
+                return protocolViolation(
+                    JsonPrimitive(reqId),
+                    "Tool '${tool.name}' declared unsupported outputSchema: ${outViolations.first().message}"
+                )
+            }
+        }
+        return env
     }
 
     suspend fun callTool(
@@ -103,7 +170,24 @@ class AapClient(private val transport: AapTransport) {
         idempotencyKey: String? = null,
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
         timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
-    ): AapResponseEnvelope {
+    ): AapResponseEnvelope = callToolDetailed(
+        caller = caller,
+        toolName = toolName,
+        arguments = arguments,
+        idempotencyKey = idempotencyKey,
+        protocolVersion = protocolVersion,
+        timeoutMs = timeoutMs
+    ).envelope
+
+    suspend fun callToolDetailed(
+        caller: CallerContext,
+        toolName: String,
+        arguments: JsonObject,
+        idempotencyKey: String? = null,
+        protocolVersion: String = AapConstants.PROTOCOL_VERSION,
+        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
+    ): VerifiedClientResponse {
+        val reqId = "call-${UUID.randomUUID()}"
         val params = buildJsonObject {
             put("protocolVersion", protocolVersion)
             put("name", toolName)
@@ -113,12 +197,91 @@ class AapClient(private val transport: AapTransport) {
             }
         }
         val req = AapCodec.buildRequestJson(
-            id = "call-${UUID.randomUUID()}",
+            id = reqId,
             method = AapConstants.METHOD_TOOLS_CALL,
             params = params
         )
-        return AapCodec.parseResponse(transport.sendRaw(req, caller, timeoutMs))
+        val expectedId = JsonPrimitive(reqId)
+        val verified = sendAndValidateEnvelope(req, expectedId, caller, timeoutMs)
+        val env = verified.envelope
+        if (env.isError) return verified
+
+        val resultObj = env.result!!
+        val respVersion = (resultObj["protocolVersion"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (respVersion != protocolVersion) {
+            val err = protocolViolation(
+                expectedId,
+                "tools/call protocolVersion mismatch: expected '$protocolVersion', got '$respVersion'"
+            )
+            return VerifiedClientResponse(err, AapCodec.encodeResponse(err))
+        }
+        val respToolName = (resultObj["toolName"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (respToolName != toolName) {
+            val err = protocolViolation(
+                expectedId,
+                "tools/call toolName mismatch: expected '$toolName', got '$respToolName'"
+            )
+            return VerifiedClientResponse(err, AapCodec.encodeResponse(err))
+        }
+        if (resultObj["output"] !is JsonObject) {
+            val err = protocolViolation(expectedId, "tools/call response missing JSON object 'output'")
+            return VerifiedClientResponse(err, AapCodec.encodeResponse(err))
+        }
+        val replayedElem = resultObj["replayed"]
+        if (replayedElem != null) {
+            val isBool = (replayedElem as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull != null
+            if (!isBool) {
+                val err = protocolViolation(expectedId, "tools/call field 'replayed' must be boolean")
+                return VerifiedClientResponse(err, AapCodec.encodeResponse(err))
+            }
+        }
+
+        val decodedCheck = runCatching { decodeToolsCall(env) }
+        if (decodedCheck.isFailure) {
+            val err = protocolViolation(expectedId, "Malformed tools/call payload: ${decodedCheck.exceptionOrNull()?.message}")
+            return VerifiedClientResponse(err, AapCodec.encodeResponse(err))
+        }
+        return verified
     }
+
+    private suspend fun sendAndValidateEnvelope(
+        requestJson: String,
+        expectedId: JsonPrimitive,
+        caller: CallerContext,
+        timeoutMs: Long
+    ): VerifiedClientResponse {
+        val raw = try {
+            transport.sendRaw(requestJson, caller, timeoutMs)
+        } catch (_: Exception) {
+            val err = AapResponseEnvelope.error(
+                id = expectedId,
+                errorType = AapErrorType.EXECUTION_FAILED,
+                message = "Transport error while invoking remote app"
+            )
+            return VerifiedClientResponse(err, AapCodec.encodeResponse(err))
+        }
+        val env = AapCodec.parseResponseSafe(raw, expectedId = expectedId)
+        val effectiveRaw = if (env.isError && raw != AapCodec.encodeResponse(env)) {
+            // If parseResponseSafe synthesized an error for a malformed raw response, encode the clean error
+            if (runCatching { AapCodec.parseResponse(raw, expectedId) }.isFailure) {
+                AapCodec.encodeResponse(env)
+            } else {
+                raw
+            }
+        } else {
+            raw
+        }
+        return VerifiedClientResponse(env, effectiveRaw)
+    }
+
+    private fun protocolViolation(id: JsonPrimitive, message: String): AapResponseEnvelope =
+        AapResponseEnvelope.error(
+            id = id,
+            errorType = AapErrorType.EXECUTION_FAILED,
+            message = message,
+            details = buildJsonObject { put("reason", "protocolResponseViolation") },
+            retryable = false
+        )
 
     fun decodeDescribe(envelope: AapResponseEnvelope): AppDescribeResult {
         val result = envelope.result ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Expected success result")

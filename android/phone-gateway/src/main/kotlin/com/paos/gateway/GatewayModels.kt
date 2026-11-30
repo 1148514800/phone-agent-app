@@ -9,7 +9,30 @@ enum class AppConnectionStatus {
     CONNECTED,
     DISCONNECTED,
     UNAVAILABLE,
-    INCOMPATIBLE_PROTOCOL
+    INCOMPATIBLE_PROTOCOL,
+    IDENTITY_CONFLICT,
+    INVALID_MANIFEST
+}
+
+/**
+ * Cryptographically bound, cross-device extensible app identity.
+ * Permission grants are ALWAYS bound to [grantScopeKey] (never bare self-declared appId).
+ */
+@Serializable
+data class TrustedAppIdentity(
+    val deviceId: String = LOCAL_DEVICE_ID,
+    val transportKind: String,
+    val principalId: String,
+    val appId: String
+) {
+    val grantScopeKey: String
+        get() = "$deviceId|$transportKind|$principalId|$appId"
+
+    companion object {
+        const val LOCAL_DEVICE_ID = "local"
+        const val TRANSPORT_ANDROID_BINDER = "android-binder"
+        const val TRANSPORT_IN_MEMORY = "in-memory"
+    }
 }
 
 data class DiscoveredEndpoint(
@@ -19,6 +42,9 @@ data class DiscoveredEndpoint(
     val verifiedUid: Int,
     val certSha256: String,
     val transport: AapTransport,
+    val deviceId: String = TrustedAppIdentity.LOCAL_DEVICE_ID,
+    val transportKind: String = TrustedAppIdentity.TRANSPORT_ANDROID_BINDER,
+    val principalId: String = "pkg=$packageName;cert=$certSha256",
     val disconnect: () -> Unit = {}
 )
 
@@ -37,22 +63,29 @@ data class DiscoveredApp(
     val supportedProtocolVersions: List<String>,
     val status: AppConnectionStatus,
     val statusDetail: String,
-    val tools: List<ToolDescriptor>
+    val tools: List<ToolDescriptor>,
+    val identity: TrustedAppIdentity
 ) {
     val allRequiredPermissions: List<String>
         get() = tools.flatMap { it.requiredPermissions }.distinct().sorted()
 }
 
+/**
+ * Privacy-safe call history record.
+ * By default, NEVER persists raw argument values or raw provider error messages.
+ * Retains only safe operational metadata: tool name, timestamp, status, duration,
+ * argument key names, and standardized error code/type.
+ */
 @Serializable
 data class CallHistoryEntry(
     val id: String,
     val timestampIso: String,
     val appId: String,
     val toolName: String,
-    val argumentsSummary: String,
+    val argumentKeys: List<String> = emptyList(),
     val success: Boolean,
+    val errorCode: Int? = null,
     val errorType: String? = null,
-    val errorMessage: String? = null,
     val replayed: Boolean = false,
     val durationMs: Long
 )

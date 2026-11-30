@@ -92,6 +92,20 @@ fail() {
 if [ "$PAOS_ENV_ROOT" != "$PROJECT_ROOT/.dev-env" ]; then
   printf '%s\n' "$PAOS_ENV_ROOT" > "$PROJECT_ROOT/.paos-env-root"
   log "Saved local PAOS_ENV_ROOT pointer to $PROJECT_ROOT/.paos-env-root (gitignored)"
+
+  # Ensure any custom env directory located inside the Git worktree can never be accidentally staged
+  case "$PAOS_ENV_ROOT" in
+    "$PROJECT_ROOT"/*)
+      REL_ENV_DIR="${PAOS_ENV_ROOT#"$PROJECT_ROOT/"}"
+      if [ -d "$PROJECT_ROOT/.git/info" ] && ! git -C "$PROJECT_ROOT" check-ignore -q "$PAOS_ENV_ROOT" 2>/dev/null; then
+        EXCLUDE_FILE="$PROJECT_ROOT/.git/info/exclude"
+        if ! grep -Fqx "/${REL_ENV_DIR}/" "$EXCLUDE_FILE" 2>/dev/null; then
+          printf '\n# Auto-excluded custom PAOS_ENV_ROOT\n/%s/\n' "$REL_ENV_DIR" >> "$EXCLUDE_FILE"
+          log "Added /${REL_ENV_DIR}/ to .git/info/exclude to prevent accidental Git tracking"
+        fi
+      fi
+      ;;
+  esac
 fi
 
 log "=== PAOS Phase 0 Environment Bootstrap ==="

@@ -4,6 +4,7 @@ import com.paos.notes.data.NotesRepository
 import com.paos.protocol.AapDispatcher
 import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapException
+import com.paos.protocol.AapJsonNumbers
 import com.paos.protocol.IdempotencySpec
 import com.paos.protocol.SideEffect
 import com.paos.protocol.ToolDescriptor
@@ -13,7 +14,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
@@ -178,8 +178,18 @@ object NotesToolsFactory {
                 ToolExecutionOutcome(output = result.output, replayed = result.replayed)
             }
             .registerTool(listDescriptor) { ctx ->
-                val limit = ctx.arguments["limit"]?.jsonPrimitive?.intOrNull ?: NotesRepository.DEFAULT_LIST_LIMIT
-                val offset = ctx.arguments["offset"]?.jsonPrimitive?.intOrNull ?: 0
+                // Never silently fall back to defaults if a parameter was supplied;
+                // defaults apply strictly when the optional key is absent.
+                val limit = if ("limit" in ctx.arguments) {
+                    AapJsonNumbers.requireStrictInt(ctx.arguments["limit"], "limit")
+                } else {
+                    NotesRepository.DEFAULT_LIST_LIMIT
+                }
+                val offset = if ("offset" in ctx.arguments) {
+                    AapJsonNumbers.requireStrictInt(ctx.arguments["offset"], "offset")
+                } else {
+                    0
+                }
                 val page = repository.listNotes(limit = limit, offset = offset)
                 val out = buildJsonObject {
                     put("items", JsonArray(page.items.map { note ->

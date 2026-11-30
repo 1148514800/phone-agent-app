@@ -6,18 +6,17 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.paos.gateway.AndroidPackageEndpointDiscovery
 import com.paos.gateway.AppConnectionStatus
+import com.paos.gateway.InMemoryAppIdentityRegistryStore
 import com.paos.gateway.InMemoryCallHistoryStore
 import com.paos.gateway.InMemoryPermissionStore
 import com.paos.gateway.PhoneGateway
+import com.paos.protocol.AapCodec
 import com.paos.protocol.AapConformanceRunner
 import com.paos.protocol.AapErrorType
-import com.paos.protocol.AapTransport
-import com.paos.protocol.CallerContext
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -43,6 +42,7 @@ class PhoneAgentE2eBinderTest {
             discovery = AndroidPackageEndpointDiscovery(context, pinnedCertSha256 = pinnedCert),
             permissionStore = InMemoryPermissionStore(),
             historyStore = InMemoryCallHistoryStore(),
+            identityRegistryStore = InMemoryAppIdentityRegistryStore(),
             gatewayCallerId = "android:pkg=${context.packageName}"
         )
     }
@@ -77,9 +77,9 @@ class PhoneAgentE2eBinderTest {
             assertTrue(deniedWrite.envelope.isError)
             assertEquals(AapErrorType.PERMISSION_DENIED.name, deniedWrite.envelope.error?.data?.errorType)
 
-            // C. Grant notes.write & notes.read, then create a real note in Notes APP Room DB
-            gateway.permissionStore.grant("paos.notes", "notes.write")
-            gateway.permissionStore.grant("paos.notes", "notes.read")
+            // C. Grant notes.write & notes.read bound to TrustedAppIdentity
+            gateway.permissionStore.grant(notesApp.identity, "notes.write")
+            gateway.permissionStore.grant(notesApp.identity, "notes.read")
 
             val beforeList = gateway.callTool(
                 appId = "paos.notes",
@@ -107,7 +107,7 @@ class PhoneAgentE2eBinderTest {
             assertFalse(create1Result["replayed"]!!.jsonPrimitive.boolean)
             val createdNoteId = create1Result["output"]!!.jsonObject["noteId"]!!.jsonPrimitive.content
 
-            // H. Repeat identical idempotencyKey + args -> replayed=true, identical noteId, count increments only by 1
+            // H. Repeat identical idempotencyKey + args -> replayed=true, identical noteId, count +1 only
             val createReplay = gateway.callTool(
                 appId = "paos.notes",
                 toolName = "notes.create",
@@ -157,13 +157,22 @@ class PhoneAgentE2eBinderTest {
             assertEquals(title, getOutput["title"]!!.jsonPrimitive.content)
             assertEquals(content, getOutput["content"]!!.jsonPrimitive.content)
 
-            // F. Negative cases: invalid args, unknown tool, unsupported protocol version
+            // F + P2. Negative cases: invalid args, exponent integer (1e1), unknown tool, unsupported protocol version
             val invalidArgs = gateway.callTool(
                 appId = "paos.notes",
                 toolName = "notes.list",
                 arguments = buildJsonObject { put("limit", 500) }
             )
             assertEquals(AapErrorType.INVALID_ARGUMENTS.name, invalidArgs.envelope.error?.data?.errorType)
+
+            val exponentIntArgs = AapCodec.json.parseToJsonElement("""{"limit": 1e1}""").jsonObject
+            val exponentRejected = gateway.callTool(
+                appId = "paos.notes",
+                toolName = "notes.list",
+                arguments = exponentIntArgs
+            )
+            assertTrue("Exponent 1e1 must be rejected, never silently defaulted", exponentRejected.envelope.isError)
+            assertEquals(AapErrorType.INVALID_ARGUMENTS.name, exponentRejected.envelope.error?.data?.errorType)
 
             val unknownTool = gateway.callTool(
                 appId = "paos.notes",
@@ -181,7 +190,7 @@ class PhoneAgentE2eBinderTest {
             assertEquals(AapErrorType.UNSUPPORTED_PROTOCOL_VERSION.name, badVersion.envelope.error?.data?.errorType)
 
             // F. Revoke permissions -> rejected again & DB unchanged
-            gateway.permissionStore.revokeAll("paos.notes")
+            gateway.permissionStore.revokeAll(notesApp.identity)
             val afterRevoke = gateway.callTool(
                 appId = "paos.notes",
                 toolName = "notes.list",
@@ -195,34 +204,21 @@ class PhoneAgentE2eBinderTest {
 
     @Test
     fun conformanceVectorsMatchOverRealBinderTransport() = runBlocking {
-        val gateway = createGateway()
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val pinnedCert = BuildConfig.PAOS_CERT_SHA256.takeIf { it.isNotBlank() }
+        val adapter = BinderConformanceAdapter(context, pinnedCert)
         try {
-            val apps = gateway.rescanApps()
-            assertTrue("paos.notes must be discovered", apps.any { it.appId == "paos.notes" })
-
-            // Read exact shared conformance suite from androidTest APK assets and isolate idempotency keys per run
             val testContext: Context = InstrumentationRegistry.getInstrumentation().context
             val runTag = UUID.randomUUID().toString().take(8)
             val rawVectors = testContext.assets.open("aap-v0.1-vectors.json").bufferedReader().use { it.readText() }
                 .replace("cv-idem-create-01", "cv-binder-$runTag")
 
-            val binderAdapter = object : AapTransport {
-                override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
-                    return gateway.sendRawToApp(
-                        appId = "paos.notes",
-                        rawRequestJson = requestJson,
-                        overridePermissions = caller.grantedPermissions,
-                        timeoutMs = timeoutMs
-                    )
-                }
-            }
-
-            val results = AapConformanceRunner.runSuite(rawVectors, binderAdapter)
+            val results = AapConformanceRunner.runSuite(rawVectors, adapter)
             assertTrue(results.isNotEmpty())
             val failures = results.filterNot { it.passed }
             assertEquals("Binder conformance failures: $failures", emptyList<Any>(), failures)
         } finally {
-            gateway.shutdown()
+            adapter.disconnect()
         }
     }
 }
