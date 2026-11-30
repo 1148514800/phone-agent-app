@@ -417,7 +417,10 @@ class PhoneGateway(
                     id = envelope.id,
                     errorType = AapErrorType.EXECUTION_FAILED,
                     message = "Provider output violated declared outputSchema at ${first.path}: ${first.message}",
-                    details = buildJsonObject { put("reason", "outputSchemaViolation") },
+                    details = buildJsonObject {
+                        put("reason", "outputSchemaViolation")
+                        put("outcomeUnknown", true)
+                    },
                     retryable = false
                 )
                 rawResponse = AapCodec.encodeResponse(envelope)

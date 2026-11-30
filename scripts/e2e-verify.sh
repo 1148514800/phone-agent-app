@@ -219,6 +219,11 @@ run_instrument "$SERIAL" 1 \
   -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#verifyMalformedBinderResponsesRejectedWithoutCrash \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
+# Phase 1.1 #1, #2, #3: Real Binder write cancel -> OUTCOME_UNKNOWN + duplicate write blocked + safe same-key retry
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#verifyRealBinderWriteCancelAndDuplicatePreventionWithSameKeyRetry \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
 safe_uninstall "$SERIAL" com.paos.test.fixtures
 safe_uninstall "$SERIAL" com.paos.test.fixtures.test
 
@@ -269,6 +274,10 @@ run_instrument "$SERIAL" 1 \
   -e class com.paos.phoneagent.Phase1AgentE2eUiTest#mockHttpDrivesRealBinderNotesApproveRejectCloudEgressAndRevocation \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase1AgentE2eUiTest#verifyModelSwitchRevocationAndNewChatSessionIsolationOverRealHttpAndBinder \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
 # Confirm note created by Agent Chat approval is visibly rendered in Notes APP UI
 adb -s "$SERIAL" shell am start -W -n com.paos.notes/.ui.MainActivity
 sleep 2
@@ -288,6 +297,7 @@ for secret in \
   "Typed_via_real_Notes_Compose_UI" \
   "Created_via_Phone_Agent_UI" \
   "Created_by_Agent_via_real_Binder_after_UI_approval" \
+  "PRIVATE_PHASE1_1_ISOLATION_TOKEN_6021" \
   "sk-paos-keystore-verify-secret-42" \
   "sk-mock-local-e2e-key"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then

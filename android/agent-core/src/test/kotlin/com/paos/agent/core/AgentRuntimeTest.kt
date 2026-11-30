@@ -1,5 +1,6 @@
 package com.paos.agent.core
 
+import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -30,7 +31,10 @@ class AgentRuntimeTest {
         appName = "PAOS Notes"
     )
 
-    private fun makeCreateTool(trust: AgentAppTrustRef = notesTrust) = AgentCallableTool(
+    private fun makeCreateTool(
+        trust: AgentAppTrustRef = notesTrust,
+        classification: DataClassification? = DataClassification.METADATA
+    ) = AgentCallableTool(
         trustRef = trust,
         aapToolName = "notes.create",
         description = "Create a note",
@@ -46,10 +50,14 @@ class AgentRuntimeTest {
         outputSchema = buildJsonObject { put("type", "object") },
         requiredPermissions = listOf("notes.write"),
         sideEffect = SideEffect.WRITE,
-        idempotencyRequired = true
+        idempotencyRequired = true,
+        outputDataClassification = classification
     )
 
-    private fun makeListTool(trust: AgentAppTrustRef = notesTrust) = AgentCallableTool(
+    private fun makeListTool(
+        trust: AgentAppTrustRef = notesTrust,
+        classification: DataClassification? = DataClassification.METADATA
+    ) = AgentCallableTool(
         trustRef = trust,
         aapToolName = "notes.list",
         description = "List note summaries",
@@ -63,10 +71,14 @@ class AgentRuntimeTest {
         outputSchema = buildJsonObject { put("type", "object") },
         requiredPermissions = listOf("notes.read"),
         sideEffect = SideEffect.READ_ONLY,
-        idempotencyRequired = false
+        idempotencyRequired = false,
+        outputDataClassification = classification
     )
 
-    private fun makeGetTool(trust: AgentAppTrustRef = notesTrust) = AgentCallableTool(
+    private fun makeGetTool(
+        trust: AgentAppTrustRef = notesTrust,
+        classification: DataClassification? = DataClassification.PRIVATE_CONTENT
+    ) = AgentCallableTool(
         trustRef = trust,
         aapToolName = "notes.get",
         description = "Get full note",
@@ -81,7 +93,8 @@ class AgentRuntimeTest {
         outputSchema = buildJsonObject { put("type", "object") },
         requiredPermissions = listOf("notes.read"),
         sideEffect = SideEffect.READ_ONLY,
-        idempotencyRequired = false
+        idempotencyRequired = false,
+        outputDataClassification = classification
     )
 
     private class ScriptedModelProvider(
@@ -443,5 +456,276 @@ class AgentRuntimeTest {
         aliases.forEach { alias ->
             assertTrue("Alias '$alias' must match model-safe regex", Regex("^[a-zA-Z0-9_-]{1,64}$").matches(alias))
         }
+    }
+
+    @Test
+    fun cancelDuringInFlightWriteMarksOutcomeUnknownAndPersistsMetadataOnlyJournal() = runBlocking {
+        val journal = InMemoryPendingWriteJournal()
+        val writeEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var modelCalls = 0
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = listOf(makeCreateTool())
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                writeEntered.complete(Unit)
+                delay(5_000L) // Simulate slow remote IPC
+                return AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("noteId", "n-late") })
+            }
+        }
+        val provider = ScriptedModelProvider(
+            listOf(
+                {
+                    modelCalls++
+                    ModelResult.Success(null, listOf(ToolCallSpec("tc-w-cancel", "notes__create", "{\"title\":\"TopSecretTitle\",\"content\":\"PRIVATE_ARG_BODY_9911\"}")))
+                },
+                {
+                    modelCalls++
+                    ModelResult.Success("Should never be reached after cancel", emptyList())
+                }
+            )
+        )
+
+        val runtime = AgentRuntime(executor, approveAllGate(), InMemoryCloudEgressStore(), pendingWriteJournal = journal)
+        var runRes: AgentRunResult? = null
+        val job = launch(Dispatchers.Default) {
+            runRes = runtime.executeRun("Save secret", emptyList(), provider)
+        }
+        writeEntered.await()
+        job.cancel()
+        job.join()
+
+        assertEquals(RunState.CANCELLED, runtime.status.value.state)
+        assertTrue("Status snapshot must mark hasUncertainWrite=true", runtime.status.value.hasUncertainWrite)
+        assertNotNull("Runtime must preserve unresolved write for safe retry", runtime.unresolvedWrite.value)
+        assertEquals(WriteOperationState.OUTCOME_UNKNOWN, runtime.unresolvedWrite.value!!.state)
+        assertEquals(1, modelCalls)
+
+        // Persisted journal must contain metadata ONLY — never private argument values!
+        val persisted = journal.load()
+        assertNotNull(persisted)
+        assertEquals("OUTCOME_UNKNOWN", persisted!!.state)
+        assertEquals(runtime.unresolvedWrite.value!!.idempotencyKey, persisted.idempotencyKey)
+        assertFalse("Journal must NEVER persist private argument body", persisted.toString().contains("PRIVATE_ARG_BODY_9911"))
+        assertFalse("Journal must NEVER persist private title", persisted.toString().contains("TopSecretTitle"))
+    }
+
+    @Test
+    fun timedOutWriteBlocksModelDuplicateAttemptWithNewToolCallIdUntilResolved() = runBlocking {
+        val seenKeys = CopyOnWriteArrayList<String>()
+        val dbRows = CopyOnWriteArrayList<String>()
+        val idemMap = mutableMapOf<String, String>()
+        var attempt = 0
+
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = listOf(makeCreateTool())
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                val key = request.idempotencyKey!!
+                seenKeys.add(key)
+                attempt++
+                // Simulate DB committed on attempt 1 despite timeout!
+                val existing = idemMap[key]
+                if (existing != null) {
+                    return AgentToolCallResult(ToolExecutionStatus.REPLAYED, buildJsonObject { put("noteId", existing) })
+                }
+                val newId = "note-${dbRows.size + 1}"
+                dbRows.add(newId)
+                idemMap[key] = newId
+                return if (attempt == 1) {
+                    AgentToolCallResult(ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN, errorType = "EXECUTION_TIMEOUT")
+                } else {
+                    AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("noteId", newId) })
+                }
+            }
+        }
+
+        // Turn 1: model calls notes__create (times out with OUTCOME_UNKNOWN)
+        // Turn 2: model foolishly retries SAME write with a NEW tool_call_id -> MUST BE BLOCKED!
+        val provider = ScriptedModelProvider(
+            listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-w-1", "notes__create", "{\"title\":\"Rent\",\"content\":\"Pay 100\"}"))) },
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-w-2-dup", "notes__create", "{\"title\":\"Rent\",\"content\":\"Pay 100\"}"))) },
+                { ModelResult.Success("Blocked duplicate write; please use safe retry.", emptyList()) }
+            )
+        )
+
+        val runtime = AgentRuntime(executor, approveAllGate(), InMemoryCloudEgressStore())
+        val res = runtime.executeRun("Create rent note", emptyList(), provider)
+
+        assertEquals(RunState.COMPLETED, res.finalState)
+        assertTrue(res.hasUncertainWrite)
+        assertEquals("Only 1 real write call should have reached executor", 1, seenKeys.size)
+        assertEquals("Database must contain exactly 1 row", 1, dbRows.size)
+        assertEquals("WRITE_PAUSED_PENDING_RESOLUTION", res.toolRecords[1].status)
+
+        // Even a subsequent run MUST keep blocking new writes until unresolved write is safely retried or dismissed
+        val provider2 = ScriptedModelProvider(
+            listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-w-3-next-run", "notes__create", "{\"title\":\"Other\",\"content\":\"Body\"}"))) },
+                { ModelResult.Success("Still paused.", emptyList()) }
+            )
+        )
+        val res2 = runtime.executeRun("Create another note", emptyList(), provider2)
+        assertEquals("WRITE_PAUSED_PENDING_RESOLUTION", res2.toolRecords.single().status)
+        assertEquals(1, dbRows.size)
+
+        // Explicit safe retry uses the EXACT original idempotencyKey -> REPLAYED, still 1 DB row!
+        val retryRes = runtime.retryTimedOutWriteWithSameKey(res.pendingWriteRetry!!)
+        assertEquals(ToolExecutionStatus.REPLAYED, retryRes.status)
+        assertEquals(2, seenKeys.size)
+        assertEquals(seenKeys[0], seenKeys[1])
+        assertEquals("Database must STILL contain exactly 1 row after safe retry", 1, dbRows.size)
+        assertEquals(null, runtime.unresolvedWrite.value)
+    }
+
+    @Test
+    fun chainedToolCallsCannotExceedOverallActiveRunDurationBudget() = runBlocking {
+        val egress = InMemoryCloudEgressStore().apply {
+            grant(notesTrust.grantScopeKey, "fp-fake-cloud-1", CloudEgressDataScope.APP_SUMMARY)
+        }
+        var executedTools = 0
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = listOf(makeListTool())
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                executedTools++
+                delay(180L)
+                return AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("items", JsonArray(emptyList())) })
+            }
+        }
+        val provider = ScriptedModelProvider(
+            listOf(
+                {
+                    ModelResult.Success(
+                        null,
+                        listOf(
+                            ToolCallSpec("tc-b1", "notes__list", "{}"),
+                            ToolCallSpec("tc-b2", "notes__list", "{}"),
+                            ToolCallSpec("tc-b3", "notes__list", "{}"),
+                            ToolCallSpec("tc-b4", "notes__list", "{}")
+                        )
+                    )
+                },
+                { ModelResult.Success("Done", emptyList()) }
+            )
+        )
+
+        val startMs = System.currentTimeMillis()
+        val runtime = AgentRuntime(
+            executor,
+            approveAllGate(),
+            egress,
+            limits = AgentRunLimits(maxRunActiveDurationMs = 350L, toolTimeoutMs = 5_000L, modelTimeoutMs = 5_000L)
+        )
+        val res = runtime.executeRun("Chain slow tools", emptyList(), provider)
+        val totalElapsed = System.currentTimeMillis() - startMs
+
+        assertEquals(RunState.FAILED, res.finalState)
+        assertTrue("Expected timeout message, got: ${res.errorMessage}", res.errorMessage.orEmpty().contains("timed out"))
+        assertTrue("Chained tool calls must stop within budget (executed=$executedTools)", executedTools <= 2)
+        assertTrue("Total elapsed (${totalElapsed}ms) must not grossly overshoot 350ms budget", totalElapsed < 1_000L)
+    }
+
+    @Test
+    fun trimWorkingMessagesPreservesAtomicToolCallingGroupsWithoutOrphanedToolMessages() {
+        val runtime = AgentRuntime(
+            toolExecutor = object : AgentToolExecutor {
+                override suspend fun listAuthorizedTools() = emptyList<AgentCallableTool>()
+                override suspend fun executeTool(request: AgentToolCallRequest) = AgentToolCallResult(ToolExecutionStatus.FAILED)
+            },
+            approvalGate = rejectAllGate(),
+            cloudEgressStore = InMemoryCloudEgressStore(),
+            limits = AgentRunLimits(maxContextMessages = 4, maxContextChars = 800)
+        )
+
+        val messages = listOf(
+            ModelMessage(ChatRole.SYSTEM, "System instructions"),
+            ModelMessage(ChatRole.USER, "Turn 1 user"),
+            ModelMessage(ChatRole.ASSISTANT, null, toolCalls = listOf(ToolCallSpec("tc-old-1", "notes__list", "{}"))),
+            ModelMessage(ChatRole.TOOL, "{\"items\":[]}", toolCallId = "tc-old-1", toolName = "notes__list"),
+            ModelMessage(ChatRole.ASSISTANT, "Turn 1 final"),
+            ModelMessage(ChatRole.USER, "Turn 2 user"),
+            ModelMessage(
+                ChatRole.ASSISTANT,
+                null,
+                toolCalls = listOf(
+                    ToolCallSpec("tc-new-1", "notes__list", "{}"),
+                    ToolCallSpec("tc-new-2", "notes__get", "{\"noteId\":\"n-1\"}")
+                )
+            ),
+            ModelMessage(ChatRole.TOOL, "{\"items\":[{\"noteId\":\"n-1\"}]}", toolCallId = "tc-new-1", toolName = "notes__list"),
+            ModelMessage(ChatRole.TOOL, "{\"content\":\"hello\"}", toolCallId = "tc-new-2", toolName = "notes__get")
+        )
+
+        val trimmed = runtime.trimWorkingMessages(messages)
+        assertEquals(ChatRole.SYSTEM, trimmed.first().role)
+        assertTrue("Must respect maxContextMessages + system", trimmed.size <= 5)
+
+        // Verify ZERO orphaned TOOL messages: every TOOL must belong to a preceding ASSISTANT(tool_calls)
+        val seenAssistantToolIds = mutableSetOf<String>()
+        for (msg in trimmed) {
+            if (msg.role == ChatRole.ASSISTANT) {
+                seenAssistantToolIds.addAll(msg.toolCalls.map { it.id })
+            }
+            if (msg.role == ChatRole.TOOL) {
+                assertTrue(
+                    "Orphaned TOOL message ${msg.toolCallId} found after trimming!",
+                    msg.toolCallId in seenAssistantToolIds
+                )
+            }
+        }
+        // Newest atomic group (ASSISTANT + 2 TOOLs) MUST remain intact together
+        assertEquals(listOf("tc-new-1", "tc-new-2"), trimmed.filter { it.role == ChatRole.TOOL }.map { it.toolCallId })
+    }
+
+    @Test
+    fun sensitiveAndOneTimeEgressScopesCannotBeAutomaticallyReused() = runBlocking {
+        val egress = InMemoryCloudEgressStore().apply {
+            grant(notesTrust.grantScopeKey, "fp-fake-cloud-1", CloudEgressDataScope.APP_SUMMARY)
+            grant(notesTrust.grantScopeKey, "fp-fake-cloud-1", CloudEgressDataScope.PRIVATE_CONTENT)
+            // Attempting to persistently grant SENSITIVE must be a no-op
+            grant(notesTrust.grantScopeKey, "fp-fake-cloud-1", CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY)
+        }
+        assertFalse(egress.isAllowed(notesTrust.grantScopeKey, "fp-fake-cloud-1", CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY))
+
+        val sensitiveTool = makeGetTool(classification = DataClassification.SENSITIVE)
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = listOf(sensitiveTool)
+            override suspend fun executeTool(request: AgentToolCallRequest) = AgentToolCallResult(
+                ToolExecutionStatus.SUCCESS,
+                buildJsonObject { put("token", "SENSITIVE_CREDENTIAL_777") }
+            )
+        }
+
+        // 1. Default DenyByDefaultEgressPrompt blocks SENSITIVE even when summary & content grants are ON
+        val provider1 = ScriptedModelProvider(
+            listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-s1", "notes__get", "{\"noteId\":\"s-1\"}"))) },
+                { ModelResult.Success("Blocked sensitive data.", emptyList()) }
+            )
+        )
+        val res1 = AgentRuntime(executor, approveAllGate(), egress).executeRun("Read token", emptyList(), provider1)
+        assertTrue(res1.toolRecords.single().cloudEgressBlocked)
+        assertFalse(provider1.requests[1].messages.joinToString { it.content.orEmpty() }.contains("SENSITIVE_CREDENTIAL_777"))
+
+        // 2. When user grants ALLOW_ONCE for one run, result is marked usedOneTimeEgress=true and excluded from subsequent runs
+        val allowOncePrompt = object : CloudEgressPrompt {
+            override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest) = CloudEgressPromptDecision.ALLOW_ONCE
+        }
+        val provider2 = ScriptedModelProvider(
+            listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-s2", "notes__get", "{\"noteId\":\"s-1\"}"))) },
+                { ModelResult.Success("Token was SENSITIVE_CREDENTIAL_777.", emptyList()) }
+            )
+        )
+        val runtime2 = AgentRuntime(executor, approveAllGate(), egress, cloudEgressPrompt = allowOncePrompt)
+        val res2 = runtime2.executeRun("Read token once", emptyList(), provider2)
+        assertTrue(res2.usedOneTimeEgress)
+
+        // Feed tagged one-time message into a subsequent run -> Runtime MUST strip it!
+        val priorOneTime = listOf(
+            ModelMessage(ChatRole.ASSISTANT, res2.assistantMessage, providerFingerprint = "fp-fake-cloud-1", oneTimeEgressScoped = true)
+        )
+        val provider3 = ScriptedModelProvider(listOf { ModelResult.Success("Next turn", emptyList()) })
+        runtime2.executeRun("Follow up", priorOneTime, provider3)
+        val nextReqText = provider3.requests.single().messages.joinToString("\n") { it.content.orEmpty() }
+        assertFalse("One-time ALLOW_ONCE context must NOT leak into subsequent runs", nextReqText.contains("SENSITIVE_CREDENTIAL_777"))
     }
 }

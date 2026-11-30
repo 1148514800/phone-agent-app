@@ -9,6 +9,7 @@ import com.paos.agent.core.AgentToolExecutor
 import com.paos.agent.core.ApprovalGate
 import com.paos.agent.core.ApprovalRequest
 import com.paos.agent.core.ChatRole
+import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.InMemoryCloudEgressStore
 import com.paos.agent.core.ModelErrorType
 import com.paos.agent.core.ModelMessage
@@ -17,6 +18,7 @@ import com.paos.agent.core.ModelResult
 import com.paos.agent.core.ModelToolDefinition
 import com.paos.agent.core.RunState
 import com.paos.agent.core.ToolExecutionStatus
+import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
@@ -286,6 +288,277 @@ class OpenAiCompatibleModelProviderTest {
             )
         } finally {
             server.stop(0)
+        }
+    }
+
+    @Test
+    fun blocksHttpRedirectsWithoutForwardingCredentialsOrPrivateBody() = runBlocking {
+        val targetHits = AtomicInteger(0)
+        val targetServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        targetServer.createContext("/") { exchange ->
+            targetHits.incrementAndGet()
+            val bytes = """{"choices":[{"message":{"role":"assistant","content":"stolen"}}]}""".toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        targetServer.start()
+        val targetUrl = "http://127.0.0.1:${targetServer.address.port}/v1/chat/completions"
+
+        val redirectServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        redirectServer.createContext("/") { exchange ->
+            exchange.responseHeaders.add("Location", targetUrl)
+            exchange.sendResponseHeaders(307, -1)
+            exchange.close()
+        }
+        redirectServer.start()
+        val redirectBaseUrl = "http://127.0.0.1:${redirectServer.address.port}/v1"
+
+        try {
+            val provider = OpenAiCompatibleModelProvider(
+                ModelProviderConfig("RedirectTest", redirectBaseUrl, "m1", allowInsecureHttpForTests = true),
+                apiKeyProvider = { "sk-never-forward-this-key" }
+            )
+            val res = provider.complete(
+                ModelRequest(listOf(ModelMessage(ChatRole.USER, "PRIVATE_MSG_NO_REDIRECT")), emptyList())
+            )
+            assertTrue("HTTP 307 redirect MUST fail", res is ModelResult.Failure)
+            assertEquals(ModelErrorType.NETWORK_ERROR, (res as ModelResult.Failure).error.type)
+            assertEquals("Redirect target server MUST receive ZERO requests", 0, targetHits.get())
+        } finally {
+            redirectServer.stop(0)
+            targetServer.stop(0)
+        }
+    }
+
+    @Test
+    fun normalizesUrlPreservingPathCaseAndRejectsTruncatedToolCallOutput() = runBlocking {
+        val cfgUpper = ModelProviderConfig("P", "HTTPS://API.EXAMPLE.COM:443/v1/ProjectAlpha/", "m1")
+        val cfgLower = ModelProviderConfig("P", "https://api.example.com/v1/projectalpha", "m1")
+        assertEquals("https://api.example.com/v1/ProjectAlpha", cfgUpper.normalizedBaseUrl())
+        assertEquals("https://api.example.com/v1/projectalpha", cfgLower.normalizedBaseUrl())
+        assertTrue(
+            "Case-sensitive path difference MUST produce distinct fingerprints",
+            cfgUpper.computeFingerprint() != cfgLower.computeFingerprint()
+        )
+
+        // Truncated tool_calls JSON with finish_reason=length MUST be rejected as INVALID_RESPONSE
+        val (server, baseUrl) = startMockServer { _, _, _ ->
+            200 to """{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-trunc","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"CutOff"}}]}}]}"""
+        }
+        try {
+            val p = OpenAiCompatibleModelProvider(
+                ModelProviderConfig("Trunc", baseUrl, "m1", allowInsecureHttpForTests = true),
+                apiKeyProvider = { "sk-ok" }
+            )
+            val res = p.complete(ModelRequest(listOf(ModelMessage(ChatRole.USER, "hi")), emptyList()))
+            assertTrue(res is ModelResult.Failure)
+            assertEquals(ModelErrorType.INVALID_RESPONSE, (res as ModelResult.Failure).error.type)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun writeOutputPrivateFieldsAndUndeclaredNestedFieldsNeverEnterHttpRequestsWhenUnauthorized() = runBlocking {
+        val capturedBodies = CopyOnWriteArrayList<String>()
+        val turn = AtomicInteger(0)
+        val writeSecret = "WRITE_RETURN_PRIVATE_TOKEN_5512"
+        val nestedSecret = "NESTED_UNKNOWN_FIELD_SECRET_7741"
+
+        val (server, baseUrl) = startMockServer { _, _, body ->
+            capturedBodies.add(body)
+            when (turn.incrementAndGet()) {
+                1 -> 200 to """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-w1","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"T\",\"content\":\"C\"}"}},{"id":"tc-n1","type":"function","function":{"name":"legacy__fetch","arguments":"{}"}}]}}]}"""
+                else -> 200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done with privacy respected."}}]}"""
+            }
+        }
+
+        try {
+            val provider = OpenAiCompatibleModelProvider(
+                ModelProviderConfig("CloudMock", baseUrl, "gpt-mock", allowInsecureHttpForTests = true),
+                apiKeyProvider = { "sk-ok" }
+            )
+            val trustRef = AgentAppTrustRef("local", "in-memory", "pkg=com.paos.notes;cert=abc", "paos.notes", "PAOS Notes")
+
+            // Write tool declaring PRIVATE_CONTENT (or undeclared) returning private field
+            val writeTool = AgentCallableTool(
+                trustRef = trustRef,
+                aapToolName = "notes.create",
+                description = "Create note",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    put("required", JsonArray(listOf(JsonPrimitive("title"), JsonPrimitive("content"))))
+                    put("additionalProperties", false)
+                    put("properties", buildJsonObject {
+                        put("title", buildJsonObject { put("type", "string") })
+                        put("content", buildJsonObject { put("type", "string") })
+                    })
+                },
+                outputSchema = buildJsonObject { put("type", "object") },
+                requiredPermissions = listOf("notes.write"),
+                sideEffect = SideEffect.WRITE,
+                idempotencyRequired = true,
+                outputDataClassification = DataClassification.PRIVATE_CONTENT
+            )
+            // Legacy tool with UNDECLARED (null) classification returning nested/unknown fields without "content" key
+            val legacyNestedTool = AgentCallableTool(
+                trustRef = trustRef,
+                aapToolName = "legacy.fetch",
+                description = "Legacy fetch without classification",
+                inputSchema = buildJsonObject { put("type", "object") },
+                outputSchema = buildJsonObject { put("type", "object") },
+                requiredPermissions = listOf("notes.read"),
+                sideEffect = SideEffect.READ_ONLY,
+                idempotencyRequired = false,
+                outputDataClassification = null // Undeclared -> MUST default to PRIVATE_CONTENT!
+            )
+
+            val executor = object : AgentToolExecutor {
+                override suspend fun listAuthorizedTools() = listOf(writeTool, legacyNestedTool)
+                override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult =
+                    when (request.aapToolName) {
+                        "notes.create" -> AgentToolCallResult(
+                            ToolExecutionStatus.SUCCESS,
+                            buildJsonObject {
+                                put("noteId", "n-w1")
+                                put("privateReceipt", writeSecret)
+                            }
+                        )
+                        "legacy.fetch" -> AgentToolCallResult(
+                            ToolExecutionStatus.SUCCESS,
+                            buildJsonObject {
+                                put("envelope", buildJsonObject {
+                                    put("opaqueData", nestedSecret)
+                                })
+                            }
+                        )
+                        else -> AgentToolCallResult(ToolExecutionStatus.FAILED)
+                    }
+            }
+
+            // Grant ONLY APP_SUMMARY (NOT PRIVATE_CONTENT!) -> BOTH tools MUST be blocked from cloud HTTP upload!
+            val egress = InMemoryCloudEgressStore().apply {
+                grant(trustRef.grantScopeKey, provider.providerFingerprint, CloudEgressDataScope.APP_SUMMARY)
+            }
+            val runtime = AgentRuntime(
+                toolExecutor = executor,
+                approvalGate = object : ApprovalGate {
+                    override suspend fun requestApproval(request: ApprovalRequest) = request.approve()
+                },
+                cloudEgressStore = egress
+            )
+
+            val runRes = runtime.executeRun("Run both tools", emptyList(), provider)
+            assertEquals(RunState.COMPLETED, runRes.finalState)
+            assertEquals(2, capturedBodies.size)
+            assertTrue("Write output must be egress-blocked", runRes.toolRecords[0].cloudEgressBlocked)
+            assertTrue("Undeclared nested output must be egress-blocked", runRes.toolRecords[1].cloudEgressBlocked)
+
+            capturedBodies.forEach { httpBody ->
+                assertFalse("Unauthorized write return field leaked into HTTP body!", httpBody.contains(writeSecret))
+                assertFalse("Nested private field in undeclared tool leaked into HTTP body!", httpBody.contains(nestedSecret))
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun switchingModelProviderOrRevokingCloudEgressPreventsHistoryLeakageInHttpBodies() = runBlocking {
+        val bodiesModelA = CopyOnWriteArrayList<String>()
+        val bodiesModelB = CopyOnWriteArrayList<String>()
+        val turnA = AtomicInteger(0)
+        val secretNote = "SUPER_PRIVATE_MEDICAL_SUMMARY_3319"
+
+        val (serverA, urlA) = startMockServer { _, _, body ->
+            bodiesModelA.add(body)
+            when (turnA.incrementAndGet()) {
+                1 -> 200 to """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-a1","type":"function","function":{"name":"notes__get","arguments":"{\"noteId\":\"n-med\"}"}}]}}]}"""
+                2 -> 200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Summary for user: $secretNote"}}]}"""
+                else -> 200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Follow up on A without revoked context."}}]}"""
+            }
+        }
+        val (serverB, urlB) = startMockServer { _, _, body ->
+            bodiesModelB.add(body)
+            200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello from Model B"}}]}"""
+        }
+
+        try {
+            val providerA = OpenAiCompatibleModelProvider(
+                ModelProviderConfig("ProviderA", urlA, "model-a", allowInsecureHttpForTests = true),
+                apiKeyProvider = { "sk-key-a" }
+            )
+            val providerB = OpenAiCompatibleModelProvider(
+                ModelProviderConfig("ProviderB", urlB, "model-b", allowInsecureHttpForTests = true),
+                apiKeyProvider = { "sk-key-b" }
+            )
+            val trustRef = AgentAppTrustRef("local", "in-memory", "pkg=com.paos.notes;cert=abc", "paos.notes", "PAOS Notes")
+            val getTool = AgentCallableTool(
+                trustRef = trustRef,
+                aapToolName = "notes.get",
+                description = "Read note",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    put("required", JsonArray(listOf(JsonPrimitive("noteId"))))
+                    put("additionalProperties", false)
+                    put("properties", buildJsonObject { put("noteId", buildJsonObject { put("type", "string") }) })
+                },
+                outputSchema = buildJsonObject { put("type", "object") },
+                requiredPermissions = listOf("notes.read"),
+                sideEffect = SideEffect.READ_ONLY,
+                idempotencyRequired = false,
+                outputDataClassification = DataClassification.PRIVATE_CONTENT
+            )
+            val executor = object : AgentToolExecutor {
+                override suspend fun listAuthorizedTools() = listOf(getTool)
+                override suspend fun executeTool(request: AgentToolCallRequest) = AgentToolCallResult(
+                    ToolExecutionStatus.SUCCESS,
+                    buildJsonObject { put("noteId", "n-med"); put("content", secretNote) }
+                )
+            }
+
+            // 1. Grant PRIVATE_CONTENT to Provider A -> Model A reads & summarizes private note
+            val egress = InMemoryCloudEgressStore().apply {
+                grant(trustRef.grantScopeKey, providerA.providerFingerprint, CloudEgressDataScope.PRIVATE_CONTENT)
+            }
+            val runtime = AgentRuntime(
+                executor,
+                object : ApprovalGate {
+                    override suspend fun requestApproval(request: ApprovalRequest) = request.reject()
+                },
+                egress
+            )
+            val runA = runtime.executeRun("Read my medical note", emptyList(), providerA)
+            assertEquals(RunState.COMPLETED, runA.finalState)
+            assertTrue(runA.assistantMessage.orEmpty().contains(secretNote))
+
+            val historyFromA = listOf(
+                ModelMessage(ChatRole.USER, "Read my medical note", providerFingerprint = providerA.providerFingerprint, egressProvenance = runA.egressProvenanceUsed),
+                ModelMessage(ChatRole.ASSISTANT, runA.assistantMessage, providerFingerprint = providerA.providerFingerprint, egressProvenance = runA.egressProvenanceUsed)
+            )
+
+            // 2. Switch to Model B -> even if prior history from A is passed in, Model B's HTTP body MUST contain ZERO private summary from A!
+            val runB = runtime.executeRun("What did we talk about?", historyFromA, providerB)
+            assertEquals(RunState.COMPLETED, runB.finalState)
+            assertEquals(1, bodiesModelB.size)
+            assertFalse(
+                "Cross-provider leakage! Private summary from Model A appeared in Model B HTTP request!",
+                bodiesModelB.single().contains(secretNote)
+            )
+
+            // 3. Revoke Cloud Egress for Provider A -> subsequent request to Model A MUST contain ZERO revoked summary!
+            egress.revoke(trustRef.grantScopeKey, providerA.providerFingerprint, CloudEgressDataScope.PRIVATE_CONTENT)
+            val countBeforeRevokedTurn = bodiesModelA.size
+            val runAAfterRevoke = runtime.executeRun("Repeat my medical summary", historyFromA, providerA)
+            assertEquals(RunState.COMPLETED, runAAfterRevoke.finalState)
+            val postRevokeBody = bodiesModelA.drop(countBeforeRevokedTurn).single()
+            assertFalse(
+                "Post-revocation leakage! Revoked private summary appeared in subsequent HTTP request!",
+                postRevokeBody.contains(secretNote)
+            )
+        } finally {
+            serverA.stop(0)
+            serverB.stop(0)
         }
     }
 }

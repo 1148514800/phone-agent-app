@@ -260,11 +260,18 @@ object AapCodec {
         return try {
             parseResponse(rawJson, expectedId)
         } catch (e: AapException) {
+            val mergedDetails = buildJsonObject {
+                e.details?.forEach { (k, v) -> put(k, v) }
+                put("outcomeUnknown", true)
+                if (e.details?.containsKey("reason") != true) {
+                    put("reason", "malformedProtocolResponse")
+                }
+            }
             AapResponseEnvelope.error(
                 id = expectedId ?: JsonNull,
                 errorType = e.errorType,
                 message = e.message,
-                details = e.details,
+                details = mergedDetails,
                 retryable = false
             )
         } catch (_: Exception) {
@@ -272,6 +279,10 @@ object AapCodec {
                 id = expectedId ?: JsonNull,
                 errorType = AapErrorType.EXECUTION_FAILED,
                 message = "Malformed AAP protocol response",
+                details = buildJsonObject {
+                    put("reason", "malformedProtocolResponse")
+                    put("outcomeUnknown", true)
+                },
                 retryable = false
             )
         }

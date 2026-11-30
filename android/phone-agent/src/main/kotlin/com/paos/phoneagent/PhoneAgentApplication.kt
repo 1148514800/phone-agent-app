@@ -10,6 +10,7 @@ import com.paos.gateway.SharedPrefsPermissionStore
 import com.paos.phoneagent.security.KeystoreSecretStore
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.security.SharedPrefsCloudEgressStore
+import com.paos.phoneagent.security.SharedPrefsPendingWriteJournal
 import com.paos.phoneagent.session.AgentSessionController
 
 class PhoneAgentApplication : Application() {
@@ -27,6 +28,7 @@ class PhoneAgentApplication : Application() {
     val secretStore: KeystoreSecretStore by lazy { KeystoreSecretStore(this) }
     val modelConfigStore: ModelConfigStore by lazy { ModelConfigStore(this, secretStore) }
     val cloudEgressStore: SharedPrefsCloudEgressStore by lazy { SharedPrefsCloudEgressStore(this) }
+    val pendingWriteJournal: SharedPrefsPendingWriteJournal by lazy { SharedPrefsPendingWriteJournal(this) }
 
     /**
      * AgentSessionController receives ONLY the restricted GatewayAgentToolExecutor
@@ -36,7 +38,8 @@ class PhoneAgentApplication : Application() {
         AgentSessionController(
             toolExecutor = GatewayAgentToolExecutor(gateway),
             modelConfigStore = modelConfigStore,
-            cloudEgressStore = cloudEgressStore
+            cloudEgressStore = cloudEgressStore,
+            pendingWriteJournal = pendingWriteJournal
         )
     }
 }

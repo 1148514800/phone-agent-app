@@ -67,8 +67,23 @@ data class PendingWriteRetry(
     val aapToolName: String,
     val arguments: JsonObject,
     val canonicalArgsHash: String,
-    val idempotencyKey: String
-)
+    val idempotencyKey: String,
+    val operationId: String = "wop-${UUID.randomUUID().toString().take(12)}",
+    val argumentKeys: List<String> = arguments.keys.sorted(),
+    val state: WriteOperationState = WriteOperationState.OUTCOME_UNKNOWN,
+    val timestampIso: String = Instant.now().toString()
+) {
+    fun toPersistedSummary(): PersistedPendingWriteSummary = PersistedPendingWriteSummary(
+        operationId = operationId,
+        appId = trustRef.appId,
+        appName = trustRef.appName,
+        aapToolName = aapToolName,
+        argumentKeys = argumentKeys,
+        idempotencyKey = idempotencyKey,
+        state = state.name,
+        timestampIso = timestampIso
+    )
+}
 
 data class AgentRunStatusSnapshot(
     val runId: String? = null,
@@ -88,32 +103,51 @@ data class AgentRunResult(
     val pendingWriteRetry: PendingWriteRetry? = null,
     val totalModelTurns: Int = 0,
     val totalToolCalls: Int = 0,
-    val usage: TokenUsage? = null
+    val usage: TokenUsage? = null,
+    val egressProvenanceUsed: Set<CloudEgressGrantKey> = emptySet(),
+    val usedOneTimeEgress: Boolean = false
 )
 
 /**
- * Pure Kotlin/JVM, transport- and UI-agnostic Agent Runtime (Phase 1 Sections 7, 8, 10, 11, 13).
+ * Pure Kotlin/JVM, transport- and UI-agnostic Agent Runtime (Phase 1 & Phase 1.1).
  *
- * Security invariants enforced locally in code:
+ * Security & Reliability invariants enforced locally in code:
  * - Holds ONLY [AgentToolExecutor] (never Gateway/PermissionStore/IdentityRegistry).
  * - Resolves model tool calls strictly through immutable run-scoped [ToolRegistry].
  * - Validates model JSON arguments against tool `inputSchema` before approval or execution.
  * - Requires cryptographically bound [ApprovalReceipt] for WRITE tools; blocks DESTRUCTIVE tools.
- * - Enforces [CloudEgressStore] + [CloudEgressPrompt] BEFORE any local app data enters a cloud HTTP request.
- * - Generates stable runtime `idempotencyKey`s (never chosen by the model); supports safe same-key retry
- *   for timed-out writes and marks unknown outcomes explicitly (`hasUncertainWrite = true`).
+ * - Pre-records write operations before IPC; preserves OUTCOME_UNKNOWN on cancel, timeout, or post-send error.
+ * - Pauses ALL new writes while an unresolved OUTCOME_UNKNOWN write is pending; prevents model from obtaining
+ *   fresh idempotency keys to blindly repeat writes.
+ * - Enforces unified AAP DataClassification Cloud Egress policy on BOTH read AND write outputs, and re-checks
+ *   egress grants before EVERY outgoing ModelProvider request.
+ * - Bounds every model call and tool call by remaining active Run duration budget.
+ * - Trims Tool Calling context by complete atomic message groups (never leaving orphaned TOOL messages).
  */
 class AgentRuntime(
     private val toolExecutor: AgentToolExecutor,
     private val approvalGate: ApprovalGate,
     private val cloudEgressStore: CloudEgressStore,
     private val cloudEgressPrompt: CloudEgressPrompt = DenyByDefaultEgressPrompt,
-    private val limits: AgentRunLimits = AgentRunLimits()
+    private val limits: AgentRunLimits = AgentRunLimits(),
+    private val pendingWriteJournal: PendingWriteJournal = InMemoryPendingWriteJournal()
 ) {
     private val runMutex = Mutex()
 
     private val _status = MutableStateFlow(AgentRunStatusSnapshot())
     val status: StateFlow<AgentRunStatusSnapshot> = _status.asStateFlow()
+
+    private val _unresolvedWrite = MutableStateFlow<PendingWriteRetry?>(null)
+    val unresolvedWrite: StateFlow<PendingWriteRetry?> = _unresolvedWrite.asStateFlow()
+
+    /**
+     * Explicit user resolution/acknowledgement of an unresolved write operation.
+     * Never invoked implicitly by normal sendMessage or startNewChat.
+     */
+    fun dismissUnresolvedWrite() {
+        _unresolvedWrite.value = null
+        pendingWriteJournal.clear()
+    }
 
     /**
      * Executes a single user turn in the current session.
@@ -130,25 +164,36 @@ class AgentRuntime(
                 finalState = RunState.FAILED,
                 assistantMessage = null,
                 toolRecords = emptyList(),
-                errorMessage = "Another Agent run is already in progress for this session."
+                errorMessage = "Another Agent run is already in progress for this session.",
+                hasUncertainWrite = _unresolvedWrite.value != null,
+                pendingWriteRetry = _unresolvedWrite.value
             )
         }
 
         val runId = "run-${UUID.randomUUID().toString().take(12)}"
         val toolRecords = mutableListOf<ToolExecutionRecord>()
-        var hasUncertainWrite = false
-        var pendingWriteRetry: PendingWriteRetry? = null
+        var hasUncertainWrite = _unresolvedWrite.value != null
+        var pendingWriteRetry: PendingWriteRetry? = _unresolvedWrite.value
         var modelTurns = 0
         var toolCallsExecuted = 0
         var activeElapsedMs = 0L
         var promptTokensSum = 0
         var completionTokensSum = 0
         var hasUsage = false
-        var writeInFlightWhenCancelled = false
+        var activeInFlightWrite: PendingWriteRetry? = null
+        var activeInFlightWriteCallId: String? = null
+        var activeInFlightWriteAlias: String? = null
+        val runPersistentGrantsUsed = mutableSetOf<CloudEgressGrantKey>()
+        var runUsedOneTimeEgress = false
 
         try {
             currentCoroutineContext().ensureActive()
-            _status.value = AgentRunStatusSnapshot(runId, RunState.THINKING, statusMessage = "Discovering authorized tools...")
+            _status.value = AgentRunStatusSnapshot(
+                runId = runId,
+                state = RunState.THINKING,
+                hasUncertainWrite = hasUncertainWrite,
+                statusMessage = "Discovering authorized tools..."
+            )
 
             val authorizedTools = toolExecutor.listAuthorizedTools()
             val registry = ToolRegistry.fromAuthorizedTools(authorizedTools)
@@ -158,34 +203,55 @@ class AgentRuntime(
                 availableTools = registry.registeredTools
             )
 
+            // Filter prior messages strictly by active providerFingerprint, non-ephemeral one-time scope,
+            // and still-valid persistent CloudEgressStore grants.
+            val safePrior = filterValidPriorMessages(priorMessages, modelProvider.providerFingerprint)
+            safePrior.forEach { msg -> runPersistentGrantsUsed.addAll(msg.egressProvenance) }
+
             val workingMessages = mutableListOf<ModelMessage>()
             workingMessages.add(ModelMessage(role = ChatRole.SYSTEM, content = systemPrompt))
-            workingMessages.addAll(trimHistoryMessages(priorMessages))
+            workingMessages.addAll(trimHistoryMessages(safePrior))
             workingMessages.add(ModelMessage(role = ChatRole.USER, content = userMessage.trim()))
 
             val seenToolCallIdsAcrossRun = mutableSetOf<String>()
 
             while (modelTurns < limits.maxModelTurns) {
                 currentCoroutineContext().ensureActive()
+
                 val remainingRunMs = limits.maxRunActiveDurationMs - activeElapsedMs
                 if (remainingRunMs <= 0L) {
+                    return failWithBudgetTimeout(
+                        runId, toolRecords, hasUncertainWrite, pendingWriteRetry,
+                        modelTurns, toolCallsExecuted, hasUsage, promptTokensSum, completionTokensSum,
+                        runPersistentGrantsUsed, runUsedOneTimeEgress
+                    )
+                }
+
+                // Re-verify ALL persistent cloud egress grants relied upon in workingMessages BEFORE every model HTTP request!
+                val revokedGrant = runPersistentGrantsUsed.firstOrNull { grant ->
+                    !cloudEgressStore.isAllowed(grant.appGrantScopeKey, modelProvider.providerFingerprint, grant.dataScope)
+                }
+                if (revokedGrant != null) {
+                    val revokedMsg = "Cloud data egress authorization (${revokedGrant.dataScope.id}) was revoked; aborted model request before transmitting context."
                     _status.value = AgentRunStatusSnapshot(
                         runId = runId,
                         state = RunState.FAILED,
                         hasUncertainWrite = hasUncertainWrite,
-                        statusMessage = "Run exceeded active timeout (${limits.maxRunActiveDurationMs / 1000}s)"
+                        statusMessage = revokedMsg
                     )
                     return AgentRunResult(
                         runId = runId,
                         finalState = RunState.FAILED,
                         assistantMessage = null,
                         toolRecords = toolRecords.toList(),
-                        errorMessage = "Agent run timed out after ${limits.maxRunActiveDurationMs / 1000}s of active execution.",
+                        errorMessage = "CLOUD_EGRESS_REVOKED: $revokedMsg",
                         hasUncertainWrite = hasUncertainWrite,
                         pendingWriteRetry = pendingWriteRetry,
                         totalModelTurns = modelTurns,
                         totalToolCalls = toolCallsExecuted,
-                        usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null
+                        usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                        egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
+                        usedOneTimeEgress = runUsedOneTimeEgress
                     )
                 }
 
@@ -222,6 +288,8 @@ class AgentRuntime(
                     activeElapsedMs += elapsedMs(modelStartNs)
                 }
 
+                currentCoroutineContext().ensureActive()
+
                 when (modelResult) {
                     is ModelResult.Failure -> {
                         if (modelResult.error.type == ModelErrorType.CANCELLED) {
@@ -243,7 +311,9 @@ class AgentRuntime(
                             pendingWriteRetry = pendingWriteRetry,
                             totalModelTurns = modelTurns,
                             totalToolCalls = toolCallsExecuted,
-                            usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null
+                            usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                            egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
+                            usedOneTimeEgress = runUsedOneTimeEgress
                         )
                     }
                     is ModelResult.Success -> {
@@ -253,19 +323,22 @@ class AgentRuntime(
                             completionTokensSum += (u.completionTokens ?: 0)
                         }
 
-                        // If no tool calls -> run finishes cleanly with assistant response
                         if (modelResult.toolCalls.isEmpty()) {
-                            val finalAnswer = modelResult.assistantText?.trim().orEmpty()
-                            val answerWithNotice = if (hasUncertainWrite && finalAnswer.isNotBlank()) {
-                                "$finalAnswer\n\n[Note: At least one write operation timed out; its remote execution outcome is unknown.]"
-                            } else if (finalAnswer.isBlank()) {
-                                if (hasUncertainWrite) {
-                                    "A write operation timed out and its remote outcome is unknown. Do not blindly repeat the write with a new key."
-                                } else {
-                                    "(No response content returned by model.)"
-                                }
+                            val baseAnswer = modelResult.assistantText?.trim().orEmpty()
+                            val truncatedSuffix = if (modelResult.finishReason == "length") {
+                                "\n\n[Note: Response was truncated due to max_tokens limit.]"
                             } else {
-                                finalAnswer
+                                ""
+                            }
+                            val answerWithNotice = when {
+                                hasUncertainWrite && baseAnswer.isNotBlank() ->
+                                    "$baseAnswer$truncatedSuffix\n\n[Note: At least one write operation has OUTCOME_UNKNOWN. Use safe same-key retry or verify the target app before creating new writes.]"
+                                baseAnswer.isBlank() && hasUncertainWrite ->
+                                    "A write operation has OUTCOME_UNKNOWN and may still have committed. Use safe same-key retry or verify the target app."
+                                baseAnswer.isBlank() ->
+                                    "(No response content returned by model.)"
+                                else ->
+                                    baseAnswer + truncatedSuffix
                             }
 
                             _status.value = AgentRunStatusSnapshot(
@@ -283,11 +356,13 @@ class AgentRuntime(
                                 pendingWriteRetry = pendingWriteRetry,
                                 totalModelTurns = modelTurns,
                                 totalToolCalls = toolCallsExecuted,
-                                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null
+                                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                                egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
+                                usedOneTimeEgress = runUsedOneTimeEgress
                             )
                         }
 
-                        // Assistant requested one or more tool calls -> append assistant turn first
+                        // Append assistant tool_calls turn BEFORE matching TOOL results
                         workingMessages.add(
                             ModelMessage(
                                 role = ChatRole.ASSISTANT,
@@ -300,16 +375,27 @@ class AgentRuntime(
                         for (toolCall in modelResult.toolCalls) {
                             currentCoroutineContext().ensureActive()
 
-                            // Guard duplicate toolCall IDs
+                            // Guard duplicate or blank toolCall IDs
                             if (toolCall.id.isBlank() || !seenToolCallIdsAcrossRun.add(toolCall.id)) {
-                                val errPayload = buildToolErrorPayload(
-                                    status = "DUPLICATE_TOOL_CALL_ID",
-                                    message = "Duplicate or blank tool_call_id '${toolCall.id}' rejected."
+                                toolRecords.add(
+                                    ToolExecutionRecord(
+                                        toolCallId = toolCall.id.ifBlank { "invalid-id" },
+                                        appId = "protocol",
+                                        appName = "Protocol Guard",
+                                        aapToolName = toolCall.name,
+                                        modelAlias = toolCall.name,
+                                        sideEffect = SideEffect.READ_ONLY,
+                                        argumentKeys = emptyList(),
+                                        status = "DUPLICATE_TOOL_CALL_ID"
+                                    )
                                 )
                                 workingMessages.add(
                                     ModelMessage(
                                         role = ChatRole.TOOL,
-                                        content = errPayload,
+                                        content = buildToolErrorPayload(
+                                            status = "DUPLICATE_TOOL_CALL_ID",
+                                            message = "Duplicate or blank tool_call_id '${toolCall.id}' rejected."
+                                        ),
                                         toolCallId = toolCall.id.ifBlank { "invalid-id" },
                                         toolName = toolCall.name
                                     )
@@ -336,9 +422,22 @@ class AgentRuntime(
                                     pendingWriteRetry = pendingWriteRetry,
                                     totalModelTurns = modelTurns,
                                     totalToolCalls = toolCallsExecuted,
-                                    usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null
+                                    usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                                    egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
+                                    usedOneTimeEgress = runUsedOneTimeEgress
                                 )
                             }
+
+                            // Guard overall remaining active Run budget BEFORE every tool call!
+                            val remainingBeforeToolMs = limits.maxRunActiveDurationMs - activeElapsedMs
+                            if (remainingBeforeToolMs <= 0L) {
+                                return failWithBudgetTimeout(
+                                    runId, toolRecords, hasUncertainWrite, pendingWriteRetry,
+                                    modelTurns, toolCallsExecuted, hasUsage, promptTokensSum, completionTokensSum,
+                                    runPersistentGrantsUsed, runUsedOneTimeEgress
+                                )
+                            }
+
                             toolCallsExecuted += 1
 
                             // 1. Resolve tool strictly from immutable run-scoped registry
@@ -371,6 +470,7 @@ class AgentRuntime(
                             }
 
                             val tool = reg.tool
+                            val isWriteOp = tool.sideEffect != SideEffect.READ_ONLY
 
                             // 2. Parse & validate model JSON arguments against inputSchema BEFORE approval/IPC
                             val parsedArgs: JsonObject? = try {
@@ -436,7 +536,7 @@ class AgentRuntime(
                                 continue
                             }
 
-                            // 3. Enforce side-effect policy (DESTRUCTIVE blocked by default; WRITE requires bound approval)
+                            // 3. Enforce side-effect policy & pause new writes when an unresolved write is pending
                             if (tool.sideEffect == SideEffect.DESTRUCTIVE && !limits.allowDestructiveTools) {
                                 toolRecords.add(
                                     ToolExecutionRecord(
@@ -464,9 +564,42 @@ class AgentRuntime(
                                 continue
                             }
 
+                            // CRITICAL DUPLICATE-WRITE GUARD:
+                            // When a previous write has OUTCOME_UNKNOWN, pause ALL new writes — never grant a fresh
+                            // idempotencyKey for a new tool_call_id until the user resolves or safely retries!
+                            val existingUnresolved = _unresolvedWrite.value ?: pendingWriteRetry
+                            if (isWriteOp && existingUnresolved != null) {
+                                toolRecords.add(
+                                    ToolExecutionRecord(
+                                        toolCallId = toolCall.id,
+                                        appId = tool.trustRef.appId,
+                                        appName = tool.trustRef.appName,
+                                        aapToolName = tool.aapToolName,
+                                        modelAlias = reg.modelAlias,
+                                        sideEffect = tool.sideEffect,
+                                        argumentKeys = parsedArgs.keys.sorted(),
+                                        status = "WRITE_PAUSED_PENDING_RESOLUTION",
+                                        outcomeUncertain = true,
+                                        idempotencyKey = existingUnresolved.idempotencyKey
+                                    )
+                                )
+                                workingMessages.add(
+                                    ModelMessage(
+                                        role = ChatRole.TOOL,
+                                        content = buildToolErrorPayload(
+                                            status = "WRITE_PAUSED_PENDING_RESOLUTION",
+                                            message = "New write blocked: an earlier write '${existingUnresolved.aapToolName}' has OUTCOME_UNKNOWN (key=${existingUnresolved.idempotencyKey}). Do NOT repeat the write; instruct the user to use Safe Retry (same idempotencyKey) or mark it resolved first."
+                                        ),
+                                        toolCallId = toolCall.id,
+                                        toolName = reg.modelAlias
+                                    )
+                                )
+                                continue
+                            }
+
                             val canonicalArgsHash = CanonicalJson.sha256Hex(parsedArgs)
 
-                            if (tool.sideEffect == SideEffect.WRITE || tool.sideEffect == SideEffect.DESTRUCTIVE) {
+                            if (isWriteOp) {
                                 _status.value = AgentRunStatusSnapshot(
                                     runId = runId,
                                     state = RunState.WAITING_APPROVAL,
@@ -474,7 +607,7 @@ class AgentRuntime(
                                     hasUncertainWrite = hasUncertainWrite,
                                     statusMessage = "Waiting for user approval: ${tool.aapToolName}"
                                 )
-                                // Note: time paused in WAITING_APPROVAL is intentionally NOT added to activeElapsedMs!
+                                // Note: time paused in WAITING_APPROVAL is intentionally NOT added to activeElapsedMs
                                 val approvalReq = ApprovalRequest(
                                     runId = runId,
                                     trustRef = tool.trustRef,
@@ -532,13 +665,38 @@ class AgentRuntime(
                             }
 
                             // 4. Generate stable runtime-controlled idempotencyKey for write tools (NEVER from model)
-                            val idempotencyKey = if (tool.idempotencyRequired || tool.sideEffect != SideEffect.READ_ONLY) {
+                            val idempotencyKey = if (tool.idempotencyRequired || isWriteOp) {
                                 buildStableIdempotencyKey(runId, toolCallsExecuted, canonicalArgsHash)
                             } else {
                                 null
                             }
 
-                            // 5. Execute through restricted AgentToolExecutor (re-verifies identity & permissions!)
+                            // 5. Re-check remaining budget & pre-record write operation BEFORE crossing IPC!
+                            val effectiveToolTimeout = limits.toolTimeoutMs
+                                .coerceAtMost(limits.maxRunActiveDurationMs - activeElapsedMs)
+                                .coerceAtLeast(1L)
+
+                            val preRecordedWrite = if (isWriteOp && idempotencyKey != null) {
+                                PendingWriteRetry(
+                                    runId = runId,
+                                    trustRef = tool.trustRef,
+                                    aapToolName = tool.aapToolName,
+                                    arguments = parsedArgs,
+                                    canonicalArgsHash = canonicalArgsHash,
+                                    idempotencyKey = idempotencyKey,
+                                    argumentKeys = parsedArgs.keys.sorted(),
+                                    state = WriteOperationState.IN_FLIGHT
+                                ).also { op ->
+                                    // Persist ONLY privacy-safe metadata before IPC (zero private argument values)
+                                    pendingWriteJournal.save(op.toPersistedSummary())
+                                    activeInFlightWrite = op
+                                    activeInFlightWriteCallId = toolCall.id
+                                    activeInFlightWriteAlias = reg.modelAlias
+                                }
+                            } else {
+                                null
+                            }
+
                             _status.value = AgentRunStatusSnapshot(
                                 runId = runId,
                                 state = RunState.EXECUTING_TOOL,
@@ -548,48 +706,78 @@ class AgentRuntime(
                             )
 
                             val toolStartNs = System.nanoTime()
-                            val isWriteOp = tool.sideEffect != SideEffect.READ_ONLY
-                            if (isWriteOp) writeInFlightWhenCancelled = true
                             val execResult = try {
-                                toolExecutor.executeTool(
-                                    AgentToolCallRequest(
-                                        trustRef = tool.trustRef,
-                                        aapToolName = tool.aapToolName,
-                                        arguments = parsedArgs,
-                                        idempotencyKey = idempotencyKey,
-                                        timeoutMs = limits.toolTimeoutMs
+                                withTimeout(effectiveToolTimeout) {
+                                    toolExecutor.executeTool(
+                                        AgentToolCallRequest(
+                                            trustRef = tool.trustRef,
+                                            aapToolName = tool.aapToolName,
+                                            arguments = parsedArgs,
+                                            idempotencyKey = idempotencyKey,
+                                            timeoutMs = effectiveToolTimeout
+                                        )
                                     )
+                                }
+                            } catch (_: TimeoutCancellationException) {
+                                // Note: activeInFlightWrite is NOT cleared here — handled cleanly below!
+                                AgentToolCallResult(
+                                    status = ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN,
+                                    errorType = "EXECUTION_TIMEOUT",
+                                    safeErrorMessage = "Tool execution timed out after ${effectiveToolTimeout}ms; remote write outcome is unknown.",
+                                    durationMs = elapsedMs(toolStartNs)
                                 )
                             } finally {
-                                if (isWriteOp) writeInFlightWhenCancelled = false
+                                // IMPORTANT: Do NOT clear activeInFlightWrite here!
+                                // If caller cancelled the coroutine, catch(CancellationException) MUST still see activeInFlightWrite!
                                 activeElapsedMs += elapsedMs(toolStartNs)
                             }
 
-                            if (execResult.isOutcomeUncertain && isWriteOp) {
-                                hasUncertainWrite = true
-                                if (idempotencyKey != null) {
-                                    pendingWriteRetry = PendingWriteRetry(
-                                        runId = runId,
-                                        trustRef = tool.trustRef,
-                                        aapToolName = tool.aapToolName,
-                                        arguments = parsedArgs,
-                                        canonicalArgsHash = canonicalArgsHash,
-                                        idempotencyKey = idempotencyKey
-                                    )
+                            // Tool returned normally -> transition write operation state explicitly
+                            if (preRecordedWrite != null) {
+                                activeInFlightWrite = null
+                                activeInFlightWriteCallId = null
+                                activeInFlightWriteAlias = null
+                                when {
+                                    execResult.isSuccess -> {
+                                        pendingWriteJournal.clear()
+                                    }
+                                    execResult.isOutcomeUncertain -> {
+                                        val unknownOp = preRecordedWrite.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
+                                        hasUncertainWrite = true
+                                        pendingWriteRetry = unknownOp
+                                        _unresolvedWrite.value = unknownOp
+                                        pendingWriteJournal.save(unknownOp.toPersistedSummary())
+                                    }
+                                    else -> {
+                                        // Definitive pre-commit failure (DENIED_PERMISSION, INVALID_ARGUMENTS, IDEMPOTENCY_CONFLICT, etc.)
+                                        pendingWriteJournal.clear()
+                                    }
                                 }
                             }
 
-                            // 6. Enforce Cloud Egress Policy BEFORE any local app data enters the next model request!
+                            // 6. Enforce UNIFIED DataClassification Cloud Egress Policy on BOTH read AND write outputs!
                             var cloudEgressBlocked = false
                             val toolMessageContent: String = if (execResult.isSuccess && execResult.output != null) {
-                                if (tool.sideEffect == SideEffect.READ_ONLY) {
-                                    val requiredScope = CloudEgressClassifier.requiredScopeForReadOutput(execResult.output)
+                                val effectiveClassification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
+                                val requiredScope = CloudEgressClassifier.requiredScopeForClassification(effectiveClassification)
+
+                                val allowedToSend = if (requiredScope == null) {
+                                    // PUBLIC classification
+                                    true
+                                } else {
                                     val persistentlyAllowed = cloudEgressStore.isAllowed(
                                         appGrantScopeKey = tool.trustRef.grantScopeKey,
                                         providerFingerprint = modelProvider.providerFingerprint,
                                         scope = requiredScope
                                     )
-                                    val allowedToSend = if (persistentlyAllowed) {
+                                    if (persistentlyAllowed) {
+                                        runPersistentGrantsUsed.add(
+                                            CloudEgressGrantKey(
+                                                appGrantScopeKey = tool.trustRef.grantScopeKey,
+                                                providerFingerprint = modelProvider.providerFingerprint,
+                                                dataScope = requiredScope
+                                            )
+                                        )
                                         true
                                     } else {
                                         _status.value = AgentRunStatusSnapshot(
@@ -607,40 +795,40 @@ class AgentRuntime(
                                                 providerName = modelProvider.providerName,
                                                 endpointHost = modelProvider.endpointHost,
                                                 dataScope = requiredScope,
-                                                outputPreviewSummary = "Fields: ${execResult.output.keys.sorted().joinToString()}"
+                                                classification = effectiveClassification,
+                                                outputPreviewSummary = "Classification: ${effectiveClassification.name.lowercase()} | Fields: ${execResult.output.keys.sorted().joinToString()}"
                                             )
                                         )
                                         currentCoroutineContext().ensureActive()
-                                        egressDecision == CloudEgressPromptDecision.ALLOW_ONCE
+                                        if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE) {
+                                            runUsedOneTimeEgress = true
+                                            true
+                                        } else {
+                                            false
+                                        }
                                     }
+                                }
 
-                                    if (allowedToSend) {
-                                        CloudEgressClassifier.wrapUntrustedToolOutput(
-                                            appId = tool.trustRef.appId,
-                                            aapToolName = tool.aapToolName,
-                                            output = execResult.output,
-                                            replayed = execResult.status == ToolExecutionStatus.REPLAYED
-                                        )
-                                    } else {
-                                        cloudEgressBlocked = true
-                                        CloudEgressClassifier.buildEgressDeniedMessage(
-                                            appId = tool.trustRef.appId,
-                                            dataScope = requiredScope,
-                                            providerName = modelProvider.providerName
-                                        )
-                                    }
-                                } else {
-                                    // Write confirmation receipt (e.g. noteId, title, createdAt) from user-approved write
+                                if (allowedToSend) {
                                     CloudEgressClassifier.wrapUntrustedToolOutput(
                                         appId = tool.trustRef.appId,
                                         aapToolName = tool.aapToolName,
                                         output = execResult.output,
-                                        replayed = execResult.status == ToolExecutionStatus.REPLAYED
+                                        replayed = execResult.status == ToolExecutionStatus.REPLAYED,
+                                        classification = effectiveClassification
+                                    )
+                                } else {
+                                    cloudEgressBlocked = true
+                                    CloudEgressClassifier.buildEgressDeniedMessage(
+                                        appId = tool.trustRef.appId,
+                                        dataScope = requiredScope!!,
+                                        providerName = modelProvider.providerName,
+                                        writeCommittedLocally = isWriteOp
                                     )
                                 }
                             } else {
                                 buildToolErrorPayload(
-                                    status = execResult.status.name,
+                                    status = if (execResult.isOutcomeUncertain) "OUTCOME_UNKNOWN" else execResult.status.name,
                                     message = execResult.safeErrorMessage ?: "Tool execution failed (${execResult.errorType ?: execResult.status.name})."
                                 )
                             }
@@ -654,7 +842,12 @@ class AgentRuntime(
                                     modelAlias = reg.modelAlias,
                                     sideEffect = tool.sideEffect,
                                     argumentKeys = parsedArgs.keys.sorted(),
-                                    status = if (cloudEgressBlocked) "CLOUD_EGRESS_DENIED" else execResult.status.name,
+                                    status = when {
+                                        cloudEgressBlocked && isWriteOp -> "SUCCESS_EGRESS_DENIED"
+                                        cloudEgressBlocked -> "CLOUD_EGRESS_DENIED"
+                                        execResult.isOutcomeUncertain -> "OUTCOME_UNKNOWN"
+                                        else -> execResult.status.name
+                                    },
                                     outcomeUncertain = execResult.isOutcomeUncertain,
                                     cloudEgressBlocked = cloudEgressBlocked,
                                     idempotencyKey = idempotencyKey,
@@ -693,16 +886,41 @@ class AgentRuntime(
                 pendingWriteRetry = pendingWriteRetry,
                 totalModelTurns = modelTurns,
                 totalToolCalls = toolCallsExecuted,
-                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null
+                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
+                usedOneTimeEgress = runUsedOneTimeEgress
             )
-        } catch (e: CancellationException) {
-            val uncertain = hasUncertainWrite || writeInFlightWhenCancelled
+        } catch (_: CancellationException) {
+            // Check whether a write operation had ALREADY been dispatched across IPC when cancellation hit!
+            val inFlight = activeInFlightWrite
+            if (inFlight != null) {
+                val unknownOp = inFlight.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
+                hasUncertainWrite = true
+                pendingWriteRetry = unknownOp
+                _unresolvedWrite.value = unknownOp
+                pendingWriteJournal.save(unknownOp.toPersistedSummary())
+                toolRecords.add(
+                    ToolExecutionRecord(
+                        toolCallId = activeInFlightWriteCallId ?: "cancelled-write",
+                        appId = unknownOp.trustRef.appId,
+                        appName = unknownOp.trustRef.appName,
+                        aapToolName = unknownOp.aapToolName,
+                        modelAlias = activeInFlightWriteAlias ?: unknownOp.aapToolName,
+                        sideEffect = SideEffect.WRITE,
+                        argumentKeys = unknownOp.argumentKeys,
+                        status = "OUTCOME_UNKNOWN",
+                        outcomeUncertain = true,
+                        idempotencyKey = unknownOp.idempotencyKey
+                    )
+                )
+            }
+            val uncertain = hasUncertainWrite
             _status.value = AgentRunStatusSnapshot(
                 runId = runId,
                 state = RunState.CANCELLED,
                 hasUncertainWrite = uncertain,
                 statusMessage = if (uncertain) {
-                    "Run cancelled while a write was in flight; remote write outcome is unknown."
+                    "Run cancelled while a write was in flight; remote outcome is OUTCOME_UNKNOWN."
                 } else {
                     "Run cancelled by user."
                 }
@@ -713,7 +931,7 @@ class AgentRuntime(
                 assistantMessage = null,
                 toolRecords = toolRecords.toList(),
                 errorMessage = if (uncertain) {
-                    "Stopped while a write operation was in flight; remote write may still have committed."
+                    "Stopped while a write operation was in flight (OUTCOME_UNKNOWN); remote write may still have committed. Use Safe Retry (same idempotencyKey) or verify the target app."
                 } else {
                     "Cancelled by user."
                 },
@@ -721,7 +939,9 @@ class AgentRuntime(
                 pendingWriteRetry = pendingWriteRetry,
                 totalModelTurns = modelTurns,
                 totalToolCalls = toolCallsExecuted,
-                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null
+                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
+                usedOneTimeEgress = runUsedOneTimeEgress
             )
         } finally {
             runMutex.unlock()
@@ -729,24 +949,123 @@ class AgentRuntime(
     }
 
     /**
-     * Explicit user-initiated safe retry for a timed-out write operation.
-     * Reuses the EXACT original [PendingWriteRetry.idempotencyKey] and canonical arguments so
-     * no duplicate write can occur.
+     * Explicit user-initiated safe retry for an OUTCOME_UNKNOWN write operation.
+     * Re-verifies canonical argument hash, live trusted app identity, live permissions, and live tool inputSchema,
+     * then executes using the EXACT original [PendingWriteRetry.idempotencyKey] so zero duplicate writes occur.
      */
     suspend fun retryTimedOutWriteWithSameKey(retry: PendingWriteRetry): AgentToolCallResult {
         val currentHash = CanonicalJson.sha256Hex(retry.arguments)
         require(currentHash == retry.canonicalArgsHash) {
             "Retry arguments mutated; refusing to reuse idempotencyKey"
         }
-        return toolExecutor.executeTool(
-            AgentToolCallRequest(
-                trustRef = retry.trustRef,
-                aapToolName = retry.aapToolName,
-                arguments = retry.arguments,
-                idempotencyKey = retry.idempotencyKey,
-                timeoutMs = limits.toolTimeoutMs
-            )
+
+        // Re-verify live authorized tool identity, tool definition, permissions, and inputSchema before retrying
+        val liveTools = toolExecutor.listAuthorizedTools()
+        val liveTool = liveTools.firstOrNull {
+            it.trustRef.grantScopeKey == retry.trustRef.grantScopeKey && it.aapToolName == retry.aapToolName
+        } ?: return AgentToolCallResult(
+            status = ToolExecutionStatus.DENIED_PERMISSION,
+            errorType = "PERMISSION_DENIED",
+            safeErrorMessage = "Safe retry blocked: '${retry.aapToolName}' on '${retry.trustRef.appId}' is no longer authorized or connected."
         )
+
+        val schemaViolations = JsonSchemaValidator.validate(liveTool.inputSchema, retry.arguments)
+        if (schemaViolations.isNotEmpty()) {
+            return AgentToolCallResult(
+                status = ToolExecutionStatus.INVALID_ARGUMENTS,
+                errorType = "INVALID_ARGUMENTS",
+                safeErrorMessage = "Safe retry blocked: stored arguments no longer match tool inputSchema (${schemaViolations.first().path})."
+            )
+        }
+
+        val result = try {
+            withTimeout(limits.toolTimeoutMs) {
+                toolExecutor.executeTool(
+                    AgentToolCallRequest(
+                        trustRef = liveTool.trustRef,
+                        aapToolName = liveTool.aapToolName,
+                        arguments = retry.arguments,
+                        idempotencyKey = retry.idempotencyKey,
+                        timeoutMs = limits.toolTimeoutMs
+                    )
+                )
+            }
+        } catch (_: TimeoutCancellationException) {
+            AgentToolCallResult(
+                status = ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN,
+                errorType = "EXECUTION_TIMEOUT",
+                safeErrorMessage = "Safe retry timed out; outcome remains OUTCOME_UNKNOWN. You may retry again with the same key."
+            )
+        }
+
+        if (result.isSuccess) {
+            if (_unresolvedWrite.value?.idempotencyKey == retry.idempotencyKey) {
+                _unresolvedWrite.value = null
+            }
+            pendingWriteJournal.clear()
+        } else if (result.isOutcomeUncertain) {
+            val updated = retry.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
+            _unresolvedWrite.value = updated
+            pendingWriteJournal.save(updated.toPersistedSummary())
+        }
+        return result
+    }
+
+    private fun failWithBudgetTimeout(
+        runId: String,
+        toolRecords: List<ToolExecutionRecord>,
+        hasUncertainWrite: Boolean,
+        pendingWriteRetry: PendingWriteRetry?,
+        modelTurns: Int,
+        toolCallsExecuted: Int,
+        hasUsage: Boolean,
+        promptTokensSum: Int,
+        completionTokensSum: Int,
+        runPersistentGrantsUsed: Set<CloudEgressGrantKey>,
+        runUsedOneTimeEgress: Boolean
+    ): AgentRunResult {
+        _status.value = AgentRunStatusSnapshot(
+            runId = runId,
+            state = RunState.FAILED,
+            hasUncertainWrite = hasUncertainWrite,
+            statusMessage = "Run exceeded active timeout (${limits.maxRunActiveDurationMs / 1000}s)"
+        )
+        return AgentRunResult(
+            runId = runId,
+            finalState = RunState.FAILED,
+            assistantMessage = null,
+            toolRecords = toolRecords.toList(),
+            errorMessage = "Agent run timed out after ${limits.maxRunActiveDurationMs / 1000}s of active execution.",
+            hasUncertainWrite = hasUncertainWrite,
+            pendingWriteRetry = pendingWriteRetry,
+            totalModelTurns = modelTurns,
+            totalToolCalls = toolCallsExecuted,
+            usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+            egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
+            usedOneTimeEgress = runUsedOneTimeEgress
+        )
+    }
+
+    private fun filterValidPriorMessages(
+        priorMessages: List<ModelMessage>,
+        activeProviderFingerprint: String
+    ): List<ModelMessage> {
+        return priorMessages.filter { msg ->
+            // 1. Never carry over messages produced under a different provider / baseUrl / modelId
+            if (msg.providerFingerprint != null && msg.providerFingerprint != activeProviderFingerprint) {
+                return@filter false
+            }
+            // 2. One-time ALLOW_ONCE authorization is strictly scoped to that single run — never reused indefinitely
+            if (msg.oneTimeEgressScoped) {
+                return@filter false
+            }
+            // 3. Re-verify every persistent cloud egress grant that contributed to this message
+            val allGrantsValid = msg.egressProvenance.all { grant ->
+                grant.providerFingerprint == activeProviderFingerprint &&
+                    cloudEgressStore.isAllowed(grant.appGrantScopeKey, activeProviderFingerprint, grant.dataScope)
+            }
+            allGrantsValid
+        }
     }
 
     private fun buildStableIdempotencyKey(runId: String, callSeq: Int, canonicalArgsHash: String): String {
@@ -768,7 +1087,7 @@ class AgentRuntime(
         var chars = 0
         val keptReversed = mutableListOf<ModelMessage>()
         for (msg in bounded.asReversed()) {
-            val len = msg.content?.length ?: 0
+            val len = estimateMessageChars(msg)
             if (chars + len > limits.maxContextChars / 2 && keptReversed.isNotEmpty()) break
             chars += len
             keptReversed.add(msg)
@@ -776,11 +1095,95 @@ class AgentRuntime(
         return keptReversed.asReversed()
     }
 
-    private fun trimWorkingMessages(messages: List<ModelMessage>): List<ModelMessage> {
-        if (messages.size <= limits.maxContextMessages + 2) return messages
-        val system = messages.firstOrNull { it.role == ChatRole.SYSTEM }
-        val tail = messages.drop(if (system != null) 1 else 0).takeLast(limits.maxContextMessages)
-        return if (system != null) listOf(system) + tail else tail
+    /**
+     * Trims working messages by complete atomic Tool Calling groups while enforcing BOTH
+     * [AgentRunLimits.maxContextMessages] and [AgentRunLimits.maxContextChars].
+     *
+     * Protocol guarantees:
+     * - System message (if present) is always preserved at index 0.
+     * - An ASSISTANT(tool_calls) message and all its following TOOL responses are kept or dropped atomically.
+     * - Never produces an orphaned TOOL message without its owning ASSISTANT(tool_calls).
+     */
+    internal fun trimWorkingMessages(messages: List<ModelMessage>): List<ModelMessage> {
+        if (messages.isEmpty()) return emptyList()
+        val systemMsg = messages.firstOrNull { it.role == ChatRole.SYSTEM }
+        val nonSystem = messages.filter { it.role != ChatRole.SYSTEM }
+
+        // Partition non-system messages into atomic groups
+        val groups = mutableListOf<List<ModelMessage>>()
+        var i = 0
+        while (i < nonSystem.size) {
+            val cur = nonSystem[i]
+            when {
+                cur.role == ChatRole.ASSISTANT && cur.toolCalls.isNotEmpty() -> {
+                    val expectedIds = cur.toolCalls.map { it.id }.toSet()
+                    val group = mutableListOf(cur)
+                    var j = i + 1
+                    while (j < nonSystem.size && nonSystem[j].role == ChatRole.TOOL) {
+                        val toolMsg = nonSystem[j]
+                        if (toolMsg.toolCallId == null || toolMsg.toolCallId in expectedIds) {
+                            group.add(toolMsg)
+                        }
+                        j++
+                    }
+                    groups.add(group)
+                    i = j
+                }
+                cur.role == ChatRole.TOOL -> {
+                    // Drop any stray orphaned TOOL message
+                    i++
+                }
+                else -> {
+                    groups.add(listOf(cur))
+                    i++
+                }
+            }
+        }
+
+        val systemChars = systemMsg?.let { estimateMessageChars(it) } ?: 0
+        val maxNonSystemMsgs = limits.maxContextMessages.coerceAtLeast(1)
+        val maxNonSystemChars = (limits.maxContextChars - systemChars).coerceAtLeast(256)
+
+        val keptGroupsReversed = mutableListOf<List<ModelMessage>>()
+        var totalMsgs = 0
+        var totalChars = 0
+
+        for (group in groups.asReversed()) {
+            val groupSize = group.size
+            val groupChars = group.sumOf { estimateMessageChars(it) }
+            val fitsCount = totalMsgs + groupSize <= maxNonSystemMsgs
+            val fitsChars = totalChars + groupChars <= maxNonSystemChars
+
+            if (fitsCount && fitsChars) {
+                keptGroupsReversed.add(group)
+                totalMsgs += groupSize
+                totalChars += groupChars
+            } else if (keptGroupsReversed.isEmpty()) {
+                // Always retain the most recent atomic group; truncate oversized individual content if needed
+                val budgetPerMsg = (maxNonSystemChars / groupSize).coerceAtLeast(64)
+                val boundedGroup = group.map { m ->
+                    val content = m.content
+                    if (content != null && content.length > budgetPerMsg) {
+                        m.copy(content = content.take(budgetPerMsg - 16) + "...[truncated]")
+                    } else {
+                        m
+                    }
+                }
+                keptGroupsReversed.add(boundedGroup)
+                break
+            } else {
+                break
+            }
+        }
+
+        val flattened = keptGroupsReversed.asReversed().flatten()
+        return if (systemMsg != null) listOf(systemMsg) + flattened else flattened
+    }
+
+    private fun estimateMessageChars(msg: ModelMessage): Int {
+        val textLen = msg.content?.length ?: 0
+        val callsLen = msg.toolCalls.sumOf { it.id.length + it.name.length + it.argumentsJson.length + 16 }
+        return textLen + callsLen + 24
     }
 
     private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000L

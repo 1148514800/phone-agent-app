@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -83,6 +84,7 @@ import com.paos.gateway.DiscoveredApp
 import com.paos.gateway.PhoneGateway
 import com.paos.gateway.RejectedEndpoint
 import com.paos.gateway.TrustedAppIdentity
+import com.paos.model.openai.EndpointUrlNormalizer
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.phoneagent.BuildConfig
 import com.paos.phoneagent.PhoneAgentApplication
@@ -294,9 +296,16 @@ private fun ChatHomeTab(
     val pendingApproval by sessionController.pendingApproval.collectAsState()
     val pendingEgress by sessionController.pendingEgress.collectAsState()
     val pendingWriteRetry by sessionController.pendingWriteRetry.collectAsState()
+    val restoredPendingWrite by sessionController.restoredPendingWrite.collectAsState()
     val lastError by sessionController.lastError.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size)
+        }
+    }
     val isRunning = runStatus.state == RunState.THINKING ||
         runStatus.state == RunState.WAITING_APPROVAL ||
         runStatus.state == RunState.EXECUTING_TOOL
@@ -342,6 +351,7 @@ private fun ChatHomeTab(
 
         // Messages area
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -372,11 +382,40 @@ private fun ChatHomeTab(
             item { Spacer(Modifier.height(8.dp)) }
         }
 
-        // Safe same-key write retry banner when a write timed out
+        // Safe same-key write retry & resolution banner when a write has OUTCOME_UNKNOWN
         val retry = pendingWriteRetry
+        val restored = restoredPendingWrite
         if (retry != null && !isRunning) {
             Card(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).testTag("card_pending_write"),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7ED))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Write OUTCOME_UNKNOWN (${retry.aapToolName} • key=${retry.idempotencyKey}). New writes are paused until resolved.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF9A3412)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { sessionController.retryPendingWriteWithSameKey() },
+                            modifier = Modifier.testTag("btn_retry_same_key")
+                        ) {
+                            Text("Retry Safe")
+                        }
+                        OutlinedButton(
+                            onClick = { sessionController.dismissPendingWrite() },
+                            modifier = Modifier.testTag("btn_dismiss_pending_write")
+                        ) {
+                            Text("Mark Resolved")
+                        }
+                    }
+                }
+            }
+        } else if (restored != null && !isRunning) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).testTag("card_restored_write"),
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7ED))
             ) {
                 Row(
@@ -385,16 +424,16 @@ private fun ChatHomeTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Write outcome unknown (${retry.aapToolName}). Safe retry reuses the same idempotencyKey.",
+                        text = "Previous write had OUTCOME_UNKNOWN before exit (${restored.aapToolName}, key=${restored.idempotencyKey}). Not auto-retried — verify ${restored.appName} first.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF9A3412),
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
-                        onClick = { sessionController.retryPendingWriteWithSameKey() },
-                        modifier = Modifier.testTag("btn_retry_same_key")
+                        onClick = { sessionController.dismissPendingWrite() },
+                        modifier = Modifier.testTag("btn_dismiss_restored_write")
                     ) {
-                        Text("Retry Safe")
+                        Text("Dismiss")
                     }
                 }
             }
@@ -563,9 +602,19 @@ private fun ChatBubbleItem(msg: ChatUiMessage) {
     ) {
         if (!msg.isUser && msg.toolRecords.isNotEmpty()) {
             Column(
-                modifier = Modifier.fillMaxWidth(0.92f).padding(bottom = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .padding(bottom = 4.dp)
+                    .background(Color(0xFFEEF2FF), RoundedCornerShape(10.dp))
+                    .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                Text(
+                    text = "Verified Tool Execution (Local Gateway)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF1E3A8A)
+                )
                 msg.toolRecords.forEach { rec ->
                     ToolRecordPill(rec)
                 }
@@ -763,7 +812,7 @@ private fun AppsManagementTab(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Independent from local read/write permissions. Default is OFF.",
+                            text = "Independent from local read/write permissions. Default is OFF. Revoking stops future uploads and clears affected local model context, but cannot recall data already sent to the provider.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -851,7 +900,7 @@ private fun SettingsTab(
     var testReport by remember { mutableStateOf<ConnectionTestReport?>(null) }
 
     val endpointChanged = existing != null && (
-        existing.normalizedBaseUrl().lowercase() != baseUrl.trim().trimEnd('/').lowercase() ||
+        existing.normalizedBaseUrl() != EndpointUrlNormalizer.normalize(baseUrl) ||
             existing.providerName.trim() != providerName.trim()
         )
 
@@ -1028,7 +1077,7 @@ private fun SettingsTab(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Data Privacy & Cloud Egress", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "Local app read/write permissions do NOT automatically grant cloud upload. Manage per-app cloud egress in the Apps tab or revoke all grants below.",
+                    text = "Local app read/write permissions do NOT automatically grant cloud upload. Manage per-app cloud egress in the Apps tab or revoke all grants below. Note: Revoking authorization stops future uploads and clears affected local model context, but cannot recall data already transmitted to the cloud provider.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

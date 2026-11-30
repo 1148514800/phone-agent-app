@@ -21,9 +21,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -35,6 +33,33 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 
+object EndpointUrlNormalizer {
+    /**
+     * Canonicalizes an API Base URL while preserving case sensitivity in URL path segments!
+     * - Lowercases ONLY scheme and host (RFC 3986).
+     * - Strips default port (:443 for https, :80 for http).
+     * - Preserves exact case of rawPath and trims trailing slashes.
+     * - Rejects userinfo (`user:pass@`), query strings, and fragments on API Base URLs.
+     */
+    fun normalize(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed.trimEnd('/')
+        val scheme = uri.scheme?.lowercase() ?: return trimmed.trimEnd('/')
+        val host = uri.host?.lowercase() ?: return trimmed.trimEnd('/')
+        val port = uri.port
+        val defaultPort = when (scheme) {
+            "https" -> 443
+            "http" -> 80
+            else -> -1
+        }
+        val portPart = if (port > 0 && port != defaultPort) ":$port" else ""
+        val hostFormatted = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+        val pathPart = (uri.rawPath ?: "").trimEnd('/')
+        return "$scheme://$hostFormatted$portPart$pathPart"
+    }
+}
+
 @Serializable
 data class ModelProviderConfig(
     val providerName: String,
@@ -44,10 +69,15 @@ data class ModelProviderConfig(
     val maxOutputTokens: Int = 1024,
     val allowInsecureHttpForTests: Boolean = false
 ) {
-    fun normalizedBaseUrl(): String = baseUrl.trim().trimEnd('/')
+    /** Canonical Base URL preserving path case sensitivity. */
+    fun normalizedBaseUrl(): String = EndpointUrlNormalizer.normalize(baseUrl)
 
+    /**
+     * Stable provider fingerprint binding providerName + canonical baseUrl (case-preserving path) + modelId.
+     * Changing any of these produces a distinct fingerprint, isolating sessions and cloud egress grants.
+     */
     fun computeFingerprint(): String {
-        val raw = "${normalizedBaseUrl().lowercase()}|${modelId.trim()}"
+        val raw = "${providerName.trim()}|${normalizedBaseUrl()}|${modelId.trim()}"
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }.take(24)
     }
@@ -57,9 +87,12 @@ data class ModelProviderConfig(
     }.getOrDefault(normalizedBaseUrl())
 
     fun validateEndpointSecurity(): String? {
-        val norm = normalizedBaseUrl()
-        if (norm.isBlank()) return "API Base URL must not be blank."
-        val uri = runCatching { URI(norm) }.getOrNull() ?: return "API Base URL is not a valid URI."
+        val rawTrimmed = baseUrl.trim()
+        if (rawTrimmed.isBlank()) return "API Base URL must not be blank."
+        val uri = runCatching { URI(rawTrimmed) }.getOrNull() ?: return "API Base URL is not a valid URI."
+        if (!uri.rawUserInfo.isNullOrEmpty()) return "API Base URL must not contain embedded user credentials."
+        if (!uri.rawFragment.isNullOrEmpty()) return "API Base URL must not contain a URI fragment."
+        if (!uri.rawQuery.isNullOrEmpty()) return "API Base URL must not contain query parameters."
         val scheme = uri.scheme?.lowercase() ?: return "API Base URL missing scheme (https:// required)."
         val host = uri.host?.lowercase() ?: return "API Base URL missing host."
 
@@ -80,12 +113,14 @@ data class ModelProviderConfig(
 
 /**
  * OpenAI-compatible Chat Completions HTTP adapter with strict HTTPS verification,
- * Native Tool Calling support, and 3-stage connection testing.
+ * redirect blocking, Native Tool Calling support, and 3-stage connection testing.
  *
  * Security guarantees:
  * - Never disables TLS certificate or hostname verification.
+ * - Never auto-follows HTTP redirects (prevents credential or private data forwarding to unverified hosts).
  * - Never logs API keys or embeds API keys in error messages/exceptions.
  * - Rejects non-HTTPS endpoints in production.
+ * - Preserves case sensitivity in API URL paths.
  * - Never falls back to fragile plain-text JSON tool extraction when native tool calling is unsupported.
  */
 class OpenAiCompatibleModelProvider(
@@ -181,7 +216,7 @@ class OpenAiCompatibleModelProvider(
         when (val basicRes = complete(basicReq)) {
             is ModelResult.Failure -> {
                 val err = basicRes.error
-                val networkOk = err.httpStatus != null
+                val networkOk = err.httpStatus != null && err.httpStatus !in 300..399
                 val authOk = networkOk && err.type != ModelErrorType.AUTH_ERROR
                 return ConnectionTestReport(
                     networkReachable = networkOk,
@@ -316,7 +351,7 @@ class OpenAiCompatibleModelProvider(
         return json.encodeToString(JsonObject.serializer(), root)
     }
 
-    private fun buildCompletionsUrl(): String {
+    internal fun buildCompletionsUrl(): String {
         val base = config.normalizedBaseUrl()
         return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
     }
@@ -345,6 +380,9 @@ class OpenAiCompatibleModelProvider(
             }
 
             try {
+                // CRITICAL SECURITY SETTING: Never auto-follow HTTP redirects!
+                // Prevents leaking Authorization Bearer tokens or private data to redirected hosts/paths.
+                conn.instanceFollowRedirects = false
                 conn.requestMethod = "POST"
                 conn.connectTimeout = timeoutMs.toInt()
                 conn.readTimeout = timeoutMs.toInt()
@@ -359,6 +397,22 @@ class OpenAiCompatibleModelProvider(
                 }
 
                 val status = conn.responseCode
+                if (status in 300..399) {
+                    if (cont.isActive) {
+                        cont.resume(
+                            HttpOutcome.TransportError(
+                                ModelError(
+                                    type = ModelErrorType.NETWORK_ERROR,
+                                    message = "HTTP redirect (HTTP $status) rejected to prevent forwarding credentials or private requests to an unverified endpoint.",
+                                    httpStatus = status,
+                                    retryable = false
+                                )
+                            )
+                        )
+                    }
+                    return@suspendCancellableCoroutine
+                }
+
                 val stream = if (status in 200..299) conn.inputStream else conn.errorStream
                 val respBody = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
                     val buf = CharArray(8192)
@@ -381,7 +435,7 @@ class OpenAiCompatibleModelProvider(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: SocketTimeoutException) {
+            } catch (_: SocketTimeoutException) {
                 if (cont.isActive) {
                     cont.resume(
                         HttpOutcome.TransportError(
@@ -389,7 +443,7 @@ class OpenAiCompatibleModelProvider(
                         )
                     )
                 }
-            } catch (e: SSLException) {
+            } catch (_: SSLException) {
                 if (cont.isActive) {
                     cont.resume(
                         HttpOutcome.TransportError(
@@ -424,6 +478,16 @@ class OpenAiCompatibleModelProvider(
         responseBody: String,
         toolsWereRequested: Boolean
     ): ModelResult {
+        if (statusCode in 300..399) {
+            return ModelResult.Failure(
+                ModelError(
+                    type = ModelErrorType.NETWORK_ERROR,
+                    message = "HTTP redirect (HTTP $statusCode) rejected.",
+                    httpStatus = statusCode,
+                    retryable = false
+                )
+            )
+        }
         if (statusCode == 401 || statusCode == 403) {
             return ModelResult.Failure(
                 ModelError(
@@ -482,10 +546,12 @@ class OpenAiCompatibleModelProvider(
                 ModelError(ModelErrorType.INVALID_RESPONSE, "Provider response missing 'choices[0].message'.")
             )
 
+        val finishReason = (firstChoice["finish_reason"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         val contentElem = messageObj["content"]
         val assistantText = (contentElem as? JsonPrimitive)?.takeIf { it.isString }?.content
 
         val toolCalls = mutableListOf<ToolCallSpec>()
+        val seenIdsInTurn = mutableSetOf<String>()
         val rawToolCalls = messageObj["tool_calls"]
         if (rawToolCalls != null && rawToolCalls !is JsonNull) {
             val arr = rawToolCalls as? JsonArray
@@ -498,6 +564,11 @@ class OpenAiCompatibleModelProvider(
                 )
                 val id = (tcObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                     ?: return ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call missing string 'id'."))
+                if (id.isBlank() || !seenIdsInTurn.add(id)) {
+                    return ModelResult.Failure(
+                        ModelError(ModelErrorType.INVALID_RESPONSE, "Duplicate or blank tool_call id '$id' in provider response.")
+                    )
+                }
                 val fnObj = tcObj["function"] as? JsonObject
                     ?: return ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call missing object 'function'."))
                 val name = (fnObj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -509,6 +580,17 @@ class OpenAiCompatibleModelProvider(
                     )
                     is JsonObject -> json.encodeToString(JsonObject.serializer(), argsElem)
                     else -> "{}"
+                }
+                if (finishReason == "length") {
+                    val parsedComplete = runCatching { json.parseToJsonElement(argsJson) is JsonObject }.getOrDefault(false)
+                    if (!parsedComplete) {
+                        return ModelResult.Failure(
+                            ModelError(
+                                ModelErrorType.INVALID_RESPONSE,
+                                "Model output was truncated (finish_reason=length) mid tool_call arguments."
+                            )
+                        )
+                    }
                 }
                 toolCalls.add(ToolCallSpec(id = id, name = name, argumentsJson = argsJson))
             }
@@ -522,7 +604,6 @@ class OpenAiCompatibleModelProvider(
                 totalTokens = (it["total_tokens"] as? JsonPrimitive)?.intOrNull
             )
         }
-        val finishReason = (firstChoice["finish_reason"] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
         return ModelResult.Success(
             assistantText = assistantText,
@@ -543,8 +624,10 @@ class OpenAiCompatibleModelProvider(
 
     private fun sanitizeErrorMessage(raw: String?): String {
         val msg = raw?.trim().orEmpty().take(240)
-        // Defense in depth: scrub Bearer tokens if any upstream echoes headers
-        return msg.replace(Regex("Bearer\\s+[A-Za-z0-9._-]+", RegexOption.IGNORE_CASE), "Bearer <redacted>")
+        // Defense in depth: scrub Bearer tokens and sk- keys if any upstream echoes headers
+        return msg
+            .replace(Regex("Bearer\\s+[A-Za-z0-9._-]+", RegexOption.IGNORE_CASE), "Bearer <redacted>")
+            .replace(Regex("sk-[A-Za-z0-9_-]{8,}"), "<redacted-key>")
             .ifBlank { "Unknown provider error" }
     }
 

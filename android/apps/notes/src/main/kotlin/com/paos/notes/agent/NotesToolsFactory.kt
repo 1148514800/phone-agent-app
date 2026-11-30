@@ -5,6 +5,7 @@ import com.paos.protocol.AapDispatcher
 import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapException
 import com.paos.protocol.AapJsonNumbers
+import com.paos.protocol.DataClassification
 import com.paos.protocol.IdempotencySpec
 import com.paos.protocol.SideEffect
 import com.paos.protocol.ToolDescriptor
@@ -58,7 +59,8 @@ object NotesToolsFactory {
             },
             requiredPermissions = listOf(PERM_WRITE),
             sideEffect = SideEffect.WRITE,
-            idempotency = IdempotencySpec(required = true, scope = "caller_and_tool")
+            idempotency = IdempotencySpec(required = true, scope = "caller_and_tool"),
+            outputDataClassification = DataClassification.METADATA
         )
 
         val listDescriptor = ToolDescriptor(
@@ -119,7 +121,8 @@ object NotesToolsFactory {
             },
             requiredPermissions = listOf(PERM_READ),
             sideEffect = SideEffect.READ_ONLY,
-            idempotency = IdempotencySpec(required = false, scope = "none")
+            idempotency = IdempotencySpec(required = false, scope = "none"),
+            outputDataClassification = DataClassification.METADATA
         )
 
         val getDescriptor = ToolDescriptor(
@@ -158,7 +161,8 @@ object NotesToolsFactory {
             },
             requiredPermissions = listOf(PERM_READ),
             sideEffect = SideEffect.READ_ONLY,
-            idempotency = IdempotencySpec(required = false, scope = "none")
+            idempotency = IdempotencySpec(required = false, scope = "none"),
+            outputDataClassification = DataClassification.PRIVATE_CONTENT
         )
 
         return AgentAppRegistry.builder(APP_ID, APP_NAME, APP_VERSION)

@@ -12,6 +12,7 @@ import com.paos.gateway.InMemoryPermissionStore
 import com.paos.gateway.PhoneGateway
 import com.paos.protocol.AapErrorType
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
@@ -354,6 +355,194 @@ class PhoneAgentLifecycleE2eTest {
                     res.envelope.error?.data?.errorType
                 )
             }
+        } finally {
+            gateway.shutdown()
+        }
+    }
+
+    /**
+     * Phase 1.1 Real Binder Tests #1, #2, #3:
+     * Uses REAL PhoneGateway + REAL BinderAapTransport + REAL GatewayAgentToolExecutor + REAL AgentRuntime
+     * against SlowBinderFixtureService (paos.test.slow).
+     * Proves:
+     * 1. Cancelling an AgentRuntime run while a real Binder write is in flight sets RunState.CANCELLED,
+     *    hasUncertainWrite=true, unresolvedWrite.state=OUTCOME_UNKNOWN, and stops further model/tool calls.
+     * 2. Model requesting the same write again with a new tool_call_id is blocked (WRITE_PAUSED_PENDING_RESOLUTION)
+     *    and never creates a duplicate write.
+     * 3. Explicit safe retry reuses the exact original idempotencyKey -> REPLAYED with strictly 1 remote write.
+     * 4. Real Binder write timeout + model duplicate attempt -> blocked -> safe same-key retry -> strictly 1 remote write.
+     */
+    @Test
+    fun verifyRealBinderWriteCancelAndDuplicatePreventionWithSameKeyRetry() = runBlocking {
+        val gateway = createGateway()
+        try {
+            val apps = gateway.rescanApps()
+            val slowApp = apps.firstOrNull { it.appId == "paos.test.slow" }
+            assertNotNull("Expected paos.test.slow fixture discovered", slowApp)
+            assertEquals(AppConnectionStatus.CONNECTED, slowApp!!.status)
+
+            gateway.permissionStore.grant(slowApp.identity, "slow.write")
+            gateway.permissionStore.grant(slowApp.identity, "slow.read")
+
+            suspend fun readSlowCount(): Int {
+                val res = gateway.callTool("paos.test.slow", "slow.count", buildJsonObject {})
+                assertTrue(res.envelope.isSuccess)
+                return res.envelope.result!!["output"]!!.jsonObject["totalCount"]!!.jsonPrimitive.int
+            }
+
+            val count0 = readSlowCount()
+            val restrictedExecutor = com.paos.gateway.GatewayAgentToolExecutor(gateway)
+            val approveAll = object : com.paos.agent.core.ApprovalGate {
+                override suspend fun requestApproval(request: com.paos.agent.core.ApprovalRequest) = request.approve()
+            }
+            val journal = com.paos.agent.core.InMemoryPendingWriteJournal()
+            val runtime = com.paos.agent.core.AgentRuntime(
+                toolExecutor = restrictedExecutor,
+                approvalGate = approveAll,
+                cloudEgressStore = com.paos.agent.core.InMemoryCloudEgressStore(),
+                limits = com.paos.agent.core.AgentRunLimits(toolTimeoutMs = 4_000L),
+                pendingWriteJournal = journal
+            )
+
+            // === Part A: Real Binder in-flight write cancellation -> OUTCOME_UNKNOWN ===
+            var cancelModelTurns = 0
+            val cancelProvider = object : com.paos.agent.core.ModelProvider {
+                override val providerName = "RealBinderCancelTest"
+                override val modelId = "test-model"
+                override val providerFingerprint = "fp-binder-cancel-test"
+                override val endpointHost = "localhost"
+                override suspend fun complete(request: com.paos.agent.core.ModelRequest): com.paos.agent.core.ModelResult {
+                    cancelModelTurns++
+                    return com.paos.agent.core.ModelResult.Success(
+                        assistantText = null,
+                        toolCalls = listOf(
+                            com.paos.agent.core.ToolCallSpec(
+                                id = "tc-binder-cancel-1",
+                                name = "slow__create",
+                                argumentsJson = """{"title":"CancelInFlightRealBinder","delayMs":1200}"""
+                            )
+                        )
+                    )
+                }
+                override suspend fun testConnection() = com.paos.agent.core.ConnectionTestReport(true, true, true, "OK")
+            }
+
+            val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runtime.executeRun("Write slow item", emptyList(), cancelProvider)
+            }
+            // Wait until runtime enters EXECUTING_TOOL over real Binder IPC
+            val waitDeadline = System.currentTimeMillis() + 5_000L
+            while (runtime.status.value.state != com.paos.agent.core.RunState.EXECUTING_TOOL && System.currentTimeMillis() < waitDeadline) {
+                delay(20L)
+            }
+            assertEquals(com.paos.agent.core.RunState.EXECUTING_TOOL, runtime.status.value.state)
+            delay(150L) // Ensure Binder IPC is actively in flight in SlowBinderFixtureService
+            job.cancel()
+            job.join()
+
+            assertEquals(com.paos.agent.core.RunState.CANCELLED, runtime.status.value.state)
+            assertTrue("Cancelling real Binder write MUST flag hasUncertainWrite=true", runtime.status.value.hasUncertainWrite)
+            val unresolvedAfterCancel = runtime.unresolvedWrite.value
+            assertNotNull("Unresolved write must be retained after real Binder cancel", unresolvedAfterCancel)
+            assertEquals(com.paos.agent.core.WriteOperationState.OUTCOME_UNKNOWN, unresolvedAfterCancel!!.state)
+            assertEquals("No additional model turn may start after cancel", 1, cancelModelTurns)
+            assertEquals("OUTCOME_UNKNOWN", journal.load()?.state)
+
+            // Wait for remote SlowBinderFixtureService to finish committing the in-flight write
+            delay(1500L)
+            assertEquals("In-flight write committed once remotely", count0 + 1, readSlowCount())
+
+            // Model attempts duplicate write with a NEW tool_call_id while unresolved -> MUST BE BLOCKED!
+            var dupTurn = 0
+            val dupProvider = object : com.paos.agent.core.ModelProvider {
+                override val providerName = "RealBinderDupTest"
+                override val modelId = "test-model"
+                override val providerFingerprint = "fp-binder-cancel-test"
+                override val endpointHost = "localhost"
+                override suspend fun complete(request: com.paos.agent.core.ModelRequest): com.paos.agent.core.ModelResult {
+                    dupTurn++
+                    return if (dupTurn == 1) {
+                        com.paos.agent.core.ModelResult.Success(
+                            null,
+                            listOf(
+                                com.paos.agent.core.ToolCallSpec(
+                                    id = "tc-binder-dup-new-id",
+                                    name = "slow__create",
+                                    argumentsJson = """{"title":"CancelInFlightRealBinder","delayMs":0}"""
+                                )
+                            )
+                        )
+                    } else {
+                        com.paos.agent.core.ModelResult.Success("Blocked duplicate.", emptyList())
+                    }
+                }
+                override suspend fun testConnection() = com.paos.agent.core.ConnectionTestReport(true, true, true, "OK")
+            }
+            val dupRes = runtime.executeRun("Retry creating it", emptyList(), dupProvider)
+            assertEquals("WRITE_PAUSED_PENDING_RESOLUTION", dupRes.toolRecords.single().status)
+            assertEquals("Count MUST remain count0 + 1 (no duplicate write)", count0 + 1, readSlowCount())
+
+            // Explicit safe retry with EXACT original idempotencyKey -> REPLAYED, still count0 + 1!
+            val safeRetryRes = runtime.retryTimedOutWriteWithSameKey(unresolvedAfterCancel)
+            assertEquals(com.paos.agent.core.ToolExecutionStatus.REPLAYED, safeRetryRes.status)
+            assertEquals("Safe retry must produce ZERO duplicates", count0 + 1, readSlowCount())
+            assertEquals(null, runtime.unresolvedWrite.value)
+            assertEquals(null, journal.load())
+
+            // === Part B: Real Binder write timeout -> model repeats with new tool_call_id -> blocked -> safe retry ===
+            val shortTimeoutRuntime = com.paos.agent.core.AgentRuntime(
+                toolExecutor = restrictedExecutor,
+                approvalGate = approveAll,
+                cloudEgressStore = com.paos.agent.core.InMemoryCloudEgressStore(),
+                limits = com.paos.agent.core.AgentRunLimits(toolTimeoutMs = 300L),
+                pendingWriteJournal = journal
+            )
+            var timeoutTurn = 0
+            val timeoutProvider = object : com.paos.agent.core.ModelProvider {
+                override val providerName = "RealBinderTimeoutTest"
+                override val modelId = "test-model"
+                override val providerFingerprint = "fp-binder-timeout-test"
+                override val endpointHost = "localhost"
+                override suspend fun complete(request: com.paos.agent.core.ModelRequest): com.paos.agent.core.ModelResult {
+                    timeoutTurn++
+                    return when (timeoutTurn) {
+                        1 -> com.paos.agent.core.ModelResult.Success(
+                            null,
+                            listOf(
+                                com.paos.agent.core.ToolCallSpec(
+                                    id = "tc-binder-to-1",
+                                    name = "slow__create",
+                                    argumentsJson = """{"title":"TimeoutRealBinderItem","delayMs":1200}"""
+                                )
+                            )
+                        )
+                        2 -> com.paos.agent.core.ModelResult.Success(
+                            null,
+                            listOf(
+                                com.paos.agent.core.ToolCallSpec(
+                                    id = "tc-binder-to-2-repeat",
+                                    name = "slow__create",
+                                    argumentsJson = """{"title":"TimeoutRealBinderItem","delayMs":0}"""
+                                )
+                            )
+                        )
+                        else -> com.paos.agent.core.ModelResult.Success("Timed out; paused duplicate.", emptyList())
+                    }
+                }
+                override suspend fun testConnection() = com.paos.agent.core.ConnectionTestReport(true, true, true, "OK")
+            }
+
+            val toRes = shortTimeoutRuntime.executeRun("Save timed-out item", emptyList(), timeoutProvider)
+            assertTrue(toRes.hasUncertainWrite)
+            assertNotNull(toRes.pendingWriteRetry)
+            assertEquals("OUTCOME_UNKNOWN", toRes.toolRecords[0].status)
+            assertEquals("WRITE_PAUSED_PENDING_RESOLUTION", toRes.toolRecords[1].status)
+
+            // Wait for remote 1200ms commit, then retry with original key using full-timeout runtime
+            delay(1500L)
+            val retryAfterTimeout = runtime.retryTimedOutWriteWithSameKey(toRes.pendingWriteRetry!!)
+            assertEquals(com.paos.agent.core.ToolExecutionStatus.REPLAYED, retryAfterTimeout.status)
+            assertEquals("Exactly 1 write from Part B (total count0 + 2)", count0 + 2, readSlowCount())
         } finally {
             gateway.shutdown()
         }

@@ -156,7 +156,8 @@ Result:
       "idempotency": {
         "required": true,
         "scope": "caller_and_tool"
-      }
+      },
+      "outputDataClassification": "metadata"
     }
   ]
 }
@@ -166,6 +167,13 @@ Side-effect classifications:
 - `read_only`: No persistent state modification.
 - `write`: Creates or updates persistent state; MUST declare `idempotency.required = true`.
 - `destructive`: Deletes or irreversibly alters state; MUST declare `idempotency.required = true`.
+
+Optional output data classification (`outputDataClassification`, backward-compatible extension):
+- `public`: Non-private output safe to send to external models without extra cloud data egress approval.
+- `metadata`: App summaries, titles, counts, IDs, or timestamps; requires summary-level cloud data egress authorization before uploading to a cloud model.
+- `private_content`: User-authored or private app content (e.g., note bodies); requires private-content cloud data egress authorization before uploading.
+- `sensitive`: Highly sensitive data (e.g., credentials, financial, health); **automatic/persistent cloud upload is prohibited by default** and requires explicit per-call consent (or blocked).
+- **Backward compatibility**: Older AAP v0.1 APPs may omit `outputDataClassification`. Gateways and Agent Runtimes MUST treat any undeclared (`null`) `outputDataClassification` strictly as `private_content` (never falling back to field-name heuristics) and MUST enforce the classification uniformly on **both read and write** tool outputs.
 
 ### 4.3 `tools/call`
 

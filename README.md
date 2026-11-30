@@ -61,17 +61,17 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built APK paths:
-- **Phone Agent (`v0.2.0`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
-- **Notes (`v0.1.0`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
+- **Phone Agent (`v0.2.1`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Notes (`v0.1.1`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 
 ### 3. Run Automated Tests
 
 ```bash
-# Pure-JVM protocol, Agent Runtime, Mock HTTP model provider & Android JVM unit tests (34 tests)
+# Pure-JVM protocol, Agent Runtime, Mock HTTP model provider & Android JVM unit tests (44 tests)
 ./scripts/test.sh --jvm-only
 
-# Full automated E2E suite on dedicated Android 35 emulator: Phase 0 + 0.1 + Phase 1 (19 tests)
+# Full automated E2E suite on dedicated Android 35 emulator: Phase 0 + 0.1 + 1 + 1.1 (21 tests)
 ./scripts/e2e-verify.sh
 ```
 
@@ -112,3 +112,4 @@ Interactive Phase 1 walkthrough:
 - [Phase 0 Acceptance Report](docs/PHASE0_REPORT.md)
 - [Phase 0.1 (`v0.1.1`) Closure & Acceptance Report](docs/PHASE0_1_REPORT.md)
 - [Phase 1 (`v0.2.0`) Acceptance & Delivery Report](docs/PHASE1_REPORT.md)
+- [Phase 1.1 (`v0.2.1`) Closure & Remediation Report](docs/PHASE1_1_REPORT.md)

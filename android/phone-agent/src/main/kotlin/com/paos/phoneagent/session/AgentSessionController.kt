@@ -11,12 +11,16 @@ import com.paos.agent.core.CloudEgressPrompt
 import com.paos.agent.core.CloudEgressPromptDecision
 import com.paos.agent.core.CloudEgressPromptRequest
 import com.paos.agent.core.CloudEgressStore
+import com.paos.agent.core.InMemoryPendingWriteJournal
 import com.paos.agent.core.ModelMessage
+import com.paos.agent.core.PendingWriteJournal
 import com.paos.agent.core.PendingWriteRetry
+import com.paos.agent.core.PersistedPendingWriteSummary
 import com.paos.agent.core.RunState
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.phoneagent.security.ModelConfigStore
+import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class ChatUiMessage(
     val id: String = UUID.randomUUID().toString(),
@@ -51,14 +56,15 @@ data class PendingEgressUi(
 
 /**
  * Coordinates interactive chat sessions, approval modals, one-time cloud egress prompts,
- * cancellation, and safe same-key write retries.
+ * cancellation, cross-provider/revocation session isolation, and safe same-key write retries.
  *
  * Holds ONLY the restricted [AgentToolExecutor] via [AgentRuntime] — never PhoneGateway or PermissionStore.
  */
 class AgentSessionController(
     toolExecutor: AgentToolExecutor,
     private val modelConfigStore: ModelConfigStore,
-    cloudEgressStore: CloudEgressStore
+    private val cloudEgressStore: CloudEgressStore,
+    private val pendingWriteJournal: PendingWriteJournal = InMemoryPendingWriteJournal()
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -74,10 +80,21 @@ class AgentSessionController(
     private val _pendingWriteRetry = MutableStateFlow<PendingWriteRetry?>(null)
     val pendingWriteRetry: StateFlow<PendingWriteRetry?> = _pendingWriteRetry.asStateFlow()
 
+    private val _restoredPendingWrite = MutableStateFlow<PersistedPendingWriteSummary?>(pendingWriteJournal.load())
+    val restoredPendingWrite: StateFlow<PersistedPendingWriteSummary?> = _restoredPendingWrite.asStateFlow()
+
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     private val sessionHistory = mutableListOf<ModelMessage>()
+    private val sessionGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var boundProviderFingerprint: String? = modelConfigStore.state.value.config?.computeFingerprint()
+
+    @Volatile
+    private var lastObservedEgressGrants: Set<String> = cloudEgressStore.grants.value
+
     @Volatile
     private var activeJob: Job? = null
 
@@ -113,10 +130,71 @@ class AgentSessionController(
         toolExecutor = toolExecutor,
         approvalGate = approvalGate,
         cloudEgressStore = cloudEgressStore,
-        cloudEgressPrompt = egressPrompt
+        cloudEgressPrompt = egressPrompt,
+        pendingWriteJournal = pendingWriteJournal
     )
 
     val runStatus: StateFlow<AgentRunStatusSnapshot> = runtime.status
+
+    init {
+        // Observe ModelConfig changes: switching Provider / Base URL / Model ID immediately isolates session
+        scope.launch {
+            modelConfigStore.state.collect { state ->
+                val nextFp = state.config?.computeFingerprint()
+                val prevFp = boundProviderFingerprint
+                if (prevFp != null && nextFp != prevFp) {
+                    boundProviderFingerprint = nextFp
+                    isolateSessionForPolicyChange(
+                        notice = "Model provider or configuration changed. Previous conversation context was isolated to prevent cross-provider data leakage."
+                    )
+                } else if (prevFp == null && nextFp != null) {
+                    boundProviderFingerprint = nextFp
+                }
+            }
+        }
+
+        // Observe Cloud Egress revocations: immediately cancel active run & scrub affected model context
+        scope.launch {
+            cloudEgressStore.grants.collect { currentGrants ->
+                val revoked = lastObservedEgressGrants - currentGrants
+                lastObservedEgressGrants = currentGrants
+                if (revoked.isNotEmpty()) {
+                    onCloudEgressRevoked(currentGrants)
+                }
+            }
+        }
+    }
+
+    private fun isolateSessionForPolicyChange(notice: String) {
+        sessionGeneration.incrementAndGet()
+        stopActiveRun()
+        synchronized(sessionHistory) { sessionHistory.clear() }
+        _messages.value = listOf(
+            ChatUiMessage(
+                isUser = false,
+                text = notice
+            )
+        )
+        _lastError.value = null
+        // Intentionally NEVER clears _pendingWriteRetry or _restoredPendingWrite!
+    }
+
+    private fun onCloudEgressRevoked(currentGrants: Set<String>) {
+        // Cancel any active run immediately so settings changes cannot race with outgoing model requests
+        if (activeJob?.isActive == true) {
+            stopActiveRun()
+        }
+        // Scrub any history turns that depended on revoked grants or one-time egress
+        synchronized(sessionHistory) {
+            val retained = sessionHistory.filter { msg ->
+                !msg.oneTimeEgressScoped && msg.egressProvenance.all { it.storageKey in currentGrants }
+            }
+            if (retained.size != sessionHistory.size) {
+                sessionHistory.clear()
+                sessionHistory.addAll(retained)
+            }
+        }
+    }
 
     fun sendMessage(rawInput: String) {
         val text = rawInput.trim()
@@ -132,10 +210,35 @@ class AgentSessionController(
             return
         }
 
+        // Synchronous double-check in case model config changed just before sendMessage (before collector ran)
+        if (boundProviderFingerprint != null && boundProviderFingerprint != provider.providerFingerprint) {
+            boundProviderFingerprint = provider.providerFingerprint
+            sessionGeneration.incrementAndGet()
+            synchronized(sessionHistory) { sessionHistory.clear() }
+            _messages.value = emptyList()
+        } else {
+            boundProviderFingerprint = provider.providerFingerprint
+        }
+
+        // Synchronous double-check on revoked cloud egress grants before snapshotting prior history
+        val liveGrants = cloudEgressStore.grants.value
+        val priorSnapshot = synchronized(sessionHistory) {
+            val valid = sessionHistory.filter { msg ->
+                (msg.providerFingerprint == null || msg.providerFingerprint == provider.providerFingerprint) &&
+                    !msg.oneTimeEgressScoped &&
+                    msg.egressProvenance.all { it.storageKey in liveGrants }
+            }
+            if (valid.size != sessionHistory.size) {
+                sessionHistory.clear()
+                sessionHistory.addAll(valid)
+            }
+            valid.toList()
+        }
+
         _lastError.value = null
-        _pendingWriteRetry.value = null
+        // IMPORTANT: Do NOT clear _pendingWriteRetry or _restoredPendingWrite on normal sendMessage!
+        val myGen = sessionGeneration.get()
         _messages.value = _messages.value + ChatUiMessage(isUser = true, text = text)
-        val priorSnapshot = synchronized(sessionHistory) { sessionHistory.toList() }
 
         activeJob = scope.launch {
             val result = runtime.executeRun(
@@ -144,42 +247,75 @@ class AgentSessionController(
                 modelProvider = provider
             )
 
-            _pendingWriteRetry.value = result.pendingWriteRetry
+            // Always preserve unresolved write state even if user started a new chat while write was in flight!
+            if (result.pendingWriteRetry != null) {
+                _pendingWriteRetry.value = result.pendingWriteRetry
+                _restoredPendingWrite.value = null
+            }
+
+            // Guard against late responses from old/superseded runs polluting a new chat session
+            if (sessionGeneration.get() != myGen) {
+                return@launch
+            }
 
             when (result.finalState) {
                 RunState.COMPLETED -> {
                     val reply = result.assistantMessage.orEmpty()
                     synchronized(sessionHistory) {
-                        sessionHistory.add(ModelMessage(role = ChatRole.USER, content = text))
-                        sessionHistory.add(ModelMessage(role = ChatRole.ASSISTANT, content = reply))
+                        if (sessionGeneration.get() == myGen) {
+                            sessionHistory.add(
+                                ModelMessage(
+                                    role = ChatRole.USER,
+                                    content = text,
+                                    providerFingerprint = provider.providerFingerprint,
+                                    egressProvenance = result.egressProvenanceUsed,
+                                    oneTimeEgressScoped = result.usedOneTimeEgress
+                                )
+                            )
+                            sessionHistory.add(
+                                ModelMessage(
+                                    role = ChatRole.ASSISTANT,
+                                    content = reply,
+                                    providerFingerprint = provider.providerFingerprint,
+                                    egressProvenance = result.egressProvenanceUsed,
+                                    oneTimeEgressScoped = result.usedOneTimeEgress
+                                )
+                            )
+                        }
                     }
-                    _messages.value = _messages.value + ChatUiMessage(
-                        isUser = false,
-                        text = reply,
-                        toolRecords = result.toolRecords,
-                        hasUncertainWrite = result.hasUncertainWrite
-                    )
+                    if (sessionGeneration.get() == myGen) {
+                        _messages.value = _messages.value + ChatUiMessage(
+                            isUser = false,
+                            text = reply,
+                            toolRecords = result.toolRecords,
+                            hasUncertainWrite = result.hasUncertainWrite
+                        )
+                    }
                 }
                 RunState.CANCELLED -> {
                     val msg = result.errorMessage ?: "Task stopped by user."
-                    _messages.value = _messages.value + ChatUiMessage(
-                        isUser = false,
-                        text = msg,
-                        toolRecords = result.toolRecords,
-                        isError = true,
-                        hasUncertainWrite = result.hasUncertainWrite
-                    )
+                    if (sessionGeneration.get() == myGen) {
+                        _messages.value = _messages.value + ChatUiMessage(
+                            isUser = false,
+                            text = msg,
+                            toolRecords = result.toolRecords,
+                            isError = true,
+                            hasUncertainWrite = result.hasUncertainWrite
+                        )
+                    }
                 }
                 else -> {
                     val msg = result.errorMessage ?: "Agent run failed."
-                    _lastError.value = msg
-                    _messages.value = _messages.value + ChatUiMessage(
-                        isUser = false,
-                        text = msg,
-                        toolRecords = result.toolRecords,
-                        isError = true,
-                        hasUncertainWrite = result.hasUncertainWrite
-                    )
+                    if (sessionGeneration.get() == myGen) {
+                        _lastError.value = msg
+                        _messages.value = _messages.value + ChatUiMessage(
+                            isUser = false,
+                            text = msg,
+                            toolRecords = result.toolRecords,
+                            isError = true,
+                            hasUncertainWrite = result.hasUncertainWrite
+                        )
+                    }
                 }
             }
         }
@@ -215,27 +351,60 @@ class AgentSessionController(
     fun retryPendingWriteWithSameKey() {
         val retry = _pendingWriteRetry.value ?: return
         if (activeJob?.isActive == true) return
+        val myGen = sessionGeneration.get()
         activeJob = scope.launch {
             val res = runtime.retryTimedOutWriteWithSameKey(retry)
             if (res.isSuccess) {
                 _pendingWriteRetry.value = null
+                _restoredPendingWrite.value = null
                 val label = if (res.status == ToolExecutionStatus.REPLAYED) {
-                    "Safe retry confirmed original write succeeded (replayed with same idempotencyKey; no duplicate created)."
+                    "Safe retry confirmed original write succeeded (replayed with same idempotencyKey; zero duplicate created)."
                 } else {
                     "Safe retry succeeded with original idempotencyKey."
                 }
-                _messages.value = _messages.value + ChatUiMessage(isUser = false, text = label)
+                if (sessionGeneration.get() == myGen) {
+                    _messages.value = _messages.value + ChatUiMessage(
+                        isUser = false,
+                        text = label,
+                        toolRecords = listOf(
+                            ToolExecutionRecord(
+                                toolCallId = "safe-retry-${retry.operationId}",
+                                appId = retry.trustRef.appId,
+                                appName = retry.trustRef.appName,
+                                aapToolName = retry.aapToolName,
+                                modelAlias = retry.aapToolName,
+                                sideEffect = SideEffect.WRITE,
+                                argumentKeys = retry.argumentKeys,
+                                status = res.status.name,
+                                idempotencyKey = retry.idempotencyKey,
+                                durationMs = res.durationMs
+                            )
+                        )
+                    )
+                }
             } else {
-                _lastError.value = res.safeErrorMessage ?: "Retry failed (${res.status})."
+                if (sessionGeneration.get() == myGen) {
+                    _lastError.value = res.safeErrorMessage ?: "Safe retry failed (${res.status})."
+                }
             }
         }
     }
 
+    /**
+     * Explicit user confirmation to clear an unresolved write after manually verifying the target app.
+     */
+    fun dismissPendingWrite() {
+        runtime.dismissUnresolvedWrite()
+        _pendingWriteRetry.value = null
+        _restoredPendingWrite.value = null
+    }
+
     fun startNewChat() {
+        sessionGeneration.incrementAndGet()
         stopActiveRun()
         synchronized(sessionHistory) { sessionHistory.clear() }
         _messages.value = emptyList()
-        _pendingWriteRetry.value = null
         _lastError.value = null
+        // IMPORTANT: Starting a new chat NEVER silently drops unresolved write state!
     }
 }

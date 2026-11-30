@@ -1,5 +1,6 @@
 package com.paos.protocol
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -252,11 +253,18 @@ class AapClient(private val transport: AapTransport) {
     ): VerifiedClientResponse {
         val raw = try {
             transport.sendRaw(requestJson, caller, timeoutMs)
+        } catch (e: CancellationException) {
+            // Never swallow caller coroutine cancellation!
+            throw e
         } catch (_: Exception) {
             val err = AapResponseEnvelope.error(
                 id = expectedId,
                 errorType = AapErrorType.EXECUTION_FAILED,
-                message = "Transport error while invoking remote app"
+                message = "Transport error while invoking remote app",
+                details = buildJsonObject {
+                    put("reason", "transportFailure")
+                    put("outcomeUnknown", true)
+                }
             )
             return VerifiedClientResponse(err, AapCodec.encodeResponse(err))
         }
@@ -279,7 +287,10 @@ class AapClient(private val transport: AapTransport) {
             id = id,
             errorType = AapErrorType.EXECUTION_FAILED,
             message = message,
-            details = buildJsonObject { put("reason", "protocolResponseViolation") },
+            details = buildJsonObject {
+                put("reason", "protocolResponseViolation")
+                put("outcomeUnknown", true)
+            },
             retryable = false
         )
 

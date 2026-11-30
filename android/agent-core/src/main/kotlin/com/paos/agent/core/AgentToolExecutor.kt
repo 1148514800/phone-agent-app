@@ -1,6 +1,7 @@
 package com.paos.agent.core
 
 import com.paos.protocol.AapConstants
+import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -29,7 +30,8 @@ data class AgentCallableTool(
     val outputSchema: JsonObject,
     val requiredPermissions: List<String>,
     val sideEffect: SideEffect,
-    val idempotencyRequired: Boolean
+    val idempotencyRequired: Boolean,
+    val outputDataClassification: DataClassification? = null
 )
 
 data class AgentToolCallRequest(
@@ -40,6 +42,14 @@ data class AgentToolCallRequest(
     val timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
 )
 
+enum class WriteOperationState {
+    NOT_SENT,
+    IN_FLIGHT,
+    CONFIRMED_SUCCESS,
+    DEFINITELY_FAILED,
+    OUTCOME_UNKNOWN
+}
+
 enum class ToolExecutionStatus {
     SUCCESS,
     REPLAYED,
@@ -48,6 +58,7 @@ enum class ToolExecutionStatus {
     INVALID_ARGUMENTS,
     IDEMPOTENCY_CONFLICT,
     TIMEOUT_OUTCOME_UNKNOWN,
+    OUTCOME_UNKNOWN,
     FAILED
 }
 
@@ -60,7 +71,8 @@ data class AgentToolCallResult(
     val durationMs: Long = 0L
 ) {
     val isSuccess: Boolean get() = status == ToolExecutionStatus.SUCCESS || status == ToolExecutionStatus.REPLAYED
-    val isOutcomeUncertain: Boolean get() = status == ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN
+    val isOutcomeUncertain: Boolean
+        get() = status == ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN || status == ToolExecutionStatus.OUTCOME_UNKNOWN
 }
 
 /**

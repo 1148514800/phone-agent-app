@@ -7,13 +7,14 @@ import com.paos.agent.core.AgentToolCallResult
 import com.paos.agent.core.AgentToolExecutor
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.protocol.AapErrorType
+import com.paos.protocol.SideEffect
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Restricted execution-only adapter exposing ONLY authorized, connected, conflict-free tools
- * to [com.paos.agent.core.AgentRuntime] (Phase 1 Section 4.1).
+ * to [com.paos.agent.core.AgentRuntime] (Phase 1 Section 4.1 & Phase 1.1 Sections 1, 3).
  *
  * AgentRuntime receives only [AgentToolExecutor] and never holds [PhoneGateway],
  * [PermissionStore], or [AppIdentityRegistryStore].
@@ -40,7 +41,8 @@ class GatewayAgentToolExecutor(
                             outputSchema = tool.outputSchema,
                             requiredPermissions = tool.requiredPermissions,
                             sideEffect = tool.sideEffect,
-                            idempotencyRequired = tool.idempotency.required
+                            idempotencyRequired = tool.idempotency.required,
+                            outputDataClassification = tool.outputDataClassification
                         )
                     )
                 }
@@ -105,13 +107,24 @@ class GatewayAgentToolExecutor(
         } else {
             val err = env.error
             val errType = err?.data?.errorType?.let { AapErrorType.fromNameOrNull(it) }
+            val detailsOutcomeUnknown = err?.data?.details?.get("outcomeUnknown")?.jsonPrimitive?.booleanOrNull == true
+            val isWriteOp = toolDescriptor.sideEffect != SideEffect.READ_ONLY
+
             val mappedStatus = when (errType) {
                 AapErrorType.PERMISSION_DENIED -> ToolExecutionStatus.DENIED_PERMISSION
                 AapErrorType.APP_UNAVAILABLE -> ToolExecutionStatus.DENIED_UNAVAILABLE
                 AapErrorType.INVALID_ARGUMENTS -> ToolExecutionStatus.INVALID_ARGUMENTS
                 AapErrorType.IDEMPOTENCY_CONFLICT -> ToolExecutionStatus.IDEMPOTENCY_CONFLICT
                 AapErrorType.EXECUTION_TIMEOUT -> ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN
-                else -> ToolExecutionStatus.FAILED
+                else -> {
+                    // Communication failures, malformed response parse failures, or outputSchema violations
+                    // AFTER crossing IPC for a write MUST NEVER be treated as "definitely not written".
+                    if (isWriteOp && (detailsOutcomeUnknown || errType == AapErrorType.EXECUTION_FAILED)) {
+                        ToolExecutionStatus.OUTCOME_UNKNOWN
+                    } else {
+                        ToolExecutionStatus.FAILED
+                    }
+                }
             }
             AgentToolCallResult(
                 status = mappedStatus,
@@ -120,6 +133,8 @@ class GatewayAgentToolExecutor(
                 safeErrorMessage = when (mappedStatus) {
                     ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN ->
                         "Execution timed out; remote write outcome is unknown. Retry only with the same idempotencyKey."
+                    ToolExecutionStatus.OUTCOME_UNKNOWN ->
+                        "Remote execution outcome is unknown (communication or response validation error after dispatch). Do not blindly repeat with a new key."
                     ToolExecutionStatus.DENIED_PERMISSION ->
                         "Permission denied for '${toolDescriptor.name}'."
                     ToolExecutionStatus.DENIED_UNAVAILABLE ->

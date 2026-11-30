@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.paos.model.openai.EndpointUrlNormalizer
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -92,7 +93,7 @@ class KeystoreSecretStore(context: Context) {
         return keyGen.generateKey()
     }
 
-    private fun normalizeUrl(url: String): String = url.trim().trimEnd('/').lowercase()
+    private fun normalizeUrl(url: String): String = EndpointUrlNormalizer.normalize(url)
 
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"

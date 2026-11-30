@@ -313,6 +313,9 @@ class PhoneGatewayTest {
                 idempotencyKey = "idem-outcheck-01"
             )
         )
-        assertEquals(com.paos.agent.core.ToolExecutionStatus.FAILED, execRes.status)
+        // Post-send outputSchema violation on a WRITE tool MUST be treated as OUTCOME_UNKNOWN (remote may have committed!)
+        assertEquals(com.paos.agent.core.ToolExecutionStatus.OUTCOME_UNKNOWN, execRes.status)
+        assertTrue(execRes.isOutcomeUncertain)
+        assertEquals(AapErrorType.EXECUTION_FAILED.name, execRes.errorType)
     }
 }

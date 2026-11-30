@@ -4,6 +4,8 @@ import android.content.Context
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressGrantKey
 import com.paos.agent.core.CloudEgressStore
+import com.paos.agent.core.PendingWriteJournal
+import com.paos.agent.core.PersistedPendingWriteSummary
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.model.openai.OpenAiCompatibleModelProvider
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,7 +25,7 @@ data class ModelConfigState(
 
 /**
  * Persists non-secret ModelProviderConfig alongside Keystore-protected API key binding.
- * Switching baseUrl or providerName invalidates old API key binding until re-confirmed.
+ * Switching baseUrl (case-preserving path) or providerName invalidates old API key binding until re-confirmed.
  */
 class ModelConfigStore(
     context: Context,
@@ -40,15 +42,20 @@ class ModelConfigStore(
         if (secError != null) return Result.failure(IllegalArgumentException(secError))
         if (newConfig.modelId.isBlank()) return Result.failure(IllegalArgumentException("Model ID must not be blank."))
 
+        val canonicalConfig = newConfig.copy(
+            providerName = newConfig.providerName.trim(),
+            baseUrl = newConfig.normalizedBaseUrl(),
+            modelId = newConfig.modelId.trim()
+        )
         val previous = _state.value.config
         val endpointChanged = previous != null && (
-            previous.normalizedBaseUrl().lowercase() != newConfig.normalizedBaseUrl().lowercase() ||
-                previous.providerName.trim() != newConfig.providerName.trim()
+            previous.normalizedBaseUrl() != canonicalConfig.normalizedBaseUrl() ||
+                previous.providerName.trim() != canonicalConfig.providerName.trim()
             )
 
         val trimmedKey = newApiKey?.trim().orEmpty()
         if (trimmedKey.isNotEmpty()) {
-            secretStore.saveApiKey(trimmedKey, newConfig.normalizedBaseUrl())
+            secretStore.saveApiKey(trimmedKey, canonicalConfig.normalizedBaseUrl())
         } else if (endpointChanged) {
             // Security requirement: never carry an old API key to a different provider or Base URL
             secretStore.clearApiKey()
@@ -59,7 +66,7 @@ class ModelConfigStore(
             )
         }
 
-        prefs.edit().putString(KEY_CONFIG, json.encodeToString(newConfig)).commit()
+        prefs.edit().putString(KEY_CONFIG, json.encodeToString(canonicalConfig)).commit()
         val updated = loadState()
         _state.value = updated
         return Result.success(updated)
@@ -98,6 +105,7 @@ class ModelConfigStore(
 /**
  * Persisted default-DENY Cloud Egress policy store bound to (appGrantScopeKey, providerFingerprint, dataScope).
  * Strictly independent from local APP read/write permissions.
+ * SENSITIVE_ONE_TIME_ONLY is never persisted or auto-allowed.
  */
 class SharedPrefsCloudEgressStore(context: Context) : CloudEgressStore {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -108,9 +116,13 @@ class SharedPrefsCloudEgressStore(context: Context) : CloudEgressStore {
         appGrantScopeKey: String,
         providerFingerprint: String,
         scope: CloudEgressDataScope
-    ): Boolean = CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey in _grants.value
+    ): Boolean {
+        if (scope == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) return false
+        return CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey in _grants.value
+    }
 
     override fun grant(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope) {
+        if (scope == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) return
         val updated = _grants.value + CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
         prefs.edit().putStringSet(KEY_GRANTS, updated).commit()
         _grants.value = updated
@@ -138,5 +150,32 @@ class SharedPrefsCloudEgressStore(context: Context) : CloudEgressStore {
     companion object {
         private const val PREFS_NAME = "paos_cloud_egress_v1"
         private const val KEY_GRANTS = "egress_grants"
+    }
+}
+
+/**
+ * Privacy-safe journal persisting metadata-only summary of unresolved OUTCOME_UNKNOWN writes
+ * across process exit. NEVER persists plaintext private arguments and NEVER auto-re-executes on startup.
+ */
+class SharedPrefsPendingWriteJournal(context: Context) : PendingWriteJournal {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    override fun load(): PersistedPendingWriteSummary? {
+        val raw = prefs.getString(KEY_SUMMARY, null) ?: return null
+        return runCatching { json.decodeFromString<PersistedPendingWriteSummary>(raw) }.getOrNull()
+    }
+
+    override fun save(summary: PersistedPendingWriteSummary) {
+        prefs.edit().putString(KEY_SUMMARY, json.encodeToString(summary)).commit()
+    }
+
+    override fun clear() {
+        prefs.edit().remove(KEY_SUMMARY).commit()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "paos_pending_write_journal_v1"
+        private const val KEY_SUMMARY = "pending_write_summary"
     }
 }

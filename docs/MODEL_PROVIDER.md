@@ -63,12 +63,13 @@ Only when all three stages succeed (`allPassed == true`) is the endpoint verifie
 
 ## 4. Transport & Credential Security
 
-- **HTTPS Mandatory**: `ModelProviderConfig.validateEndpointSecurity()` rejects `http://` and non-HTTPS schemes in production. Plaintext HTTP is permitted **only** when `allowInsecureHttpForTests == true` AND the host is strictly loopback (`127.0.0.1`, `localhost`, `::1`).
+- **HTTPS Mandatory & No Untrusted Redirects**: `ModelProviderConfig.validateEndpointSecurity()` rejects `http://` outside loopback tests, plus userinfo/query/fragment segments. `OpenAiCompatibleModelProvider` sets `conn.instanceFollowRedirects = false` and rejects all `3xx` redirects (`ModelErrorType.NETWORK_ERROR`) so `Authorization` headers and private data are never forwarded to unverified hosts/paths.
+- **Case-Preserving URL Normalization**: `EndpointUrlNormalizer.normalize(...)` lowercases only `scheme` and `host`, omits default ports (`:443` / `:80`), and preserves exact case in URL path segments across HTTP requests, `providerFingerprint`, `KeystoreSecretStore`, and `ModelConfigStore`.
 - **Android Network Security Config**:
   - Release/main manifest sets `android:usesCleartextTraffic="false"` and `@xml/network_security_config` with `cleartextTrafficPermitted="false"`.
   - Debug builds add an explicit loopback-only (`127.0.0.1`, `localhost`) exception strictly for automated Mock HTTP instrumentation tests.
 - **Unmodified TLS Verification**: `OpenAiCompatibleModelProvider` never installs custom trust-all `X509TrustManager` or permissive `HostnameVerifier` implementations.
 - **Secret Handling**:
-  - API keys are encrypted at rest with **AndroidKeyStore AES-256-GCM** (`KeystoreSecretStore`, key alias `paos_model_api_key_aes_gcm_v1`) and bound to the normalized `baseUrl`.
+  - API keys are encrypted at rest with **AndroidKeyStore AES-256-GCM** (`KeystoreSecretStore`, key alias `paos_model_api_key_aes_gcm_v1`) and bound to the exact case-preserving canonical `baseUrl`.
   - `ModelConfigStore.saveConfig(...)` clears any stored API key and refuses to save if `baseUrl` or `providerName` changes without the user explicitly re-entering the API key, preventing accidental credential leakage to a newly entered third-party endpoint.
-  - Error messages are scrubbed (`Bearer <redacted>`) and never written to Logcat with API key values.
+  - Error messages are scrubbed (`Bearer <redacted>` / `<redacted-key>`) and never written to Logcat with API key values.

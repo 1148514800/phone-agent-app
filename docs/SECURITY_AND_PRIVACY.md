@@ -48,11 +48,18 @@ Phase 1 enforces **strict separation** between local on-device permission and cl
 | **Layer 1: Local APP Permission** | `SharedPrefsPermissionStore` keyed by `TrustedAppIdentity.grantScopeKey` (`deviceId\|transportKind\|principalId\|appId`) + `permission` (`notes.read`, `notes.write`) | **DENY** | Whether Phone Agent may call a tool on the local Android APP over Binder. |
 | **Layer 2: Cloud Data Egress Policy** | `SharedPrefsCloudEgressStore` keyed by `appGrantScopeKey\|providerFingerprint\|dataScope` (`cloud.egress.summary` / `cloud.egress.content`) | **DENY** | Whether data returned by a local `READ_ONLY` tool may be included in an outgoing HTTPS request to a specific cloud `(baseUrl, modelId)`. |
 
-### Privacy Guarantees
-- Granting `notes.read` **never** implicitly permits uploading note titles or note bodies to a cloud LLM.
-- Switching the cloud provider or `modelId` changes `providerFingerprint`, automatically invalidating previous cloud egress grants until the user grants egress for the new provider/model.
-- When `READ_ONLY` output contains private body keys (`content`, `body`, `text`, `secret`, `message`, `payload`), `CloudEgressClassifier` requires `cloud.egress.content`; metadata/list summaries require `cloud.egress.summary`.
-- If cloud egress is denied (both persistently and on any one-time prompt), the raw output is stripped **before** entering `workingMessages` and **never** leaves the device over HTTP (verified in both JVM Mock HTTP tests and Android E2E Mock HTTP tests).
+### Privacy Guarantees (`v0.2.1` Unified `DataClassification` Policy)
+- Granting `notes.read` or approving a `WRITE` tool **never** implicitly permits uploading returned app data to a cloud LLM.
+- Tools declare optional `outputDataClassification` (`public`, `metadata`, `private_content`, `sensitive`). Any tool omitting `outputDataClassification` (`null`) defaults strictly to `private_content` (no top-level field-name blacklist heuristics!).
+- Classification is enforced uniformly on **both read AND write** tool outputs:
+  - `public`: allowed without extra cloud egress grant.
+  - `metadata`: requires `cloud.egress.summary` or one-time `ALLOW_ONCE`.
+  - `private_content` (and undeclared `null`): requires `cloud.egress.content` or one-time `ALLOW_ONCE`.
+  - `sensitive`: **automatic persistent upload is prohibited by default** (`SENSITIVE_ONE_TIME_ONLY`).
+- Switching provider name, Base URL (preserving path case), or `modelId` changes `providerFingerprint`, immediately isolates the session, cancels any active run, and invalidates prior cloud egress grants so zero historical private summaries can enter HTTP requests to the new provider.
+- Revoking cloud egress immediately cancels any active run, scrubs affected local model history, and is re-checked right before **every** outgoing `ModelProvider.complete(...)` request (`CLOUD_EGRESS_REVOKED`). One-time `ALLOW_ONCE` consent is strictly scoped to that single run and never reused across subsequent runs.
+- If cloud egress is denied, raw output is stripped **before** entering `workingMessages` and **never** leaves the device over HTTP (verified in both JVM Mock HTTP and Android E2E Mock HTTP tests inspecting full HTTP bodies).
+- **Important**: Revoking cloud authorization prevents future uploads and clears affected local model context, but cannot recall data already transmitted to the cloud provider.
 
 ---
 

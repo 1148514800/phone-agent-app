@@ -1,6 +1,7 @@
 package com.paos.agent.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonObject
 
 @Serializable
@@ -24,7 +25,10 @@ data class ModelMessage(
     val content: String? = null,
     val toolCalls: List<ToolCallSpec> = emptyList(),
     val toolCallId: String? = null,
-    val toolName: String? = null
+    val toolName: String? = null,
+    @Transient val providerFingerprint: String? = null,
+    @Transient val egressProvenance: Set<CloudEgressGrantKey> = emptySet(),
+    @Transient val oneTimeEgressScoped: Boolean = false
 )
 
 data class ModelToolDefinition(

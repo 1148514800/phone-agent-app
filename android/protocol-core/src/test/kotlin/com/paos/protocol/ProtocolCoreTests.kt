@@ -402,4 +402,55 @@ class ProtocolCoreTests {
         assertTrue(codeMismatch.isError)
         assertEquals(AapErrorType.EXECUTION_FAILED.name, codeMismatch.error?.data?.errorType)
     }
+
+    @Test
+    fun aapClientPropagatesCancellationExceptionAndSupportsBackwardCompatibleDataClassification() = runTest {
+        val caller = CallerContext("gateway:test", setOf("notes.read"))
+
+        // 1. AapClient MUST NOT swallow CancellationException
+        val cancellingTransport = object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                throw kotlinx.coroutines.CancellationException("caller cancelled")
+            }
+        }
+        var caughtCancel = false
+        try {
+            AapClient(cancellingTransport).callTool(caller, "notes.list", buildJsonObject {})
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            caughtCancel = true
+        }
+        assertTrue("AapClient must propagate CancellationException", caughtCancel)
+
+        // 2. Old tools/list without outputDataClassification deserializes as null; new values deserialize cleanly
+        val mixedToolsJson = """
+            {
+              "protocolVersion": "0.1",
+              "appId": "paos.compat",
+              "tools": [
+                {
+                  "name": "legacy.tool",
+                  "description": "Legacy app without classification",
+                  "inputSchema": {"type": "object"},
+                  "outputSchema": {"type": "object"},
+                  "requiredPermissions": [],
+                  "sideEffect": "read_only",
+                  "idempotency": {"required": false, "scope": "none"}
+                },
+                {
+                  "name": "modern.sensitive",
+                  "description": "Modern app declaring sensitive",
+                  "inputSchema": {"type": "object"},
+                  "outputSchema": {"type": "object"},
+                  "requiredPermissions": [],
+                  "sideEffect": "read_only",
+                  "idempotency": {"required": false, "scope": "none"},
+                  "outputDataClassification": "sensitive"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = AapCodec.json.decodeFromString(ToolsListResult.serializer(), mixedToolsJson)
+        assertEquals(null, parsed.tools[0].outputDataClassification)
+        assertEquals(DataClassification.SENSITIVE, parsed.tools[1].outputDataClassification)
+    }
 }

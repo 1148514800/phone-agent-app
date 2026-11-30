@@ -48,6 +48,21 @@ enum class SideEffect {
 }
 
 @Serializable
+enum class DataClassification {
+    @SerialName("public")
+    PUBLIC,
+
+    @SerialName("metadata")
+    METADATA,
+
+    @SerialName("private_content")
+    PRIVATE_CONTENT,
+
+    @SerialName("sensitive")
+    SENSITIVE
+}
+
+@Serializable
 data class IdempotencySpec(
     val required: Boolean,
     val scope: String = if (required) "caller_and_tool" else "none"
@@ -61,7 +76,8 @@ data class ToolDescriptor(
     val outputSchema: JsonObject,
     val requiredPermissions: List<String>,
     val sideEffect: SideEffect,
-    val idempotency: IdempotencySpec
+    val idempotency: IdempotencySpec,
+    val outputDataClassification: DataClassification? = null
 )
 
 @Serializable
