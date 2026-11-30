@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Scoped Android 11+ package visibility ONLY for AAP services.
+         Explicitly does NOT request QUERY_ALL_PACKAGES. -->
+    <queries>
+        <intent>
+            <action android:name="com.paos.action.AAP_SERVICE" />
+        </intent>
+    </queries>
+</manifest>

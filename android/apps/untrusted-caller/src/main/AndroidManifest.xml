@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Even if an untrusted app requests BIND_AGENT_APP, Android refuses to grant
+         signature-level permissions when signed with a different certificate. -->
+    <uses-permission android:name="com.paos.permission.BIND_AGENT_APP" />
+
+    <queries>
+        <package android:name="com.paos.notes" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:label="PAOS Untrusted Caller (Test)">
+        <!-- Decoy service signed with untrusted cert to verify Gateway rejects untrusted apps -->
+        <service
+            android:name=".UntrustedDecoyService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.paos.action.AAP_SERVICE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

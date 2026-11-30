@@ -1,0 +1,96 @@
+package com.paos.sdk
+
+import android.app.Service
+import android.content.Intent
+import android.os.Binder
+import android.os.IBinder
+import android.util.Log
+import com.paos.protocol.AapCodec
+import com.paos.protocol.AapDispatcher
+import com.paos.protocol.AapErrorType
+import com.paos.protocol.AapResponseEnvelope
+import com.paos.protocol.CallerContext
+import com.paos.transport.binder.BinderConstants
+import com.paos.transport.binder.IAapService
+import com.paos.transport.binder.IdentityVerificationResult
+import com.paos.transport.binder.PackageIdentityVerifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
+
+/**
+ * Unified Bound Service base class provided by the PAOS Android Agent SDK.
+ *
+ * Security guarantees enforced on EVERY IPC invocation:
+ * 1. Manifest service permission (`com.paos.permission.BIND_AGENT_APP`, signature level).
+ * 2. Runtime verification of `Binder.getCallingUid()`, resolved package name, and signing
+ *    certificate SHA-256 against the explicit trusted Gateway package (`com.paos.phoneagent`).
+ *    Arbitrary same-signed apps CANNOT bypass the trusted Gateway boundary.
+ * 3. Request JSON self-asserted identity fields are never trusted.
+ * 4. Full request/response payloads (which may include private user note content) are never logged.
+ */
+abstract class AgentAapService : Service() {
+
+    private val dispatcher: AapDispatcher by lazy { createDispatcher() }
+
+    protected abstract fun createDispatcher(): AapDispatcher
+
+    protected open fun trustedGatewayPackage(): String = BinderConstants.TRUSTED_GATEWAY_PACKAGE
+
+    protected open fun pinnedCertSha256(): String? = null
+
+    private val binder = object : IAapService.Stub() {
+        override fun execute(requestJson: String?, grantedPermissions: Array<out String>?): String {
+            val callingUid = Binder.getCallingUid()
+            val safeRequest = requestJson.orEmpty()
+            val requestId = AapCodec.parseRequest(safeRequest).getOrNull()?.id ?: JsonNull
+
+            val verification = PackageIdentityVerifier.verifyCallingGateway(
+                context = applicationContext,
+                callingUid = callingUid,
+                trustedGatewayPackage = trustedGatewayPackage(),
+                pinnedCertSha256 = pinnedCertSha256()
+            )
+
+            val verifiedIdentity = when (verification) {
+                is IdentityVerificationResult.Verified -> verification.identity
+                is IdentityVerificationResult.Rejected -> {
+                    Log.w(TAG, "Rejected untrusted IPC caller uid=$callingUid reason=${verification.reason}")
+                    return AapCodec.encodeResponse(
+                        AapResponseEnvelope.error(
+                            id = requestId,
+                            errorType = AapErrorType.PERMISSION_DENIED,
+                            message = "Untrusted IPC caller rejected"
+                        )
+                    )
+                }
+            }
+
+            val callerContext = CallerContext(
+                callerId = verifiedIdentity.canonicalCallerId,
+                grantedPermissions = grantedPermissions?.filterNotNull()?.toSet() ?: emptySet()
+            )
+
+            val token = Binder.clearCallingIdentity()
+            return try {
+                runBlocking(Dispatchers.IO) {
+                    dispatcher.handleRaw(safeRequest, callerContext)
+                }
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? {
+        if (intent?.action != BinderConstants.ACTION_AAP_SERVICE) {
+            Log.w(TAG, "Ignoring bind with unexpected action=${intent?.action}")
+            return null
+        }
+        return binder
+    }
+
+    companion object {
+        private const val TAG = "PaosAgentService"
+    }
+}

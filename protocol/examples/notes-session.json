@@ -1,0 +1,143 @@
+{
+  "description": "AAP v0.1 example request/response session against paos.notes",
+  "exchanges": [
+    {
+      "step": "1. Describe app",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "ex-1",
+        "method": "app/describe",
+        "params": {
+          "protocolVersion": "0.1"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "ex-1",
+        "result": {
+          "protocolVersion": "0.1",
+          "appId": "paos.notes",
+          "appName": "PAOS Notes",
+          "appVersion": "0.1.0",
+          "supportedProtocolVersions": ["0.1"],
+          "capabilities": {
+            "tools": true,
+            "idempotentWrites": true,
+            "maxPayloadBytes": 65536
+          }
+        }
+      }
+    },
+    {
+      "step": "2. List tools",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "ex-2",
+        "method": "tools/list",
+        "params": {
+          "protocolVersion": "0.1"
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "ex-2",
+        "result": {
+          "protocolVersion": "0.1",
+          "appId": "paos.notes",
+          "tools": [
+            {
+              "name": "notes.create",
+              "description": "Create a new note in private storage.",
+              "inputSchema": {
+                "type": "object",
+                "required": ["title", "content"],
+                "additionalProperties": false,
+                "properties": {
+                  "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                  "content": { "type": "string", "minLength": 0, "maxLength": 16384 }
+                }
+              },
+              "outputSchema": {
+                "type": "object",
+                "required": ["noteId", "title", "createdAt"],
+                "additionalProperties": false,
+                "properties": {
+                  "noteId": { "type": "string", "minLength": 1, "maxLength": 64 },
+                  "title": { "type": "string" },
+                  "createdAt": { "type": "string" }
+                }
+              },
+              "requiredPermissions": ["notes.write"],
+              "sideEffect": "write",
+              "idempotency": {
+                "required": true,
+                "scope": "caller_and_tool"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "3. Create note with idempotencyKey",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "ex-3",
+        "method": "tools/call",
+        "params": {
+          "protocolVersion": "0.1",
+          "name": "notes.create",
+          "idempotencyKey": "idem-20261130-001",
+          "arguments": {
+            "title": "Architecture Review",
+            "content": "Verify AAP v0.1 Binder transport and Room transactions."
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "ex-3",
+        "result": {
+          "protocolVersion": "0.1",
+          "toolName": "notes.create",
+          "output": {
+            "noteId": "7f3a1c80-5f9d-4c88-9b70-0b5b92ce1101",
+            "title": "Architecture Review",
+            "createdAt": "2026-11-30T10:30:00Z"
+          },
+          "replayed": false
+        }
+      }
+    },
+    {
+      "step": "4. Permission denied error example",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "ex-4",
+        "method": "tools/call",
+        "params": {
+          "protocolVersion": "0.1",
+          "name": "notes.list",
+          "arguments": {
+            "limit": 10
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "ex-4",
+        "error": {
+          "code": -32003,
+          "message": "Missing required permission: notes.read",
+          "data": {
+            "errorType": "PERMISSION_DENIED",
+            "retryable": false,
+            "details": {
+              "missingPermissions": ["notes.read"]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://paos.local/schemas/aap-v0.1.schema.json",
+  "title": "AAP v0.1 JSON-RPC Envelope and Method Schemas",
+  "type": "object",
+  "$defs": {
+    "requestId": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "integer" }
+      ]
+    },
+    "request": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method"],
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "$ref": "#/$defs/requestId" },
+        "method": {
+          "type": "string",
+          "enum": ["app/describe", "tools/list", "tools/call"]
+        },
+        "params": { "type": "object" }
+      }
+    },
+    "errorObject": {
+      "type": "object",
+      "required": ["code", "message", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "integer" },
+        "message": { "type": "string" },
+        "data": {
+          "type": "object",
+          "required": ["errorType", "retryable"],
+          "properties": {
+            "errorType": {
+              "type": "string",
+              "enum": [
+                "PARSE_ERROR",
+                "INVALID_REQUEST",
+                "METHOD_NOT_FOUND",
+                "INVALID_ARGUMENTS",
+                "TOOL_NOT_FOUND",
+                "APP_UNAVAILABLE",
+                "PERMISSION_DENIED",
+                "UNSUPPORTED_PROTOCOL_VERSION",
+                "IDEMPOTENCY_CONFLICT",
+                "EXECUTION_TIMEOUT",
+                "EXECUTION_FAILED",
+                "PAYLOAD_TOO_LARGE"
+              ]
+            },
+            "retryable": { "type": "boolean" },
+            "details": { "type": "object" }
+          }
+        }
+      }
+    },
+    "successResponse": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "result"],
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": { "$ref": "#/$defs/requestId" },
+        "result": { "type": "object" }
+      }
+    },
+    "errorResponse": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "error"],
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": { "const": "2.0" },
+        "id": {
+          "oneOf": [
+            { "$ref": "#/$defs/requestId" },
+            { "type": "null" }
+          ]
+        },
+        "error": { "$ref": "#/$defs/errorObject" }
+      }
+    }
+  }
+}

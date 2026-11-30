@@ -1,0 +1,31 @@
+pluginManagement {
+    repositories {
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "phone-agent-app"
+
+include(":android:protocol-core")
+include(":android:transport-binder")
+include(":android:agent-sdk")
+include(":android:phone-gateway")
+include(":android:phone-agent")
+include(":android:apps:notes")
+include(":android:apps:untrusted-caller")

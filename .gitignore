@@ -1,0 +1,34 @@
+# Project-isolated macOS development environment
+.dev-env/
+.paos-env-root
+
+# Android / Gradle local configuration & build outputs
+local.properties
+.gradle/
+build/
+**/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Signing keys & sensitive credentials
+*.jks
+*.keystore
+*.p12
+*.pem
+signing.properties
+
+# Emulator / AVD artifacts
+*.avd/
+*.img
+*.qcow2
+
+# IDE & OS metadata
+.idea/
+*.iml
+.DS_Store
+*.log
+*.swp
+*~

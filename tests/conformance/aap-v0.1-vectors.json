@@ -1,0 +1,258 @@
+{
+  "suite": "aap-v0.1-conformance",
+  "protocolVersion": "0.1",
+  "description": "Platform- and transport-agnostic JSON test vectors verifying AAP v0.1 envelope, versioning, schema validation, permissions, idempotency, and error handling across In-Memory and Binder transports.",
+  "cases": [
+    {
+      "id": "CV-01-describe-success",
+      "description": "app/describe returns stable appId, appVersion, supportedProtocolVersions, and capabilities",
+      "grantedPermissions": [],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-1\",\"method\":\"app/describe\",\"params\":{\"protocolVersion\":\"0.1\"}}",
+      "expect": {
+        "id": "cv-1",
+        "isError": false,
+        "resultFields": {
+          "protocolVersion": "0.1",
+          "appId": "paos.notes"
+        },
+        "resultHasKeys": ["appName", "appVersion", "supportedProtocolVersions", "capabilities"]
+      }
+    },
+    {
+      "id": "CV-02-describe-unsupported-version",
+      "description": "app/describe rejects unsupported protocol version",
+      "grantedPermissions": [],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-2\",\"method\":\"app/describe\",\"params\":{\"protocolVersion\":\"9.9\"}}",
+      "expect": {
+        "id": "cv-2",
+        "isError": true,
+        "errorCode": -32004,
+        "errorType": "UNSUPPORTED_PROTOCOL_VERSION"
+      }
+    },
+    {
+      "id": "CV-03-tools-list-success",
+      "description": "tools/list returns notes.create, notes.list, and notes.get with schemas and permissions",
+      "grantedPermissions": [],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-3\",\"method\":\"tools/list\",\"params\":{\"protocolVersion\":\"0.1\"}}",
+      "expect": {
+        "id": "cv-3",
+        "isError": false,
+        "resultFields": {
+          "protocolVersion": "0.1",
+          "appId": "paos.notes"
+        },
+        "expectedToolNames": ["notes.create", "notes.list", "notes.get"]
+      }
+    },
+    {
+      "id": "CV-04-parse-error",
+      "description": "Malformed JSON returns PARSE_ERROR with null id",
+      "grantedPermissions": ["notes.read", "notes.write"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"bad\",",
+      "expect": {
+        "id": null,
+        "isError": true,
+        "errorCode": -32700,
+        "errorType": "PARSE_ERROR"
+      }
+    },
+    {
+      "id": "CV-05-batch-rejected",
+      "description": "JSON-RPC batch array is rejected in AAP v0.1",
+      "grantedPermissions": ["notes.read"],
+      "rawRequest": "[{\"jsonrpc\":\"2.0\",\"id\":\"b1\",\"method\":\"app/describe\"}]",
+      "expect": {
+        "id": null,
+        "isError": true,
+        "errorCode": -32600,
+        "errorType": "INVALID_REQUEST"
+      }
+    },
+    {
+      "id": "CV-06-notification-rejected",
+      "description": "JSON-RPC notification without id is rejected in AAP v0.1",
+      "grantedPermissions": ["notes.read"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"method\":\"app/describe\"}",
+      "expect": {
+        "id": null,
+        "isError": true,
+        "errorCode": -32600,
+        "errorType": "INVALID_REQUEST"
+      }
+    },
+    {
+      "id": "CV-07-method-not-found",
+      "description": "Unknown JSON-RPC method returns METHOD_NOT_FOUND",
+      "grantedPermissions": ["notes.read"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/read\",\"params\":{}}",
+      "expect": {
+        "id": 7,
+        "isError": true,
+        "errorCode": -32601,
+        "errorType": "METHOD_NOT_FOUND"
+      }
+    },
+    {
+      "id": "CV-08-tool-not-found",
+      "description": "Unknown tool name returns TOOL_NOT_FOUND",
+      "grantedPermissions": ["notes.read", "notes.write"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-8\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.delete\",\"arguments\":{}}}",
+      "expect": {
+        "id": "cv-8",
+        "isError": true,
+        "errorCode": -32001,
+        "errorType": "TOOL_NOT_FOUND"
+      }
+    },
+    {
+      "id": "CV-09-unsupported-version-tools-call",
+      "description": "tools/call with unsupported protocolVersion returns UNSUPPORTED_PROTOCOL_VERSION",
+      "grantedPermissions": ["notes.read", "notes.write"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-9\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.2\",\"name\":\"notes.list\",\"arguments\":{\"limit\":5}}}",
+      "expect": {
+        "id": "cv-9",
+        "isError": true,
+        "errorCode": -32004,
+        "errorType": "UNSUPPORTED_PROTOCOL_VERSION"
+      }
+    },
+    {
+      "id": "CV-10-permission-denied-read",
+      "description": "notes.list without notes.read permission returns PERMISSION_DENIED",
+      "grantedPermissions": [],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-10\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.list\",\"arguments\":{\"limit\":5}}}",
+      "expect": {
+        "id": "cv-10",
+        "isError": true,
+        "errorCode": -32003,
+        "errorType": "PERMISSION_DENIED"
+      }
+    },
+    {
+      "id": "CV-11-permission-denied-write",
+      "description": "notes.create with only notes.read returns PERMISSION_DENIED",
+      "grantedPermissions": ["notes.read"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-11\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.create\",\"idempotencyKey\":\"cv-key-00011\",\"arguments\":{\"title\":\"Blocked\",\"content\":\"Should not persist\"}}}",
+      "expect": {
+        "id": "cv-11",
+        "isError": true,
+        "errorCode": -32003,
+        "errorType": "PERMISSION_DENIED"
+      }
+    },
+    {
+      "id": "CV-12-missing-idempotency-key",
+      "description": "notes.create without idempotencyKey returns INVALID_ARGUMENTS",
+      "grantedPermissions": ["notes.write"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-12\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.create\",\"arguments\":{\"title\":\"No Key\",\"content\":\"Body\"}}}",
+      "expect": {
+        "id": "cv-12",
+        "isError": true,
+        "errorCode": -32602,
+        "errorType": "INVALID_ARGUMENTS"
+      }
+    },
+    {
+      "id": "CV-13-schema-validation-missing-required",
+      "description": "notes.create missing required title returns INVALID_ARGUMENTS",
+      "grantedPermissions": ["notes.write"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-13\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.create\",\"idempotencyKey\":\"cv-key-00013\",\"arguments\":{\"content\":\"Missing title\"}}}",
+      "expect": {
+        "id": "cv-13",
+        "isError": true,
+        "errorCode": -32602,
+        "errorType": "INVALID_ARGUMENTS"
+      }
+    },
+    {
+      "id": "CV-14-schema-validation-additional-property",
+      "description": "notes.list rejects undeclared additionalProperties",
+      "grantedPermissions": ["notes.read"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-14\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.list\",\"arguments\":{\"limit\":10,\"sql\":\"DROP TABLE notes\"}}}",
+      "expect": {
+        "id": "cv-14",
+        "isError": true,
+        "errorCode": -32602,
+        "errorType": "INVALID_ARGUMENTS"
+      }
+    },
+    {
+      "id": "CV-15-schema-validation-limit-out-of-range",
+      "description": "notes.list rejects limit exceeding maximum 50",
+      "grantedPermissions": ["notes.read"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-15\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.list\",\"arguments\":{\"limit\":500}}}",
+      "expect": {
+        "id": "cv-15",
+        "isError": true,
+        "errorCode": -32602,
+        "errorType": "INVALID_ARGUMENTS"
+      }
+    },
+    {
+      "id": "CV-16-create-success",
+      "description": "notes.create succeeds with notes.write permission and valid idempotencyKey",
+      "grantedPermissions": ["notes.write"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-16\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.create\",\"idempotencyKey\":\"cv-idem-create-01\",\"arguments\":{\"title\":\"Vector Note\",\"content\":\"Conformance body\"}}}",
+      "expect": {
+        "id": "cv-16",
+        "isError": false,
+        "resultFields": {
+          "protocolVersion": "0.1",
+          "toolName": "notes.create",
+          "replayed": false
+        },
+        "outputHasKeys": ["noteId", "title", "createdAt"],
+        "outputFields": {
+          "title": "Vector Note"
+        }
+      }
+    },
+    {
+      "id": "CV-17-create-idempotent-replay",
+      "description": "Repeating notes.create with same idempotencyKey and same arguments replays original output",
+      "grantedPermissions": ["notes.write"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-17\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.create\",\"idempotencyKey\":\"cv-idem-create-01\",\"arguments\":{\"content\":\"Conformance body\",\"title\":\"Vector Note\"}}}",
+      "expect": {
+        "id": "cv-17",
+        "isError": false,
+        "resultFields": {
+          "protocolVersion": "0.1",
+          "toolName": "notes.create",
+          "replayed": true
+        },
+        "outputHasKeys": ["noteId", "title", "createdAt"],
+        "outputFields": {
+          "title": "Vector Note"
+        }
+      }
+    },
+    {
+      "id": "CV-18-create-idempotency-conflict",
+      "description": "Reusing idempotencyKey with different arguments returns IDEMPOTENCY_CONFLICT",
+      "grantedPermissions": ["notes.write"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-18\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.create\",\"idempotencyKey\":\"cv-idem-create-01\",\"arguments\":{\"title\":\"Different Title\",\"content\":\"Conformance body\"}}}",
+      "expect": {
+        "id": "cv-18",
+        "isError": true,
+        "errorCode": -32005,
+        "errorType": "IDEMPOTENCY_CONFLICT"
+      }
+    },
+    {
+      "id": "CV-19-list-success-after-create",
+      "description": "notes.list returns created note summary without exposing full content body",
+      "grantedPermissions": ["notes.read"],
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-19\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.list\",\"arguments\":{\"limit\":10,\"offset\":0}}}",
+      "expect": {
+        "id": "cv-19",
+        "isError": false,
+        "resultFields": {
+          "protocolVersion": "0.1",
+          "toolName": "notes.list"
+        },
+        "outputHasKeys": ["items", "totalCount", "hasMore"]
+      }
+    }
+  ]
+}

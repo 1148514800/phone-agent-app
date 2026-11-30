@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Custom signature-level permission owned by Phone Agent (com.paos.phoneagent).
+         Install Phone Agent first, then first-party PAOS APPs (e.g., PAOS Notes).
+         Explicitly does NOT declare QUERY_ALL_PACKAGES, Accessibility, Root, or Internet. -->
+    <permission
+        android:name="com.paos.permission.BIND_AGENT_APP"
+        android:protectionLevel="signature" />
+
+    <uses-permission android:name="com.paos.permission.BIND_AGENT_APP" />
+
+    <queries>
+        <intent>
+            <action android:name="com.paos.action.AAP_SERVICE" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".PhoneAgentApplication"
+        android:allowBackup="false"
+        android:label="PAOS Phone Agent"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

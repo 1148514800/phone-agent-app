@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Phase 0 Notes APP requires ZERO dangerous permissions, NO Internet,
+         NO Accessibility Service, NO Root, and NO QUERY_ALL_PACKAGES. -->
+
+    <application
+        android:name=".NotesApplication"
+        android:allowBackup="false"
+        android:label="PAOS Notes"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Protected by signature-level custom permission owned by com.paos.phoneagent
+             AND runtime UID + package + certificate SHA-256 verification on every call. -->
+        <service
+            android:name=".agent.NotesAgentService"
+            android:exported="true"
+            android:permission="com.paos.permission.BIND_AGENT_APP">
+            <intent-filter>
+                <action android:name="com.paos.action.AAP_SERVICE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
