@@ -12,6 +12,7 @@ import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapResponseEnvelope
 import com.paos.protocol.AapTransport
 import com.paos.protocol.CallerContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -97,6 +98,9 @@ class BinderAapTransport(
             timeoutResponse(requestId, timeoutMs)
         } catch (_: IpcTimeoutException) {
             timeoutResponse(requestId, timeoutMs)
+        } catch (e: CancellationException) {
+            // Propagate caller coroutine cancellation accurately (never convert into success/error JSON)
+            throw e
         }
     }
 
@@ -196,6 +200,8 @@ class BinderAapTransport(
                 )
             } catch (e: TimeoutCancellationException) {
                 throw e
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return AapCodec.encodeResponse(
                     AapResponseEnvelope.error(
@@ -216,129 +222,139 @@ class BinderAapTransport(
         )
     }
 
-    private suspend fun ensureBound(timeoutMs: Long): BoundHandle? = bindMutex.withLock {
-        synchronized(stateLock) {
-            val current = service
-            if (current != null && current.asBinder().isBinderAlive) {
-                _connectionState.value = BinderConnectionState.CONNECTED
-                return@withLock BoundHandle(currentGeneration, current)
-            }
-        }
+    private suspend fun ensureBound(timeoutMs: Long): BoundHandle? {
+        val bindStartNs = System.nanoTime()
+        return withTimeout(timeoutMs.coerceAtLeast(1L)) {
+            bindMutex.withLock {
+                val spentMs = (System.nanoTime() - bindStartNs) / 1_000_000L
+                val remainingBindBudgetMs = (timeoutMs - spentMs).coerceAtLeast(1L)
 
-        val myGen: Long
-        val deferred = CompletableDeferred<IAapService?>()
-        val staleConnToUnbind: ServiceConnection?
-
-        val conn = object : ServiceConnection {
-            private var boundGen: Long = -1L
-
-            fun attachGeneration(gen: Long): ServiceConnection {
-                boundGen = gen
-                return this
-            }
-
-            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                var unbindLate = false
                 synchronized(stateLock) {
-                    if (boundGen != currentGeneration) {
-                        unbindLate = true
-                    } else {
-                        val iface = IAapService.Stub.asInterface(binder)
-                        service = iface
-                        _connectionState.value = if (iface != null) {
-                            BinderConnectionState.CONNECTED
-                        } else {
-                            BinderConnectionState.UNAVAILABLE
+                    val current = service
+                    if (current != null && current.asBinder().isBinderAlive) {
+                        _connectionState.value = BinderConnectionState.CONNECTED
+                        return@withLock BoundHandle(currentGeneration, current)
+                    }
+                }
+
+                val myGen: Long
+                val deferred = CompletableDeferred<IAapService?>()
+                val staleConnToUnbind: ServiceConnection?
+
+                val conn = object : ServiceConnection {
+                    private var boundGen: Long = -1L
+
+                    fun attachGeneration(gen: Long): ServiceConnection {
+                        boundGen = gen
+                        return this
+                    }
+
+                    override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                        var unbindLate = false
+                        synchronized(stateLock) {
+                            if (boundGen != currentGeneration) {
+                                unbindLate = true
+                            } else {
+                                val iface = IAapService.Stub.asInterface(binder)
+                                service = iface
+                                _connectionState.value = if (iface != null) {
+                                    BinderConnectionState.CONNECTED
+                                } else {
+                                    BinderConnectionState.UNAVAILABLE
+                                }
+                                if (!deferred.isCompleted) deferred.complete(iface)
+                            }
                         }
-                        if (!deferred.isCompleted) deferred.complete(iface)
+                        if (unbindLate) {
+                            runCatching { appContext.unbindService(this) }
+                        }
+                    }
+
+                    override fun onServiceDisconnected(name: ComponentName?) {
+                        synchronized(stateLock) {
+                            if (boundGen == currentGeneration) {
+                                service = null
+                                _connectionState.value = BinderConnectionState.DISCONNECTED
+                            }
+                        }
+                    }
+
+                    override fun onBindingDied(name: ComponentName?) {
+                        synchronized(stateLock) {
+                            if (boundGen == currentGeneration) {
+                                service = null
+                                _connectionState.value = BinderConnectionState.UNAVAILABLE
+                                if (!deferred.isCompleted) deferred.complete(null)
+                            }
+                        }
+                    }
+
+                    override fun onNullBinding(name: ComponentName?) {
+                        synchronized(stateLock) {
+                            if (boundGen == currentGeneration) {
+                                service = null
+                                _connectionState.value = BinderConnectionState.UNAVAILABLE
+                                if (!deferred.isCompleted) deferred.complete(null)
+                            }
+                        }
                     }
                 }
-                if (unbindLate) {
-                    runCatching { appContext.unbindService(this) }
-                }
-            }
 
-            override fun onServiceDisconnected(name: ComponentName?) {
                 synchronized(stateLock) {
-                    if (boundGen == currentGeneration) {
-                        service = null
-                        _connectionState.value = BinderConnectionState.DISCONNECTED
-                    }
+                    staleConnToUnbind = activeConnection
+                    pendingConnect?.complete(null)
+                    currentGeneration += 1
+                    myGen = currentGeneration
+                    service = null
+                    activeConnection = conn.attachGeneration(myGen)
+                    pendingConnect = deferred
+                    _connectionState.value = BinderConnectionState.CONNECTING
                 }
-            }
 
-            override fun onBindingDied(name: ComponentName?) {
-                synchronized(stateLock) {
-                    if (boundGen == currentGeneration) {
-                        service = null
-                        _connectionState.value = BinderConnectionState.UNAVAILABLE
-                        if (!deferred.isCompleted) deferred.complete(null)
-                    }
+                if (staleConnToUnbind != null) {
+                    runCatching { appContext.unbindService(staleConnToUnbind) }
                 }
-            }
 
-            override fun onNullBinding(name: ComponentName?) {
-                synchronized(stateLock) {
-                    if (boundGen == currentGeneration) {
-                        service = null
-                        _connectionState.value = BinderConnectionState.UNAVAILABLE
-                        if (!deferred.isCompleted) deferred.complete(null)
-                    }
+                val intent = Intent(BinderConstants.ACTION_AAP_SERVICE).apply {
+                    component = componentName
                 }
+
+                val bound = try {
+                    appContext.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+                } catch (e: SecurityException) {
+                    invalidateGeneration(myGen)
+                    throw e
+                } catch (_: Exception) {
+                    invalidateGeneration(myGen)
+                    return@withLock null
+                }
+
+                if (!bound) {
+                    invalidateGeneration(myGen)
+                    return@withLock null
+                }
+
+                val bindTimeout = remainingBindBudgetMs.coerceAtMost(3_000L)
+                val iface = try {
+                    withTimeout(bindTimeout) { deferred.await() }
+                } catch (e: TimeoutCancellationException) {
+                    invalidateGeneration(myGen)
+                    if (bindTimeout >= remainingBindBudgetMs) throw e
+                    null
+                } catch (e: CancellationException) {
+                    invalidateGeneration(myGen)
+                    throw e
+                }
+
+                if (iface == null) {
+                    invalidateGeneration(myGen)
+                    return@withLock null
+                }
+
+                val stillCurrent = synchronized(stateLock) { myGen == currentGeneration && service != null }
+                if (stillCurrent) BoundHandle(myGen, iface) else null
             }
         }
-
-        synchronized(stateLock) {
-            staleConnToUnbind = activeConnection
-            pendingConnect?.complete(null)
-            currentGeneration += 1
-            myGen = currentGeneration
-            service = null
-            activeConnection = conn.attachGeneration(myGen)
-            pendingConnect = deferred
-            _connectionState.value = BinderConnectionState.CONNECTING
-        }
-
-        if (staleConnToUnbind != null) {
-            runCatching { appContext.unbindService(staleConnToUnbind) }
-        }
-
-        val intent = Intent(BinderConstants.ACTION_AAP_SERVICE).apply {
-            component = componentName
-        }
-
-        val bound = try {
-            appContext.bindService(intent, conn, Context.BIND_AUTO_CREATE)
-        } catch (e: SecurityException) {
-            invalidateGeneration(myGen)
-            throw e
-        } catch (_: Exception) {
-            invalidateGeneration(myGen)
-            return@withLock null
-        }
-
-        if (!bound) {
-            invalidateGeneration(myGen)
-            return@withLock null
-        }
-
-        val bindTimeout = timeoutMs.coerceAtMost(3_000L)
-        val iface = try {
-            withTimeout(bindTimeout) { deferred.await() }
-        } catch (e: TimeoutCancellationException) {
-            invalidateGeneration(myGen)
-            if (bindTimeout >= timeoutMs) throw e
-            null
-        }
-
-        if (iface == null) {
-            invalidateGeneration(myGen)
-            return@withLock null
-        }
-
-        // Confirm generation was not invalidated while awaiting
-        val stillCurrent = synchronized(stateLock) { myGen == currentGeneration && service != null }
-        return@withLock if (stillCurrent) BoundHandle(myGen, iface) else null
     }
 
     /**

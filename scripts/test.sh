@@ -19,8 +19,12 @@ for arg in "$@"; do
   esac
 done
 
-echo "=== 1. Running Pure-JVM Protocol & Conformance Tests ==="
-./gradlew :android:protocol-core:test --console=plain
+echo "=== 1. Running Pure-JVM Protocol, Agent Runtime & HTTP Provider Tests ==="
+./gradlew \
+  :android:protocol-core:test \
+  :android:agent-core:test \
+  :android:model-openai-compatible:test \
+  --console=plain
 
 echo ""
 echo "=== 2. Running Android Module Unit Tests ==="

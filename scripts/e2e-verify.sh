@@ -253,15 +253,49 @@ run_instrument "$SERIAL" 1 \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
 echo ""
-echo "=== [Privacy Check] Verify Private Note Bodies Never Logged to Logcat ==="
+echo "=== [Phase 1 UI & Integration] Chat Home, Keystore Model Config Persistence, Mock HTTP -> Real Binder Notes ==="
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase1AgentE2eUiTest#launchesDirectlyToChatAndSavesEncryptedModelConfigViaSettingsUi \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+sleep 1
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase1AgentE2eUiTest#verifyModelConfigPersistedAcrossRestart \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase1AgentE2eUiTest#mockHttpDrivesRealBinderNotesApproveRejectCloudEgressAndRevocation \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+# Confirm note created by Agent Chat approval is visibly rendered in Notes APP UI
+adb -s "$SERIAL" shell am start -W -n com.paos.notes/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/notes_phase1_ui.xml
+UI_P1_XML="$(adb -s "$SERIAL" shell cat /sdcard/notes_phase1_ui.xml)"
+if echo "$UI_P1_XML" | grep -Fq "Phase1_Chat_Approved_Note"; then
+  echo "[PASS] Notes APP Compose UI displays 'Phase1_Chat_Approved_Note' created via Agent Chat approval!"
+else
+  echo "ERROR: Notes APP UI dump did not contain 'Phase1_Chat_Approved_Note'" >&2
+  exit 1
+fi
+
+echo ""
+echo "=== [Privacy Check] Verify Private Note Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
-for secret in "Typed_via_real_Notes_Compose_UI" "Created_via_Phone_Agent_UI"; do
+for secret in \
+  "Typed_via_real_Notes_Compose_UI" \
+  "Created_via_Phone_Agent_UI" \
+  "Created_by_Agent_via_real_Binder_after_UI_approval" \
+  "sk-paos-keystore-verify-secret-42" \
+  "sk-mock-local-e2e-key"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
-    echo "ERROR: Private note body '$secret' leaked into logcat!" >&2
+    echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
     exit 1
   fi
 done
-echo "[PASS] Zero private note content bodies found in Logcat."
+echo "[PASS] Zero private note bodies or API keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 E2E VERIFICATION CHECKS PASSED ==="

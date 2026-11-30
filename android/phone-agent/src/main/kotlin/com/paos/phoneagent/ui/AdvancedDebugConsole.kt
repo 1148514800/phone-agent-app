@@ -1,0 +1,526 @@
+package com.paos.phoneagent.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.paos.gateway.AppConnectionStatus
+import com.paos.gateway.CallHistoryEntry
+import com.paos.gateway.DiscoveredApp
+import com.paos.gateway.GatewayCallResult
+import com.paos.gateway.PhoneGateway
+import com.paos.protocol.AapConstants
+import com.paos.protocol.SideEffect
+import com.paos.protocol.ToolDescriptor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.util.UUID
+
+private val debugPrettyJson = Json { prettyPrint = true; encodeDefaults = true }
+
+/**
+ * Advanced Protocol & Manual Tool Debug Console (moved from default home to Settings in Phase 1).
+ * Strictly isolated from the Agent Runtime execution path.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AdvancedDebugConsoleScreen(
+    gateway: PhoneGateway,
+    onRescan: () -> Unit,
+    onBack: () -> Unit
+) {
+    val apps by gateway.apps.collectAsState()
+    val grants by gateway.permissionStore.grants.collectAsState()
+    val history by gateway.historyStore.history.collectAsState()
+
+    var subTab by remember { mutableIntStateOf(0) }
+    var invokeTarget by remember { mutableStateOf<Pair<DiscoveredApp, ToolDescriptor>?>(null) }
+
+    val currentInvoke = invokeTarget
+    if (currentInvoke != null) {
+        ManualToolInvocationScreen(
+            gateway = gateway,
+            app = currentInvoke.first,
+            tool = currentInvoke.second,
+            grantedPermissions = grants[currentInvoke.first.identity.grantScopeKey].orEmpty(),
+            onBack = { invokeTarget = null }
+        )
+        return
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Advanced Tool Console", fontWeight = FontWeight.SemiBold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_debug_back")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onRescan, modifier = Modifier.testTag("btn_debug_rescan")) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Rescan")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            TabRow(selectedTabIndex = subTab) {
+                Tab(
+                    selected = subTab == 0,
+                    onClick = { subTab = 0 },
+                    text = { Text("Tools & Schemas") }
+                )
+                Tab(
+                    selected = subTab == 1,
+                    onClick = { subTab = 1 },
+                    text = { Text("Gateway History (${history.size})") }
+                )
+            }
+
+            if (subTab == 0) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(apps, key = { it.identity.grantScopeKey + ":" + it.serviceName }) { app ->
+                        val appGrants = grants[app.identity.grantScopeKey].orEmpty()
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = Color.White)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text("${app.appName} (${app.appId})", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "${app.packageName} • v${app.appVersion} • ${app.status}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (app.tools.isNotEmpty()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    HorizontalDivider()
+                                    Spacer(Modifier.height(8.dp))
+                                    app.tools.forEach { tool ->
+                                        var showSchema by remember(tool.name) { mutableStateOf(false) }
+                                        Card(
+                                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                            colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC))
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        tool.name,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Button(
+                                                        onClick = { invokeTarget = app to tool },
+                                                        modifier = Modifier.testTag("btn_invoke_${tool.name}")
+                                                    ) {
+                                                        Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Invoke")
+                                                    }
+                                                }
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    AssistChip(onClick = {}, label = { Text(tool.sideEffect.name.lowercase()) })
+                                                    tool.requiredPermissions.forEach { perm ->
+                                                        val ok = perm in appGrants
+                                                        AssistChip(onClick = {}, label = { Text(if (ok) "$perm ✓" else "$perm ✗") })
+                                                    }
+                                                }
+                                                TextButton(onClick = { showSchema = !showSchema }) {
+                                                    Text(if (showSchema) "Hide Schema" else "View Input Schema")
+                                                }
+                                                if (showSchema) {
+                                                    val schemaText = remember(tool.inputSchema) {
+                                                        debugPrettyJson.encodeToString(JsonObject.serializer(), tool.inputSchema)
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .background(Color(0xFF0F172A), RoundedCornerShape(6.dp))
+                                                            .horizontalScroll(rememberScrollState())
+                                                            .padding(10.dp)
+                                                    ) {
+                                                        Text(
+                                                            schemaText,
+                                                            color = Color(0xFFE2E8F0),
+                                                            fontFamily = FontFamily.Monospace,
+                                                            style = MaterialTheme.typography.bodySmall
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                GatewayHistoryList(
+                    history = history,
+                    onClear = { gateway.historyStore.clear() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GatewayHistoryList(history: List<CallHistoryEntry>, onClear: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Metadata only (no argument values or raw errors)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (history.isNotEmpty()) {
+                IconButton(onClick = onClear) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Clear History")
+                }
+            }
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(history, key = { it.id }) { entry ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color.White)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${entry.appId} / ${entry.toolName}", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (entry.success) "OK (${entry.durationMs}ms)" else "${entry.errorType} [${entry.errorCode ?: ""}]",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (entry.success) Color(0xFF15803D) else Color(0xFFB91C1C)
+                            )
+                        }
+                        Text(
+                            text = if (entry.argumentKeys.isEmpty()) "keys: (none)" else "keys: ${entry.argumentKeys.joinToString()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(entry.timestampIso, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ManualToolInvocationScreen(
+    gateway: PhoneGateway,
+    app: DiscoveredApp,
+    tool: ToolDescriptor,
+    grantedPermissions: Set<String>,
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val propsObj = tool.inputSchema["properties"] as? JsonObject ?: JsonObject(emptyMap())
+    val fieldValues = remember(tool.name) {
+        mutableStateMapOf<String, String>().apply {
+            propsObj.keys.forEach { key ->
+                this[key] = when (key) {
+                    "limit" -> "20"
+                    "offset" -> "0"
+                    else -> ""
+                }
+            }
+        }
+    }
+    var useRawJsonMode by remember { mutableStateOf(false) }
+    var rawArgsText by remember(tool.name) { mutableStateOf("{}") }
+    var idempotencyKey by remember(tool.name) {
+        mutableStateOf(if (tool.idempotency.required) "idem-${UUID.randomUUID().toString().take(12)}" else "")
+    }
+    var protocolVersion by remember { mutableStateOf(AapConstants.PROTOCOL_VERSION) }
+    var running by remember { mutableStateOf(false) }
+    var lastResult by remember { mutableStateOf<GatewayCallResult?>(null) }
+    var localParseError by remember { mutableStateOf<String?>(null) }
+
+    fun buildArgumentsFromFields(): JsonObject = buildJsonObject {
+        for ((key, propElem) in propsObj) {
+            val raw = fieldValues[key].orEmpty()
+            val propSchema = propElem as? JsonObject
+            val expectedType = propSchema?.get("type")?.jsonPrimitive?.content
+            if (raw.isEmpty() && expectedType != "string") continue
+            when (expectedType) {
+                "integer" -> {
+                    val parsedInt = raw.toLongOrNull()
+                    if (parsedInt != null) put(key, JsonPrimitive(parsedInt))
+                    else put(key, JsonPrimitive(raw))
+                }
+                "boolean" -> put(key, JsonPrimitive(raw.equals("true", ignoreCase = true)))
+                else -> put(key, JsonPrimitive(raw))
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(tool.name, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_back")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            val missing = tool.requiredPermissions.filterNot { it in grantedPermissions }
+            if (missing.isNotEmpty()) {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))) {
+                    Text(
+                        text = "Missing permission(s): ${missing.joinToString()}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF92400E),
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Raw JSON Arguments Mode")
+                Switch(
+                    checked = useRawJsonMode,
+                    onCheckedChange = { enabled ->
+                        if (enabled) {
+                            rawArgsText = debugPrettyJson.encodeToString(JsonObject.serializer(), buildArgumentsFromFields())
+                        }
+                        useRawJsonMode = enabled
+                        localParseError = null
+                    }
+                )
+            }
+
+            if (useRawJsonMode) {
+                OutlinedTextField(
+                    value = rawArgsText,
+                    onValueChange = { rawArgsText = it; localParseError = null },
+                    label = { Text("Arguments JSON") },
+                    minLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                propsObj.entries.forEach { (key, propElem) ->
+                    val propSchema = propElem as? JsonObject
+                    val typeName = propSchema?.get("type")?.jsonPrimitive?.content ?: "any"
+                    OutlinedTextField(
+                        value = fieldValues[key].orEmpty(),
+                        onValueChange = { fieldValues[key] = it },
+                        label = { Text("$key ($typeName)") },
+                        minLines = if (key == "content") 3 else 1,
+                        modifier = Modifier.fillMaxWidth().testTag("input_arg_$key")
+                    )
+                }
+            }
+
+            if (tool.idempotency.required || tool.sideEffect != SideEffect.READ_ONLY) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = idempotencyKey,
+                        onValueChange = { idempotencyKey = it },
+                        label = { Text("idempotencyKey") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = { idempotencyKey = "idem-${UUID.randomUUID().toString().take(12)}" }) {
+                        Text("New")
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = protocolVersion,
+                onValueChange = { protocolVersion = it },
+                label = { Text("protocolVersion") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (localParseError != null) {
+                Text(localParseError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+
+            Button(
+                onClick = {
+                    val args = if (useRawJsonMode) {
+                        try {
+                            Json.parseToJsonElement(rawArgsText).jsonObject
+                        } catch (e: Exception) {
+                            localParseError = "Invalid JSON: ${e.message}"
+                            return@Button
+                        }
+                    } else {
+                        buildArgumentsFromFields()
+                    }
+                    running = true
+                    localParseError = null
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            gateway.callTool(
+                                appId = app.appId,
+                                toolName = tool.name,
+                                arguments = args,
+                                idempotencyKey = idempotencyKey.takeIf { it.isNotBlank() },
+                                protocolVersion = protocolVersion.trim()
+                            )
+                        }
+                        lastResult = res
+                        running = false
+                    }
+                },
+                enabled = !running,
+                modifier = Modifier.fillMaxWidth().testTag("btn_execute_tool")
+            ) {
+                if (running) {
+                    CircularProgressIndicator(modifier = Modifier.height(18.dp).width(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Executing...")
+                } else {
+                    Text("Execute ${tool.name}")
+                }
+            }
+
+            val result = lastResult
+            if (result != null) {
+                val isErr = result.envelope.isError
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("card_tool_result"),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isErr) Color(0xFFFEF2F2) else Color(0xFFF0FDF4)
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = if (isErr) {
+                                "ERROR: ${result.envelope.error?.data?.errorType} (${result.envelope.error?.code}) • ${result.durationMs}ms"
+                            } else {
+                                "SUCCESS • ${result.durationMs}ms"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            color = if (isErr) Color(0xFF991B1B) else Color(0xFF166534),
+                            modifier = Modifier.testTag("txt_tool_result_header")
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val formatted = remember(result.rawResponseJson) {
+                            runCatching {
+                                val elem = Json.parseToJsonElement(result.rawResponseJson)
+                                debugPrettyJson.encodeToString(JsonElement.serializer(), elem)
+                            }.getOrDefault(result.rawResponseJson)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF0F172A), RoundedCornerShape(6.dp))
+                                .horizontalScroll(rememberScrollState())
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                formatted,
+                                color = Color(0xFFE2E8F0),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

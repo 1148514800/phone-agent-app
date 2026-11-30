@@ -25,6 +25,7 @@ android {
 
 dependencies {
     api(project(":android:protocol-core"))
+    api(project(":android:agent-core"))
     api(project(":android:transport-binder"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)

@@ -4,18 +4,16 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,19 +21,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material3.AssistChip
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,7 +61,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,29 +71,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.paos.agent.core.CloudEgressDataScope
+import com.paos.agent.core.CloudEgressStore
+import com.paos.agent.core.ConnectionTestReport
+import com.paos.agent.core.RunState
+import com.paos.agent.core.ToolExecutionRecord
 import com.paos.gateway.AppConnectionStatus
-import com.paos.gateway.CallHistoryEntry
 import com.paos.gateway.DiscoveredApp
-import com.paos.gateway.GatewayCallResult
 import com.paos.gateway.PhoneGateway
 import com.paos.gateway.RejectedEndpoint
 import com.paos.gateway.TrustedAppIdentity
+import com.paos.model.openai.ModelProviderConfig
+import com.paos.phoneagent.BuildConfig
 import com.paos.phoneagent.PhoneAgentApplication
-import com.paos.protocol.AapConstants
-import com.paos.protocol.SideEffect
-import com.paos.protocol.ToolDescriptor
+import com.paos.phoneagent.security.ModelConfigState
+import com.paos.phoneagent.security.ModelConfigStore
+import com.paos.phoneagent.session.AgentSessionController
+import com.paos.phoneagent.session.ChatUiMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import java.util.UUID
 
 private val AgentColorScheme = lightColorScheme(
     primary = Color(0xFF1D4ED8),
@@ -102,16 +106,21 @@ private val AgentColorScheme = lightColorScheme(
     surfaceVariant = Color(0xFFE7ECF5)
 )
 
-private val prettyJson = Json { prettyPrint = true; encodeDefaults = true }
+private val approvalPrettyJson = Json { prettyPrint = true }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val gateway = (application as PhoneAgentApplication).gateway
+        val app = application as PhoneAgentApplication
         setContent {
             MaterialTheme(colorScheme = AgentColorScheme) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-                    PhoneAgentRoot(gateway = gateway)
+                    PhoneAgentAppRoot(
+                        gateway = app.gateway,
+                        modelConfigStore = app.modelConfigStore,
+                        cloudEgressStore = app.cloudEgressStore,
+                        sessionController = app.sessionController
+                    )
                 }
             }
         }
@@ -120,24 +129,29 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PhoneAgentRoot(gateway: PhoneGateway) {
+private fun PhoneAgentAppRoot(
+    gateway: PhoneGateway,
+    modelConfigStore: ModelConfigStore,
+    cloudEgressStore: CloudEgressStore,
+    sessionController: AgentSessionController
+) {
     val apps by gateway.apps.collectAsState()
     val rejected by gateway.rejectedEndpoints.collectAsState()
     val grants by gateway.permissionStore.grants.collectAsState()
-    val history by gateway.historyStore.history.collectAsState()
+    val egressGrants by cloudEgressStore.grants.collectAsState()
+    val modelState by modelConfigStore.state.collectAsState()
     val scope = rememberCoroutineScope()
 
+    // Phase 1 default home screen is Chat (tab 0)
     var selectedTab by remember { mutableIntStateOf(0) }
     var isScanning by remember { mutableStateOf(false) }
-    var invokeTarget by remember { mutableStateOf<Pair<DiscoveredApp, ToolDescriptor>?>(null) }
+    var showDebugConsole by remember { mutableStateOf(false) }
 
     fun triggerRescan() {
         if (isScanning) return
         isScanning = true
         scope.launch {
-            withContext(Dispatchers.IO) {
-                gateway.rescanApps()
-            }
+            withContext(Dispatchers.IO) { gateway.rescanApps() }
             isScanning = false
         }
     }
@@ -146,14 +160,11 @@ private fun PhoneAgentRoot(gateway: PhoneGateway) {
         triggerRescan()
     }
 
-    val currentInvoke = invokeTarget
-    if (currentInvoke != null) {
-        ToolInvocationScreen(
+    if (showDebugConsole) {
+        AdvancedDebugConsoleScreen(
             gateway = gateway,
-            app = currentInvoke.first,
-            tool = currentInvoke.second,
-            grantedPermissions = grants[currentInvoke.first.identity.grantScopeKey].orEmpty(),
-            onBack = { invokeTarget = null }
+            onRescan = { triggerRescan() },
+            onBack = { showDebugConsole = false }
         )
         return
     }
@@ -163,26 +174,51 @@ private fun PhoneAgentRoot(gateway: PhoneGateway) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("PAOS Phone Agent", fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "Gateway & Tool Console • AAP v${AapConstants.PROTOCOL_VERSION}",
+                            text = when (selectedTab) {
+                                0 -> "PAOS Agent"
+                                1 -> "Apps & Permissions"
+                                else -> "Settings"
+                            },
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val subtitle = when (selectedTab) {
+                            0 -> modelState.config?.let { "${it.providerName} • ${it.modelId}" } ?: "Model not configured"
+                            1 -> "${apps.count { it.status == AppConnectionStatus.CONNECTED }} connected app(s)"
+                            else -> "Model API, Privacy & Diagnostics"
+                        }
+                        Text(
+                            text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("txt_topbar_subtitle")
                         )
                     }
                 },
                 actions = {
-                    if (isScanning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.padding(end = 14.dp).height(20.dp).width(20.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        IconButton(
-                            onClick = { triggerRescan() },
-                            modifier = Modifier.testTag("btn_rescan")
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Rescan Apps")
+                    when (selectedTab) {
+                        0 -> {
+                            IconButton(
+                                onClick = { sessionController.startNewChat() },
+                                modifier = Modifier.testTag("btn_new_chat")
+                            ) {
+                                Icon(Icons.Default.AddComment, contentDescription = "New Chat")
+                            }
+                        }
+                        1 -> {
+                            if (isScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.padding(end = 14.dp).size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                IconButton(
+                                    onClick = { triggerRescan() },
+                                    modifier = Modifier.testTag("btn_rescan")
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Rescan Apps")
+                                }
+                            }
                         }
                     }
                 },
@@ -194,52 +230,53 @@ private fun PhoneAgentRoot(gateway: PhoneGateway) {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    modifier = Modifier.testTag("tab_apps"),
-                    icon = { Icon(Icons.Default.Apps, contentDescription = null) },
-                    label = { Text("Apps (${apps.size})") }
+                    modifier = Modifier.testTag("tab_chat"),
+                    icon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) },
+                    label = { Text("Chat") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    modifier = Modifier.testTag("tab_permissions"),
-                    icon = { Icon(Icons.Default.Security, contentDescription = null) },
-                    label = { Text("Permissions") }
+                    modifier = Modifier.testTag("tab_apps"),
+                    icon = { Icon(Icons.Default.Apps, contentDescription = null) },
+                    label = { Text("Apps") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    modifier = Modifier.testTag("tab_history"),
-                    icon = { Icon(Icons.Default.History, contentDescription = null) },
-                    label = { Text("History (${history.size})") }
+                    modifier = Modifier.testTag("tab_settings"),
+                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    label = { Text("Settings") }
                 )
             }
         }
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             when (selectedTab) {
-                0 -> AppsAndToolsTab(
+                0 -> ChatHomeTab(
+                    sessionController = sessionController,
+                    modelState = modelState,
+                    onOpenSettings = { selectedTab = 2 }
+                )
+                1 -> AppsManagementTab(
                     apps = apps,
                     rejected = rejected,
                     grants = grants,
+                    egressGrants = egressGrants,
+                    modelState = modelState,
+                    cloudEgressStore = cloudEgressStore,
                     onRescan = { triggerRescan() },
-                    onInvokeTool = { app, tool -> invokeTarget = app to tool }
-                )
-                1 -> PermissionsTab(
-                    apps = apps,
-                    grants = grants,
-                    onToggle = { identity, perm, enabled ->
+                    onToggleLocalPerm = { identity, perm, enabled ->
                         if (enabled) gateway.permissionStore.grant(identity, perm)
                         else gateway.permissionStore.revoke(identity, perm)
                     },
-                    onRevokeAll = { identity -> gateway.permissionStore.revokeAll(identity) }
+                    onRevokeAllLocalPerms = { identity -> gateway.permissionStore.revokeAll(identity) }
                 )
-                2 -> HistoryTab(
-                    history = history,
-                    onClear = { gateway.historyStore.clear() }
+                2 -> SettingsTab(
+                    modelConfigStore = modelConfigStore,
+                    modelState = modelState,
+                    cloudEgressStore = cloudEgressStore,
+                    onOpenDebugConsole = { showDebugConsole = true }
                 )
             }
         }
@@ -247,255 +284,395 @@ private fun PhoneAgentRoot(gateway: PhoneGateway) {
 }
 
 @Composable
-private fun AppsAndToolsTab(
+private fun ChatHomeTab(
+    sessionController: AgentSessionController,
+    modelState: ModelConfigState,
+    onOpenSettings: () -> Unit
+) {
+    val messages by sessionController.messages.collectAsState()
+    val runStatus by sessionController.runStatus.collectAsState()
+    val pendingApproval by sessionController.pendingApproval.collectAsState()
+    val pendingEgress by sessionController.pendingEgress.collectAsState()
+    val pendingWriteRetry by sessionController.pendingWriteRetry.collectAsState()
+    val lastError by sessionController.lastError.collectAsState()
+
+    var inputText by remember { mutableStateOf("") }
+    val isRunning = runStatus.state == RunState.THINKING ||
+        runStatus.state == RunState.WAITING_APPROVAL ||
+        runStatus.state == RunState.EXECUTING_TOOL
+
+    Column(modifier = Modifier.fillMaxSize().testTag("screen_chat")) {
+        // Explicit cloud provider notice
+        if (!modelState.isReady) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Configure a cloud Model API in Settings to start chatting.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF92400E),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onOpenSettings, modifier = Modifier.testTag("btn_chat_go_settings")) {
+                        Text("Settings")
+                    }
+                }
+            }
+        } else {
+            val cfg = modelState.config!!
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFEFF6FF))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "Chat messages are sent to ${cfg.providerName} (${cfg.hostLabel()}). Local app data upload is disabled by default.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF1E40AF)
+                )
+            }
+        }
+
+        // Messages area
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item { Spacer(Modifier.height(6.dp)) }
+
+            if (messages.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                    ) {
+                        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("PAOS Personal Agent", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Ask a general question or ask me to read or create notes in PAOS Notes. Write actions always ask for your confirmation first.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(messages, key = { it.id }) { msg ->
+                ChatBubbleItem(msg)
+            }
+
+            item { Spacer(Modifier.height(8.dp)) }
+        }
+
+        // Safe same-key write retry banner when a write timed out
+        val retry = pendingWriteRetry
+        if (retry != null && !isRunning) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7ED))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Write outcome unknown (${retry.aapToolName}). Safe retry reuses the same idempotencyKey.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF9A3412),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { sessionController.retryPendingWriteWithSameKey() },
+                        modifier = Modifier.testTag("btn_retry_same_key")
+                    ) {
+                        Text("Retry Safe")
+                    }
+                }
+            }
+        }
+
+        // Live run state banner
+        if (isRunning) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFE0E7FF))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("bar_run_status"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = runStatus.statusMessage ?: runStatus.state.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF1E3A8A)
+                    )
+                }
+                TextButton(
+                    onClick = { sessionController.stopActiveRun() },
+                    modifier = Modifier.testTag("btn_stop_run")
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = null, tint = Color(0xFFB91C1C))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Stop", color = Color(0xFFB91C1C))
+                }
+            }
+        } else if (lastError != null) {
+            Text(
+                text = lastError!!,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+            )
+        }
+
+        // Chat composer bar
+        Surface(tonalElevation = 2.dp, color = Color.White) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    placeholder = { Text("Ask PAOS Agent...") },
+                    maxLines = 4,
+                    enabled = !isRunning,
+                    modifier = Modifier.weight(1f).testTag("input_chat_message")
+                )
+                FilledIconButton(
+                    onClick = {
+                        val toSend = inputText
+                        inputText = ""
+                        sessionController.sendMessage(toSend)
+                    },
+                    enabled = !isRunning && inputText.isNotBlank(),
+                    modifier = Modifier.testTag("btn_send_chat")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                }
+            }
+        }
+    }
+
+    // Write Approval Modal
+    val approval = pendingApproval
+    if (approval != null) {
+        val req = approval.request
+        val argsPretty = remember(req.approvalId) {
+            approvalPrettyJson.encodeToString(JsonObject.serializer(), req.arguments)
+        }
+        AlertDialog(
+            onDismissRequest = { sessionController.resolveApproval(false) },
+            modifier = Modifier.testTag("dialog_approval"),
+            title = { Text("Confirm ${req.sideEffect.name} Action", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Target App: ${req.trustRef.appName} (${req.trustRef.appId})", fontWeight = FontWeight.Medium)
+                    Text("Operation: ${req.aapToolName}", fontFamily = FontFamily.Monospace)
+                    Text(req.impactSummary, style = MaterialTheme.typography.bodySmall)
+                    Text("Parameters:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFF1F5F9), RoundedCornerShape(6.dp))
+                            .padding(8.dp)
+                    ) {
+                        Text(argsPretty, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { sessionController.resolveApproval(true) },
+                    modifier = Modifier.testTag("btn_approve_action")
+                ) {
+                    Text("Approve")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { sessionController.resolveApproval(false) },
+                    modifier = Modifier.testTag("btn_deny_action")
+                ) {
+                    Text("Deny")
+                }
+            }
+        )
+    }
+
+    // One-Time Cloud Egress Approval Modal
+    val egress = pendingEgress
+    if (egress != null) {
+        val req = egress.request
+        AlertDialog(
+            onDismissRequest = { sessionController.resolveCloudEgress(false) },
+            modifier = Modifier.testTag("dialog_egress"),
+            title = { Text("Allow Cloud Data Upload?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Source App: ${req.trustRef.appName} (${req.aapToolName})")
+                    Text("Cloud Provider: ${req.providerName} (${req.endpointHost})")
+                    Text("Data Scope: ${req.dataScope.displayLabel}", fontWeight = FontWeight.Medium)
+                    Text(req.outputPreviewSummary, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = "Allowing sends this tool output to the cloud provider once. Denied data is never transmitted.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { sessionController.resolveCloudEgress(true) },
+                    modifier = Modifier.testTag("btn_egress_allow_once")
+                ) {
+                    Text("Allow Once")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { sessionController.resolveCloudEgress(false) },
+                    modifier = Modifier.testTag("btn_egress_deny")
+                ) {
+                    Text("Deny")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ChatBubbleItem(msg: ChatUiMessage) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (msg.isUser) Alignment.End else Alignment.Start
+    ) {
+        if (!msg.isUser && msg.toolRecords.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(0.92f).padding(bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                msg.toolRecords.forEach { rec ->
+                    ToolRecordPill(rec)
+                }
+            }
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(if (msg.isUser) 0.82f else 0.92f),
+            colors = CardDefaults.cardColors(
+                containerColor = when {
+                    msg.isUser -> MaterialTheme.colorScheme.primary
+                    msg.isError -> Color(0xFFFEF2F2)
+                    msg.hasUncertainWrite -> Color(0xFFFFF7ED)
+                    else -> Color.White
+                }
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        ) {
+            Text(
+                text = msg.text,
+                color = when {
+                    msg.isUser -> Color.White
+                    msg.isError -> Color(0xFF991B1B)
+                    else -> Color(0xFF0F172A)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolRecordPill(rec: ToolExecutionRecord) {
+    val badgeColor = when {
+        rec.outcomeUncertain -> Color(0xFFC2410C)
+        rec.cloudEgressBlocked -> Color(0xFFB45309)
+        rec.status == "SUCCESS" || rec.status == "REPLAYED" -> Color(0xFF15803D)
+        else -> Color(0xFFB91C1C)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFFF1F5F9), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "${rec.aapToolName} (${rec.appId})",
+            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            text = "${rec.status} • ${rec.durationMs}ms",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = badgeColor
+        )
+    }
+}
+
+@Composable
+private fun AppsManagementTab(
     apps: List<DiscoveredApp>,
     rejected: List<RejectedEndpoint>,
     grants: Map<String, Set<String>>,
+    egressGrants: Set<String>,
+    modelState: ModelConfigState,
+    cloudEgressStore: CloudEgressStore,
     onRescan: () -> Unit,
-    onInvokeTool: (DiscoveredApp, ToolDescriptor) -> Unit
+    onToggleLocalPerm: (identity: TrustedAppIdentity, permission: String, enabled: Boolean) -> Unit,
+    onRevokeAllLocalPerms: (identity: TrustedAppIdentity) -> Unit
 ) {
+    val providerCfg = modelState.config
+    val providerFp = providerCfg?.computeFingerprint()
+
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("screen_apps"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { Spacer(Modifier.height(4.dp)) }
 
         if (apps.isEmpty()) {
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color.White)
-                ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
+                Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                    Column(modifier = Modifier.padding(18.dp)) {
                         Text("No Agent-native APPs discovered", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Install PAOS Notes signed with the same development key, then tap Rescan.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Button(onClick = onRescan) {
-                            Icon(Icons.Default.Refresh, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Rescan Installed Apps")
-                        }
+                        Button(onClick = onRescan) { Text("Rescan Installed Apps") }
                     }
                 }
             }
         }
 
         items(apps, key = { it.identity.grantScopeKey + ":" + it.serviceName }) { app ->
-            AppCard(
-                app = app,
-                grantedPermissions = grants[app.identity.grantScopeKey].orEmpty(),
-                onInvokeTool = { tool -> onInvokeTool(app, tool) }
-            )
-        }
-
-        if (rejected.isNotEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "Blocked Untrusted Services (${rejected.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = Color(0xFF991B1B),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        rejected.forEach { rej ->
-                            Text(
-                                text = "• ${rej.packageName}: ${rej.reason}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF7F1D1D)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item { Spacer(Modifier.height(20.dp)) }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AppCard(
-    app: DiscoveredApp,
-    grantedPermissions: Set<String>,
-    onInvokeTool: (ToolDescriptor) -> Unit
-) {
-    val statusColor = when (app.status) {
-        AppConnectionStatus.CONNECTED -> Color(0xFF15803D)
-        AppConnectionStatus.DISCONNECTED -> Color(0xFFB45309)
-        AppConnectionStatus.UNAVAILABLE,
-        AppConnectionStatus.INCOMPATIBLE_PROTOCOL,
-        AppConnectionStatus.IDENTITY_CONFLICT,
-        AppConnectionStatus.INVALID_MANIFEST -> Color(0xFFB91C1C)
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(app.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "${app.appId} • v${app.appVersion}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .background(statusColor.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = app.status.name,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = statusColor
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Package: ${app.packageName} • Protocols: ${app.supportedProtocolVersions.joinToString().ifBlank { "none" }}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = app.statusDetail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            if (app.tools.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider()
-                Spacer(Modifier.height(8.dp))
-                Text("Tools (${app.tools.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(8.dp))
-
-                app.tools.forEach { tool ->
-                    var showSchema by remember(tool.name) { mutableStateOf(false) }
-                    Card(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC))
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = tool.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Button(
-                                    onClick = { onInvokeTool(tool) },
-                                    modifier = Modifier.testTag("btn_invoke_${tool.name}")
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Invoke")
-                                }
-                            }
-                            Text(
-                                text = tool.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                AssistChip(onClick = {}, label = { Text(tool.sideEffect.name.lowercase()) })
-                                if (tool.idempotency.required) {
-                                    AssistChip(onClick = {}, label = { Text("idempotent") })
-                                }
-                                tool.requiredPermissions.forEach { perm ->
-                                    val ok = perm in grantedPermissions
-                                    AssistChip(
-                                        onClick = {},
-                                        label = { Text(if (ok) "$perm ✓" else "$perm ✗") }
-                                    )
-                                }
-                            }
-                            TextButton(onClick = { showSchema = !showSchema }) {
-                                Text(if (showSchema) "Hide Input Schema" else "View Input Schema")
-                            }
-                            if (showSchema) {
-                                val schemaText = remember(tool.inputSchema) {
-                                    prettyJson.encodeToString(JsonObject.serializer(), tool.inputSchema)
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(Color(0xFF0F172A), RoundedCornerShape(6.dp))
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(10.dp)
-                                ) {
-                                    Text(
-                                        text = schemaText,
-                                        color = Color(0xFFE2E8F0),
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PermissionsTab(
-    apps: List<DiscoveredApp>,
-    grants: Map<String, Set<String>>,
-    onToggle: (identity: TrustedAppIdentity, permission: String, granted: Boolean) -> Unit,
-    onRevokeAll: (identity: TrustedAppIdentity) -> Unit
-) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Default policy is DENY. Permissions are cryptographically bound to verified app identity (package + cert + appId).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        items(apps.filter { it.status == AppConnectionStatus.CONNECTED }, key = { it.identity.grantScopeKey }) { app ->
             val appGrants = grants[app.identity.grantScopeKey].orEmpty()
+            val statusColor = when (app.status) {
+                AppConnectionStatus.CONNECTED -> Color(0xFF15803D)
+                AppConnectionStatus.DISCONNECTED -> Color(0xFFB45309)
+                else -> Color(0xFFB91C1C)
+            }
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White)
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -503,380 +680,406 @@ private fun PermissionsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(app.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                "${app.appId} (${app.packageName})",
+                                "${app.appId} • v${app.appVersion} • ${app.packageName}",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (appGrants.isNotEmpty()) {
-                            TextButton(
-                                onClick = { onRevokeAll(app.identity) },
-                                modifier = Modifier.testTag("btn_revoke_all_${app.appId}")
-                            ) {
-                                Text("Revoke All")
-                            }
+                        Box(
+                            modifier = Modifier
+                                .background(statusColor.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(app.status.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = statusColor)
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    val perms = app.allRequiredPermissions
-                    if (perms.isEmpty()) {
-                        Text("No permissions declared.", style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        perms.forEach { perm ->
+
+                    if (app.status == AppConnectionStatus.IDENTITY_CONFLICT) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Blocked: ${app.statusDetail}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFB91C1C)
+                        )
+                    } else if (app.status == AppConnectionStatus.CONNECTED) {
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Local APP Permissions", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            if (appGrants.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { onRevokeAllLocalPerms(app.identity) },
+                                    modifier = Modifier.testTag("btn_revoke_all_${app.appId}")
+                                ) {
+                                    Text("Revoke All")
+                                }
+                            }
+                        }
+
+                        app.allRequiredPermissions.forEach { perm ->
                             val checked = perm in appGrants
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column {
                                     Text(perm, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
                                     Text(
-                                        text = if (checked) "Granted" else "Denied (default)",
+                                        text = if (checked) "Granted locally" else "Denied (default)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (checked) Color(0xFF15803D) else Color(0xFFB91C1C)
                                     )
                                 }
                                 Switch(
                                     checked = checked,
-                                    onCheckedChange = { onToggle(app.identity, perm, it) },
+                                    onCheckedChange = { onToggleLocalPerm(app.identity, perm, it) },
                                     modifier = Modifier.testTag("switch_perm_${app.appId}_$perm")
                                 )
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
 
-@Composable
-private fun HistoryTab(
-    history: List<CallHistoryEntry>,
-    onClear: () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Local Call History (metadata only; argument values & raw errors omitted)",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (history.isNotEmpty()) {
-                IconButton(onClick = onClear) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = "Clear History")
-                }
-            }
-        }
-        if (history.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No tool invocations recorded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(history, key = { it.id }) { entry ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = Color.White)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(8.dp))
+
+                        Text(
+                            text = if (providerCfg != null) {
+                                "Cloud Data Egress to ${providerCfg.providerName} (${providerCfg.hostLabel()})"
+                            } else {
+                                "Cloud Data Egress (configure a model provider first)"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Independent from local read/write permissions. Default is OFF.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (providerFp != null) {
+                            val summaryKey = "${app.identity.grantScopeKey}|$providerFp|${CloudEgressDataScope.APP_SUMMARY.id}"
+                            val contentKey = "${app.identity.grantScopeKey}|$providerFp|${CloudEgressDataScope.PRIVATE_CONTENT.id}"
+                            val summaryAllowed = summaryKey in egressGrants
+                            val contentAllowed = contentKey in egressGrants
+
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "${entry.appId} / ${entry.toolName}",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Text(
-                                    text = when {
-                                        entry.success && entry.replayed -> "REPLAYED (${entry.durationMs}ms)"
-                                        entry.success -> "OK (${entry.durationMs}ms)"
-                                        else -> "${entry.errorType} [${entry.errorCode ?: ""}] (${entry.durationMs}ms)"
+                                Text("Allow sending summaries/titles", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Switch(
+                                    checked = summaryAllowed,
+                                    onCheckedChange = { enabled ->
+                                        if (enabled) cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
+                                        else cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
                                     },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (entry.success) Color(0xFF15803D) else Color(0xFFB91C1C)
+                                    modifier = Modifier.testTag("switch_egress_${app.appId}_summary")
                                 )
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = if (entry.argumentKeys.isEmpty()) "keys: (none)" else "keys: ${entry.argumentKeys.joinToString(", ")}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = entry.timestampIso,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Allow sending full private content", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Switch(
+                                    checked = contentAllowed,
+                                    onCheckedChange = { enabled ->
+                                        if (enabled) cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                        else cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                    },
+                                    modifier = Modifier.testTag("switch_egress_${app.appId}_content")
+                                )
+                            }
                         }
                     }
                 }
-                item { Spacer(Modifier.height(16.dp)) }
+            }
+        }
+
+        if (rejected.isNotEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2))) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text("Blocked Untrusted Services (${rejected.size})", fontWeight = FontWeight.SemiBold, color = Color(0xFF991B1B))
+                        rejected.forEach { rej ->
+                            Text("• ${rej.packageName}: ${rej.reason}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF7F1D1D))
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun SettingsTab(
+    modelConfigStore: ModelConfigStore,
+    modelState: ModelConfigState,
+    cloudEgressStore: CloudEgressStore,
+    onOpenDebugConsole: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val existing = modelState.config
+
+    var providerName by remember(existing) { mutableStateOf(existing?.providerName ?: "OpenAI-Compatible") }
+    var baseUrl by remember(existing) { mutableStateOf(existing?.baseUrl ?: "https://api.openai.com/v1") }
+    var apiKeyInput by remember { mutableStateOf("") }
+    var modelId by remember(existing) { mutableStateOf(existing?.modelId ?: "") }
+    var timeoutSec by remember(existing) { mutableStateOf(((existing?.timeoutMs ?: 30_000L) / 1000L).toString()) }
+    var maxTokens by remember(existing) { mutableStateOf((existing?.maxOutputTokens ?: 1024).toString()) }
+
+    var saveFeedback by remember { mutableStateOf<String?>(null) }
+    var saveIsError by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var testReport by remember { mutableStateOf<ConnectionTestReport?>(null) }
+
+    val endpointChanged = existing != null && (
+        existing.normalizedBaseUrl().lowercase() != baseUrl.trim().trimEnd('/').lowercase() ||
+            existing.providerName.trim() != providerName.trim()
+        )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+            .testTag("screen_settings"),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Model API Configuration Card
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Cloud Model API (OpenAI-Compatible)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "API Keys are encrypted using Android Keystore (AES-256-GCM) and bound to the API Base URL.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = providerName,
+                    onValueChange = { providerName = it; saveFeedback = null },
+                    label = { Text("Provider Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("input_provider_name")
+                )
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it; saveFeedback = null },
+                    label = { Text("API Base URL (https://...)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("input_base_url")
+                )
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it; saveFeedback = null },
+                    label = {
+                        Text(
+                            if (modelState.hasBoundApiKey && !endpointChanged) {
+                                "API Key (stored encrypted; leave blank to keep)"
+                            } else {
+                                "API Key (required)"
+                            }
+                        )
+                    },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("input_api_key")
+                )
+                if (endpointChanged) {
+                    Text(
+                        text = "Provider or Base URL changed — re-enter API Key to confirm credential binding.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFB45309)
+                    )
+                }
+                OutlinedTextField(
+                    value = modelId,
+                    onValueChange = { modelId = it; saveFeedback = null },
+                    label = { Text("Model ID (must support Native Tool Calling)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("input_model_id")
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = timeoutSec,
+                        onValueChange = { timeoutSec = it },
+                        label = { Text("Timeout (s)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("input_timeout_sec")
+                    )
+                    OutlinedTextField(
+                        value = maxTokens,
+                        onValueChange = { maxTokens = it },
+                        label = { Text("Max Tokens") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("input_max_tokens")
+                    )
+                }
+
+                if (saveFeedback != null) {
+                    Text(
+                        text = saveFeedback!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (saveIsError) MaterialTheme.colorScheme.error else Color(0xFF15803D),
+                        modifier = Modifier.testTag("txt_save_feedback")
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val sec = timeoutSec.toLongOrNull()?.coerceIn(5L, 120L) ?: 30L
+                            val tok = maxTokens.toIntOrNull()?.coerceIn(64, 8192) ?: 1024
+                            val cfg = ModelProviderConfig(
+                                providerName = providerName.trim(),
+                                baseUrl = baseUrl.trim(),
+                                modelId = modelId.trim(),
+                                timeoutMs = sec * 1000L,
+                                maxOutputTokens = tok,
+                                allowInsecureHttpForTests = BuildConfig.DEBUG && (
+                                    baseUrl.trim().startsWith("http://127.0.0.1") ||
+                                        baseUrl.trim().startsWith("http://localhost")
+                                    )
+                            )
+                            val saved = modelConfigStore.saveConfig(cfg, apiKeyInput.takeIf { it.isNotBlank() })
+                            if (saved.isSuccess) {
+                                apiKeyInput = ""
+                                saveIsError = false
+                                saveFeedback = "Model configuration saved securely."
+                            } else {
+                                saveIsError = true
+                                saveFeedback = saved.exceptionOrNull()?.message ?: "Failed to save configuration."
+                            }
+                        },
+                        modifier = Modifier.weight(1f).testTag("btn_save_model_config")
+                    ) {
+                        Text("Save")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val provider = modelConfigStore.buildProvider()
+                            if (provider == null) {
+                                saveIsError = true
+                                saveFeedback = "Save a valid configuration and API Key first."
+                                return@OutlinedButton
+                            }
+                            testing = true
+                            testReport = null
+                            scope.launch {
+                                val report = withContext(Dispatchers.IO) { provider.testConnection() }
+                                testReport = report
+                                testing = false
+                            }
+                        },
+                        enabled = !testing,
+                        modifier = Modifier.weight(1f).testTag("btn_test_connection")
+                    ) {
+                        if (testing) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Testing...")
+                        } else {
+                            Text("Test Connection")
+                        }
+                    }
+                }
+
+                val report = testReport
+                if (report != null) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().testTag("card_connection_report"),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (report.fullyReady) Color(0xFFF0FDF4) else Color(0xFFFEF2F2)
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CapabilityStatusRow("1. Network Reachable", report.networkReachable)
+                            CapabilityStatusRow("2. Authentication Valid", report.authValid)
+                            CapabilityStatusRow("3. Native Tool Calling Supported", report.toolCallingSupported)
+                            Spacer(Modifier.height(4.dp))
+                            Text(report.summary, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Data Privacy Card
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Data Privacy & Cloud Egress", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Local app read/write permissions do NOT automatically grant cloud upload. Manage per-app cloud egress in the Apps tab or revoke all grants below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = { cloudEgressStore.revokeAll() },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB91C1C)),
+                    modifier = Modifier.testTag("btn_revoke_all_egress")
+                ) {
+                    Icon(Icons.Default.CloudOff, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Revoke All Cloud Data Egress Grants")
+                }
+            }
+        }
+
+        // Advanced Diagnostics Entry
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Advanced Diagnostics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Inspect AAP v0.1 schemas, manually invoke tools over Binder, and view metadata-only Gateway call history.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = onOpenDebugConsole,
+                    modifier = Modifier.fillMaxWidth().testTag("btn_open_debug_console")
+                ) {
+                    Icon(Icons.Default.Build, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Open Manual Tool & Schema Console")
+                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ToolInvocationScreen(
-    gateway: PhoneGateway,
-    app: DiscoveredApp,
-    tool: ToolDescriptor,
-    grantedPermissions: Set<String>,
-    onBack: () -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    val propsObj = tool.inputSchema["properties"] as? JsonObject ?: JsonObject(emptyMap())
-    val fieldValues = remember(tool.name) {
-        mutableStateMapOf<String, String>().apply {
-            propsObj.keys.forEach { key ->
-                this[key] = when (key) {
-                    "limit" -> "20"
-                    "offset" -> "0"
-                    else -> ""
-                }
-            }
-        }
-    }
-    var useRawJsonMode by remember { mutableStateOf(false) }
-    var rawArgsText by remember(tool.name) { mutableStateOf("{}") }
-    var idempotencyKey by remember(tool.name) {
-        mutableStateOf(if (tool.idempotency.required) "idem-${UUID.randomUUID().toString().take(12)}" else "")
-    }
-    var protocolVersion by remember { mutableStateOf(AapConstants.PROTOCOL_VERSION) }
-    var running by remember { mutableStateOf(false) }
-    var lastResult by remember { mutableStateOf<GatewayCallResult?>(null) }
-    var localParseError by remember { mutableStateOf<String?>(null) }
-
-    fun buildArgumentsFromFields(): JsonObject = buildJsonObject {
-        for ((key, propElem) in propsObj) {
-            val raw = fieldValues[key].orEmpty()
-            val propSchema = propElem as? JsonObject
-            val expectedType = propSchema?.get("type")?.jsonPrimitive?.content
-            if (raw.isEmpty() && expectedType != "string") continue
-            when (expectedType) {
-                "integer" -> {
-                    val parsedInt = raw.toLongOrNull()
-                    if (parsedInt != null) put(key, JsonPrimitive(parsedInt))
-                    else put(key, JsonPrimitive(raw)) // deliberately preserve to let schema validator reject
-                }
-                "boolean" -> put(key, JsonPrimitive(raw.equals("true", ignoreCase = true)))
-                else -> put(key, JsonPrimitive(raw))
-            }
-        }
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(tool.name, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                        Text(app.appId, style = MaterialTheme.typography.labelSmall)
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_back")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(tool.description, style = MaterialTheme.typography.bodyMedium)
-
-            val missing = tool.requiredPermissions.filterNot { it in grantedPermissions }
-            if (missing.isNotEmpty()) {
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))) {
-                    Text(
-                        text = "Missing permission(s): ${missing.joinToString()}. Calling now will verify real PERMISSION_DENIED enforcement.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF92400E),
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Raw JSON Arguments Mode", style = MaterialTheme.typography.bodyMedium)
-                Switch(
-                    checked = useRawJsonMode,
-                    onCheckedChange = { enabled ->
-                        if (enabled) {
-                            rawArgsText = prettyJson.encodeToString(JsonObject.serializer(), buildArgumentsFromFields())
-                        }
-                        useRawJsonMode = enabled
-                        localParseError = null
-                    }
-                )
-            }
-
-            if (useRawJsonMode) {
-                OutlinedTextField(
-                    value = rawArgsText,
-                    onValueChange = { rawArgsText = it; localParseError = null },
-                    label = { Text("Arguments JSON") },
-                    minLines = 5,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                propsObj.entries.forEach { (key, propElem) ->
-                    val propSchema = propElem as? JsonObject
-                    val typeName = propSchema?.get("type")?.jsonPrimitive?.content ?: "any"
-                    OutlinedTextField(
-                        value = fieldValues[key].orEmpty(),
-                        onValueChange = { fieldValues[key] = it },
-                        label = { Text("$key ($typeName)") },
-                        minLines = if (key == "content") 3 else 1,
-                        modifier = Modifier.fillMaxWidth().testTag("input_arg_$key")
-                    )
-                }
-            }
-
-            if (tool.idempotency.required || tool.sideEffect != SideEffect.READ_ONLY) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = idempotencyKey,
-                        onValueChange = { idempotencyKey = it },
-                        label = { Text("idempotencyKey (keep same to test replay)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedButton(onClick = {
-                        idempotencyKey = "idem-${UUID.randomUUID().toString().take(12)}"
-                    }) {
-                        Text("New")
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = protocolVersion,
-                onValueChange = { protocolVersion = it },
-                label = { Text("protocolVersion") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            if (localParseError != null) {
-                Text(localParseError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
-
-            Button(
-                onClick = {
-                    val args = if (useRawJsonMode) {
-                        try {
-                            Json.parseToJsonElement(rawArgsText).jsonObject
-                        } catch (e: Exception) {
-                            localParseError = "Invalid JSON object: ${e.message}"
-                            return@Button
-                        }
-                    } else {
-                        buildArgumentsFromFields()
-                    }
-                    running = true
-                    localParseError = null
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            gateway.callTool(
-                                appId = app.appId,
-                                toolName = tool.name,
-                                arguments = args,
-                                idempotencyKey = idempotencyKey.takeIf { it.isNotBlank() },
-                                protocolVersion = protocolVersion.trim()
-                            )
-                        }
-                        lastResult = res
-                        running = false
-                    }
-                },
-                enabled = !running,
-                modifier = Modifier.fillMaxWidth().testTag("btn_execute_tool")
-            ) {
-                if (running) {
-                    CircularProgressIndicator(modifier = Modifier.height(18.dp).width(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Executing via Binder IPC...")
-                } else {
-                    Text("Execute ${tool.name}")
-                }
-            }
-
-            val result = lastResult
-            if (result != null) {
-                val isErr = result.envelope.isError
-                Card(
-                    modifier = Modifier.fillMaxWidth().testTag("card_tool_result"),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isErr) Color(0xFFFEF2F2) else Color(0xFFF0FDF4)
-                    )
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = if (isErr) {
-                                "ERROR: ${result.envelope.error?.data?.errorType} (${result.envelope.error?.code}) • ${result.durationMs}ms"
-                            } else {
-                                "SUCCESS • ${result.durationMs}ms"
-                            },
-                            fontWeight = FontWeight.Bold,
-                            color = if (isErr) Color(0xFF991B1B) else Color(0xFF166534),
-                            modifier = Modifier.testTag("txt_tool_result_header")
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        val formatted = remember(result.rawResponseJson) {
-                            runCatching {
-                                val elem = Json.parseToJsonElement(result.rawResponseJson)
-                                prettyJson.encodeToString(JsonElement.serializer(), elem)
-                            }.getOrDefault(result.rawResponseJson)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color(0xFF0F172A), RoundedCornerShape(6.dp))
-                                .horizontalScroll(rememberScrollState())
-                                .padding(10.dp)
-                        ) {
-                            Text(
-                                text = formatted,
-                                color = Color(0xFFE2E8F0),
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                }
-            }
-        }
+private fun CapabilityStatusRow(label: String, ok: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(
+            imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+            contentDescription = null,
+            tint = if (ok) Color(0xFF15803D) else Color(0xFFB91C1C),
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = "$label: ${if (ok) "PASS" else "FAIL"}",
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = if (ok) Color(0xFF166534) else Color(0xFF991B1B)
+        )
     }
 }

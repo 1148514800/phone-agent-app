@@ -1,38 +1,43 @@
 # Personal Agent OS (PAOS) — Phased Development Roadmap
 
-## Phase 0 (Current) — Local Android Capability Infrastructure
+## Phase 0 (`v0.1.0`) & Phase 0.1 (`v0.1.1`) — COMPLETED & APPROVED
+Local Android capability infrastructure:
+- AAP v0.1 JSON-RPC 2.0 protocol specification, schema validator, and cross-language conformance vectors (`protocol/`, `tests/conformance/`, `android/protocol-core`).
+- Bounded Binder/AIDL transport (`transport-binder`), reusable `agent-sdk`, and `phone-gateway` with `TrustedAppIdentity` pinning, default-deny persisted permissions, and metadata-only call history.
+- Independent `Phone Agent` APK and offline `Notes` APK (Room DB + atomic write idempotency).
+- Reproducible isolated macOS project environment (`scripts/`).
 
-Goal: Prove transport-agnostic AAP v0.1 protocol, Agent SDK, Binder IPC, trust boundaries, permissions, and persistent idempotency with two independent Android APKs.
+---
 
-- AAP v0.1 JSON-RPC 2.0 protocol specification, schema validator, and cross-language conformance vectors.
-- Pure-JVM `protocol-core` + `InMemoryAapTransport`.
-- Android `transport-binder` (minimal AIDL) + `agent-sdk` + `phone-gateway`.
-- Independent `Phone Agent` APK (Gateway & Tool Console) and `Notes` APK (Room DB + atomic idempotency).
-- Reproducible, isolated macOS project-level development environment (`scripts/bootstrap.sh`, `emulator.sh`, etc.).
-- No LLM integration, no chat UI, no remote desktop connectivity.
+## Phase 1 (`v0.2.0`) — IMPLEMENTED (Pending Real-Model Criterion M Sign-Off)
 
-## Phase 1 — On-Device Agent Runtime & Multi-App Ecosystem
+Goal: Upgrade Phone Agent into a natural-language, multi-turn tool-calling mobile AI agent with strict security, write confirmation, and cloud data egress privacy boundaries—without modifying `Notes`.
 
-Goal: Connect real LLM reasoning (cloud / local / hybrid) to Phone Gateway and add a second & third Agent-native APP to validate zero-change Gateway extensibility.
+- Pure-JVM `android/agent-core` (`AgentRuntime`, `ModelProvider`, narrow `AgentToolExecutor`, `ToolRegistry`, bound `ApprovalGate`, default-deny `CloudEgressStore`, versioned `AgentSystemPrompt` `v1.0.0`).
+- Pure-JVM `android/model-openai-compatible` HTTPS Chat Completions adapter with Native Tool Calling and 3-stage `testConnection()`.
+- AndroidKeyStore AES-256-GCM URL-bound API key storage & in-app model configuration UI.
+- Chat-first Material 3 UI (`Chat` / `Apps` / `Settings` + isolated `AdvancedDebugConsole`).
+- Pre-hardening: Gateway dual `inputSchema`/`outputSchema` validation, `AapCodec` error-code/type consistency, `BoundedIpcExecutor` cancellation & semaphore safety, and legacy v0.1.0 prefs purge.
+- **Current Gate Status**: 53 / 53 automated tests (`34` JVM/Mock-HTTP + `19` Android Binder/UI) `PASS`. Criterion M (live real cloud LLM E2E) is `BLOCKED` pending user-supplied API credentials; Phase 2 entry awaits Criterion M completion.
 
-- Plug-in Model Harness abstraction (cloud APIs + local on-device runtime) strictly decoupled from Gateway and APPs.
-- Interactive chat/task UI in Phone Agent with explicit human-in-the-loop approval prompts for write/destructive tools.
-- Additional first-party APPs (e.g. `paos.tasks`, `paos.calendar`) built solely on `agent-sdk` without modifying Gateway routing.
-- Fine-grained audit log & per-invocation approval modes (deny / ask once / allow).
-- App-to-app collaboration mediated through Phone Gateway (with scoped delegation tokens).
+---
 
-## Phase 2 — Cross-Device Bridge (Desktop Agent <-> Phone Gateway)
+## Phase 2 — Multi-App Ecosystem, Local/Hybrid Models & Cross-Device Bridge
 
-Goal: Allow Desktop Agents to invoke Phone APPs and Phone Agent to invoke Desktop Harnesses/models securely.
+Entry Criteria: Phase 1 Criterion M verified `PASS` against a real OpenAI-compatible cloud model.
 
-- Authenticated HTTPS / mTLS local LAN transport and optional end-to-end encrypted relay transport implementing `AapTransport`.
-- Device pairing, certificate pinning, and device-scoped addressing (`deviceId + appId + toolName`) handled in Gateway.
-- Stateless **MCP Adapter** exposing permitted phone tools to desktop MCP clients (e.g. IDE/desktop coding agents) with automatic idempotency key generation and Gateway consent checks.
-- Notes and other Android APPs remain unchanged — zero remote networking code inside individual APPs.
+- Additional first-party Agent-native APPs (e.g., `paos.tasks`, `paos.calendar`) built solely on `agent-sdk` without modifying `PhoneGateway` or `AgentRuntime`.
+- Streaming model responses and optional local on-device `ModelProvider` / hybrid cloud-local routing.
+- Authenticated HTTPS / mTLS LAN transport and optional end-to-end encrypted relay implementing `AapTransport` so Desktop Agents can invoke Phone APPs and Phone Agent can invoke Desktop Harnesses.
+- Device pairing, certificate pinning, and device-scoped addressing (`deviceId + appId + toolName`) handled strictly at the Gateway layer.
+- Stateless **MCP Adapter** exposing permitted phone tools to desktop MCP clients while preserving Gateway permissions, approval rules, and idempotency keys.
+- Offline APPs (`Notes`, etc.) continue to require zero remote networking code or `INTERNET` permission.
+
+---
 
 ## Phase 3 — Production Hardening & Ecosystem Tooling
 
 - AAP v1.0 stabilization (protocol negotiation, pagination cursors, optional async job handles for long-running tools).
 - Cross-language SDKs (TypeScript / Python) verified against the shared `tests/conformance/` vector suite.
-- Hardware-backed Android Keystore attestation and scoped session grants.
+- Hardware-backed Android Keystore attestation, scoped delegation tokens for Gateway-mediated app-to-app collaboration, and optional encrypted session persistence.
 - Automated CI matrix running JVM conformance tests + headless ARM64/x86_64 emulator E2E suites.

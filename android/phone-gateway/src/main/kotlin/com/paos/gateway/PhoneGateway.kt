@@ -7,6 +7,7 @@ import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapResponseEnvelope
 import com.paos.protocol.AppDescribeResult
 import com.paos.protocol.CallerContext
+import com.paos.protocol.JsonSchemaValidator
 import com.paos.protocol.ToolsListResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -352,7 +353,7 @@ class PhoneGateway(
             return GatewayCallResult(env, raw, dur)
         }
 
-        // Authoritative Gateway-side permission enforcement bound to TrustedAppIdentity
+        // Authoritative Gateway-side permission + inputSchema enforcement bound to TrustedAppIdentity
         val granted = permissionStore.grantedFor(route.identity)
         val knownTool = appRecord?.tools?.firstOrNull { it.name == toolName }
         if (knownTool != null && protocolVersion == AapConstants.PROTOCOL_VERSION) {
@@ -371,6 +372,22 @@ class PhoneGateway(
                 recordHistory(appId, toolName, arguments, env, dur)
                 return GatewayCallResult(env, raw, dur)
             }
+
+            // Validate arguments against trusted discovered inputSchema before crossing IPC
+            val inputViolations = JsonSchemaValidator.validate(knownTool.inputSchema, arguments)
+            if (inputViolations.isNotEmpty()) {
+                val first = inputViolations.first()
+                val env = AapResponseEnvelope.error(
+                    id = JsonPrimitive("gw-${UUID.randomUUID()}"),
+                    errorType = AapErrorType.INVALID_ARGUMENTS,
+                    message = "Gateway inputSchema check failed at ${first.path}: ${first.message}",
+                    details = buildJsonObject { put("path", first.path) }
+                )
+                val raw = AapCodec.encodeResponse(env)
+                val dur = elapsedMs(startedNs)
+                recordHistory(appId, toolName, arguments, env, dur)
+                return GatewayCallResult(env, raw, dur)
+            }
         }
 
         val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = granted)
@@ -383,7 +400,30 @@ class PhoneGateway(
             protocolVersion = protocolVersion,
             timeoutMs = timeoutMs
         )
-        val envelope = verified.envelope
+        var envelope = verified.envelope
+        var rawResponse = verified.rawResponseJson
+
+        // Gateway-side outputSchema verification against trusted tool descriptor (Phase 1 4.2)
+        if (envelope.isSuccess && knownTool != null) {
+            val outputObj = envelope.result?.get("output") as? JsonObject
+            val outputViolations = if (outputObj == null) {
+                listOf(com.paos.protocol.SchemaViolation("$.output", "missing JSON object output"))
+            } else {
+                JsonSchemaValidator.validate(knownTool.outputSchema, outputObj)
+            }
+            if (outputViolations.isNotEmpty()) {
+                val first = outputViolations.first()
+                envelope = AapResponseEnvelope.error(
+                    id = envelope.id,
+                    errorType = AapErrorType.EXECUTION_FAILED,
+                    message = "Provider output violated declared outputSchema at ${first.path}: ${first.message}",
+                    details = buildJsonObject { put("reason", "outputSchemaViolation") },
+                    retryable = false
+                )
+                rawResponse = AapCodec.encodeResponse(envelope)
+            }
+        }
+
         val dur = elapsedMs(startedNs)
 
         if (envelope.error?.data?.errorType == AapErrorType.APP_UNAVAILABLE.name) {
@@ -391,7 +431,7 @@ class PhoneGateway(
         }
 
         recordHistory(appId, toolName, arguments, envelope, dur)
-        return GatewayCallResult(envelope, verified.rawResponseJson, dur)
+        return GatewayCallResult(envelope, rawResponse, dur)
     }
 
     suspend fun shutdown() = registryMutex.withLock {

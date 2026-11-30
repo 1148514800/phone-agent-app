@@ -1,5 +1,6 @@
 package com.paos.transport.binder
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Semaphore
@@ -7,19 +8,18 @@ import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Bounded-concurrency executor for synchronous blocking Binder IPC calls.
  *
- * Why this exists:
- * Android Binder calls (`IAapService.execute`) are blocking kernel ioctls that cannot be
- * interrupted by coroutine `withTimeout` alone. Running them on a fixed-size daemon pool
- * guarded by a [Semaphore] ensures:
- * 1. Callers receive [TimeoutCancellationException] promptly when `timeoutMs` expires.
- * 2. Slow/hung remote calls remain bounded to at most [maxConcurrentCalls] worker threads
- *    (permits are released only when the blocking IPC call actually finishes).
- * 3. Timeout does NOT imply remote cancellation; write retries MUST reuse the same idempotencyKey.
+ * Phase 1 hardening (4.3):
+ * - Distinguishes caller coroutine cancellation ([CancellationException]) from timeout
+ *   ([TimeoutCancellationException]) and propagates caller cancellation accurately.
+ * - Eliminates semaphore acquire/cancellation permit leaks via an explicit `permitHeld` guard.
+ * - Isolates each request to its own [CompletableDeferred] so late responses from timed-out or
+ *   cancelled calls can never be delivered to a subsequent task.
  */
 class BoundedIpcExecutor(
     val maxConcurrentCalls: Int = DEFAULT_MAX_CONCURRENT_CALLS,
@@ -36,14 +36,31 @@ class BoundedIpcExecutor(
     suspend fun <T> executeWithTimeout(timeoutMs: Long, block: () -> T): T {
         require(timeoutMs > 0L) { "timeoutMs must be > 0" }
         val startNs = System.nanoTime()
+        var acquired = false
 
-        // Wait up to timeoutMs for a concurrency slot
-        withTimeout(timeoutMs) {
-            semaphore.acquire()
+        try {
+            withTimeout(timeoutMs) {
+                semaphore.acquire()
+                acquired = true
+            }
+        } catch (e: TimeoutCancellationException) {
+            if (acquired) semaphore.release()
+            throw e
+        } catch (e: CancellationException) {
+            if (acquired) semaphore.release()
+            throw e
         }
 
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         val remainingMs = (timeoutMs - elapsedMs).coerceAtLeast(1L)
+
+        // Ownership of the semaphore permit transfers to the worker task once submitted.
+        val permitReleased = AtomicBoolean(false)
+        fun releaseOnce() {
+            if (permitReleased.compareAndSet(false, true)) {
+                semaphore.release()
+            }
+        }
 
         val deferred = CompletableDeferred<Result<T>>()
         try {
@@ -54,19 +71,27 @@ class BoundedIpcExecutor(
                 } catch (t: Throwable) {
                     deferred.complete(Result.failure(t))
                 } finally {
-                    semaphore.release()
+                    releaseOnce()
                 }
             }
         } catch (e: RejectedExecutionException) {
-            semaphore.release()
+            releaseOnce()
+            throw e
+        } catch (e: Throwable) {
+            releaseOnce()
             throw e
         }
 
+        // Wait up to remainingMs; if caller is cancelled, CancellationException propagates untouched.
+        // Note: if timed out or cancelled after submission, the remote blocking call may finish in
+        // the background and release its permit via finally; its deferred is discarded by this caller.
         val result = withTimeout(remainingMs) {
             deferred.await()
         }
         return result.getOrThrow()
     }
+
+    fun availablePermits(): Int = semaphore.availablePermits
 
     fun shutdown() {
         executor.shutdownNow()

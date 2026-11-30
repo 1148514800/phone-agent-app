@@ -208,8 +208,15 @@ object AapCodec {
                 ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Error object missing object 'data'")
             val errorTypeStr = (dataObj["errorType"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Error data missing string 'errorType'")
-            if (AapErrorType.fromNameOrNull(errorTypeStr) == null) {
-                throw AapException(AapErrorType.EXECUTION_FAILED, "Unknown AAP errorType '$errorTypeStr'")
+            val parsedErrorType = AapErrorType.fromNameOrNull(errorTypeStr)
+                ?: throw AapException(AapErrorType.EXECUTION_FAILED, "Unknown AAP errorType '$errorTypeStr'")
+            val codeMatches = (code == parsedErrorType.code) ||
+                (parsedErrorType == AapErrorType.EXECUTION_FAILED && code == -32603)
+            if (!codeMatches) {
+                throw AapException(
+                    AapErrorType.EXECUTION_FAILED,
+                    "Error code $code does not match errorType '${parsedErrorType.name}' (expected ${parsedErrorType.code})"
+                )
             }
             val retryableElem = dataObj["retryable"] as? JsonPrimitive
             val retryable = retryableElem?.takeIf { !it.isString }?.booleanOrNull

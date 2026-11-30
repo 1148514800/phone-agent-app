@@ -391,5 +391,15 @@ class ProtocolCoreTests {
         val crashHandled = throwingClient.callTool(caller, "notes.list", buildJsonObject {})
         assertTrue(crashHandled.isError)
         assertEquals(AapErrorType.EXECUTION_FAILED.name, crashHandled.error?.data?.errorType)
+
+        // 7. Mismatched error code vs errorType (e.g. -32001 with PERMISSION_DENIED) rejected as EXECUTION_FAILED
+        val codeMismatch = AapClient(object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                val id = AapCodec.parseRequest(requestJson).getOrThrow().id
+                return """{"jsonrpc":"2.0","id":$id,"error":{"code":-32001,"message":"bad","data":{"errorType":"PERMISSION_DENIED","retryable":false}}}"""
+            }
+        }).callTool(caller, "notes.list", buildJsonObject {})
+        assertTrue(codeMismatch.isError)
+        assertEquals(AapErrorType.EXECUTION_FAILED.name, codeMismatch.error?.data?.errorType)
     }
 }

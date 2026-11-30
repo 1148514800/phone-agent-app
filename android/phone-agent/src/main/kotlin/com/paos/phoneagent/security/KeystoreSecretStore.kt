@@ -1,0 +1,107 @@
+package com.paos.phoneagent.security
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Android Keystore-backed AES-256-GCM secret storage for cloud model API Keys.
+ *
+ * Security properties:
+ * - Encryption key lives inside AndroidKeyStore and is never exported.
+ * - API Key is cryptographically bound to a normalized `boundBaseUrl`; changing API Base URL
+ *   or provider invalidates automatic reuse of the previous key.
+ * - API Key is never written to plaintext SharedPreferences, logs, or exceptions.
+ */
+class KeystoreSecretStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun saveApiKey(apiKey: String, boundBaseUrl: String) {
+        val cleanKey = apiKey.trim()
+        val normUrl = normalizeUrl(boundBaseUrl)
+        require(cleanKey.isNotEmpty()) { "API key must not be empty" }
+        require(normUrl.isNotEmpty()) { "Bound base URL must not be empty" }
+
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(cleanKey.toByteArray(Charsets.UTF_8))
+
+        val combined = ByteArray(iv.size + ciphertext.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+
+        prefs.edit()
+            .putString(KEY_CIPHERTEXT, Base64.encodeToString(combined, Base64.NO_WRAP))
+            .putString(KEY_BOUND_URL, normUrl)
+            .commit()
+    }
+
+    fun getApiKeyForBaseUrl(baseUrl: String): String? {
+        val boundUrl = prefs.getString(KEY_BOUND_URL, null) ?: return null
+        if (boundUrl != normalizeUrl(baseUrl)) return null
+        val encoded = prefs.getString(KEY_CIPHERTEXT, null) ?: return null
+
+        return runCatching {
+            val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            if (combined.size <= GCM_IV_BYTES) return null
+            val iv = combined.copyOfRange(0, GCM_IV_BYTES)
+            val ciphertext = combined.copyOfRange(GCM_IV_BYTES, combined.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun hasApiKeyBoundTo(baseUrl: String): Boolean {
+        val boundUrl = prefs.getString(KEY_BOUND_URL, null) ?: return false
+        val encoded = prefs.getString(KEY_CIPHERTEXT, null) ?: return false
+        return boundUrl == normalizeUrl(baseUrl) && encoded.isNotBlank()
+    }
+
+    fun boundBaseUrl(): String? = prefs.getString(KEY_BOUND_URL, null)
+
+    fun clearApiKey() {
+        prefs.edit()
+            .remove(KEY_CIPHERTEXT)
+            .remove(KEY_BOUND_URL)
+            .commit()
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGen.init(spec)
+        return keyGen.generateKey()
+    }
+
+    private fun normalizeUrl(url: String): String = url.trim().trimEnd('/').lowercase()
+
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "paos_model_api_key_aes_gcm_v1"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_IV_BYTES = 12
+        private const val GCM_TAG_BITS = 128
+        private const val PREFS_NAME = "paos_secure_model_secrets_v1"
+        private const val KEY_CIPHERTEXT = "api_key_gcm"
+        private const val KEY_BOUND_URL = "api_key_bound_url"
+    }
+}

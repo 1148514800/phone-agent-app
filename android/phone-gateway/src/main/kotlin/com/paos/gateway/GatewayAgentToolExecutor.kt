@@ -1,0 +1,146 @@
+package com.paos.gateway
+
+import com.paos.agent.core.AgentAppTrustRef
+import com.paos.agent.core.AgentCallableTool
+import com.paos.agent.core.AgentToolCallRequest
+import com.paos.agent.core.AgentToolCallResult
+import com.paos.agent.core.AgentToolExecutor
+import com.paos.agent.core.ToolExecutionStatus
+import com.paos.protocol.AapErrorType
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/**
+ * Restricted execution-only adapter exposing ONLY authorized, connected, conflict-free tools
+ * to [com.paos.agent.core.AgentRuntime] (Phase 1 Section 4.1).
+ *
+ * AgentRuntime receives only [AgentToolExecutor] and never holds [PhoneGateway],
+ * [PermissionStore], or [AppIdentityRegistryStore].
+ */
+class GatewayAgentToolExecutor(
+    private val gateway: PhoneGateway
+) : AgentToolExecutor {
+
+    override suspend fun listAuthorizedTools(): List<AgentCallableTool> {
+        val connectedApps = gateway.apps.value.filter { it.status == AppConnectionStatus.CONNECTED }
+        val result = mutableListOf<AgentCallableTool>()
+        for (app in connectedApps) {
+            val granted = gateway.permissionStore.grantedFor(app.identity)
+            val trustRef = app.toTrustRef()
+            for (tool in app.tools) {
+                val hasAllPerms = tool.requiredPermissions.all { it in granted }
+                if (hasAllPerms) {
+                    result.add(
+                        AgentCallableTool(
+                            trustRef = trustRef,
+                            aapToolName = tool.name,
+                            description = tool.description,
+                            inputSchema = tool.inputSchema,
+                            outputSchema = tool.outputSchema,
+                            requiredPermissions = tool.requiredPermissions,
+                            sideEffect = tool.sideEffect,
+                            idempotencyRequired = tool.idempotency.required
+                        )
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+        // 1. Re-verify app is CONNECTED and matches exact trusted identity (default-deny on drift/conflict)
+        val liveApp = gateway.apps.value.firstOrNull {
+            it.status == AppConnectionStatus.CONNECTED &&
+                it.appId == request.trustRef.appId &&
+                it.identity.grantScopeKey == request.trustRef.grantScopeKey
+        } ?: return AgentToolCallResult(
+            status = ToolExecutionStatus.DENIED_UNAVAILABLE,
+            errorCode = AapErrorType.APP_UNAVAILABLE.code,
+            errorType = AapErrorType.APP_UNAVAILABLE.name,
+            safeErrorMessage = "Target app '${request.trustRef.appId}' is unavailable, disconnected, or failed identity match."
+        )
+
+        // 2. Re-verify tool is registered on this verified app
+        val toolDescriptor = liveApp.tools.firstOrNull { it.name == request.aapToolName }
+            ?: return AgentToolCallResult(
+                status = ToolExecutionStatus.FAILED,
+                errorCode = AapErrorType.TOOL_NOT_FOUND.code,
+                errorType = AapErrorType.TOOL_NOT_FOUND.name,
+                safeErrorMessage = "Tool '${request.aapToolName}' is not registered on '${liveApp.appId}'."
+            )
+
+        // 3. Re-verify live permissions right before crossing Binder (handles revocation after approval!)
+        val liveGrants = gateway.permissionStore.grantedFor(liveApp.identity)
+        val missingPerms = toolDescriptor.requiredPermissions.filterNot { it in liveGrants }
+        if (missingPerms.isNotEmpty()) {
+            return AgentToolCallResult(
+                status = ToolExecutionStatus.DENIED_PERMISSION,
+                errorCode = AapErrorType.PERMISSION_DENIED.code,
+                errorType = AapErrorType.PERMISSION_DENIED.name,
+                safeErrorMessage = "Permission denied: missing ${missingPerms.joinToString()} for '${liveApp.appId}'."
+            )
+        }
+
+        // 4. Execute through authoritative Gateway callTool
+        val callRes = gateway.callTool(
+            appId = liveApp.appId,
+            toolName = toolDescriptor.name,
+            arguments = request.arguments,
+            idempotencyKey = request.idempotencyKey,
+            timeoutMs = request.timeoutMs
+        )
+
+        val env = callRes.envelope
+        return if (env.isSuccess) {
+            val resultObj = env.result
+            val outputObj = resultObj?.get("output")?.jsonObject
+            val replayed = resultObj?.get("replayed")?.jsonPrimitive?.booleanOrNull ?: false
+            AgentToolCallResult(
+                status = if (replayed) ToolExecutionStatus.REPLAYED else ToolExecutionStatus.SUCCESS,
+                output = outputObj,
+                durationMs = callRes.durationMs
+            )
+        } else {
+            val err = env.error
+            val errType = err?.data?.errorType?.let { AapErrorType.fromNameOrNull(it) }
+            val mappedStatus = when (errType) {
+                AapErrorType.PERMISSION_DENIED -> ToolExecutionStatus.DENIED_PERMISSION
+                AapErrorType.APP_UNAVAILABLE -> ToolExecutionStatus.DENIED_UNAVAILABLE
+                AapErrorType.INVALID_ARGUMENTS -> ToolExecutionStatus.INVALID_ARGUMENTS
+                AapErrorType.IDEMPOTENCY_CONFLICT -> ToolExecutionStatus.IDEMPOTENCY_CONFLICT
+                AapErrorType.EXECUTION_TIMEOUT -> ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN
+                else -> ToolExecutionStatus.FAILED
+            }
+            AgentToolCallResult(
+                status = mappedStatus,
+                errorCode = err?.code,
+                errorType = err?.data?.errorType,
+                safeErrorMessage = when (mappedStatus) {
+                    ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN ->
+                        "Execution timed out; remote write outcome is unknown. Retry only with the same idempotencyKey."
+                    ToolExecutionStatus.DENIED_PERMISSION ->
+                        "Permission denied for '${toolDescriptor.name}'."
+                    ToolExecutionStatus.DENIED_UNAVAILABLE ->
+                        "Target app '${liveApp.appId}' is currently unavailable."
+                    ToolExecutionStatus.IDEMPOTENCY_CONFLICT ->
+                        "Idempotency conflict: key was already used with different arguments."
+                    ToolExecutionStatus.INVALID_ARGUMENTS ->
+                        "Invalid arguments rejected for '${toolDescriptor.name}'."
+                    else ->
+                        "Tool execution failed (${err?.data?.errorType ?: "EXECUTION_FAILED"})."
+                },
+                durationMs = callRes.durationMs
+            )
+        }
+    }
+
+    private fun DiscoveredApp.toTrustRef(): AgentAppTrustRef = AgentAppTrustRef(
+        deviceId = identity.deviceId,
+        transportKind = identity.transportKind,
+        principalId = identity.principalId,
+        appId = appId,
+        appName = appName
+    )
+}

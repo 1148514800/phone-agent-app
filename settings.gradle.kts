@@ -23,6 +23,8 @@ dependencyResolutionManagement {
 rootProject.name = "phone-agent-app"
 
 include(":android:protocol-core")
+include(":android:agent-core")
+include(":android:model-openai-compatible")
 include(":android:transport-binder")
 include(":android:agent-sdk")
 include(":android:phone-gateway")

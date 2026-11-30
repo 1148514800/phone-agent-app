@@ -54,8 +54,16 @@ class InMemoryPermissionStore : PermissionStore {
 }
 
 class SharedPrefsPermissionStore(context: Context) : PermissionStore {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val _grants = MutableStateFlow(loadAll())
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val _grants: MutableStateFlow<Map<String, Set<String>>>
+
+    init {
+        // Phase 1 (4.4): Purge legacy v0.1.0 unbound appId permission file; NEVER migrate it to v2.
+        purgeLegacyPrefs(appContext, LEGACY_PREFS_NAME)
+        _grants = MutableStateFlow(loadAll())
+    }
+
     override val grants: StateFlow<Map<String, Set<String>>> = _grants.asStateFlow()
 
     override fun grantedFor(identity: TrustedAppIdentity): Set<String> =
@@ -112,8 +120,16 @@ class SharedPrefsPermissionStore(context: Context) : PermissionStore {
     private fun prefKey(scopeKey: String): String = "$PREFIX$scopeKey"
 
     companion object {
+        private const val LEGACY_PREFS_NAME = "paos_gateway_permissions"
         private const val PREFS_NAME = "paos_gateway_permissions_v2"
         private const val PREFIX = "grant_scope:"
+
+        internal fun purgeLegacyPrefs(context: Context, legacyName: String) {
+            runCatching {
+                context.getSharedPreferences(legacyName, Context.MODE_PRIVATE).edit().clear().commit()
+                context.deleteSharedPreferences(legacyName)
+            }
+        }
     }
 }
 
@@ -186,9 +202,17 @@ class SharedPrefsCallHistoryStore(
     context: Context,
     private val maxEntries: Int = 100
 ) : CallHistoryStore {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
-    private val _history = MutableStateFlow(load())
+    private val _history: MutableStateFlow<List<CallHistoryEntry>>
+
+    init {
+        // Phase 1 (4.4): Purge legacy v0.1.0 history file that could contain argument summaries/raw errors.
+        SharedPrefsPermissionStore.purgeLegacyPrefs(appContext, LEGACY_PREFS_NAME)
+        _history = MutableStateFlow(load())
+    }
+
     override val history: StateFlow<List<CallHistoryEntry>> = _history.asStateFlow()
 
     override fun record(entry: CallHistoryEntry) {
@@ -208,6 +232,7 @@ class SharedPrefsCallHistoryStore(
     }
 
     companion object {
+        private const val LEGACY_PREFS_NAME = "paos_gateway_history"
         private const val PREFS_NAME = "paos_gateway_history_v2"
         private const val KEY_ENTRIES = "entries"
     }

@@ -1,10 +1,14 @@
 package com.paos.transport.binder
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -64,6 +68,88 @@ class BoundedIpcExecutorTest {
             // After first completes, permit is freed and a subsequent call succeeds
             val third = executor.executeWithTimeout(timeoutMs = 1_000L) { "third-ok" }
             assertEquals("third-ok", third)
+        } finally {
+            release.countDown()
+            executor.shutdown()
+        }
+    }
+
+    @Test
+    fun callerCancellationPropagatesAndReleasesSemaphoreWithoutCorruptingNextTask() = runBlocking {
+        val executor = BoundedIpcExecutor(maxConcurrentCalls = 1, threadNamePrefix = "test-cancel")
+        val releaseFirst = CountDownLatch(1)
+        val firstStarted = CountDownLatch(1)
+        try {
+            // Occupy the sole permit with a slow task
+            val slowJob = launch(Dispatchers.Default) {
+                runCatching {
+                    executor.executeWithTimeout(timeoutMs = 3_000L) {
+                        firstStarted.countDown()
+                        releaseFirst.await(3, TimeUnit.SECONDS)
+                        "late-slow-response"
+                    }
+                }
+            }
+            assertTrue(firstStarted.await(1, TimeUnit.SECONDS))
+
+            // Start a second caller waiting on semaphore and cancel it mid-wait
+            var caughtCancel = false
+            var caughtTimeout = false
+            val waitingJob = launch(Dispatchers.Default) {
+                try {
+                    executor.executeWithTimeout(timeoutMs = 3_000L) { "should-not-run" }
+                } catch (_: TimeoutCancellationException) {
+                    caughtTimeout = true
+                } catch (_: CancellationException) {
+                    caughtCancel = true
+                }
+            }
+            delay(100L)
+            waitingJob.cancel()
+            waitingJob.join()
+
+            assertTrue("Expected CancellationException propagation", caughtCancel)
+            assertFalse("Caller cancel must not be misreported as timeout", caughtTimeout)
+
+            // Release slow task and verify late response does not leak into next call & permit count recovers
+            releaseFirst.countDown()
+            slowJob.join()
+            assertEquals(1, executor.availablePermits())
+
+            val fresh = executor.executeWithTimeout(timeoutMs = 1_000L) { "fresh-result" }
+            assertEquals("fresh-result", fresh)
+        } finally {
+            releaseFirst.countDown()
+            executor.shutdown()
+        }
+    }
+
+    @Test
+    fun multipleSimultaneousTimeoutsRemainBoundedAndIsolateLateResponses() = runBlocking {
+        val executor = BoundedIpcExecutor(maxConcurrentCalls = 2, threadNamePrefix = "test-multi-to")
+        val release = CountDownLatch(1)
+        try {
+            val timedOutFlags = (1..3).map { idx ->
+                async(Dispatchers.Default) {
+                    try {
+                        executor.executeWithTimeout(timeoutMs = 120L) {
+                            release.await(2, TimeUnit.SECONDS)
+                            "stale-$idx"
+                        }
+                        false
+                    } catch (_: TimeoutCancellationException) {
+                        true
+                    }
+                }
+            }.map { it.await() }
+
+            assertTrue("All 3 simultaneous slow calls must time out", timedOutFlags.all { it })
+            release.countDown()
+            delay(200L)
+            assertEquals(2, executor.availablePermits())
+
+            val clean = executor.executeWithTimeout(timeoutMs = 1_000L) { "clean-after-burst" }
+            assertEquals("clean-after-burst", clean)
         } finally {
             release.countDown()
             executor.shutdown()

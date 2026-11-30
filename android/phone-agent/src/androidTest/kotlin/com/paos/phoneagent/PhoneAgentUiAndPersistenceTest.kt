@@ -30,9 +30,10 @@ import org.junit.runner.RunWith
 import java.util.UUID
 
 /**
- * Supplementary Acceptance #1, #2 (read side), #3:
- * Drives the real PAOS Phone Agent Compose UI backed by the REAL persisted
- * SharedPrefsPermissionStore and SharedPrefsAppIdentityRegistryStore across real process restarts.
+ * Phase 0.1 UI & Persisted PermissionStore Regression Tests (adapted to Phase 1 Chat/Apps/Settings navigation):
+ * - Grants local permissions via Apps tab switches (persisted in SharedPrefsPermissionStore).
+ * - Invokes manual notes.create via Settings -> Advanced Tool Console.
+ * - Verifies grants & revocations survive `am force-stop` process restarts.
  */
 @RunWith(AndroidJUnit4::class)
 class PhoneAgentUiAndPersistenceTest {
@@ -47,17 +48,16 @@ class PhoneAgentUiAndPersistenceTest {
 
         // Wait for initial rescan to discover PAOS Notes
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            composeRule.onAllNodesWithText("PAOS Notes").fetchSemanticsNodes().isNotEmpty()
+            gateway.apps.value.any { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED }
         }
 
-        // Start from clean default-deny state
         val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
         gateway.permissionStore.revokeAll(notesApp.identity)
         gateway.historyStore.clear()
         composeRule.waitForIdle()
 
-        // 1. Grant notes.read and notes.write via real Phone Agent Permissions UI
-        composeRule.onNodeWithTag("tab_permissions").performClick()
+        // 1. Grant notes.read and notes.write via Apps & Permissions tab
+        composeRule.onNodeWithTag("tab_apps").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("switch_perm_paos.notes_notes.write").fetchSemanticsNodes().isNotEmpty()
         }
@@ -68,8 +68,13 @@ class PhoneAgentUiAndPersistenceTest {
         assertTrue(gateway.permissionStore.isGranted(notesApp.identity, "notes.write"))
         assertTrue(gateway.permissionStore.isGranted(notesApp.identity, "notes.read"))
 
-        // 2. Navigate to Apps tab, invoke notes.create via real UI
-        composeRule.onNodeWithTag("tab_apps").performClick()
+        // 2. Navigate to Settings -> Advanced Tool Console -> invoke notes.create manually
+        composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("btn_open_debug_console").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("btn_open_debug_console").performScrollTo().performClick()
+
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("btn_invoke_notes.create").fetchSemanticsNodes().isNotEmpty()
         }
@@ -105,17 +110,14 @@ class PhoneAgentUiAndPersistenceTest {
         val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
         val gateway = app.gateway
 
-        // Wait for fresh process rescan after am force-stop
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             gateway.apps.value.any { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED }
         }
         val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
 
-        // Verify persisted SharedPrefsPermissionStore grants SURVIVED process restart!
         assertTrue("notes.write grant must persist across restart", gateway.permissionStore.isGranted(notesApp.identity, "notes.write"))
         assertTrue("notes.read grant must persist across restart", gateway.permissionStore.isGranted(notesApp.identity, "notes.read"))
 
-        // Verify Phone Agent reads BOTH UI-created notes (from Notes Compose UI + Phone Agent UI) over real Binder!
         runBlocking {
             val listRes = gateway.callTool(
                 appId = "paos.notes",
@@ -143,8 +145,8 @@ class PhoneAgentUiAndPersistenceTest {
             )
         }
 
-        // Now revoke all permissions via real Phone Agent UI
-        composeRule.onNodeWithTag("tab_permissions").performClick()
+        // Revoke all permissions via Apps tab UI
+        composeRule.onNodeWithTag("tab_apps").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("btn_revoke_all_paos.notes").fetchSemanticsNodes().isNotEmpty()
         }
@@ -165,7 +167,6 @@ class PhoneAgentUiAndPersistenceTest {
         }
         val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
 
-        // Verify persisted revocation SURVIVED process restart!
         assertFalse(gateway.permissionStore.isGranted(notesApp.identity, "notes.write"))
         assertFalse(gateway.permissionStore.isGranted(notesApp.identity, "notes.read"))
 

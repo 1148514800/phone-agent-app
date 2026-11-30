@@ -1,0 +1,279 @@
+package com.paos.phoneagent
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.paos.gateway.AppConnectionStatus
+import com.paos.model.openai.ModelProviderConfig
+import com.paos.phoneagent.ui.MainActivity
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Phase 1 Android Integration & Compose UI E2E Tests:
+ * 1. Phone Agent boots directly to Chat Home screen (not debug console).
+ * 2. Model API configuration saves via Settings UI with Android Keystore encryption,
+ *    persists across `am force-stop`, never stores plaintext API key, and requires key
+ *    re-entry on Base URL change.
+ * 3. Local Loopback Mock HTTP Server drives REAL OpenAiCompatibleModelProvider -> REAL AgentRuntime
+ *    -> REAL GatewayAgentToolExecutor -> REAL Binder IPC -> REAL Notes APP Room DB:
+ *    - User approves write in Chat UI -> real note persisted in Notes APP.
+ *    - User denies write in Chat UI -> zero new note persisted in Notes APP.
+ *    - Local notes.read granted + Cloud Egress OFF -> user denies egress -> private body NEVER enters HTTP body.
+ *    - Permission revocation removes tools from AgentToolExecutor.
+ */
+@RunWith(AndroidJUnit4::class)
+class Phase1AgentE2eUiTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun launchesDirectlyToChatAndSavesEncryptedModelConfigViaSettingsUi() {
+        val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
+        app.modelConfigStore.clearAll()
+
+        // 1. Default home screen MUST be Chat
+        composeRule.onNodeWithTag("screen_chat").assertIsDisplayed()
+
+        // 2. Open Settings tab and configure HTTPS model + API Key via UI
+        composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("input_base_url").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val testSecretKey = "sk-paos-keystore-verify-secret-42"
+        composeRule.onNodeWithTag("input_provider_name").performTextClearance()
+        composeRule.onNodeWithTag("input_provider_name").performTextInput("TestOpenAI")
+        composeRule.onNodeWithTag("input_base_url").performTextClearance()
+        composeRule.onNodeWithTag("input_base_url").performTextInput("https://api.example.test/v1")
+        composeRule.onNodeWithTag("input_api_key").performTextInput(testSecretKey)
+        composeRule.onNodeWithTag("input_model_id").performTextClearance()
+        composeRule.onNodeWithTag("input_model_id").performTextInput("gpt-4o-mini-test")
+        composeRule.onNodeWithTag("btn_save_model_config").performScrollTo().performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Model configuration saved securely.", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Verify Keystore-backed encryption: raw SharedPreferences MUST NOT contain plaintext API key
+        val rawSecretPrefs = app.getSharedPreferences("paos_secure_model_secrets_v1", Context.MODE_PRIVATE)
+        val rawAll = rawSecretPrefs.all.toString()
+        assertFalse("Plaintext API key must NEVER be stored in SharedPreferences", rawAll.contains(testSecretKey))
+        assertEquals(testSecretKey, app.secretStore.getApiKeyForBaseUrl("https://api.example.test/v1"))
+
+        // Changing Base URL without re-entering key MUST be rejected (prevents sending old key to new host)
+        val changeAttempt = app.modelConfigStore.saveConfig(
+            ModelProviderConfig("OtherProvider", "https://evil.example.test/v1", "gpt-4o"),
+            newApiKey = null
+        )
+        assertTrue("Changing base URL without re-confirming key must fail", changeAttempt.isFailure)
+
+        // Restore valid HTTPS config for restart persistence check
+        val restored = app.modelConfigStore.saveConfig(
+            ModelProviderConfig("TestOpenAI", "https://api.example.test/v1", "gpt-4o-mini-test"),
+            newApiKey = testSecretKey
+        )
+        assertTrue(restored.isSuccess)
+    }
+
+    @Test
+    fun verifyModelConfigPersistedAcrossRestart() {
+        val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
+        val state = app.modelConfigStore.state.value
+        assertTrue("Expected model config + Keystore key to survive force-stop restart", state.isReady)
+        assertEquals("TestOpenAI", state.config?.providerName)
+        assertEquals("https://api.example.test/v1", state.config?.baseUrl)
+        assertEquals("gpt-4o-mini-test", state.config?.modelId)
+        assertEquals("sk-paos-keystore-verify-secret-42", app.secretStore.getApiKeyForBaseUrl("https://api.example.test/v1"))
+    }
+
+    @Test
+    fun mockHttpDrivesRealBinderNotesApproveRejectCloudEgressAndRevocation() {
+        val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
+        val gateway = app.gateway
+        val session = app.sessionController
+
+        // Wait for PAOS Notes discovery
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            gateway.apps.value.any { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED }
+        }
+        val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
+
+        // Grant local notes.write + notes.read, keep Cloud Egress strictly OFF!
+        gateway.permissionStore.grant(notesApp.identity, "notes.write")
+        gateway.permissionStore.grant(notesApp.identity, "notes.read")
+        app.cloudEgressStore.revokeAll()
+        session.startNewChat()
+
+        val scenario = AtomicInteger(0) // 1=approve-create, 2=reject-create, 3=egress-deny-get, 4=revoked-chat
+        val turnInScenario = AtomicInteger(0)
+        var targetReadNoteId = ""
+
+        LoopbackMockHttpServer { req ->
+            val t = turnInScenario.incrementAndGet()
+            when (scenario.get()) {
+                1 -> if (t == 1) {
+                    200 to """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-p1-create","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"Phase1_Chat_Approved_Note\",\"content\":\"Created_by_Agent_via_real_Binder_after_UI_approval\"}"}}]}}]}"""
+                } else {
+                    200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done! Created Phase1_Chat_Approved_Note."}}]}"""
+                }
+                2 -> if (t == 1) {
+                    200 to """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-p1-reject","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"Phase1_Chat_Rejected_Note\",\"content\":\"Should_never_be_inserted\"}"}}]}}]}"""
+                } else {
+                    200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Okay, I did not create that note."}}]}"""
+                }
+                3 -> if (t == 1) {
+                    200 to """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-p1-get","type":"function","function":{"name":"notes__get","arguments":"{\"noteId\":\"$targetReadNoteId\"}"}}]}}]}"""
+                } else {
+                    200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Cloud upload was denied, so I cannot summarize your private note."}}]}"""
+                }
+                else -> {
+                    200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"No tools available."}}]}"""
+                }
+            }
+        }.use { server ->
+            val saveRes = app.modelConfigStore.saveConfig(
+                ModelProviderConfig(
+                    providerName = "LocalMockLLM",
+                    baseUrl = server.baseUrl,
+                    modelId = "mock-tool-gpt",
+                    timeoutMs = 15_000L,
+                    maxOutputTokens = 256,
+                    allowInsecureHttpForTests = true
+                ),
+                newApiKey = "sk-mock-local-e2e-key"
+            )
+            assertTrue("Failed to save mock config: ${saveRes.exceptionOrNull()}", saveRes.isSuccess)
+
+            // === Scenario 1: Chat triggers notes.create -> User APPROVES -> Real Note created in Notes APP ===
+            scenario.set(1)
+            turnInScenario.set(0)
+            composeRule.onNodeWithTag("input_chat_message").performTextInput("Create a note for Phase 1")
+            composeRule.onNodeWithTag("btn_send_chat").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithTag("btn_approve_action").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("btn_approve_action").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("Done! Created Phase1_Chat_Approved_Note.", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Confirm real note exists in Notes Room DB over Binder and capture its noteId
+            runBlocking {
+                val listRes = gateway.callTool(
+                    appId = "paos.notes",
+                    toolName = "notes.list",
+                    arguments = buildJsonObject { put("limit", 50); put("offset", 0) }
+                )
+                assertTrue(listRes.envelope.isSuccess)
+                val items = listRes.envelope.result!!["output"]!!.jsonObject["items"]!!.jsonArray
+                val created = items.firstOrNull {
+                    it.jsonObject["title"]!!.jsonPrimitive.content == "Phase1_Chat_Approved_Note"
+                }?.jsonObject
+                assertNotNull("Approved note must exist in real Notes Room DB", created)
+                targetReadNoteId = created!!["noteId"]!!.jsonPrimitive.content
+            }
+
+            // === Scenario 2: Chat triggers notes.create -> User DENIES -> Zero row in Notes Room DB ===
+            scenario.set(2)
+            turnInScenario.set(0)
+            composeRule.onNodeWithTag("input_chat_message").performTextInput("Create a rejected note")
+            composeRule.onNodeWithTag("btn_send_chat").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithTag("btn_deny_action").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("btn_deny_action").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("Okay, I did not create that note.", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+
+            runBlocking {
+                val listRes = gateway.callTool(
+                    appId = "paos.notes",
+                    toolName = "notes.list",
+                    arguments = buildJsonObject { put("limit", 50); put("offset", 0) }
+                )
+                val items = listRes.envelope.result!!["output"]!!.jsonObject["items"]!!.jsonArray
+                assertTrue(
+                    "Rejected note must NOT exist in Notes Room DB",
+                    items.none { it.jsonObject["title"]!!.jsonPrimitive.content == "Phase1_Chat_Rejected_Note" }
+                )
+            }
+
+            // === Scenario 3: Local notes.read granted + Cloud Egress OFF -> User DENIES egress -> Private content NEVER sent over HTTP ===
+            scenario.set(3)
+            turnInScenario.set(0)
+            val beforeEgressReqCount = server.capturedRequests.size
+            composeRule.onNodeWithTag("input_chat_message").performTextInput("Read and summarize my note")
+            composeRule.onNodeWithTag("btn_send_chat").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithTag("btn_egress_deny").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("btn_egress_deny").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("Cloud upload was denied", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+
+            val egressPhaseRequests = server.capturedRequests.drop(beforeEgressReqCount)
+            assertEquals(2, egressPhaseRequests.size)
+            egressPhaseRequests.forEach { captured ->
+                assertFalse(
+                    "Private note content must NEVER enter HTTP body when cloud egress is denied!",
+                    captured.body.contains("Created_by_Agent_via_real_Binder_after_UI_approval")
+                )
+            }
+            assertTrue(egressPhaseRequests[1].body.contains("CLOUD_EGRESS_DENIED"))
+
+            // === Scenario 4: Revoke local permissions -> Next model turn receives ZERO tools ===
+            gateway.permissionStore.revokeAll(notesApp.identity)
+            scenario.set(4)
+            turnInScenario.set(0)
+            val beforeRevokedCount = server.capturedRequests.size
+            composeRule.onNodeWithTag("input_chat_message").performTextInput("Hello again")
+            composeRule.onNodeWithTag("btn_send_chat").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("No tools available.", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            val revokedReqJson = Json.parseToJsonElement(server.capturedRequests.drop(beforeRevokedCount).single().body).jsonObject
+            assertFalse("After revoking all app permissions, model request must have no tools", revokedReqJson.containsKey("tools"))
+
+            // Clean up mock config
+            app.modelConfigStore.clearAll()
+        }
+    }
+}

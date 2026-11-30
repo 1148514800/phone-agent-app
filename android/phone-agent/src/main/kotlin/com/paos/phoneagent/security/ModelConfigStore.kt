@@ -1,0 +1,142 @@
+package com.paos.phoneagent.security
+
+import android.content.Context
+import com.paos.agent.core.CloudEgressDataScope
+import com.paos.agent.core.CloudEgressGrantKey
+import com.paos.agent.core.CloudEgressStore
+import com.paos.model.openai.ModelProviderConfig
+import com.paos.model.openai.OpenAiCompatibleModelProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+data class ModelConfigState(
+    val config: ModelProviderConfig? = null,
+    val hasBoundApiKey: Boolean = false
+) {
+    val isReady: Boolean
+        get() = config != null && config.validateEndpointSecurity() == null &&
+            config.modelId.isNotBlank() && hasBoundApiKey
+}
+
+/**
+ * Persists non-secret ModelProviderConfig alongside Keystore-protected API key binding.
+ * Switching baseUrl or providerName invalidates old API key binding until re-confirmed.
+ */
+class ModelConfigStore(
+    context: Context,
+    private val secretStore: KeystoreSecretStore
+) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private val _state = MutableStateFlow(loadState())
+    val state: StateFlow<ModelConfigState> = _state.asStateFlow()
+
+    fun saveConfig(newConfig: ModelProviderConfig, newApiKey: String?): Result<ModelConfigState> {
+        val secError = newConfig.validateEndpointSecurity()
+        if (secError != null) return Result.failure(IllegalArgumentException(secError))
+        if (newConfig.modelId.isBlank()) return Result.failure(IllegalArgumentException("Model ID must not be blank."))
+
+        val previous = _state.value.config
+        val endpointChanged = previous != null && (
+            previous.normalizedBaseUrl().lowercase() != newConfig.normalizedBaseUrl().lowercase() ||
+                previous.providerName.trim() != newConfig.providerName.trim()
+            )
+
+        val trimmedKey = newApiKey?.trim().orEmpty()
+        if (trimmedKey.isNotEmpty()) {
+            secretStore.saveApiKey(trimmedKey, newConfig.normalizedBaseUrl())
+        } else if (endpointChanged) {
+            // Security requirement: never carry an old API key to a different provider or Base URL
+            secretStore.clearApiKey()
+            return Result.failure(
+                IllegalArgumentException(
+                    "Provider or API Base URL changed. Please re-enter the API Key to confirm credential binding for the new endpoint."
+                )
+            )
+        }
+
+        prefs.edit().putString(KEY_CONFIG, json.encodeToString(newConfig)).commit()
+        val updated = loadState()
+        _state.value = updated
+        return Result.success(updated)
+    }
+
+    fun clearAll() {
+        secretStore.clearApiKey()
+        prefs.edit().remove(KEY_CONFIG).commit()
+        _state.value = ModelConfigState()
+    }
+
+    fun buildProvider(): OpenAiCompatibleModelProvider? {
+        val cur = _state.value
+        val cfg = cur.config ?: return null
+        if (!cur.hasBoundApiKey) return null
+        return OpenAiCompatibleModelProvider(
+            config = cfg,
+            apiKeyProvider = { secretStore.getApiKeyForBaseUrl(cfg.normalizedBaseUrl()).orEmpty() }
+        )
+    }
+
+    private fun loadState(): ModelConfigState {
+        val raw = prefs.getString(KEY_CONFIG, null) ?: return ModelConfigState()
+        val cfg = runCatching { json.decodeFromString<ModelProviderConfig>(raw) }.getOrNull()
+            ?: return ModelConfigState()
+        val hasKey = secretStore.hasApiKeyBoundTo(cfg.normalizedBaseUrl())
+        return ModelConfigState(config = cfg, hasBoundApiKey = hasKey)
+    }
+
+    companion object {
+        private const val PREFS_NAME = "paos_model_config_v1"
+        private const val KEY_CONFIG = "provider_config"
+    }
+}
+
+/**
+ * Persisted default-DENY Cloud Egress policy store bound to (appGrantScopeKey, providerFingerprint, dataScope).
+ * Strictly independent from local APP read/write permissions.
+ */
+class SharedPrefsCloudEgressStore(context: Context) : CloudEgressStore {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val _grants = MutableStateFlow(load())
+    override val grants: StateFlow<Set<String>> = _grants.asStateFlow()
+
+    override fun isAllowed(
+        appGrantScopeKey: String,
+        providerFingerprint: String,
+        scope: CloudEgressDataScope
+    ): Boolean = CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey in _grants.value
+
+    override fun grant(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope) {
+        val updated = _grants.value + CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
+        prefs.edit().putStringSet(KEY_GRANTS, updated).commit()
+        _grants.value = updated
+    }
+
+    override fun revoke(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope) {
+        val updated = _grants.value - CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
+        prefs.edit().putStringSet(KEY_GRANTS, updated).commit()
+        _grants.value = updated
+    }
+
+    override fun revokeAllForApp(appGrantScopeKey: String) {
+        val updated = _grants.value.filterNot { it.startsWith("$appGrantScopeKey|") }.toSet()
+        prefs.edit().putStringSet(KEY_GRANTS, updated).commit()
+        _grants.value = updated
+    }
+
+    override fun revokeAll() {
+        prefs.edit().remove(KEY_GRANTS).commit()
+        _grants.value = emptySet()
+    }
+
+    private fun load(): Set<String> = prefs.getStringSet(KEY_GRANTS, emptySet()).orEmpty().toSet()
+
+    companion object {
+        private const val PREFS_NAME = "paos_cloud_egress_v1"
+        private const val KEY_GRANTS = "egress_grants"
+    }
+}

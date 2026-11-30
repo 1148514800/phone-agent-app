@@ -274,4 +274,45 @@ class PhoneGatewayTest {
         assertEquals(AapErrorType.APP_UNAVAILABLE.name, res.envelope.error?.data?.errorType)
         assertEquals(AppConnectionStatus.UNAVAILABLE, gateway.apps.value.first().status)
     }
+
+    @Test
+    fun gatewayAgentToolExecutorExposesOnlyAuthorizedToolsAndRejectsOutputSchemaViolation() = runTest {
+        val badOutputTransport = object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                val req = AapCodec.parseRequest(requestJson).getOrThrow()
+                return when (req.method) {
+                    "app/describe" -> """{"jsonrpc":"2.0","id":${req.id},"result":{"protocolVersion":"0.1","appId":"paos.notes","appName":"Notes","appVersion":"0.1.0","supportedProtocolVersions":["0.1"],"capabilities":{"tools":true,"idempotentWrites":true,"maxPayloadBytes":65536}}}"""
+                    "tools/list" -> """{"jsonrpc":"2.0","id":${req.id},"result":{"protocolVersion":"0.1","appId":"paos.notes","tools":[{"name":"notes.create","description":"Create","inputSchema":{"type":"object","required":["title","content"],"additionalProperties":false,"properties":{"title":{"type":"string","minLength":1},"content":{"type":"string"}}},"outputSchema":{"type":"object","required":["noteId"],"additionalProperties":false,"properties":{"noteId":{"type":"string"}}},"requiredPermissions":["notes.write"],"sideEffect":"write","idempotency":{"required":true,"scope":"caller_and_tool"}}]}}"""
+                    // Intentionally returns output missing required noteId (violates outputSchema!)
+                    "tools/call" -> """{"jsonrpc":"2.0","id":${req.id},"result":{"protocolVersion":"0.1","toolName":"notes.create","output":{"wrongField":123},"replayed":false}}"""
+                    else -> error("unexpected")
+                }
+            }
+        }
+        val perms = InMemoryPermissionStore()
+        val gateway = PhoneGateway(
+            discovery = discoveryOf(endpointFor("com.paos.notes", "cert1", badOutputTransport)),
+            permissionStore = perms,
+            historyStore = InMemoryCallHistoryStore()
+        )
+        val app = gateway.rescanApps().single()
+        val restricted = GatewayAgentToolExecutor(gateway)
+
+        // Before grant: listAuthorizedTools() MUST be empty
+        assertTrue(restricted.listAuthorizedTools().isEmpty())
+
+        // After grant: exposed in listAuthorizedTools(), and invalid provider output rejected by Gateway outputSchema check
+        perms.grant(app.identity, "notes.write")
+        val tools = restricted.listAuthorizedTools()
+        assertEquals(1, tools.size)
+        val execRes = restricted.executeTool(
+            com.paos.agent.core.AgentToolCallRequest(
+                trustRef = tools.single().trustRef,
+                aapToolName = "notes.create",
+                arguments = buildJsonObject { put("title", "T"); put("content", "C") },
+                idempotencyKey = "idem-outcheck-01"
+            )
+        )
+        assertEquals(com.paos.agent.core.ToolExecutionStatus.FAILED, execRes.status)
+    }
 }
