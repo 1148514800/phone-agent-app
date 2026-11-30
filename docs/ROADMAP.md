@@ -9,7 +9,7 @@ Local Android capability infrastructure:
 
 ---
 
-## Phase 1 (`v0.2.0`) — IMPLEMENTED (Pending Real-Model Criterion M Sign-Off)
+## Phase 1 (`v0.2.0`) — COMPLETED & APPROVED
 
 Goal: Upgrade Phone Agent into a natural-language, multi-turn tool-calling mobile AI agent with strict security, write confirmation, and cloud data egress privacy boundaries—without modifying `Notes`.
 
@@ -18,7 +18,7 @@ Goal: Upgrade Phone Agent into a natural-language, multi-turn tool-calling mobil
 - AndroidKeyStore AES-256-GCM URL-bound API key storage & in-app model configuration UI.
 - Chat-first Material 3 UI (`Chat` / `Apps` / `Settings` + isolated `AdvancedDebugConsole`).
 - Pre-hardening: Gateway dual `inputSchema`/`outputSchema` validation, `AapCodec` error-code/type consistency, `BoundedIpcExecutor` cancellation & semaphore safety, and legacy v0.1.0 prefs purge.
-- **Current Gate Status**: 53 / 53 automated tests (`34` JVM/Mock-HTTP + `19` Android Binder/UI) `PASS`. Criterion M (live real cloud LLM E2E) is `BLOCKED` pending user-supplied API credentials; Phase 2 entry awaits Criterion M completion.
+- **Gate Status**: **14 / 14 Criteria PASS** (`53 / 53` automated tests + user-verified real cloud model Criterion M + Logcat zero-leak scan). **Ready to enter Phase 2.**
 
 ---
 

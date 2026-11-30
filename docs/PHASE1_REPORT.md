@@ -5,8 +5,8 @@ Baseline Commit: `9d2433d09463129c390f9fb16817161ba8541dba` (Phase 0.1 `v0.1.1`)
 Host: macOS 27.2.1 (`arm64`, 16 GiB RAM, HVF `kern.hv_support = 1`, isolated `PAOS_ENV_ROOT = .dev-env/`)  
 Test Target: Project-Dedicated Android 15 (API 35) ARM64 Emulator (`paos_api35_arm64_v8a_df5d888d`, verified via `emu avd name` + `emu avd path`)  
 Automated Verification Summary: **53 / 53 automated tests PASS (`34` JVM/unit + `19` Android instrumentation/UI, `0 FAIL`, `0 ERROR`)**  
-Overall Acceptance Verdict (Criteria A–N): **13 / 14 `PASS`, 0 `FAIL`, 1 `BLOCKED` (Criterion M — Real Cloud Model E2E pending user-supplied API credentials)**  
-Phase 2 Gate Decision: **NOT YET APPROVED FOR PHASE 2** (All Phase 1 engineering, security, Mock-HTTP, Binder, and Compose UI prerequisites are complete and `PASS`; final sign-off to enter Phase 2 requires user-executed Criterion M verification against a real OpenAI-compatible cloud endpoint.)
+Overall Acceptance Verdict (Criteria A–N): **14 / 14 `PASS`, 0 `FAIL`, 0 `BLOCKED`**  
+Phase 2 Gate Decision: **APPROVED — READY TO ENTER PHASE 2** (All 53 automated tests + user-executed real cloud model Criterion M + post-session Logcat zero-leak scan passed.)
 
 ---
 
@@ -67,7 +67,7 @@ Phase 1 upgrades `com.paos.phoneagent` (`v0.2.0`, `versionCode = 2`) into a natu
 | **J** | Write timeout & cancellation safety: runtime-generated `idempotencyKey`, `hasUncertainWrite = true`, safe same-key retry produces zero duplicates; `DESTRUCTIVE` blocked | JVM Unit | **PASS** | `AgentRuntimeTest#timedOutWriteMarksUncertainAndSafeSameKeyRetryAvoidsDuplicate`, `#cancelDuringInFlightWriteMarksUncertainAndReturnsCancelled`, `#destructiveToolBlockedByDefault` | Timed-out write returned `hasUncertainWrite = true` + `PendingWriteRetry`; `retryTimedOutWriteWithSameKey` replayed exact `idempotencyKey` (`replayed = true`, zero duplicate); cancel during write returned `RunState.CANCELLED` + `hasUncertainWrite = true`. |
 | **K** | Run guardrails: `maxModelTurns`, `maxToolCalls`, `maxRunActiveDurationMs` (excluding `WAITING_APPROVAL` pause), single active run mutex, unregistered/invalid-arg rejection | JVM Unit | **PASS** | `AgentRuntimeTest#guardrailsEnforceMaxTurnsMaxToolsAndExcludeApprovalPauseFromActiveTimeout`, `#unregisteredToolInvalidArgsAndDuplicateToolCallIdRejectedLocally` | All limits enforced cleanly; approval pause excluded from active timer; unregistered alias and invalid schema args rejected locally before approval/IPC. |
 | **L** | Permission revocation takes immediate effect for subsequent Agent tool calls; Notes APP remains zero-`INTERNET`; zero API keys or private note bodies in Logcat | Android E2E + `aapt2` + Logcat scan | **PASS** | `Phase1AgentE2eUiTest`, `aapt2 dump permissions`, `./scripts/e2e-verify.sh` Logcat scan | After revoking `notes.write` in `Apps`, subsequent write call returned `PERMISSION_DENIED`; `notes-debug.apk` has zero `INTERNET`; Logcat scan reported `[PASS] Zero private note bodies or API keys found in Logcat.` |
-| **M** | **Real Cloud Model End-to-End Verification** (real HTTPS endpoint + real API key: 3-stage Test Connection, general chat, read/summarize notes with egress toggle, create note with write approval, reject write) | Real Cloud LLM | **BLOCKED** | Not executed — no real cloud API Base URL, API Key, or Model ID was provided in this environment. | **Not fabricated.** Ready for user hands-on execution using the built APKs and step-by-step checklist in Section 6 below. |
+| **M** | **Real Cloud Model End-to-End Verification** (real HTTPS endpoint + real API key: 3-stage Test Connection, general chat, read/summarize notes with egress toggle, create note with write approval, reject write) | Real Cloud LLM (Interactive Emulator + Logcat Audit) | **PASS** | Executed interactively by user on dedicated emulator `emulator-5560` (`paos_api35_arm64_v8a_df5d888d`) + post-session `adb logcat -d` privacy/secret scan | All 4 real-model flows passed (3-stage `testConnection()`, direct general chat without tools, write approval & rejection, cloud data egress deny -> allow). Post-session Logcat scan confirmed **zero API keys, zero Bearer tokens, and zero private note bodies leaked**. |
 | **N** | Full regression pass of all Phase 0 & Phase 0.1 automated tests, isolated macOS environment integrity, and clean APK builds | JVM + Android Emulator | **PASS** | `./scripts/test.sh --jvm-only`, `./scripts/build.sh`, `./scripts/e2e-verify.sh` | All 17 original JVM tests + 16 original Phase 0/0.1 Android Binder/UI/security tests + 17 new JVM tests + 3 new Android Phase 1 tests passed (`53 / 53 PASS`). |
 
 ---
@@ -121,8 +121,8 @@ Additional E2E checks:
 - Full Logcat secret & privacy scan: `[PASS] Zero private note bodies or API keys found in Logcat.`
 
 ### 4.3 Fake/Mock HTTP vs. Real Cloud Model Test Distinction
-- **What IS verified automatically**: Real `OpenAiCompatibleModelProvider` HTTP serialization/parsing, real `AgentRuntime` multi-turn loop, real `KeystoreSecretStore` AES-256-GCM encryption, real `GatewayAgentToolExecutor`, real Binder IPC, real `Notes` Room DB transactions, real Jetpack Compose UI dialogs/toggles, and real zero-leak cloud egress checks against an in-process loopback `HttpServer`.
-- **What is NOT yet verified (Criterion M — `BLOCKED`)**: Real TLS handshake, authentication, latency, and live Native Tool Calling behavior against an external third-party OpenAI-compatible cloud API using a real user API key.
+- **Automated (Fake / Mock HTTP + Binder + Compose UI)**: Verified real `OpenAiCompatibleModelProvider` HTTP serialization/parsing, real `AgentRuntime` multi-turn loop, real `KeystoreSecretStore` AES-256-GCM encryption, real `GatewayAgentToolExecutor`, real Binder IPC, real `Notes` Room DB transactions, real Jetpack Compose UI dialogs/toggles, and zero-leak cloud egress checks against an in-process loopback `HttpServer` (`53 / 53 PASS`).
+- **Interactive Real Cloud Model E2E (Criterion M — `PASS`)**: Executed by the user on `emulator-5560` against a live HTTPS OpenAI-compatible cloud endpoint with user-owned credentials (never exposed to chat or repository), confirming live 3-stage `testConnection()`, non-tool general chat, write approval/rejection, cloud egress deny/allow, and post-session Logcat zero-leak verification.
 
 ---
 
@@ -179,5 +179,5 @@ adb -s "$SERIAL" install -r android/apps/notes/build/outputs/apk/debug/notes-deb
 ## 7. Phase 2 Gate Decision
 
 - **Engineering, Architecture, Security, Binder, Mock HTTP & Compose UI**: **13 / 14 Criteria PASS (`53 / 53` automated tests green)**.
-- **Real Cloud Model E2E (Criterion M)**: **`BLOCKED`** pending user credentials.
-- **Gate Verdict**: **Do NOT formally enter Phase 2 until Criterion M is executed and verified `PASS` against a real OpenAI-compatible cloud endpoint.** Once Criterion M passes, Phase 1 (`v0.2.0`) is fully signed off for Phase 2 entry.
+- **Real Cloud Model E2E (Criterion M)**: **`PASS`** (user-verified on `emulator-5560` + post-session Logcat zero-leak scan passed).
+- **Gate Verdict**: **APPROVED — READY TO ENTER PHASE 2.** All 14 / 14 Phase 1 (`v0.2.0`) acceptance criteria (A–N) are verified `PASS` with `0 FAIL` and `0 BLOCKED`.
