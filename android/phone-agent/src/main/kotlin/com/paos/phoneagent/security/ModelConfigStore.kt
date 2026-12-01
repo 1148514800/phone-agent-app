@@ -166,8 +166,10 @@ class SharedPrefsPendingWriteJournal(context: Context) : PendingWriteJournal {
         return runCatching { json.decodeFromString<PersistedPendingWriteSummary>(raw) }.getOrNull()
     }
 
-    override fun save(summary: PersistedPendingWriteSummary) {
-        prefs.edit().putString(KEY_SUMMARY, json.encodeToString(summary)).commit()
+    override fun save(summary: PersistedPendingWriteSummary): Boolean {
+        return runCatching {
+            prefs.edit().putString(KEY_SUMMARY, json.encodeToString(summary)).commit()
+        }.getOrDefault(false)
     }
 
     override fun clear() {

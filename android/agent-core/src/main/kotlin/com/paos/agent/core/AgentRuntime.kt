@@ -2,6 +2,7 @@ package com.paos.agent.core
 
 import com.paos.protocol.AapCodec
 import com.paos.protocol.CanonicalJson
+import com.paos.protocol.DataClassification
 import com.paos.protocol.JsonSchemaValidator
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
@@ -71,7 +72,12 @@ data class PendingWriteRetry(
     val operationId: String = "wop-${UUID.randomUUID().toString().take(12)}",
     val argumentKeys: List<String> = arguments.keys.sorted(),
     val state: WriteOperationState = WriteOperationState.OUTCOME_UNKNOWN,
-    val timestampIso: String = Instant.now().toString()
+    val timestampIso: String = Instant.now().toString(),
+    val approvedSideEffect: SideEffect = SideEffect.WRITE,
+    val approvedInputSchema: JsonObject? = null,
+    val approvedOutputSchema: JsonObject? = null,
+    val approvedDataClassification: DataClassification? = null,
+    val idempotencyRequired: Boolean = true
 ) {
     fun toPersistedSummary(): PersistedPendingWriteSummary = PersistedPendingWriteSummary(
         operationId = operationId,
@@ -141,12 +147,30 @@ class AgentRuntime(
     val unresolvedWrite: StateFlow<PendingWriteRetry?> = _unresolvedWrite.asStateFlow()
 
     /**
-     * Explicit user resolution/acknowledgement of an unresolved write operation.
-     * Never invoked implicitly by normal sendMessage or startNewChat.
+     * Unified durable + in-memory unresolved write gate.
+     * Loaded from [pendingWriteJournal] on startup so process restart NEVER lifts the write lock.
      */
-    fun dismissUnresolvedWrite() {
-        _unresolvedWrite.value = null
-        pendingWriteJournal.clear()
+    private val _unresolvedWriteSummary = MutableStateFlow<PersistedPendingWriteSummary?>(pendingWriteJournal.load())
+    val unresolvedWriteSummary: StateFlow<PersistedPendingWriteSummary?> = _unresolvedWriteSummary.asStateFlow()
+
+    fun hasUnresolvedWrite(): Boolean =
+        _unresolvedWrite.value != null || _unresolvedWriteSummary.value != null || pendingWriteJournal.load() != null
+
+    /**
+     * Explicit user resolution/acknowledgement of an unresolved write operation.
+     * Mutually exclusive with active Agent Runs and safe retries (`runMutex`).
+     * Never invoked implicitly by normal sendMessage, startNewChat, model switch, or app restart.
+     */
+    fun dismissUnresolvedWrite(): Boolean {
+        if (!runMutex.tryLock()) return false
+        return try {
+            _unresolvedWrite.value = null
+            _unresolvedWriteSummary.value = null
+            pendingWriteJournal.clear()
+            true
+        } finally {
+            runMutex.unlock()
+        }
     }
 
     /**
@@ -172,7 +196,11 @@ class AgentRuntime(
 
         val runId = "run-${UUID.randomUUID().toString().take(12)}"
         val toolRecords = mutableListOf<ToolExecutionRecord>()
-        var hasUncertainWrite = _unresolvedWrite.value != null
+        val persistedOnEntry = pendingWriteJournal.load()
+        if (persistedOnEntry != null && _unresolvedWriteSummary.value == null) {
+            _unresolvedWriteSummary.value = persistedOnEntry
+        }
+        var hasUncertainWrite = _unresolvedWrite.value != null || persistedOnEntry != null
         var pendingWriteRetry: PendingWriteRetry? = _unresolvedWrite.value
         var modelTurns = 0
         var toolCallsExecuted = 0
@@ -183,6 +211,7 @@ class AgentRuntime(
         var activeInFlightWrite: PendingWriteRetry? = null
         var activeInFlightWriteCallId: String? = null
         var activeInFlightWriteAlias: String? = null
+        var committedLocalWritePendingEgress: ToolExecutionRecord? = null
         val runPersistentGrantsUsed = mutableSetOf<CloudEgressGrantKey>()
         var runUsedOneTimeEgress = false
 
@@ -564,11 +593,17 @@ class AgentRuntime(
                                 continue
                             }
 
-                            // CRITICAL DUPLICATE-WRITE GUARD:
-                            // When a previous write has OUTCOME_UNKNOWN, pause ALL new writes — never grant a fresh
-                            // idempotencyKey for a new tool_call_id until the user resolves or safely retries!
-                            val existingUnresolved = _unresolvedWrite.value ?: pendingWriteRetry
-                            if (isWriteOp && existingUnresolved != null) {
+                            // CRITICAL DUPLICATE-WRITE & POST-RESTART GUARD (Phase 2 Section 4.1):
+                            // Check BOTH in-memory unresolvedWrite AND persisted PendingWriteJournal!
+                            // Even after process restart (when original arguments are gone), new writes MUST remain blocked
+                            // until the user explicitly resolves the old record — and old journal records are NEVER overwritten.
+                            val existingUnresolvedSummary = _unresolvedWrite.value?.toPersistedSummary()
+                                ?: pendingWriteRetry?.toPersistedSummary()
+                                ?: _unresolvedWriteSummary.value
+                                ?: pendingWriteJournal.load()
+                            if (isWriteOp && existingUnresolvedSummary != null) {
+                                _unresolvedWriteSummary.value = existingUnresolvedSummary
+                                hasUncertainWrite = true
                                 toolRecords.add(
                                     ToolExecutionRecord(
                                         toolCallId = toolCall.id,
@@ -580,7 +615,7 @@ class AgentRuntime(
                                         argumentKeys = parsedArgs.keys.sorted(),
                                         status = "WRITE_PAUSED_PENDING_RESOLUTION",
                                         outcomeUncertain = true,
-                                        idempotencyKey = existingUnresolved.idempotencyKey
+                                        idempotencyKey = existingUnresolvedSummary.idempotencyKey
                                     )
                                 )
                                 workingMessages.add(
@@ -588,7 +623,7 @@ class AgentRuntime(
                                         role = ChatRole.TOOL,
                                         content = buildToolErrorPayload(
                                             status = "WRITE_PAUSED_PENDING_RESOLUTION",
-                                            message = "New write blocked: an earlier write '${existingUnresolved.aapToolName}' has OUTCOME_UNKNOWN (key=${existingUnresolved.idempotencyKey}). Do NOT repeat the write; instruct the user to use Safe Retry (same idempotencyKey) or mark it resolved first."
+                                            message = "New write blocked: an earlier write '${existingUnresolvedSummary.aapToolName}' in '${existingUnresolvedSummary.appName}' has ${existingUnresolvedSummary.state} (key=${existingUnresolvedSummary.idempotencyKey}). Do NOT repeat the write; instruct the user to verify the target app and either Safe Retry (if available) or explicitly Mark Resolved first."
                                         ),
                                         toolCallId = toolCall.id,
                                         toolName = reg.modelAlias
@@ -671,13 +706,55 @@ class AgentRuntime(
                                 null
                             }
 
-                            // 5. Re-check remaining budget & pre-record write operation BEFORE crossing IPC!
+                            // 4b. Pre-execution live tool definition consistency check (Phase 2 Section 4.3):
+                            // Verify live sideEffect, inputSchema, outputSchema, outputDataClassification, and idempotencyRequired
+                            // still match the approved/discovered tool definition before crossing IPC!
+                            val liveToolNow = toolExecutor.listAuthorizedTools().firstOrNull {
+                                it.trustRef.grantScopeKey == tool.trustRef.grantScopeKey && it.aapToolName == tool.aapToolName
+                            }
+                            val toolDefinitionMatches = liveToolNow != null &&
+                                liveToolNow.sideEffect == tool.sideEffect &&
+                                liveToolNow.inputSchema == tool.inputSchema &&
+                                liveToolNow.outputSchema == tool.outputSchema &&
+                                liveToolNow.outputDataClassification == tool.outputDataClassification &&
+                                liveToolNow.idempotencyRequired == tool.idempotencyRequired
+                            if (!toolDefinitionMatches) {
+                                val reasonStatus = if (liveToolNow == null) "DENIED_PERMISSION" else "TOOL_DEFINITION_CHANGED"
+                                val reasonMsg = if (liveToolNow == null) {
+                                    "Tool '${tool.aapToolName}' on '${tool.trustRef.appId}' is no longer authorized or connected."
+                                } else {
+                                    "Live tool definition for '${tool.aapToolName}' changed after approval (sideEffect/schema/classification/idempotency mismatch); execution blocked."
+                                }
+                                toolRecords.add(
+                                    ToolExecutionRecord(
+                                        toolCallId = toolCall.id,
+                                        appId = tool.trustRef.appId,
+                                        appName = tool.trustRef.appName,
+                                        aapToolName = tool.aapToolName,
+                                        modelAlias = reg.modelAlias,
+                                        sideEffect = tool.sideEffect,
+                                        argumentKeys = parsedArgs.keys.sorted(),
+                                        status = reasonStatus
+                                    )
+                                )
+                                workingMessages.add(
+                                    ModelMessage(
+                                        role = ChatRole.TOOL,
+                                        content = buildToolErrorPayload(status = reasonStatus, message = reasonMsg),
+                                        toolCallId = toolCall.id,
+                                        toolName = reg.modelAlias
+                                    )
+                                )
+                                continue
+                            }
+
+                            // 5. Re-check remaining budget & durably pre-record write operation BEFORE crossing IPC!
                             val effectiveToolTimeout = limits.toolTimeoutMs
                                 .coerceAtMost(limits.maxRunActiveDurationMs - activeElapsedMs)
                                 .coerceAtLeast(1L)
 
                             val preRecordedWrite = if (isWriteOp && idempotencyKey != null) {
-                                PendingWriteRetry(
+                                val op = PendingWriteRetry(
                                     runId = runId,
                                     trustRef = tool.trustRef,
                                     aapToolName = tool.aapToolName,
@@ -685,14 +762,47 @@ class AgentRuntime(
                                     canonicalArgsHash = canonicalArgsHash,
                                     idempotencyKey = idempotencyKey,
                                     argumentKeys = parsedArgs.keys.sorted(),
-                                    state = WriteOperationState.IN_FLIGHT
-                                ).also { op ->
-                                    // Persist ONLY privacy-safe metadata before IPC (zero private argument values)
-                                    pendingWriteJournal.save(op.toPersistedSummary())
-                                    activeInFlightWrite = op
-                                    activeInFlightWriteCallId = toolCall.id
-                                    activeInFlightWriteAlias = reg.modelAlias
+                                    state = WriteOperationState.IN_FLIGHT,
+                                    approvedSideEffect = tool.sideEffect,
+                                    approvedInputSchema = tool.inputSchema,
+                                    approvedOutputSchema = tool.outputSchema,
+                                    approvedDataClassification = tool.outputDataClassification,
+                                    idempotencyRequired = tool.idempotencyRequired
+                                )
+                                // Persist ONLY privacy-safe metadata before IPC; if journal save fails, REFUSE to dispatch!
+                                val summary = op.toPersistedSummary()
+                                if (!pendingWriteJournal.save(summary)) {
+                                    toolRecords.add(
+                                        ToolExecutionRecord(
+                                            toolCallId = toolCall.id,
+                                            appId = tool.trustRef.appId,
+                                            appName = tool.trustRef.appName,
+                                            aapToolName = tool.aapToolName,
+                                            modelAlias = reg.modelAlias,
+                                            sideEffect = tool.sideEffect,
+                                            argumentKeys = parsedArgs.keys.sorted(),
+                                            status = "JOURNAL_PERSIST_FAILED",
+                                            idempotencyKey = idempotencyKey
+                                        )
+                                    )
+                                    workingMessages.add(
+                                        ModelMessage(
+                                            role = ChatRole.TOOL,
+                                            content = buildToolErrorPayload(
+                                                status = "JOURNAL_PERSIST_FAILED",
+                                                message = "Could not durably record write operation before dispatch; write was NOT executed."
+                                            ),
+                                            toolCallId = toolCall.id,
+                                            toolName = reg.modelAlias
+                                        )
+                                    )
+                                    continue
                                 }
+                                _unresolvedWriteSummary.value = summary
+                                activeInFlightWrite = op
+                                activeInFlightWriteCallId = toolCall.id
+                                activeInFlightWriteAlias = reg.modelAlias
+                                op
                             } else {
                                 null
                             }
@@ -732,24 +842,44 @@ class AgentRuntime(
                                 activeElapsedMs += elapsedMs(toolStartNs)
                             }
 
-                            // Tool returned normally -> transition write operation state explicitly
+                            // Tool returned normally -> transition write operation state explicitly BEFORE cloud egress prompt!
                             if (preRecordedWrite != null) {
                                 activeInFlightWrite = null
                                 activeInFlightWriteCallId = null
                                 activeInFlightWriteAlias = null
                                 when {
                                     execResult.isSuccess -> {
+                                        _unresolvedWriteSummary.value = null
                                         pendingWriteJournal.clear()
+                                        // Phase 2 Section 4.3: Immediately record confirmed local write fact BEFORE waiting
+                                        // for Cloud Egress confirmation, so cancelling during egress NEVER loses this write!
+                                        committedLocalWritePendingEgress = ToolExecutionRecord(
+                                            toolCallId = toolCall.id,
+                                            appId = tool.trustRef.appId,
+                                            appName = tool.trustRef.appName,
+                                            aapToolName = tool.aapToolName,
+                                            modelAlias = reg.modelAlias,
+                                            sideEffect = tool.sideEffect,
+                                            argumentKeys = parsedArgs.keys.sorted(),
+                                            status = execResult.status.name,
+                                            outcomeUncertain = false,
+                                            cloudEgressBlocked = false,
+                                            idempotencyKey = idempotencyKey,
+                                            durationMs = execResult.durationMs
+                                        )
                                     }
                                     execResult.isOutcomeUncertain -> {
                                         val unknownOp = preRecordedWrite.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
+                                        val unknownSummary = unknownOp.toPersistedSummary()
                                         hasUncertainWrite = true
                                         pendingWriteRetry = unknownOp
                                         _unresolvedWrite.value = unknownOp
-                                        pendingWriteJournal.save(unknownOp.toPersistedSummary())
+                                        _unresolvedWriteSummary.value = unknownSummary
+                                        pendingWriteJournal.save(unknownSummary)
                                     }
                                     else -> {
                                         // Definitive pre-commit failure (DENIED_PERMISSION, INVALID_ARGUMENTS, IDEMPOTENCY_CONFLICT, etc.)
+                                        _unresolvedWriteSummary.value = null
                                         pendingWriteJournal.clear()
                                     }
                                 }
@@ -833,6 +963,7 @@ class AgentRuntime(
                                 )
                             }
 
+                            committedLocalWritePendingEgress = null
                             toolRecords.add(
                                 ToolExecutionRecord(
                                     toolCallId = toolCall.id,
@@ -893,12 +1024,21 @@ class AgentRuntime(
         } catch (_: CancellationException) {
             // Check whether a write operation had ALREADY been dispatched across IPC when cancellation hit!
             val inFlight = activeInFlightWrite
+            val committedBeforeCancel = committedLocalWritePendingEgress
+            if (committedBeforeCancel != null) {
+                // Local write ALREADY succeeded before user cancelled during Cloud Egress prompt!
+                // Preserve the confirmed write record honestly (NOT OUTCOME_UNKNOWN!).
+                toolRecords.add(committedBeforeCancel.copy(cloudEgressBlocked = true))
+                committedLocalWritePendingEgress = null
+            }
             if (inFlight != null) {
                 val unknownOp = inFlight.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
+                val unknownSummary = unknownOp.toPersistedSummary()
                 hasUncertainWrite = true
                 pendingWriteRetry = unknownOp
                 _unresolvedWrite.value = unknownOp
-                pendingWriteJournal.save(unknownOp.toPersistedSummary())
+                _unresolvedWriteSummary.value = unknownSummary
+                pendingWriteJournal.save(unknownSummary)
                 toolRecords.add(
                     ToolExecutionRecord(
                         toolCallId = activeInFlightWriteCallId ?: "cancelled-write",
@@ -915,26 +1055,26 @@ class AgentRuntime(
                 )
             }
             val uncertain = hasUncertainWrite
+            val cancelMsg = when {
+                uncertain ->
+                    "Stopped while a write operation was in flight (OUTCOME_UNKNOWN); remote write may still have committed. Use Safe Retry (same idempotencyKey) or verify the target app."
+                committedBeforeCancel != null ->
+                    "Cancelled during cloud upload approval. Note: local write '${committedBeforeCancel.aapToolName}' in ${committedBeforeCancel.appName} ALREADY SUCCEEDED."
+                else ->
+                    "Cancelled by user."
+            }
             _status.value = AgentRunStatusSnapshot(
                 runId = runId,
                 state = RunState.CANCELLED,
                 hasUncertainWrite = uncertain,
-                statusMessage = if (uncertain) {
-                    "Run cancelled while a write was in flight; remote outcome is OUTCOME_UNKNOWN."
-                } else {
-                    "Run cancelled by user."
-                }
+                statusMessage = cancelMsg
             )
             return AgentRunResult(
                 runId = runId,
                 finalState = RunState.CANCELLED,
                 assistantMessage = null,
                 toolRecords = toolRecords.toList(),
-                errorMessage = if (uncertain) {
-                    "Stopped while a write operation was in flight (OUTCOME_UNKNOWN); remote write may still have committed. Use Safe Retry (same idempotencyKey) or verify the target app."
-                } else {
-                    "Cancelled by user."
-                },
+                errorMessage = cancelMsg,
                 hasUncertainWrite = uncertain,
                 pendingWriteRetry = pendingWriteRetry,
                 totalModelTurns = modelTurns,
@@ -950,65 +1090,110 @@ class AgentRuntime(
 
     /**
      * Explicit user-initiated safe retry for an OUTCOME_UNKNOWN write operation.
-     * Re-verifies canonical argument hash, live trusted app identity, live permissions, and live tool inputSchema,
+     * Mutually exclusive with active runs/dismissals via [runMutex].
+     * Re-verifies canonical argument hash, persistent idempotency support, live trusted app identity,
+     * live permissions, and live tool definition (sideEffect/inputSchema/outputDataClassification),
      * then executes using the EXACT original [PendingWriteRetry.idempotencyKey] so zero duplicate writes occur.
      */
     suspend fun retryTimedOutWriteWithSameKey(retry: PendingWriteRetry): AgentToolCallResult {
-        val currentHash = CanonicalJson.sha256Hex(retry.arguments)
-        require(currentHash == retry.canonicalArgsHash) {
-            "Retry arguments mutated; refusing to reuse idempotencyKey"
-        }
-
-        // Re-verify live authorized tool identity, tool definition, permissions, and inputSchema before retrying
-        val liveTools = toolExecutor.listAuthorizedTools()
-        val liveTool = liveTools.firstOrNull {
-            it.trustRef.grantScopeKey == retry.trustRef.grantScopeKey && it.aapToolName == retry.aapToolName
-        } ?: return AgentToolCallResult(
-            status = ToolExecutionStatus.DENIED_PERMISSION,
-            errorType = "PERMISSION_DENIED",
-            safeErrorMessage = "Safe retry blocked: '${retry.aapToolName}' on '${retry.trustRef.appId}' is no longer authorized or connected."
-        )
-
-        val schemaViolations = JsonSchemaValidator.validate(liveTool.inputSchema, retry.arguments)
-        if (schemaViolations.isNotEmpty()) {
+        if (!runMutex.tryLock()) {
             return AgentToolCallResult(
-                status = ToolExecutionStatus.INVALID_ARGUMENTS,
-                errorType = "INVALID_ARGUMENTS",
-                safeErrorMessage = "Safe retry blocked: stored arguments no longer match tool inputSchema (${schemaViolations.first().path})."
+                status = ToolExecutionStatus.FAILED,
+                errorType = "BUSY",
+                safeErrorMessage = "Cannot run safe retry while another Agent run or resolution is in progress."
             )
         }
+        return try {
+            val currentHash = CanonicalJson.sha256Hex(retry.arguments)
+            require(currentHash == retry.canonicalArgsHash) {
+                "Retry arguments mutated; refusing to reuse idempotencyKey"
+            }
 
-        val result = try {
-            withTimeout(limits.toolTimeoutMs) {
-                toolExecutor.executeTool(
-                    AgentToolCallRequest(
-                        trustRef = liveTool.trustRef,
-                        aapToolName = liveTool.aapToolName,
-                        arguments = retry.arguments,
-                        idempotencyKey = retry.idempotencyKey,
-                        timeoutMs = limits.toolTimeoutMs
-                    )
+            // Phase 2 Section 4.2: Only allow same-key retry for tools with verified persistent idempotency
+            if (!retry.idempotencyRequired) {
+                return AgentToolCallResult(
+                    status = ToolExecutionStatus.FAILED,
+                    errorType = "MANUAL_VERIFICATION_REQUIRED",
+                    safeErrorMessage = "Safe retry refused: '${retry.aapToolName}' does not guarantee persistent idempotency. Verify '${retry.trustRef.appName}' manually and mark resolved."
                 )
             }
-        } catch (_: TimeoutCancellationException) {
-            AgentToolCallResult(
-                status = ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN,
-                errorType = "EXECUTION_TIMEOUT",
-                safeErrorMessage = "Safe retry timed out; outcome remains OUTCOME_UNKNOWN. You may retry again with the same key."
-            )
-        }
 
-        if (result.isSuccess) {
-            if (_unresolvedWrite.value?.idempotencyKey == retry.idempotencyKey) {
-                _unresolvedWrite.value = null
+            // Re-verify live authorized tool identity, tool definition, permissions, and inputSchema before retrying
+            val liveTools = toolExecutor.listAuthorizedTools()
+            val liveTool = liveTools.firstOrNull {
+                it.trustRef.grantScopeKey == retry.trustRef.grantScopeKey && it.aapToolName == retry.aapToolName
+            } ?: return AgentToolCallResult(
+                status = ToolExecutionStatus.DENIED_PERMISSION,
+                errorType = "PERMISSION_DENIED",
+                safeErrorMessage = "Safe retry blocked: '${retry.aapToolName}' on '${retry.trustRef.appId}' is no longer authorized or connected."
+            )
+
+            if (!liveTool.idempotencyRequired) {
+                return AgentToolCallResult(
+                    status = ToolExecutionStatus.FAILED,
+                    errorType = "MANUAL_VERIFICATION_REQUIRED",
+                    safeErrorMessage = "Safe retry refused: live tool '${liveTool.aapToolName}' no longer declares persistent idempotency. Verify manually."
+                )
             }
-            pendingWriteJournal.clear()
-        } else if (result.isOutcomeUncertain) {
-            val updated = retry.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
-            _unresolvedWrite.value = updated
-            pendingWriteJournal.save(updated.toPersistedSummary())
+
+            val defMatches = liveTool.sideEffect == retry.approvedSideEffect &&
+                (retry.approvedInputSchema == null || liveTool.inputSchema == retry.approvedInputSchema) &&
+                (retry.approvedOutputSchema == null || liveTool.outputSchema == retry.approvedOutputSchema) &&
+                (retry.approvedDataClassification == null || liveTool.outputDataClassification == retry.approvedDataClassification)
+            if (!defMatches) {
+                return AgentToolCallResult(
+                    status = ToolExecutionStatus.FAILED,
+                    errorType = "TOOL_DEFINITION_CHANGED",
+                    safeErrorMessage = "Safe retry refused: live tool definition changed since original approval. Verify '${liveTool.trustRef.appName}' manually."
+                )
+            }
+
+            val schemaViolations = JsonSchemaValidator.validate(liveTool.inputSchema, retry.arguments)
+            if (schemaViolations.isNotEmpty()) {
+                return AgentToolCallResult(
+                    status = ToolExecutionStatus.INVALID_ARGUMENTS,
+                    errorType = "INVALID_ARGUMENTS",
+                    safeErrorMessage = "Safe retry blocked: stored arguments no longer match tool inputSchema (${schemaViolations.first().path})."
+                )
+            }
+
+            val result = try {
+                withTimeout(limits.toolTimeoutMs) {
+                    toolExecutor.executeTool(
+                        AgentToolCallRequest(
+                            trustRef = liveTool.trustRef,
+                            aapToolName = liveTool.aapToolName,
+                            arguments = retry.arguments,
+                            idempotencyKey = retry.idempotencyKey,
+                            timeoutMs = limits.toolTimeoutMs
+                        )
+                    )
+                }
+            } catch (_: TimeoutCancellationException) {
+                AgentToolCallResult(
+                    status = ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN,
+                    errorType = "EXECUTION_TIMEOUT",
+                    safeErrorMessage = "Safe retry timed out; outcome remains OUTCOME_UNKNOWN. You may retry again with the same key."
+                )
+            }
+
+            if (result.isSuccess) {
+                if (_unresolvedWrite.value?.idempotencyKey == retry.idempotencyKey) {
+                    _unresolvedWrite.value = null
+                }
+                _unresolvedWriteSummary.value = null
+                pendingWriteJournal.clear()
+            } else if (result.isOutcomeUncertain) {
+                val updated = retry.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
+                val updatedSummary = updated.toPersistedSummary()
+                _unresolvedWrite.value = updated
+                _unresolvedWriteSummary.value = updatedSummary
+                pendingWriteJournal.save(updatedSummary)
+            }
+            result
+        } finally {
+            runMutex.unlock()
         }
-        return result
     }
 
     private fun failWithBudgetTimeout(

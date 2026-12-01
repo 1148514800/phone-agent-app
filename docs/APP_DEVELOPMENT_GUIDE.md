@@ -1,0 +1,135 @@
+# PAOS Agent-Native APP Development Guide
+
+This guide explains how to build and connect a new independent Android APP (e.g., Calendar, Finance, Fitness) to **Personal Agent OS (PAOS)** using `android/agent-sdk` and **AAP v0.1**, using **PAOS Todo (`android/apps/todo`)** as the complete reference implementation.
+
+> **Key Architectural Goal**: Adding a new PAOS APP requires **zero changes** to `AgentRuntime`, `PhoneGateway`, `ModelProvider`, or `Phone Agent`'s AndroidManifest!
+
+---
+
+## 1. Create an Independent Android Application Module
+
+1. Create `android/apps/<your-app>/` and add `include(":android:apps:<your-app>")` to `settings.gradle.kts`.
+2. Configure `build.gradle.kts`:
+   - Give your APP a unique `applicationId` (e.g., `com.paos.todo`) and independent Room database file (e.g., `paos_todo.db`).
+   - Depend on `implementation(project(":android:agent-sdk"))` (which transitively provides `:android:protocol-core` and `:android:transport-binder`).
+   - Sign with the same first-party keystore (`paosDev`) and inject `PAOS_CERT_SHA256` into `BuildConfig` (mirroring `android/apps/todo/build.gradle.kts`).
+3. Keep your APP **strictly least-privilege** in `AndroidManifest.xml`:
+   - Do **NOT** request `INTERNET`, `QUERY_ALL_PACKAGES`, Accessibility, or Root unless your own standalone app truly requires network access.
+   - Set `android:allowBackup="false"`.
+   - Export your AAP Binder Service protected by the signature-level permission owned by Phone Agent:
+     ```xml
+     <service
+         android:name=".agent.TodoAgentService"
+         android:exported="true"
+         android:permission="com.paos.permission.BIND_AGENT_APP">
+         <intent-filter>
+             <action android:name="com.paos.action.AAP_SERVICE" />
+         </intent-filter>
+     </service>
+     ```
+
+Because `Phone Agent` already queries `<action android:name="com.paos.action.AAP_SERVICE" />`, **no manifest change is needed in Phone Agent** to discover your new APP.
+
+---
+
+## 2. Register Trusted Application Identity (`AgentAapService`)
+
+Subclass `AgentAapService` from `android/agent-sdk` and override `createDispatcher()` and `pinnedCertSha256()`:
+
+```kotlin
+class TodoAgentService : AgentAapService() {
+    override fun createDispatcher(): AapDispatcher {
+        val app = application as TodoApplication
+        return TodoToolsFactory.createDispatcher(app.repository)
+    }
+
+    override fun pinnedCertSha256(): String? =
+        BuildConfig.PAOS_CERT_SHA256.takeIf { it.isNotBlank() }
+}
+```
+
+Security enforced automatically by `AgentAapService` on **every** Binder IPC call:
+- Verifies Android `Binder.getCallingUid()` resolves exclusively to `com.paos.phoneagent`.
+- Verifies the caller's signing certificate matches `pinnedCertSha256()`.
+- Ignores any caller identity claimed inside JSON request payloads.
+
+---
+
+## 3. Share a Single Room Database & Repository Between UI and Agent Tools
+
+Never duplicate business logic or database access between your manual Compose UI and your AAP tool handlers.
+
+- Define your Room entities (`todos` + `idempotency_records`) and DAOs in `data/`.
+- Implement a single `Repository` (see [`TodoRepository.kt`](../android/apps/todo/src/main/kotlin/com/paos/todo/data/TodoRepository.kt)):
+  - UI calls `observeAllTodos()`, `createTodoManual(...)`, `completeTodoManual(...)`.
+  - AAP tools call `createTodoIdempotent(...)`, `listTodos(...)`, `getTodo(...)`, `completeTodoIdempotent(...)`.
+- Enforce strict bounds on all text lengths, pagination (`limit` 1..50, `offset` 0..10000), calendar dates (`YYYY-MM-DD` via strict `LocalDate`), and **deterministic query ordering** so UI and Agent always see consistent results.
+- Never access another PAOS APP's database directly. Cross-APP collaboration is always orchestrated through `PhoneGateway` + `AgentRuntime`.
+
+---
+
+## 4. Define AAP Tools with `AgentAppRegistry`
+
+Use `AgentAppRegistry.builder(appId, appName, appVersion)` (see [`TodoToolsFactory.kt`](../android/apps/todo/src/main/kotlin/com/paos/todo/agent/TodoToolsFactory.kt)):
+
+- **`appId`**: Stable logical identifier independent of package name (e.g., `"paos.todo"`). Must never collide with another app (`PhoneGateway` quarantines duplicate `appId`s as `IDENTITY_CONFLICT`).
+- **Tool Naming**: Namespace by app domain (`todo.create`, `todo.list`, `todo.get`, `todo.complete`). `ToolRegistry` automatically maps dots to model-safe aliases (`todo__create`) with SHA-256 collision disambiguation.
+
+### Permissions & Side Effects
+- Define scoped permissions per app (e.g., `todo.read`, `todo.write`). Permissions are default-DENY and isolated per `TrustedAppIdentity.grantScopeKey`.
+- Classify every tool's `SideEffect`:
+  - `SideEffect.READ_ONLY`: `idempotency = IdempotencySpec(required = false, scope = "none")`.
+  - `SideEffect.WRITE`: MUST set `idempotency = IdempotencySpec(required = true, scope = "caller_and_tool")`. Agent Runtime automatically requires explicit user approval before execution.
+  - `SideEffect.DESTRUCTIVE`: blocked by default in Agent Runtime.
+
+### Input & Output JSON Schemas
+`AapDispatcher` and `PhoneGateway` both strictly enforce the AAP v0.1.1 JSON Schema subset (`JsonSchemaValidator`):
+- Supported keywords: `type`, `properties`, `required`, `additionalProperties` (boolean), `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, `enum`, `items`, `minItems`, `maxItems`, `title`, `description`.
+- Unsupported keywords (`$ref`, `oneOf`, `format`, etc.) fail fast at registration and discovery time.
+- Always set `"additionalProperties": false` on object schemas so unexpected fields are rejected.
+- Never silently substitute defaults for invalid parameter values; use `AapJsonNumbers.requireStrictInt(...)` when optional numeric fields are present.
+
+### Data Privacy Classification (`outputDataClassification`)
+Every `ToolDescriptor` should declare `outputDataClassification`:
+- `DataClassification.PUBLIC`: non-private output safe to send to models.
+- `DataClassification.METADATA`: minimal operational receipts containing only IDs, statuses, enums, counts, or timestamps (e.g., `todo.create` returning `{todoId, status, priority, createdAt}` and `todo.complete` returning `{todoId, status, alreadyCompleted, completedAt}`).
+- `DataClassification.PRIVATE_CONTENT`: **mandatory for any output containing user-authored free text** such as titles, descriptions, or note bodies—even inside list endpoints (e.g., BOTH `todo.list` and `todo.get` declare `DataClassification.PRIVATE_CONTENT`!).
+- `DataClassification.SENSITIVE`: credentials, financial, or medical secrets; automatic persistent cloud upload is prohibited by default.
+- Undeclared (`null`) tools default strictly to `PRIVATE_CONTENT`.
+
+---
+
+## 5. Implement Atomic Write Idempotency
+
+Every `WRITE` tool MUST commit its business write and its idempotency record inside a **single Room `database.withTransaction` block** (see `TodoRepository.createTodoIdempotent` and `TodoRepository.completeTodoIdempotent`):
+
+1. Query `idempotency_records` by composite primary key `(callerId, toolName, idempotencyKey)`.
+2. If found with the **same `requestHash`** (`ctx.canonicalArgsHash`): return the saved JSON output with `replayed = true` and **zero duplicate rows**.
+3. If found with a **different `requestHash`**: throw `AapException(AapErrorType.IDEMPOTENCY_CONFLICT, ...)`.
+4. If not found: perform the business write, build the minimal receipt JSON, insert into `idempotency_records`, and return `replayed = false`.
+5. For state-transition tools like `todo.complete`, make repeat calls on already-completed records naturally idempotent (return `alreadyCompleted = true` without mutating `completedAt`).
+
+---
+
+## 6. Standalone UI Requirements
+
+Every PAOS APP must remain genuinely useful without Phone Agent:
+- Build a clean Jetpack Compose + Material 3 UI (`MainActivity.kt`) observing `repository.observeAllTodos()` via `collectAsState`.
+- Because UI and Agent share the same Room DB, items created by Agent appear immediately in your APP UI, and items created manually by the user are immediately visible to Agent tools (once authorized).
+
+---
+
+## 7. Testing & Security Acceptance Checklist for New APPs
+
+Before shipping a new PAOS APP, verify all four test layers:
+
+1. **JVM Unit Tests** (`src/test/`): validate parameter helpers, date/enum bounds, and stable `APP_ID` / permission constants (`TodoUnitTests`).
+2. **In-Memory Room + `AapClient` Tests** (`src/androidTest/`): verify all tools via `InMemoryAapTransport`, `outputDataClassification` declarations, deterministic ordering, pagination, same-key replay (`replayed=true`), and `IDEMPOTENCY_CONFLICT` (`TodoRoomAndToolsTest`).
+3. **Standalone Compose UI Tests** (`src/androidTest/`): verify independent launch, manual create, filter, and state updates (`TodoUiComposeTest`).
+4. **Cross-APK Binder, Security & Cross-APP E2E Tests**:
+   - Install `phone-agent-debug.apk` first, then your APK.
+   - Verify `aapt2 dump permissions <your-apk>` contains zero unauthorized permissions (zero `INTERNET` for offline apps).
+   - Verify `UntrustedCallerSecurityTest` gets `SecurityException` when attempting to bind to your service.
+   - Verify Phone Gateway discovers your APP alongside `paos.notes` with completely isolated local permissions and cloud egress grants.
+   - Verify uninstalling your APP does not disrupt `paos.notes` or crash Gateway.
+   - Verify private fields from your APP never appear in Logcat or in unauthorized cloud HTTP request bodies.

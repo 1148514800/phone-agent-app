@@ -81,7 +81,11 @@ Every `SideEffect.WRITE` tool call requested by the model requires explicit huma
 
 - **Android Manifest Least Privilege** (verified via `aapt2 dump permissions`):
   - `com.paos.phoneagent`: `com.paos.permission.BIND_AGENT_APP` (`signature`) + `android.permission.INTERNET` (solely for user-configured HTTPS cloud model calls). Zero `QUERY_ALL_PACKAGES`, Accessibility, or Root.
-  - `com.paos.notes`: **Zero `INTERNET` permission**, zero dangerous/special permissions. Notes remains strictly offline.
+  - `com.paos.notes` & `com.paos.todo`: **Zero `INTERNET` permission**, zero dangerous/special permissions. Both business APPs remain strictly offline with independent private Room databases (`paos_notes.db` and `paos_todo.db`) and completely isolated per-APP local permissions & cloud egress grants.
+- **Durable Write-Safety & Restart Lock (`v0.3.0`)**:
+  - `PendingWriteJournal` durably persists metadata-only summaries (never plaintext private arguments) via synchronous `SharedPreferences.commit()` before Binder IPC; save failure aborts write dispatch (`JOURNAL_PERSIST_FAILED`).
+  - Any unresolved journal record blocks ALL new writes across process restarts (`am force-stop`), `startNewChat()`, model switches, and the Advanced Debug Console until explicitly resolved by the user.
+  - Post-dispatch Binder `DeadObjectException` / `RemoteException` on writes conservatively maps to `OUTCOME_UNKNOWN` rather than `DENIED_UNAVAILABLE`; live tool definitions (`sideEffect`, schemas, `outputDataClassification`, `idempotencyRequired`) are re-verified immediately prior to execution.
 - **Encrypted Credential Storage**: API keys are encrypted via `AndroidKeyStore` (`AES/GCM/NoPadding`, 256-bit key, random 12-byte IV, 128-bit auth tag) in `KeystoreSecretStore` and stored alongside `api_key_bound_url`. Plaintext API keys are never written to `SharedPreferences`, Logcat, or Git.
 - **URL/Provider Change Re-Confirmation**: Changing `baseUrl` or `providerName` in `ModelConfigStore` immediately clears the old stored API key and requires re-entering a key bound to the new endpoint.
 - **Strict HTTPS**: `usesCleartextTraffic="false"` and `@xml/network_security_config` block cleartext HTTP in production. Debug builds allow loopback (`127.0.0.1` / `localhost`) strictly for local Mock HTTP automated tests.

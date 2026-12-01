@@ -80,9 +80,6 @@ class AgentSessionController(
     private val _pendingWriteRetry = MutableStateFlow<PendingWriteRetry?>(null)
     val pendingWriteRetry: StateFlow<PendingWriteRetry?> = _pendingWriteRetry.asStateFlow()
 
-    private val _restoredPendingWrite = MutableStateFlow<PersistedPendingWriteSummary?>(pendingWriteJournal.load())
-    val restoredPendingWrite: StateFlow<PersistedPendingWriteSummary?> = _restoredPendingWrite.asStateFlow()
-
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
@@ -135,6 +132,7 @@ class AgentSessionController(
     )
 
     val runStatus: StateFlow<AgentRunStatusSnapshot> = runtime.status
+    val restoredPendingWrite: StateFlow<PersistedPendingWriteSummary?> = runtime.unresolvedWriteSummary
 
     init {
         // Observe ModelConfig changes: switching Provider / Base URL / Model ID immediately isolates session
@@ -250,7 +248,6 @@ class AgentSessionController(
             // Always preserve unresolved write state even if user started a new chat while write was in flight!
             if (result.pendingWriteRetry != null) {
                 _pendingWriteRetry.value = result.pendingWriteRetry
-                _restoredPendingWrite.value = null
             }
 
             // Guard against late responses from old/superseded runs polluting a new chat session
@@ -356,7 +353,6 @@ class AgentSessionController(
             val res = runtime.retryTimedOutWriteWithSameKey(retry)
             if (res.isSuccess) {
                 _pendingWriteRetry.value = null
-                _restoredPendingWrite.value = null
                 val label = if (res.status == ToolExecutionStatus.REPLAYED) {
                     "Safe retry confirmed original write succeeded (replayed with same idempotencyKey; zero duplicate created)."
                 } else {
@@ -392,11 +388,18 @@ class AgentSessionController(
 
     /**
      * Explicit user confirmation to clear an unresolved write after manually verifying the target app.
+     * Mutually exclusive with active runs/retries via [AgentRuntime.dismissUnresolvedWrite].
      */
-    fun dismissPendingWrite() {
-        runtime.dismissUnresolvedWrite()
-        _pendingWriteRetry.value = null
-        _restoredPendingWrite.value = null
+    fun dismissPendingWrite(): Boolean {
+        if (activeJob?.isActive == true) {
+            _lastError.value = "Cannot dismiss unresolved write while a task is running."
+            return false
+        }
+        val cleared = runtime.dismissUnresolvedWrite()
+        if (cleared) {
+            _pendingWriteRetry.value = null
+        }
+        return cleared
     }
 
     fun startNewChat() {

@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.paos.agent.core.PersistedPendingWriteSummary
 import com.paos.gateway.AppConnectionStatus
 import com.paos.gateway.CallHistoryEntry
 import com.paos.gateway.DiscoveredApp
@@ -89,6 +90,7 @@ private val debugPrettyJson = Json { prettyPrint = true; encodeDefaults = true }
 @Composable
 fun AdvancedDebugConsoleScreen(
     gateway: PhoneGateway,
+    unresolvedWriteSummary: PersistedPendingWriteSummary? = null,
     onRescan: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -106,6 +108,7 @@ fun AdvancedDebugConsoleScreen(
             app = currentInvoke.first,
             tool = currentInvoke.second,
             grantedPermissions = grants[currentInvoke.first.identity.grantScopeKey].orEmpty(),
+            unresolvedWriteSummary = unresolvedWriteSummary,
             onBack = { invokeTarget = null }
         )
         return
@@ -291,6 +294,7 @@ private fun ManualToolInvocationScreen(
     app: DiscoveredApp,
     tool: ToolDescriptor,
     grantedPermissions: Set<String>,
+    unresolvedWriteSummary: PersistedPendingWriteSummary?,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -437,8 +441,27 @@ private fun ManualToolInvocationScreen(
                 Text(localParseError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
 
+            val blockedByUnresolvedWrite = unresolvedWriteSummary != null && tool.sideEffect != SideEffect.READ_ONLY
+            if (blockedByUnresolvedWrite) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7ED)),
+                    modifier = Modifier.fillMaxWidth().testTag("card_debug_write_blocked")
+                ) {
+                    Text(
+                        text = "Write execution blocked: unresolved ${unresolvedWriteSummary!!.state} write '${unresolvedWriteSummary.aapToolName}' (key=${unresolvedWriteSummary.idempotencyKey}) must be resolved in Chat first.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF9A3412),
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
             Button(
                 onClick = {
+                    if (blockedByUnresolvedWrite) {
+                        localParseError = "Blocked while unresolved write is pending resolution."
+                        return@Button
+                    }
                     val args = if (useRawJsonMode) {
                         try {
                             Json.parseToJsonElement(rawArgsText).jsonObject
@@ -465,7 +488,7 @@ private fun ManualToolInvocationScreen(
                         running = false
                     }
                 },
-                enabled = !running,
+                enabled = !running && !blockedByUnresolvedWrite,
                 modifier = Modifier.fillMaxWidth().testTag("btn_execute_tool")
             ) {
                 if (running) {

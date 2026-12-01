@@ -22,22 +22,23 @@ Goal: Upgrade Phone Agent into a natural-language, multi-turn tool-calling mobil
 
 ---
 
-## Phase 2 — Multi-App Ecosystem, Local/Hybrid Models & Cross-Device Bridge
+## Phase 2 (`v0.3.0`) — IMPLEMENTED (Pending User Real-Model Criterion O Verification)
 
-Entry Criteria: Phase 1 Criterion M verified `PASS` against a real OpenAI-compatible cloud model.
+Goal: Validate true multi-APP extensibility and cross-APP Agent collaboration (`Notes <-> Todo`) with zero app-specific hardcoding in `AgentRuntime` or `PhoneGateway`, plus Phase 1.1 P1 pre-hardening.
 
-- Additional first-party Agent-native APPs (e.g., `paos.tasks`, `paos.calendar`) built solely on `agent-sdk` without modifying `PhoneGateway` or `AgentRuntime`.
-- Streaming model responses and optional local on-device `ModelProvider` / hybrid cloud-local routing.
-- Authenticated HTTPS / mTLS LAN transport and optional end-to-end encrypted relay implementing `AapTransport` so Desktop Agents can invoke Phone APPs and Phone Agent can invoke Desktop Harnesses.
-- Device pairing, certificate pinning, and device-scoped addressing (`deviceId + appId + toolName`) handled strictly at the Gateway layer.
-- Stateless **MCP Adapter** exposing permitted phone tools to desktop MCP clients while preserving Gateway permissions, approval rules, and idempotency keys.
-- Offline APPs (`Notes`, etc.) continue to require zero remote networking code or `INTERNET` permission.
+- P1 pre-hardening: durable post-restart `PendingWriteJournal` write blocking (`am force-stop` verified), pre-dispatch vs. post-dispatch Binder failure uncertainty (`DeadObjectException` commit-then-crash verified), pre-egress local write confirmation recording, and live tool definition consistency checks.
+- Independent offline **PAOS Todo** APK (`com.paos.todo` / `paos.todo`, private `paos_todo.db`, standalone Compose UI, 4 AAP tools with strict `DataClassification` & atomic idempotency).
+- Generic multi-APP discovery, per-APP permission & cloud egress isolation, generic `AgentSystemPrompt` (`v1.1.0`), and [`docs/APP_DEVELOPMENT_GUIDE.md`](APP_DEVELOPMENT_GUIDE.md).
+- **Gate Status**: **78 / 78 automated tests PASS** (`48` JVM/Mock-HTTP + `30` Android Binder/Room/UI). Criterion O (live real cloud LLM cross-APP collaboration) is `BLOCKED` pending user execution on `v0.3.0` APKs ([PHASE2_REPORT.md](PHASE2_REPORT.md#7-hands-on-guide-real-cloud-model-cross-app-verification-criterion-o)).
 
 ---
 
-## Phase 3 — Production Hardening & Ecosystem Tooling
+## Phase 3 — Cross-Device Bridge (Desktop <-> Phone), Hybrid Models & Ecosystem Tooling
 
-- AAP v1.0 stabilization (protocol negotiation, pagination cursors, optional async job handles for long-running tools).
-- Cross-language SDKs (TypeScript / Python) verified against the shared `tests/conformance/` vector suite.
-- Hardware-backed Android Keystore attestation, scoped delegation tokens for Gateway-mediated app-to-app collaboration, and optional encrypted session persistence.
-- Automated CI matrix running JVM conformance tests + headless ARM64/x86_64 emulator E2E suites.
+Entry Criteria: Phase 2 Criterion O verified `PASS` against a real OpenAI-compatible cloud model.
+
+- Authenticated HTTPS / mTLS LAN transport and optional end-to-end encrypted relay implementing `AapTransport` so Desktop Agents can invoke Phone APPs and Phone Agent can invoke Desktop Harnesses.
+- Device pairing, certificate pinning, and device-scoped addressing (`deviceId + appId + toolName`) handled strictly at the Gateway layer.
+- Stateless **MCP Adapter** exposing permitted phone tools to desktop MCP clients while preserving Gateway permissions, approval rules, and idempotency keys.
+- Streaming model responses, optional local on-device `ModelProvider` / hybrid routing, and additional first-party APPs (Calendar, Finance, Fitness) following [`docs/APP_DEVELOPMENT_GUIDE.md`](APP_DEVELOPMENT_GUIDE.md).
+- Offline APPs (`Notes`, `Todo`, etc.) continue to require zero remote networking code or `INTERNET` permission.

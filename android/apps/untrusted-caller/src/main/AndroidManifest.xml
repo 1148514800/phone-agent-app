@@ -6,6 +6,7 @@
 
     <queries>
         <package android:name="com.paos.notes" />
+        <package android:name="com.paos.todo" />
     </queries>
 
     <application

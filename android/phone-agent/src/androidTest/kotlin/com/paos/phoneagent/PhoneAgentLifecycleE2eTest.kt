@@ -547,4 +547,100 @@ class PhoneAgentLifecycleE2eTest {
             gateway.shutdown()
         }
     }
+
+    /**
+     * Phase 2 Section 4.2 Real Binder Test:
+     * Remote service commits item + idempotency record to disk, then kills its own process
+     * BEFORE returning the Binder reply (triggering real DeadObjectException after dispatch).
+     * Proves:
+     * 1. Post-dispatch DeadObjectException on a write is marked OUTCOME_UNKNOWN (NOT DENIED_UNAVAILABLE).
+     * 2. Model duplicate write attempt is blocked with WRITE_PAUSED_PENDING_RESOLUTION.
+     * 3. Explicit same-key safe retry restarts the service, replays original output (REPLAYED),
+     *    and produces STRICTLY 1 committed item (ZERO duplicates!).
+     */
+    @Test
+    fun verifyRealBinderCommitThenCrashMarksOutcomeUnknownAndSameKeyRetryReplaysWithoutDuplicate() = runBlocking {
+        val gateway = createGateway()
+        try {
+            val apps = gateway.rescanApps()
+            val slowApp = apps.firstOrNull { it.appId == "paos.test.slow" }
+            assertNotNull("Expected paos.test.slow fixture discovered", slowApp)
+            assertEquals(AppConnectionStatus.CONNECTED, slowApp!!.status)
+
+            gateway.permissionStore.grant(slowApp.identity, "slow.write")
+            gateway.permissionStore.grant(slowApp.identity, "slow.read")
+
+            suspend fun readSlowCount(): Int {
+                val res = gateway.callTool("paos.test.slow", "slow.count", buildJsonObject {})
+                assertTrue("slow.count failed: ${res.rawResponseJson}", res.envelope.isSuccess)
+                return res.envelope.result!!["output"]!!.jsonObject["totalCount"]!!.jsonPrimitive.int
+            }
+
+            val countBefore = readSlowCount()
+            val restrictedExecutor = com.paos.gateway.GatewayAgentToolExecutor(gateway)
+            val approveAll = object : com.paos.agent.core.ApprovalGate {
+                override suspend fun requestApproval(request: com.paos.agent.core.ApprovalRequest) = request.approve()
+            }
+            val journal = com.paos.agent.core.InMemoryPendingWriteJournal()
+            val runtime = com.paos.agent.core.AgentRuntime(
+                toolExecutor = restrictedExecutor,
+                approvalGate = approveAll,
+                cloudEgressStore = com.paos.agent.core.InMemoryCloudEgressStore(),
+                limits = com.paos.agent.core.AgentRunLimits(toolTimeoutMs = 5_000L),
+                pendingWriteJournal = journal
+            )
+
+            var turn = 0
+            val provider = object : com.paos.agent.core.ModelProvider {
+                override val providerName = "CommitCrashTest"
+                override val modelId = "test-model"
+                override val providerFingerprint = "fp-commit-crash-test"
+                override val endpointHost = "localhost"
+                override suspend fun complete(request: com.paos.agent.core.ModelRequest): com.paos.agent.core.ModelResult {
+                    turn++
+                    return when (turn) {
+                        1 -> com.paos.agent.core.ModelResult.Success(
+                            null,
+                            listOf(
+                                com.paos.agent.core.ToolCallSpec(
+                                    id = "tc-crash-1",
+                                    name = "slow__create",
+                                    argumentsJson = """{"title":"CommitBeforeCrashItem","delayMs":50,"crashAfterCommit":true}"""
+                                )
+                            )
+                        )
+                        2 -> com.paos.agent.core.ModelResult.Success(
+                            null,
+                            listOf(
+                                com.paos.agent.core.ToolCallSpec(
+                                    id = "tc-crash-2-dup",
+                                    name = "slow__create",
+                                    argumentsJson = """{"title":"CommitBeforeCrashItem","delayMs":0,"crashAfterCommit":false}"""
+                                )
+                            )
+                        )
+                        else -> com.paos.agent.core.ModelResult.Success("Remote crashed after dispatch; write paused.", emptyList())
+                    }
+                }
+                override suspend fun testConnection() = com.paos.agent.core.ConnectionTestReport(true, true, true, "OK")
+            }
+
+            val res = runtime.executeRun("Write item that crashes before reply", emptyList(), provider)
+            assertTrue("Commit-then-crash MUST flag hasUncertainWrite=true", res.hasUncertainWrite)
+            assertNotNull("Must retain PendingWriteRetry with original key", res.pendingWriteRetry)
+            assertEquals("Post-dispatch DeadObjectException MUST be OUTCOME_UNKNOWN", "OUTCOME_UNKNOWN", res.toolRecords[0].status)
+            assertEquals("Duplicate model write MUST be paused", "WRITE_PAUSED_PENDING_RESOLUTION", res.toolRecords[1].status)
+
+            // Wait briefly for Android to allow clean rebind after remote process death, then rescan & safe-retry!
+            delay(600L)
+            gateway.rescanApps()
+            val retryRes = runtime.retryTimedOutWriteWithSameKey(res.pendingWriteRetry!!)
+            assertEquals("Safe retry with original key MUST replay committed write!", com.paos.agent.core.ToolExecutionStatus.REPLAYED, retryRes.status)
+            assertEquals("Strictly 1 item committed despite remote crash before reply!", countBefore + 1, readSlowCount())
+            assertEquals(null, runtime.unresolvedWrite.value)
+            assertEquals(null, journal.load())
+        } finally {
+            gateway.shutdown()
+        }
+    }
 }

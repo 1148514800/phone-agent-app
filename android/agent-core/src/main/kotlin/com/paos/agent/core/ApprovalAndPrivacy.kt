@@ -166,17 +166,22 @@ data class PersistedPendingWriteSummary(
 
 interface PendingWriteJournal {
     fun load(): PersistedPendingWriteSummary?
-    fun save(summary: PersistedPendingWriteSummary)
+    /** Returns true ONLY if the summary was durably persisted; false aborts write dispatch. */
+    fun save(summary: PersistedPendingWriteSummary): Boolean
     fun clear()
 }
 
-class InMemoryPendingWriteJournal : PendingWriteJournal {
+class InMemoryPendingWriteJournal(
+    @Volatile var failNextSave: Boolean = false
+) : PendingWriteJournal {
     @Volatile
     private var current: PersistedPendingWriteSummary? = null
 
     override fun load(): PersistedPendingWriteSummary? = current
-    override fun save(summary: PersistedPendingWriteSummary) {
+    override fun save(summary: PersistedPendingWriteSummary): Boolean {
+        if (failNextSave) return false
         current = summary
+        return true
     }
 
     override fun clear() {

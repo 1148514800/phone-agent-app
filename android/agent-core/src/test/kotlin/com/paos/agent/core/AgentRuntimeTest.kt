@@ -728,4 +728,141 @@ class AgentRuntimeTest {
         val nextReqText = provider3.requests.single().messages.joinToString("\n") { it.content.orEmpty() }
         assertFalse("One-time ALLOW_ONCE context must NOT leak into subsequent runs", nextReqText.contains("SENSITIVE_CREDENTIAL_777"))
     }
+
+    @Test
+    fun persistedJournalBlocksWritesAcrossFreshRuntimeAndJournalFailureAbortsWrite() = runBlocking {
+        val journal = InMemoryPendingWriteJournal()
+        // Simulate leftover persisted record after process crash/restart (original in-memory args are GONE!)
+        val priorSummary = PersistedPendingWriteSummary(
+            operationId = "wop-restarted-1",
+            appId = "paos.notes",
+            appName = "PAOS Notes",
+            aapToolName = "notes.create",
+            argumentKeys = listOf("content", "title"),
+            idempotencyKey = "paos-run-old-c1-deadbeef1234",
+            state = WriteOperationState.IN_FLIGHT.name
+        )
+        assertTrue(journal.save(priorSummary))
+
+        var execCount = 0
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = listOf(makeCreateTool())
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                execCount++
+                return AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("noteId", "n-after-resolve") })
+            }
+        }
+
+        // Fresh AgentRuntime instance (simulating APP restart) MUST block new writes immediately!
+        val restartedRuntime = AgentRuntime(executor, approveAllGate(), InMemoryCloudEgressStore(), pendingWriteJournal = journal)
+        assertTrue(restartedRuntime.hasUnresolvedWrite())
+
+        val provider1 = ScriptedModelProvider(
+            listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-post-restart", "notes__create", "{\"title\":\"New\",\"content\":\"Blocked\"}"))) },
+                { ModelResult.Success("Blocked by unresolved journal.", emptyList()) }
+            )
+        )
+        val resBlocked = restartedRuntime.executeRun("Create new note", emptyList(), provider1)
+        assertEquals("WRITE_PAUSED_PENDING_RESOLUTION", resBlocked.toolRecords.single().status)
+        assertEquals("Zero writes may dispatch while persisted journal is unresolved", 0, execCount)
+        assertEquals("Old journal record must NOT be overwritten", priorSummary.idempotencyKey, journal.load()?.idempotencyKey)
+
+        // User explicitly marks old record resolved -> now journal save failure MUST abort write before IPC!
+        assertTrue(restartedRuntime.dismissUnresolvedWrite())
+        assertFalse(restartedRuntime.hasUnresolvedWrite())
+        journal.failNextSave = true
+
+        val provider2 = ScriptedModelProvider(
+            listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-journal-fail", "notes__create", "{\"title\":\"FailJ\",\"content\":\"NoDispatch\"}"))) },
+                { ModelResult.Success("Journal save failed.", emptyList()) }
+            )
+        )
+        val resJournalFail = restartedRuntime.executeRun("Create note with failing journal", emptyList(), provider2)
+        assertEquals("JOURNAL_PERSIST_FAILED", resJournalFail.toolRecords.single().status)
+        assertEquals("Write must NEVER dispatch when journal save fails", 0, execCount)
+
+        // Restore healthy journal -> new write succeeds!
+        journal.failNextSave = false
+        val provider3 = ScriptedModelProvider(
+            listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-ok-after", "notes__create", "{\"title\":\"Ok\",\"content\":\"Saved\"}"))) },
+                { ModelResult.Success("Created.", emptyList()) }
+            )
+        )
+        val resOk = restartedRuntime.executeRun("Create note now", emptyList(), provider3)
+        assertEquals(1, execCount)
+        assertEquals(RunState.COMPLETED, resOk.finalState)
+    }
+
+    @Test
+    fun cancelDuringCloudEgressPreservesCommittedLocalWriteAndLiveToolDriftIsRejected() = runBlocking {
+        // 1. Cancel during Cloud Egress prompt AFTER local write succeeded -> must preserve confirmed write (NOT OUTCOME_UNKNOWN!)
+        val egressEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val blockingEgressPrompt = object : CloudEgressPrompt {
+            override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
+                egressEntered.complete(Unit)
+                delay(5_000L)
+                return CloudEgressPromptDecision.DENY
+            }
+        }
+        val writeExecutor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = listOf(makeCreateTool())
+            override suspend fun executeTool(request: AgentToolCallRequest) =
+                AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("noteId", "n-committed") })
+        }
+        val runtime1 = AgentRuntime(
+            writeExecutor,
+            approveAllGate(),
+            InMemoryCloudEgressStore(),
+            cloudEgressPrompt = blockingEgressPrompt
+        )
+        val provider1 = ScriptedModelProvider(
+            listOf { ModelResult.Success(null, listOf(ToolCallSpec("tc-eg-cancel", "notes__create", "{\"title\":\"Done\",\"content\":\"Body\"}"))) }
+        )
+        var cancelResult: AgentRunResult? = null
+        val job = launch(Dispatchers.Default) {
+            cancelResult = runtime1.executeRun("Create note", emptyList(), provider1)
+        }
+        egressEntered.await()
+        job.cancel()
+        job.join()
+
+        assertNotNull(cancelResult)
+        assertEquals(RunState.CANCELLED, cancelResult!!.finalState)
+        assertFalse("Committed local write must NOT be falsely marked uncertain", cancelResult!!.hasUncertainWrite)
+        assertEquals(1, cancelResult!!.toolRecords.size)
+        assertEquals("SUCCESS", cancelResult!!.toolRecords.single().status)
+        assertTrue(cancelResult!!.errorMessage.orEmpty().contains("ALREADY SUCCEEDED"))
+
+        // 2. Live tool definition drifts between approval and execution -> rejected with TOOL_DEFINITION_CHANGED!
+        var listCalls = 0
+        var driftedExecCalls = 0
+        val driftingExecutor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools(): List<AgentCallableTool> {
+                listCalls++
+                return if (listCalls == 1) {
+                    listOf(makeCreateTool(classification = DataClassification.METADATA))
+                } else {
+                    // Tool silently changed outputDataClassification after approval!
+                    listOf(makeCreateTool(classification = DataClassification.SENSITIVE))
+                }
+            }
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                driftedExecCalls++
+                return AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject {})
+            }
+        }
+        val provider2 = ScriptedModelProvider(
+            listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-drift", "notes__create", "{\"title\":\"T\",\"content\":\"C\"}"))) },
+                { ModelResult.Success("Tool definition changed.", emptyList()) }
+            )
+        )
+        val driftRes = AgentRuntime(driftingExecutor, approveAllGate(), InMemoryCloudEgressStore())
+            .executeRun("Create note", emptyList(), provider2)
+        assertEquals("TOOL_DEFINITION_CHANGED", driftRes.toolRecords.single().status)
+        assertEquals(0, driftedExecCalls)
+    }
 }

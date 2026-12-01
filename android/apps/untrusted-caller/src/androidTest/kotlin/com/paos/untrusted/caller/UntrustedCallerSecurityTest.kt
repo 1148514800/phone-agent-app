@@ -51,4 +51,35 @@ class UntrustedCallerSecurityTest {
             securityExceptionThrown
         )
     }
+
+    @Test
+    fun differentlySignedCallerCannotBindToTodoService() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val intent = Intent(BinderConstants.ACTION_AAP_SERVICE).apply {
+            component = ComponentName("com.paos.todo", "com.paos.todo.agent.TodoAgentService")
+        }
+
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
+            override fun onServiceDisconnected(name: ComponentName?) = Unit
+        }
+
+        var securityExceptionThrown = false
+        var bound = false
+        try {
+            bound = context.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+        } catch (_: SecurityException) {
+            securityExceptionThrown = true
+        } finally {
+            if (bound) {
+                runCatching { context.unbindService(conn) }
+            }
+        }
+
+        assertFalse("Untrusted caller MUST NOT bind to TodoAgentService", bound)
+        assertTrue(
+            "Expected SecurityException from Android signature-level permission enforcement on Todo",
+            securityExceptionThrown
+        )
+    }
 }

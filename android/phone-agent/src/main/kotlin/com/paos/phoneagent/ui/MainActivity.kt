@@ -163,8 +163,10 @@ private fun PhoneAgentAppRoot(
     }
 
     if (showDebugConsole) {
+        val unresolvedSummary by sessionController.restoredPendingWrite.collectAsState()
         AdvancedDebugConsoleScreen(
             gateway = gateway,
+            unresolvedWriteSummary = unresolvedSummary,
             onRescan = { triggerRescan() },
             onBack = { showDebugConsole = false }
         )
@@ -366,7 +368,7 @@ private fun ChatHomeTab(
                         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("PAOS Personal Agent", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                text = "Ask a general question or ask me to read or create notes in PAOS Notes. Write actions always ask for your confirmation first.",
+                                text = "Ask a general question or ask me to work with your connected PAOS apps (such as Notes and Todo). Write actions always ask for your confirmation first.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -755,6 +757,14 @@ private fun AppsManagementTab(
                             color = Color(0xFFB91C1C)
                         )
                     } else if (app.status == AppConnectionStatus.CONNECTED) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Available Tools (${app.tools.size}): ${app.tools.joinToString(", ") { "${it.name} [${it.sideEffect.name.lowercase()}]" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("txt_tools_${app.appId}")
+                        )
                         Spacer(Modifier.height(10.dp))
                         HorizontalDivider()
                         Spacer(Modifier.height(8.dp))

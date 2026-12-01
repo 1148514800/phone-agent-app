@@ -108,23 +108,27 @@ class GatewayAgentToolExecutor(
             val err = env.error
             val errType = err?.data?.errorType?.let { AapErrorType.fromNameOrNull(it) }
             val detailsOutcomeUnknown = err?.data?.details?.get("outcomeUnknown")?.jsonPrimitive?.booleanOrNull == true
+            val detailsDispatched = err?.data?.details?.get("dispatched")?.jsonPrimitive?.booleanOrNull == true
             val isWriteOp = toolDescriptor.sideEffect != SideEffect.READ_ONLY
 
-            val mappedStatus = when (errType) {
-                AapErrorType.PERMISSION_DENIED -> ToolExecutionStatus.DENIED_PERMISSION
-                AapErrorType.APP_UNAVAILABLE -> ToolExecutionStatus.DENIED_UNAVAILABLE
-                AapErrorType.INVALID_ARGUMENTS -> ToolExecutionStatus.INVALID_ARGUMENTS
-                AapErrorType.IDEMPOTENCY_CONFLICT -> ToolExecutionStatus.IDEMPOTENCY_CONFLICT
-                AapErrorType.EXECUTION_TIMEOUT -> ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN
-                else -> {
-                    // Communication failures, malformed response parse failures, or outputSchema violations
-                    // AFTER crossing IPC for a write MUST NEVER be treated as "definitely not written".
-                    if (isWriteOp && (detailsOutcomeUnknown || errType == AapErrorType.EXECUTION_FAILED)) {
-                        ToolExecutionStatus.OUTCOME_UNKNOWN
+            val mappedStatus = when {
+                errType == AapErrorType.EXECUTION_TIMEOUT -> {
+                    if (isWriteOp && !detailsDispatched && err?.data?.details?.containsKey("dispatched") == true) {
+                        ToolExecutionStatus.DENIED_UNAVAILABLE
                     } else {
-                        ToolExecutionStatus.FAILED
+                        ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN
                     }
                 }
+                // Post-dispatch failures on WRITE tools (including DeadObjectException / RemoteException
+                // / APP_UNAVAILABLE after dispatch, response parse failure, or outputSchema violation)
+                // MUST NEVER be treated as "definitely not executed"!
+                isWriteOp && (detailsOutcomeUnknown || (detailsDispatched && errType == AapErrorType.APP_UNAVAILABLE) || errType == AapErrorType.EXECUTION_FAILED) ->
+                    ToolExecutionStatus.OUTCOME_UNKNOWN
+                errType == AapErrorType.PERMISSION_DENIED -> ToolExecutionStatus.DENIED_PERMISSION
+                errType == AapErrorType.APP_UNAVAILABLE -> ToolExecutionStatus.DENIED_UNAVAILABLE
+                errType == AapErrorType.INVALID_ARGUMENTS -> ToolExecutionStatus.INVALID_ARGUMENTS
+                errType == AapErrorType.IDEMPOTENCY_CONFLICT -> ToolExecutionStatus.IDEMPOTENCY_CONFLICT
+                else -> ToolExecutionStatus.FAILED
             }
             AgentToolCallResult(
                 status = mappedStatus,

@@ -85,7 +85,11 @@ class BinderAapTransport(
                     AapResponseEnvelope.error(
                         id = requestId,
                         errorType = AapErrorType.APP_UNAVAILABLE,
-                        message = "Target app unavailable or failed identity verification: ${identityCheck.reason}"
+                        message = "Target app unavailable or failed identity verification: ${identityCheck.reason}",
+                        details = buildJsonObject {
+                            put("dispatched", false)
+                            put("outcomeUnknown", false)
+                        }
                     )
                 )
             }
@@ -104,14 +108,20 @@ class BinderAapTransport(
         }
     }
 
-    private fun timeoutResponse(requestId: JsonElement, timeoutMs: Long): String =
+    private fun timeoutResponse(requestId: JsonElement, timeoutMs: Long, dispatched: Boolean = true): String =
         AapCodec.encodeResponse(
             AapResponseEnvelope.error(
                 id = requestId,
                 errorType = AapErrorType.EXECUTION_TIMEOUT,
-                message = "Binder IPC timed out after ${timeoutMs}ms. Remote execution is NOT cancelled; retry write calls only with the original idempotencyKey.",
+                message = if (dispatched) {
+                    "Binder IPC timed out after ${timeoutMs}ms. Remote execution is NOT cancelled; retry write calls only with the original idempotencyKey."
+                } else {
+                    "Binder bind timed out after ${timeoutMs}ms before dispatching request."
+                },
                 details = buildJsonObject {
                     put("timeoutMs", timeoutMs)
+                    put("dispatched", dispatched)
+                    put("outcomeUnknown", dispatched)
                     put("remoteCancelled", false)
                 },
                 retryable = true
@@ -126,10 +136,12 @@ class BinderAapTransport(
         totalTimeoutMs: Long
     ): String {
         val permissionsArray = caller.grantedPermissions.sorted().toTypedArray()
+        val parsedReq = AapCodec.parseRequest(requestJson).getOrNull()
+        val hasIdempotencyKey = parsedReq?.params?.containsKey("idempotencyKey") == true
 
         for (attempt in 0..1) {
             val remainingForBind = remainingMs(deadlineNs)
-            if (remainingForBind <= 0L) throw IpcTimeoutException("Timed out before binding")
+            if (remainingForBind <= 0L) return timeoutResponse(requestId, totalTimeoutMs, dispatched = false)
 
             val handle = try {
                 ensureBound(remainingForBind)
@@ -139,7 +151,11 @@ class BinderAapTransport(
                     AapResponseEnvelope.error(
                         id = requestId,
                         errorType = AapErrorType.PERMISSION_DENIED,
-                        message = "Binder bind rejected by Android security policy: ${e.message ?: "permission denied"}"
+                        message = "Binder bind rejected by Android security policy: ${e.message ?: "permission denied"}",
+                        details = buildJsonObject {
+                            put("dispatched", false)
+                            put("outcomeUnknown", false)
+                        }
                     )
                 )
             }
@@ -149,15 +165,37 @@ class BinderAapTransport(
                     AapResponseEnvelope.error(
                         id = requestId,
                         errorType = AapErrorType.APP_UNAVAILABLE,
-                        message = "Unable to bind to ${componentName.flattenToShortString()}"
+                        message = "Unable to bind to ${componentName.flattenToShortString()}",
+                        details = buildJsonObject {
+                            put("dispatched", false)
+                            put("outcomeUnknown", false)
+                        }
+                    )
+                )
+            }
+
+            // Pre-dispatch liveness check: if cached binder already died BEFORE sending, rebind once safely!
+            if (!handle.binder.asBinder().isBinderAlive) {
+                invalidateGeneration(handle.generation)
+                if (attempt == 0) continue
+                return AapCodec.encodeResponse(
+                    AapResponseEnvelope.error(
+                        id = requestId,
+                        errorType = AapErrorType.APP_UNAVAILABLE,
+                        message = "Target binder was not alive prior to dispatch",
+                        details = buildJsonObject {
+                            put("dispatched", false)
+                            put("outcomeUnknown", false)
+                        }
                     )
                 )
             }
 
             val remainingForIpc = remainingMs(deadlineNs)
-            if (remainingForIpc <= 0L) throw IpcTimeoutException("Timed out before IPC execute")
+            if (remainingForIpc <= 0L) return timeoutResponse(requestId, totalTimeoutMs, dispatched = false)
 
             try {
+                // Request enters Binder IPC here (dispatched = true)
                 val rawResponse = ipcExecutor.executeWithTimeout(remainingForIpc) {
                     handle.binder.execute(requestJson, permissionsArray)
                 }
@@ -165,18 +203,30 @@ class BinderAapTransport(
                     AapResponseEnvelope.error(
                         id = requestId,
                         errorType = AapErrorType.EXECUTION_FAILED,
-                        message = "Remote Binder service returned null response"
+                        message = "Remote Binder service returned null response",
+                        details = buildJsonObject {
+                            put("dispatched", true)
+                            put("outcomeUnknown", true)
+                            put("reason", "nullBinderResponse")
+                        }
                     )
                 )
             } catch (_: DeadObjectException) {
-                // Target process died; invalidate ONLY this generation and rebind once
+                // Target process died DURING Binder IPC!
                 invalidateGeneration(handle.generation)
-                if (attempt == 1) {
+                // For write calls (with idempotencyKey), remote may have committed right before dying:
+                // DO NOT silently auto-re-execute; conservatively report OUTCOME_UNKNOWN!
+                if (hasIdempotencyKey || attempt == 1) {
                     return AapCodec.encodeResponse(
                         AapResponseEnvelope.error(
                             id = requestId,
                             errorType = AapErrorType.APP_UNAVAILABLE,
-                            message = "Target service process terminated (DeadObjectException)"
+                            message = "Target service process terminated after Binder dispatch (DeadObjectException); remote outcome is unknown.",
+                            details = buildJsonObject {
+                                put("dispatched", true)
+                                put("outcomeUnknown", true)
+                                put("reason", "deadObjectAfterDispatch")
+                            }
                         )
                     )
                 }
@@ -186,7 +236,11 @@ class BinderAapTransport(
                     AapResponseEnvelope.error(
                         id = requestId,
                         errorType = AapErrorType.PERMISSION_DENIED,
-                        message = "Binder security check rejected call: ${e.message ?: "permission denied"}"
+                        message = "Binder security check rejected call: ${e.message ?: "permission denied"}",
+                        details = buildJsonObject {
+                            put("dispatched", true)
+                            put("outcomeUnknown", false)
+                        }
                     )
                 )
             } catch (e: RemoteException) {
@@ -195,7 +249,12 @@ class BinderAapTransport(
                     AapResponseEnvelope.error(
                         id = requestId,
                         errorType = AapErrorType.APP_UNAVAILABLE,
-                        message = "Binder remote failure: ${e.message ?: "remote exception"}"
+                        message = "Binder remote failure after dispatch: ${e.message ?: "remote exception"}",
+                        details = buildJsonObject {
+                            put("dispatched", true)
+                            put("outcomeUnknown", true)
+                            put("reason", "remoteExceptionAfterDispatch")
+                        }
                     )
                 )
             } catch (e: TimeoutCancellationException) {
@@ -207,7 +266,12 @@ class BinderAapTransport(
                     AapResponseEnvelope.error(
                         id = requestId,
                         errorType = AapErrorType.EXECUTION_FAILED,
-                        message = "Unexpected Binder transport error (${totalTimeoutMs}ms budget): ${e.message ?: "unknown"}"
+                        message = "Unexpected Binder transport error (${totalTimeoutMs}ms budget): ${e.message ?: "unknown"}",
+                        details = buildJsonObject {
+                            put("dispatched", true)
+                            put("outcomeUnknown", true)
+                            put("reason", "unexpectedTransportException")
+                        }
                     )
                 )
             }
@@ -217,7 +281,11 @@ class BinderAapTransport(
             AapResponseEnvelope.error(
                 id = requestId,
                 errorType = AapErrorType.APP_UNAVAILABLE,
-                message = "Target app unavailable"
+                message = "Target app unavailable",
+                details = buildJsonObject {
+                    put("dispatched", false)
+                    put("outcomeUnknown", false)
+                }
             )
         )
     }

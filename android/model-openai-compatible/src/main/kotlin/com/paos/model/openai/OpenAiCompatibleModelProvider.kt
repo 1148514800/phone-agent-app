@@ -623,10 +623,11 @@ class OpenAiCompatibleModelProvider(
     }
 
     private fun sanitizeErrorMessage(raw: String?): String {
-        val msg = raw?.trim().orEmpty().take(240)
-        // Defense in depth: scrub Bearer tokens and sk- keys if any upstream echoes headers
+        val msg = raw?.trim().orEmpty().take(180)
+        // Defense in depth: scrub Bearer tokens, sk- keys, and auth headers if any upstream echoes them
         return msg
             .replace(Regex("Bearer\\s+[A-Za-z0-9._-]+", RegexOption.IGNORE_CASE), "Bearer <redacted>")
+            .replace(Regex("(api[_-]?key|x-api-key|authorization)\\s*[:=]\\s*[^\\s,;\"']+", RegexOption.IGNORE_CASE), "$1=<redacted>")
             .replace(Regex("sk-[A-Za-z0-9_-]{8,}"), "<redacted-key>")
             .ifBlank { "Unknown provider error" }
     }

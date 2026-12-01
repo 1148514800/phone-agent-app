@@ -76,7 +76,7 @@ run_instrument() {
   echo "[PASS] Verified exact instrumentation summary: $expected_ok"
 }
 
-echo "=== PAOS Phase 0 + 0.1 End-to-End Acceptance Verification ==="
+echo "=== PAOS Phase 0 + 0.1 + 1 + 1.1 + 2 End-to-End Acceptance Verification ==="
 echo "Git HEAD : $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "Log file : $LOG_FILE"
 
@@ -85,6 +85,7 @@ echo "=== [Step 0] Building All Required Debug & Instrumentation Test APKs ==="
 ./gradlew \
   :android:phone-agent:assembleDebug :android:phone-agent:assembleDebugAndroidTest \
   :android:apps:notes:assembleDebug :android:apps:notes:assembleDebugAndroidTest \
+  :android:apps:todo:assembleDebug :android:apps:todo:assembleDebugAndroidTest \
   :android:apps:untrusted-caller:assembleDebug :android:apps:untrusted-caller:assembleDebugAndroidTest \
   :android:apps:test-fixtures:assembleDebug :android:apps:test-fixtures:assembleDebugAndroidTest \
   --console=plain
@@ -93,6 +94,8 @@ PHONE_AGENT_APK="android/phone-agent/build/outputs/apk/debug/phone-agent-debug.a
 PHONE_AGENT_TEST_APK="android/phone-agent/build/outputs/apk/androidTest/debug/phone-agent-debug-androidTest.apk"
 NOTES_APK="android/apps/notes/build/outputs/apk/debug/notes-debug.apk"
 NOTES_TEST_APK="android/apps/notes/build/outputs/apk/androidTest/debug/notes-debug-androidTest.apk"
+TODO_APK="android/apps/todo/build/outputs/apk/debug/todo-debug.apk"
+TODO_TEST_APK="android/apps/todo/build/outputs/apk/androidTest/debug/todo-debug-androidTest.apk"
 UNTRUSTED_APK="android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk"
 UNTRUSTED_TEST_APK="android/apps/untrusted-caller/build/outputs/apk/androidTest/debug/untrusted-caller-debug-androidTest.apk"
 FIXTURES_APK="android/apps/test-fixtures/build/outputs/apk/debug/test-fixtures-debug.apk"
@@ -111,6 +114,7 @@ adb -s "$SERIAL" shell settings put global animator_duration_scale 0 || true
 adb -s "$SERIAL" logcat -c || true
 for pkg in \
   com.paos.notes com.paos.notes.test \
+  com.paos.todo com.paos.todo.test \
   com.paos.phoneagent com.paos.phoneagent.test \
   com.paos.untrusted.caller com.paos.untrusted.caller.test \
   com.paos.test.fixtures com.paos.test.fixtures.test; do
@@ -118,20 +122,24 @@ for pkg in \
 done
 
 echo ""
-echo "=== [Criterion A] Independent APK Install Order & Launch (Separate Processes/UIDs) ==="
+echo "=== [Criterion A & Phase 2 B] Independent 3-APK Install Order & Launch (Separate Processes/UIDs) ==="
 adb -s "$SERIAL" install -r "$PHONE_AGENT_APK"
 adb -s "$SERIAL" install -r "$NOTES_APK"
+adb -s "$SERIAL" install -r "$TODO_APK"
 adb -s "$SERIAL" install -r "$PHONE_AGENT_TEST_APK"
 adb -s "$SERIAL" install -r "$NOTES_TEST_APK"
+adb -s "$SERIAL" install -r "$TODO_TEST_APK"
 
 adb -s "$SERIAL" shell am start -W -n com.paos.phoneagent/.ui.MainActivity
 adb -s "$SERIAL" shell am start -W -n com.paos.notes/.ui.MainActivity
+adb -s "$SERIAL" shell am start -W -n com.paos.todo/.ui.MainActivity
 sleep 2
 adb -s "$SERIAL" shell ps -A | grep com.paos
 AGENT_UID="$(adb -s "$SERIAL" shell dumpsys package com.paos.phoneagent | awk '/(userId|appId)=/ {print $1; exit}')"
 NOTES_UID="$(adb -s "$SERIAL" shell dumpsys package com.paos.notes | awk '/(userId|appId)=/ {print $1; exit}')"
-echo "Phone Agent UID: $AGENT_UID | Notes UID: $NOTES_UID"
-[ -n "$AGENT_UID" ] && [ -n "$NOTES_UID" ] && [ "$AGENT_UID" != "$NOTES_UID" ]
+TODO_UID="$(adb -s "$SERIAL" shell dumpsys package com.paos.todo | awk '/(userId|appId)=/ {print $1; exit}')"
+echo "Phone Agent UID: $AGENT_UID | Notes UID: $NOTES_UID | Todo UID: $TODO_UID"
+[ -n "$AGENT_UID" ] && [ -n "$NOTES_UID" ] && [ -n "$TODO_UID" ] && [ "$AGENT_UID" != "$NOTES_UID" ] && [ "$AGENT_UID" != "$TODO_UID" ] && [ "$NOTES_UID" != "$TODO_UID" ]
 
 echo ""
 echo "=== [Notes Room + Atomic Transaction Test] ==="
@@ -224,6 +232,23 @@ run_instrument "$SERIAL" 1 \
   -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#verifyRealBinderWriteCancelAndDuplicatePreventionWithSameKeyRetry \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
+# Phase 2 Section 4.2: Real Binder commit-then-crash (DeadObjectException after dispatch) -> OUTCOME_UNKNOWN + zero-duplicate retry
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.PhoneAgentLifecycleE2eTest#verifyRealBinderCommitThenCrashMarksOutcomeUnknownAndSameKeyRetryReplaysWithoutDuplicate \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+# Phase 2 Section 4.1: Real Phone Agent process force-stop mid-slow-write -> restart blocks new writes until user resolves
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase2PreHardeningRestartTest#phase1StartSlowWriteAndLeavePersistedUnresolvedJournal \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+sleep 1
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase2PreHardeningRestartTest#phase2AfterForceStopVerifyUnresolvedWriteBlocksNewWritesUntilResolved \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
 safe_uninstall "$SERIAL" com.paos.test.fixtures
 safe_uninstall "$SERIAL" com.paos.test.fixtures.test
 
@@ -232,8 +257,8 @@ echo "=== [Criterion G] Differently Signed Untrusted Caller Blocked & Decoy Serv
 adb -s "$SERIAL" install -r "$UNTRUSTED_APK"
 adb -s "$SERIAL" install -r "$UNTRUSTED_TEST_APK"
 
-run_instrument "$SERIAL" 1 \
-  -e class com.paos.untrusted.caller.UntrustedCallerSecurityTest#differentlySignedCallerCannotBindToNotesService \
+run_instrument "$SERIAL" 2 \
+  -e class com.paos.untrusted.caller.UntrustedCallerSecurityTest \
   com.paos.untrusted.caller.test/androidx.test.runner.AndroidJUnitRunner
 
 run_instrument "$SERIAL" 1 \
@@ -291,21 +316,60 @@ else
 fi
 
 echo ""
-echo "=== [Privacy Check] Verify Private Note Bodies & API Keys Never Logged to Logcat ==="
+echo "=== [Phase 2 Todo Standalone Room & Compose UI + Multi-APP Binder & Mock HTTP Cross-APP E2E] ==="
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.todo.TodoRoomAndToolsTest \
+  com.paos.todo.test/androidx.test.runner.AndroidJUnitRunner
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.todo.TodoUiComposeTest#standaloneTodoCreateFilterAndCompleteFlowWorks \
+  com.paos.todo.test/androidx.test.runner.AndroidJUnitRunner
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase2MultiAppE2eTest#verifySimultaneousDiscoveryPermissionIsolationAndAllTodoBinderTools \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase2MultiAppE2eTest#verifyMockHttpCrossAppCollaborationAndPerAppPrivacyIsolation \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+# Confirm Agent-created todo is visibly rendered in PAOS Todo Compose UI
+adb -s "$SERIAL" shell am start -W -n com.paos.todo/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/todo_phase2_ui.xml
+UI_P2_XML="$(adb -s "$SERIAL" shell cat /sdcard/todo_phase2_ui.xml)"
+if echo "$UI_P2_XML" | grep -Fq "Phase2_Todo_From_Notes_1"; then
+  echo "[PASS] Todo APP Compose UI displays 'Phase2_Todo_From_Notes_1' created via Notes -> Todo Agent collaboration!"
+else
+  echo "ERROR: Todo APP UI dump did not contain 'Phase2_Todo_From_Notes_1'" >&2
+  exit 1
+fi
+
+# Uninstall Todo APP -> verify Notes remains fully operational -> reinstall Todo APP
+safe_uninstall "$SERIAL" com.paos.todo
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase2MultiAppE2eTest#verifyNotesRemainsOperationalWhenTodoIsUninstalled \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$SERIAL" install -r "$TODO_APK"
+
+echo ""
+echo "=== [Privacy Check] Verify Private Note/Todo Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
 for secret in \
   "Typed_via_real_Notes_Compose_UI" \
   "Created_via_Phone_Agent_UI" \
   "Created_by_Agent_via_real_Binder_after_UI_approval" \
   "PRIVATE_PHASE1_1_ISOLATION_TOKEN_6021" \
+  "TODO_PRIVATE_SECRET_PHASE2_8841" \
   "sk-paos-keystore-verify-secret-42" \
-  "sk-mock-local-e2e-key"; do
+  "sk-mock-local-e2e-key" \
+  "sk-phase2-mock-key"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
     exit 1
   fi
 done
-echo "[PASS] Zero private note bodies or API keys found in Logcat."
+echo "[PASS] Zero private note/todo bodies or API keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 E2E VERIFICATION CHECKS PASSED ==="

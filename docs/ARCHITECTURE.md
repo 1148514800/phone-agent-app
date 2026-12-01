@@ -1,10 +1,10 @@
-# Personal Agent OS (PAOS) — System Architecture (Phase 0 -> Phase 1 `v0.2.0`)
+# Personal Agent OS (PAOS) — System Architecture (Phase 0 -> Phase 2 `v0.3.0`)
 
 ## 1. Architectural Overview
 
-PAOS replaces brittle GUI automation (screenshots, accessibility scraping, simulated clicks) with a structured, transport-agnostic capability protocol (**AAP v0.1**). Two independent Android APKs (`com.paos.phoneagent` and `com.paos.notes`) communicate across process boundaries over Android Binder/AIDL while keeping LLM reasoning, protocol logic, security policy, transport, and application business logic strictly decoupled.
+PAOS replaces brittle GUI automation (screenshots, accessibility scraping, simulated clicks) with a structured, transport-agnostic capability protocol (**AAP v0.1**). Multiple independent Android APKs (`com.paos.phoneagent`, `com.paos.notes`, `com.paos.todo`) communicate across process boundaries over Android Binder/AIDL while keeping LLM reasoning, protocol logic, security policy, transport, and application business logic strictly decoupled.
 
-In **Phase 1 (`v0.2.0`)**, `com.paos.phoneagent` adds a pure-JVM `AgentRuntime`, an HTTPS `OpenAiCompatibleModelProvider`, AndroidKeyStore secret management, and a Chat-first UI—while `com.paos.notes` remains **completely unchanged and offline** (zero `INTERNET` permission).
+In **Phase 2 (`v0.3.0`)**, **PAOS Todo (`com.paos.todo`)** joins **PAOS Notes (`com.paos.notes`)** as a second independent offline APK (zero `INTERNET` permission, separate Room DB `paos_todo.db`) discovered dynamically via `com.paos.action.AAP_SERVICE` with **zero Todo-specific code** in `AgentRuntime`, `PhoneGateway`, or `Phone Agent`'s manifest. Cross-APP tasks (`Notes -> Todo`, `Todo -> Notes`, multi-APP queries) are orchestrated solely by the generic sequential `AgentRuntime` loop without direct DB sharing between APPs.
 
 ```
 +-------------------------------------------------------------------------+
@@ -74,7 +74,8 @@ In **Phase 1 (`v0.2.0`)**, `com.paos.phoneagent` adds a pure-JVM `AgentRuntime`,
 | `android/agent-sdk` | Android | Reusable `AgentAppRegistry` builder and `AgentAapService` base `Service` enforcing per-call Binder caller verification (UID + package allowlist `com.paos.phoneagent` + pinned certificate SHA-256). |
 | `android/phone-gateway` | Android (core router is transport-agnostic) | Scoped `<queries>` discovery, `TrustedAppIdentity` (`deviceId|transportKind|principalId|appId`) permission binding, `AppIdentityRegistryStore` owner pinning & `IDENTITY_CONFLICT` quarantine, legacy v0.1.0 prefs purge, dual `inputSchema`/`outputSchema` validation, metadata-only `CallHistoryStore`, `PhoneGateway`, and restricted `GatewayAgentToolExecutor`. |
 | `android/phone-agent` | Android APK (`com.paos.phoneagent`) | Owns `com.paos.permission.BIND_AGENT_APP`; holds `INTERNET` strictly for cloud LLM HTTPS calls; `KeystoreSecretStore` (AES-256-GCM), `ModelConfigStore`, `SharedPrefsCloudEgressStore`, `AgentSessionController`, Chat-first Compose UI & isolated `AdvancedDebugConsole`. |
-| `android/apps/notes` | Android APK (`com.paos.notes`) | Independent offline Agent-native Notes APP (zero `INTERNET`) with Room DB (`notes`, `idempotency_records`), Compose manual UI, and `NotesAgentService`. |
+| `android/apps/notes` | Android APK (`com.paos.notes`) | Independent offline Agent-native Notes APP (zero `INTERNET`) with Room DB (`paos_notes.db`: `notes`, `idempotency_records`), Compose manual UI, and `NotesAgentService`. |
+| `android/apps/todo` | Android APK (`com.paos.todo`) | Independent offline Agent-native Todo APP (zero `INTERNET`) with Room DB (`paos_todo.db`: `todos`, `idempotency_records`), standalone Compose UI, and `TodoAgentService` (`todo.create`, `todo.list`, `todo.get`, `todo.complete`). |
 | `android/apps/untrusted-caller` | Android Test APK (`com.paos.untrusted.caller`) | Signed with a separate untrusted keystore (`paos-untrusted-test.jks`) to verify OS-level signature permission rejection and Gateway untrusted-service filtering. |
 | `android/apps/test-fixtures` | Android Test APK (`com.paos.test.fixtures`) | Signed with first-party dev key; used strictly during E2E verification for same-signed non-Gateway caller rejection, duplicate `appId` conflict, slow-response timeout + idempotent retry, and malformed Binder response rejection. |
 | `tests/conformance` | Language-agnostic JSON | Fixed AAP v0.1 conformance vectors executed identically against `InMemoryAapTransport` (JVM) and `BinderAapTransport` (Android). |
