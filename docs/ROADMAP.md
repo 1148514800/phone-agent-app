@@ -9,7 +9,7 @@ Local Android capability infrastructure:
 
 ---
 
-## Phase 1 (`v0.2.0`) & Phase 1.1 (`v0.2.1`) — REMEDIATION COMPLETE (Pending User Multi-Note Real-Model Check)
+## Phase 1 (`v0.2.0`) & Phase 1.1 (`v0.2.1`) — COMPLETED & APPROVED
 
 Goal: Upgrade Phone Agent into a natural-language, multi-turn tool-calling mobile AI agent with strict security, write confirmation, write-cancellation/idempotency safety, unified data classification, and cross-provider/revocation privacy isolation.
 
@@ -18,7 +18,7 @@ Goal: Upgrade Phone Agent into a natural-language, multi-turn tool-calling mobil
 - AndroidKeyStore AES-256-GCM path-case-preserving URL-bound API key storage & in-app model configuration UI.
 - Chat-first Material 3 UI (`Chat` / `Apps` / `Settings` + isolated `AdvancedDebugConsole`) with `sessionGeneration` late-response guard and automatic session isolation on provider switch or cloud egress revocation.
 - Minimal backward-compatible `outputDataClassification` declaration in `Notes` (`v0.1.1`, still zero `INTERNET`).
-- **Gate Status**: **65 / 65 automated tests PASS** (`44` JVM/Mock-HTTP + `21` Android Binder/UI). Complete the user-operated multi-note real cloud model check on `v0.2.1` ([PHASE1_1_REPORT.md](PHASE1_1_REPORT.md#6-pending-user-verification-real-cloud-model-multi-note-e2e-v021)) before formally starting Phase 2.
+- **Gate Status**: **65 / 65 automated tests PASS** (`44` JVM/Mock-HTTP + `21` Android Binder/UI) + **Real Cloud Model Multi-Note E2E (`v0.2.1`) PASS** + Logcat zero-leak scan PASS. **Approved and ready to enter Phase 2.**
 
 ---
 

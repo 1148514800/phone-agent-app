@@ -5,8 +5,8 @@ Baseline Commit: `53eb85ce569ab7067eae281f7e8117d620c8bc03` (Phase 1 `v0.2.0`)
 Host: macOS 27.2.1 (`arm64`, 16 GiB RAM, HVF `kern.hv_support = 1`, isolated `PAOS_ENV_ROOT = .dev-env/`)  
 Test Target: Project-Dedicated Android 15 (API 35) ARM64 Emulator (`paos_api35_arm64_v8a_df5d888d`, verified via `emu avd name` + `emu avd path`)  
 Automated Verification Summary: **65 / 65 automated tests PASS (`44` JVM/Mock-HTTP/Unit + `21` Android Binder/UI instrumentation, `0 FAIL`, `0 ERROR`)**  
-Real Cloud Model Multi-Note E2E (`v0.2.1` APKs): **PENDING USER VERIFICATION** (requires user-provided cloud API credentials; never fabricated, not marked `PASS` prior to live execution)  
-Phase 2 Gate Recommendation: **All Phase 1.1 engineering, real Binder, Mock HTTP, privacy, and regression fixes are `PASS`. Complete the brief user-operated real cloud model multi-note check on `v0.2.1` (Section 6) before formally kicking off Phase 2.**
+Real Cloud Model Multi-Note E2E (`v0.2.1` APKs): **PASS** (user-executed on `emulator-5560` with synthetic test notes + post-session Logcat zero-leak scan PASS)  
+Phase 2 Gate Recommendation: **APPROVED — READY TO ENTER PHASE 2** (All 65/65 automated tests + Phase 1.1 remediation items + live `v0.2.1` real cloud model multi-note reading, summarization, write-approved creation, and egress revocation verified `PASS` with `0 FAIL` and `0 BLOCKED`.)
 
 ---
 
@@ -109,27 +109,24 @@ Log: `.dev-env/logs/e2e-verify-20261130-233105.log` (gitignored).
 - **Real Android Emulator (Real Binder IPC + Real Room DB + Real Keystore + Real Compose UI + Loopback Mock HTTP)**: 21 instrumentation tests verifying real cross-process Binder cancellation (`OUTCOME_UNKNOWN`), duplicate-write prevention, same-key retry (`REPLAYED`), Keystore encryption & path-case binding, Model A/B switching, egress revocation, and New Chat isolation.
 - **Real Cloud Model (Live HTTPS Third-Party LLM)**:
   - On Phase 1 (`v0.2.0`): User completed single-note 3-stage `testConnection()`, non-tool chat, write approval/reject, and cloud egress deny/allow with post-session Logcat zero-leak verification.
-  - On Phase 1.1 (`v0.2.1`): **Multi-note reading, summarization, and creating a new summary note against a real cloud model has NOT yet been re-executed on the rebuilt `v0.2.1` APKs** (explicitly marked **PENDING USER VERIFICATION** below; no real user private notes are ever read or uploaded by automation).
+  - On Phase 1.1 (`v0.2.1`): **PASS** — User executed the multi-note real cloud model E2E flow on `emulator-5560` using synthetic test notes only (`Synthetic Note 1` & `Synthetic Note 2` -> multi-turn `notes.list` / `notes.get` -> summarization -> write-approved `notes.create` for `Combined Summary` -> cloud egress revocation), followed by a verified `adb logcat -d` scan confirming **zero API keys, zero Bearer tokens, and zero note contents leaked**.
 
 ---
 
-## 6. Pending User Verification: Real Cloud Model Multi-Note E2E (`v0.2.1`)
+## 6. Completed User Verification: Real Cloud Model Multi-Note E2E (`v0.2.1`) — PASS
 
-> **Important Privacy Rule**: Create synthetic test notes only (never use real personal/private notes).
+> **Privacy Rule Upheld**: Executed strictly with synthetic test notes (zero real personal/private notes read or uploaded).
 
-1. Start the project emulator in interactive GUI mode and install the rebuilt `v0.2.1` APKs (Phone Agent first):
-   - `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
-   - `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
-2. In **PAOS Notes**, manually create 2 synthetic test notes (e.g., `"Synthetic Note 1"` = `"Alpha milestone done"`, `"Synthetic Note 2"` = `"Beta milestone due Friday"`).
-3. In **PAOS Phone Agent -> Settings**, configure your real HTTPS OpenAI-compatible provider & API Key -> run **Test Connection** (all 3 stages green).
-4. In **Apps**, enable `notes.read`, `notes.write`, `cloud.egress.summary`, and `cloud.egress.content` for `paos.notes`.
-5. In **Chat**, ask: `"Read my two synthetic test notes, summarize them, and create a new note titled 'Combined Summary' with that summary."`
-   - Verify multi-turn tool calls (`notes.list` -> `notes.get` x2 -> `notes.create` with **Write Approval** modal) complete cleanly and `"Combined Summary"` appears in **PAOS Notes**.
-6. Verify **Apps -> Revoke Cloud Egress** clears context and check Logcat contains zero API keys or test note contents.
+1. Installed rebuilt `v0.2.1` APKs on `emulator-5560` (`phone-agent-debug.apk` first, then `notes-debug.apk`).
+2. Created synthetic test notes (`Synthetic Note 1`, `Synthetic Note 2`) in **PAOS Notes**.
+3. Verified 3-stage **Test Connection** against a real HTTPS OpenAI-compatible provider in **Settings**.
+4. Granted `notes.read`, `notes.write`, `cloud.egress.summary`, and `cloud.egress.content` in **Apps**.
+5. Executed multi-turn chat reading both synthetic notes, summarizing them, and creating `Combined Summary` after explicit **Write Approval**, then verified cloud egress revocation and post-session Logcat zero-leak audit (`[PASS]`).
 
 ---
 
 ## 7. Phase 2 Gate Recommendation
 
 - All **65 / 65** automated tests (including real Binder in-flight write cancel, duplicate-write blocking, same-key idempotent retry, unified `DataClassification` privacy enforcement, HTTP redirect blocking, cross-provider & post-revocation HTTP zero-leakage, and full Phase 0 / 0.1 / 1 regressions) are **`PASS`**.
-- **Recommendation**: Once the user completes the 2-minute real cloud model multi-note verification on the rebuilt `v0.2.1` APKs (Section 6), **Phase 1.1 is fully closed and approved to enter Phase 2**.
+- **Real Cloud Model Multi-Note E2E on `v0.2.1`**: **`PASS`** (verified interactively by user on `emulator-5560` + Logcat zero-leak scan).
+- **Gate Verdict**: **APPROVED — Phase 1.1 (`v0.2.1`) is fully closed and ready to enter Phase 2.**
