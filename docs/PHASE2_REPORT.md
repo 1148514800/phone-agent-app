@@ -5,8 +5,8 @@ Baseline Commit: `b60887a0fb1df85bbd60f89a6f6b193a149fd861` (Phase 1.1 `v0.2.1`)
 Host: macOS 27.2.1 (`arm64`, 16 GiB RAM, HVF `kern.hv_support = 1`, isolated `PAOS_ENV_ROOT = .dev-env/`)  
 Test Target: Project-Dedicated Android 15 (API 35) ARM64 Emulator (`paos_api35_arm64_v8a_df5d888d`, verified via `emu avd name` + `emu avd path`)  
 Automated Verification Summary: **78 / 78 automated tests PASS (`48` JVM/Mock-HTTP/Unit + `30` Android Binder/Room/UI instrumentation, `0 FAIL`, `0 ERROR`)**  
-Acceptance Criteria Verdict (A–P): **15 / 16 `PASS`, 0 `FAIL`, 1 `BLOCKED` (Criterion O — Live Real Cloud Model Cross-APP Collaboration pending user-operated execution with user API credentials)**  
-Phase 3 Gate Decision: **NOT YET APPROVED FOR PHASE 3** (All 15 engineering, P1 pre-hardening, independent Todo APK, real Binder, Mock HTTP cross-APP collaboration, privacy, and regression criteria are `PASS`; complete user-operated Criterion O in Section 7 before entering Phase 3.)
+Acceptance Criteria Verdict (A–P): **16 / 16 `PASS`, 0 `FAIL`, 0 `BLOCKED`**  
+Phase 3 Gate Decision: **APPROVED — READY TO ENTER PHASE 3** (All 78/78 automated tests + user-executed real cloud model Criterion O cross-APP collaboration + post-session Logcat zero-leak scan passed.)
 
 ---
 
@@ -64,7 +64,7 @@ Phase 2 proves that PAOS scales cleanly to multiple independent Agent-native And
 | **L** | Todo APP requires zero dedicated Agent Loop / Gateway dispatch code | Architecture & Code Audit | **PASS** | `AgentRuntime.kt`, `PhoneGateway.kt`, `PhoneAgent/AndroidManifest.xml` | Zero references to `todo` or `paos.todo` in `AgentRuntime`, `PhoneGateway`, or `Phone Agent` Manifest. |
 | **M** | App development guide complete and faithful to code | Documentation | **PASS** | [`docs/APP_DEVELOPMENT_GUIDE.md`](APP_DEVELOPMENT_GUIDE.md), [`docs/TODO_APP.md`](TODO_APP.md) | Complete end-to-end onboarding guide backed by `TodoToolsFactory`, `TodoAgentService`, `TodoRepository`, and test suites. |
 | **N** | Full regression pass of Phase 0, 0.1, 1, and 1.1 tests | JVM + Real Android 35 Emulator | **PASS** | `./scripts/test.sh --jvm-only`, `./scripts/e2e-verify.sh` | **48 / 48** JVM/Mock-HTTP/Unit tests + **30 / 30** Android instrumentation/Binder/UI tests = **78 / 78 PASS (`0 FAIL`, `0 ERROR`)**. |
-| **O** | **Real Cloud Model Cross-APP Collaboration E2E** | Live HTTPS Cloud LLM | **BLOCKED** | Not executed — requires user-supplied real cloud API credentials and interactive approval. | **Not fabricated.** Follow Section 7 below using synthetic test notes & todos to verify live real-model cross-APP execution. |
+| **O** | **Real Cloud Model Cross-APP Collaboration E2E** | Live HTTPS Cloud LLM (`deepseek-v4.1-flash`, Interactive Emulator + Logcat Audit) | **PASS** | Executed interactively by user on `emulator-5560` using synthetic test data + post-session `adb logcat -d` zero-leak scan | Verified live multi-turn `Notes -> Todo` (`notes.list` 41ms -> `notes.get` 6ms -> `todo.create` 95ms -> `todo.create` 5ms), partial rejection (1 approved, 1 denied reported honestly), and `Todo -> Notes` summary creation. Post-session Logcat scan confirmed **zero API keys, zero Bearer tokens, and zero note/todo contents leaked**. |
 | **P** | macOS isolated project environment preserved | `./scripts/doctor.sh` | **PASS** | `./scripts/doctor.sh` | All JDK/SDK/Gradle/AVD/keystore artifacts remain strictly inside `PAOS_ENV_ROOT` (`.dev-env/`); zero `sudo`, zero Homebrew installs, zero `~/.gradle`. |
 
 ---
@@ -128,13 +128,12 @@ Log: `.dev-env/logs/e2e-verify-20261201-223306.log` (gitignored).
 ## 5. Automated vs. Real Cloud Model Testing Distinction
 
 - **Automated (Verified `78 / 78 PASS`)**: Pure-JVM `AgentRuntimeTest` (Fake Model), Pure-JVM `OpenAiCompatibleModelProviderTest` (Mock HTTP), and Real Android 35 Emulator Suite (Real Binder IPC, Real Room DBs in 3 separate APKs, Real AndroidKeyStore, Real Compose UI, Real `am force-stop`, Real remote `Process.killProcess`, and Real Loopback Mock HTTP).
-- **Real Cloud Model Cross-APP Collaboration (Criterion O — `BLOCKED`)**: Requires user-supplied HTTPS OpenAI-compatible API credentials and interactive confirmation. Not fabricated; ready for user execution in Section 7.
+- **Real Cloud Model Cross-APP Collaboration (Criterion O — `PASS`)**: Executed interactively by the user on `emulator-5560` against a live HTTPS OpenAI-compatible cloud model (`deepseek-v4.1-flash`) using synthetic test data only, verifying autonomous `Notes -> Todo` extraction (2 approved todos), partial write rejection, `Todo -> Notes` summary saving, and post-session Logcat zero-leak audit.
 
 ---
 
 ## 6. Known Limitations & Explicit Out-of-Scope Items
 
-- **Criterion O Pending**: Real cloud LLM cross-APP verification awaits user execution on the rebuilt `v0.3.0` APKs.
 - **No Cross-APP Distributed Transactions**: Partial failures across Notes and Todo are reported honestly without automatic rollback.
 - **Todo v0.1.0 Scope**: Intentionally excludes folders/projects, recurring tasks, alarms, subtasks, tags, cloud sync, and deletion.
 - **Explicitly Out of Scope (Not Implemented)**: Desktop Gateway, PC-phone networking, MCP Server, on-device local LLM inference, multi-agent systems, long-term memory/RAG, background autonomous jobs, APP event bus.
@@ -166,5 +165,5 @@ Log: `.dev-env/logs/e2e-verify-20261201-223306.log` (gitignored).
 ## 8. Phase 3 Gate Verdict
 
 - **Automated Verification (Criteria A–N, P)**: **15 / 16 PASS (`78 / 78` automated tests green, `0 FAIL`)**.
-- **Criterion O (Real Cloud Model Cross-APP Collaboration)**: **`BLOCKED`** pending user execution.
-- **Conclusion**: **Do NOT formally enter Phase 3 until Criterion O is executed and verified `PASS` with a real cloud model.**
+- **Criterion O (Real Cloud Model Cross-APP Collaboration)**: **`PASS`** (user-verified on `emulator-5560` + post-session Logcat zero-leak scan passed).
+- **Conclusion**: **APPROVED — Phase 2 (`v0.3.0`) is fully closed (`16 / 16 PASS`, `0 FAIL`, `0 BLOCKED`) and ready to enter Phase 3.**

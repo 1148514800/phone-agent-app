@@ -22,14 +22,14 @@ Goal: Upgrade Phone Agent into a natural-language, multi-turn tool-calling mobil
 
 ---
 
-## Phase 2 (`v0.3.0`) — IMPLEMENTED (Pending User Real-Model Criterion O Verification)
+## Phase 2 (`v0.3.0`) — COMPLETED & APPROVED
 
 Goal: Validate true multi-APP extensibility and cross-APP Agent collaboration (`Notes <-> Todo`) with zero app-specific hardcoding in `AgentRuntime` or `PhoneGateway`, plus Phase 1.1 P1 pre-hardening.
 
 - P1 pre-hardening: durable post-restart `PendingWriteJournal` write blocking (`am force-stop` verified), pre-dispatch vs. post-dispatch Binder failure uncertainty (`DeadObjectException` commit-then-crash verified), pre-egress local write confirmation recording, and live tool definition consistency checks.
 - Independent offline **PAOS Todo** APK (`com.paos.todo` / `paos.todo`, private `paos_todo.db`, standalone Compose UI, 4 AAP tools with strict `DataClassification` & atomic idempotency).
 - Generic multi-APP discovery, per-APP permission & cloud egress isolation, generic `AgentSystemPrompt` (`v1.1.0`), and [`docs/APP_DEVELOPMENT_GUIDE.md`](APP_DEVELOPMENT_GUIDE.md).
-- **Gate Status**: **78 / 78 automated tests PASS** (`48` JVM/Mock-HTTP + `30` Android Binder/Room/UI). Criterion O (live real cloud LLM cross-APP collaboration) is `BLOCKED` pending user execution on `v0.3.0` APKs ([PHASE2_REPORT.md](PHASE2_REPORT.md#7-hands-on-guide-real-cloud-model-cross-app-verification-criterion-o)).
+- **Gate Status**: **16 / 16 Criteria PASS** (`78 / 78` automated tests + user-verified real cloud model Criterion O cross-APP collaboration + Logcat zero-leak scan). **Approved and ready to enter Phase 3.**
 
 ---
 
