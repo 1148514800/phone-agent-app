@@ -1,6 +1,6 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3 (`v0.4.0`): Secure Mac <-> Android Bidirectional LAN Interconnect (mTLS), Unified `SecureToolExecutor`, Desktop Gateway & Mac CLI**
+**Phase 3.1 (`v0.4.1`): Security-Hardened Mac <-> Android Bidirectional LAN Interconnect (mTLS), Unified `SecureToolExecutor`, Desktop Gateway & Mac CLI**
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -65,7 +65,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.4.0`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.4.1`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
@@ -74,10 +74,10 @@ Built artifacts:
 ### 3. Run Automated Tests
 
 ```bash
-# Pure-JVM protocol, SecureToolExecutor, Agent Runtime, real mTLS HTTPS, Desktop Gateway/CLI & Android unit tests (72 tests)
+# Pure-JVM protocol, SecureToolExecutor, Agent Runtime, real mTLS HTTPS, Desktop Gateway/CLI & Android unit tests (83 tests)
 ./scripts/test.sh --jvm-only
 
-# Full automated E2E suite on dedicated Android 35 emulator + real macOS Desktop Gateway/CLI: Phase 0–3 (34 passes)
+# Full automated E2E suite on dedicated Android 35 emulator + real macOS Desktop Gateway/CLI: Phase 0–3.1 (34 passes)
 ./scripts/e2e-verify.sh
 
 # Mac Desktop Gateway & CLI shortcuts
@@ -133,4 +133,4 @@ Interactive Phase 1 walkthrough:
 - [Mac Desktop Gateway & CLI Guide](docs/DESKTOP_GATEWAY.md)
 - [Secure Device Pairing & Trust Model](docs/DEVICE_PAIRING.md)
 - [Phase 3 (`v0.4.0`) Acceptance & Verification Report](docs/PHASE3_REPORT.md)
-- [Phase 2 (`v0.3.0`) Acceptance & Delivery Report](docs/PHASE2_REPORT.md)
+- [Phase 3.1 (`v0.4.1`) Security Closure Acceptance Report](docs/PHASE3_1_REPORT.md)

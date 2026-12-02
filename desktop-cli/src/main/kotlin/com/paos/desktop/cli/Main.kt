@@ -1,15 +1,20 @@
 package com.paos.desktop.cli
 
+import com.paos.desktop.gateway.DesktopDemoProvider
 import com.paos.desktop.gateway.DesktopEnvPaths
 import com.paos.desktop.gateway.DesktopGatewayRuntime
 import com.paos.desktop.gateway.DesktopGatewayState
 import com.paos.network.DeviceCertificateGenerator
+import com.paos.network.DeviceProtocol
 import com.paos.network.DeviceType
+import com.paos.network.EgressStatus
 import com.paos.network.FileDevicePermissionStore
 import com.paos.network.FileDeviceTrustStore
 import com.paos.network.PairingBundle
+import com.paos.network.ToolDefinitionDigest
 import com.paos.protocol.AapCodec
 import com.paos.protocol.DataClassification
+import com.paos.protocol.SideEffect
 import com.paos.transport.https.HttpsDeviceClient
 import com.paos.transport.https.RemoteRpcResult
 import kotlinx.coroutines.runBlocking
@@ -241,7 +246,7 @@ class DesktopCliApp(
                     return 0
                 }
                 peers.forEach { p ->
-                    out("- ${p.deviceName} | deviceId=${p.deviceId} | type=${p.deviceType} | endpoint=${p.endpointUrl} | fp=${p.certSha256.take(16)}... | status=${p.lastConnectionStatus}")
+                    out("- ${p.deviceName} | deviceId=${p.deviceId} | type=${p.deviceType} | endpoint=${p.endpointUrl} | fp=${p.certSha256.take(16)}... | status=${trustStore.connectionStatusOf(p.deviceId)}")
                 }
                 0
             }
@@ -272,13 +277,42 @@ class DesktopCliApp(
                     err("Usage: paos devices grant --device <id> --app <appId> [--tool <toolName>] [--egress metadata|private_content]")
                     return 2
                 }
-                if (trustStore.findByDeviceId(devId) == null) {
+                val peer = trustStore.findByDeviceId(devId)
+                if (peer == null) {
                     err("Device '$devId' is not paired.")
                     return 1
                 }
+                // Bind grant strictly to full peer certificate SHA-256 + local app scope + live tool definition digest
+                var boundAppScopeKey = ""
+                var boundToolDefHash = ""
+                if (appId == DesktopDemoProvider.APP_ID) {
+                    val localKm = DeviceCertificateGenerator.loadOrCreateFileIdentity(
+                        paths.identityDir,
+                        "PAOS Mac Desktop",
+                        DeviceType.MAC_DESKTOP
+                    )
+                    val demo = DesktopDemoProvider(paths.demoDataDir, identityProvider = { localKm.identity })
+                    val callableTools = demo.toCallableTools()
+                    boundAppScopeKey = callableTools.firstOrNull()?.trustRef?.grantScopeKey.orEmpty()
+                    if (!toolName.isNullOrBlank()) {
+                        val desc = demo.toolDescriptors.firstOrNull { it.name == toolName }
+                        if (desc == null) {
+                            err("Tool '$toolName' is not registered on '${DesktopDemoProvider.APP_ID}'.")
+                            return 1
+                        }
+                        boundToolDefHash = ToolDefinitionDigest.compute(desc)
+                    }
+                }
                 if (!toolName.isNullOrBlank()) {
-                    permStore.grantTool(devId, appId, toolName)
-                    out("Granted tool '$toolName' on '$appId' to device '$devId'.")
+                    permStore.grantTool(
+                        peerDeviceId = devId,
+                        appId = appId,
+                        toolName = toolName,
+                        peerCertSha256 = peer.certSha256,
+                        targetAppScopeKey = boundAppScopeKey,
+                        toolDefinitionHash = boundToolDefHash
+                    )
+                    out("Granted tool '$toolName' on '$appId' to device '$devId' (bound to cert ${peer.certSha256.take(12)}...).")
                 }
                 if (!egress.isNullOrBlank()) {
                     val cls = when (egress.lowercase()) {
@@ -293,7 +327,13 @@ class DesktopCliApp(
                             return 2
                         }
                     }
-                    permStore.grantDataEgress(devId, appId, cls)
+                    permStore.grantDataEgress(
+                        peerDeviceId = devId,
+                        appId = appId,
+                        classification = cls,
+                        peerCertSha256 = peer.certSha256,
+                        targetAppScopeKey = boundAppScopeKey
+                    )
                     out("Granted cross-device egress '${cls.name.lowercase()}' on '$appId' to device '$devId'.")
                 }
                 0
@@ -373,7 +413,7 @@ class DesktopCliApp(
         val appId = opts["--app"]
         val toolName = opts["--tool"]
         if (appId.isNullOrBlank() || toolName.isNullOrBlank()) {
-            err("Usage: paos call --device <deviceId> --app <appId> --tool <toolName> [--args '<json>'] [--op-id <id>] [--write] [--timeout-ms <ms>]")
+            err("Usage: paos call --device <deviceId> --app <appId> --tool <toolName> [--args '<json>'] [--op-id <id>] [--timeout-ms <ms>]")
             return 2
         }
         val rawArgsJson = opts["--args"] ?: "{}"
@@ -383,15 +423,37 @@ class DesktopCliApp(
             err("Invalid --args JSON object: ${it.message}")
             return 2
         }
-        val isWrite = "--write" in opts || toolName.endsWith(".create") || toolName.endsWith(".complete") || toolName.endsWith(".update")
-        val opId = opts["--op-id"] ?: if (isWrite) "cli-op-${UUID.randomUUID().toString().take(12)}" else null
-        val timeoutMs = (opts["--timeout-ms"] ?: "10000").toLongOrNull() ?: 10_000L
-
-        if (isWrite) {
-            err("Sending write call '${toolName}' to '${peer.deviceName}' (operationId=$opId). Waiting for on-phone user approval...")
+        val explicitOpId = opts["--op-id"]
+        if (explicitOpId != null && !DeviceProtocol.isValidOperationId(explicitOpId)) {
+            err("Invalid --op-id '$explicitOpId'. Must match ${DeviceProtocol.VALID_OPERATION_ID_REGEX.pattern}.")
+            return 2
         }
+        val timeoutMs = (opts["--timeout-ms"] ?: "10000").toLongOrNull() ?: 10_000L
         val client = buildClient(paths)
+
         return runBlocking {
+            // Phase 3.1 Section 4: Determine read/write strictly from trusted ToolDescriptor.sideEffect
+            // (NEVER guess from tool name suffix!), and validate output against descriptor.outputSchema.
+            val toolsRes = client.listTools(peer, appId)
+            val descriptor = when (toolsRes) {
+                is RemoteRpcResult.Success -> {
+                    toolsRes.value.tools.firstOrNull { it.name == toolName } ?: run {
+                        err("ERROR [TOOL_NOT_FOUND]: Tool '$toolName' not found on '$appId' at '${peer.deviceName}'.")
+                        return@runBlocking 1
+                    }
+                }
+                is RemoteRpcResult.Failure -> {
+                    err("ERROR [${toolsRes.errorType}]: Failed to load trusted tool descriptor before call: ${toolsRes.safeMessage}")
+                    return@runBlocking 1
+                }
+            }
+
+            val isWrite = descriptor.sideEffect != SideEffect.READ_ONLY
+            val opId = explicitOpId ?: if (isWrite) "cli-op-${UUID.randomUUID()}" else null
+
+            if (isWrite) {
+                err("Sending ${descriptor.sideEffect.name} call '$toolName' to '${peer.deviceName}' (operationId=$opId). Waiting for on-device user approval...")
+            }
             when (val res = client.callTool(
                 peer = peer,
                 appId = appId,
@@ -399,17 +461,21 @@ class DesktopCliApp(
                 arguments = argsObj,
                 operationId = opId,
                 isWrite = isWrite,
+                expectedOutputSchema = descriptor.outputSchema,
                 toolTimeoutMs = timeoutMs,
                 readTimeoutMs = (timeoutMs.toInt() + 65_000).coerceAtLeast(15_000)
             )) {
                 is RemoteRpcResult.Success -> {
                     out(prettyJson.encodeToString(com.paos.network.DeviceToolCallResult.serializer(), res.value))
+                    if (res.value.executionSucceeded && res.value.egressStatus == EgressStatus.DENIED) {
+                        err("NOTICE: Operation succeeded on remote device (${res.value.status}), but return data was not authorized for cross-device egress (${res.value.egressMessage ?: "egress denied"}). Do NOT repeat this write.")
+                    }
                     0
                 }
                 is RemoteRpcResult.Failure -> {
                     err("ERROR [${res.errorType}]: ${res.safeMessage}")
                     if (res.outcomeUncertain && opId != null) {
-                        err("OUTCOME_UNKNOWN: Do NOT repeat with a new operationId! Verify the phone app or safely retry with EXACT same '--op-id $opId' and identical '--args'.")
+                        err("OUTCOME_UNKNOWN: Do NOT repeat with a new operationId! Verify the target app or safely retry with EXACT same '--op-id $opId' and identical '--args'.")
                     }
                     1
                 }
@@ -468,7 +534,7 @@ class DesktopCliApp(
     private fun printUsage() {
         out(
             """
-            PAOS Desktop CLI (Phase 3 v0.4.0)
+            PAOS Desktop CLI (Phase 3.1 v0.4.1)
             Usage: paos [--env-root <dir>] <command> [options]
 
             Commands:
@@ -483,7 +549,7 @@ class DesktopCliApp(
               devices revoke-perm --device <deviceId> --app <appId> --tool <toolName>
               apps list --device <deviceId>
               tools list --device <deviceId> --app <appId>
-              call --device <deviceId> --app <appId> --tool <toolName> [--args '<json>'] [--op-id <id>] [--write]
+              call --device <deviceId> --app <appId> --tool <toolName> [--args '<json>'] [--op-id <id>] [--timeout-ms <ms>]
             """.trimIndent()
         )
     }

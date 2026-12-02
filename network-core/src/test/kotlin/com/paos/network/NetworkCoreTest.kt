@@ -130,4 +130,119 @@ class NetworkCoreTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `concurrent CLI revoke and Gateway online status updates never resurrect revoked device`() {
+        val tempDir = Files.createTempDirectory("paos-race-test-").toFile()
+        try {
+            val trustFile = tempDir.resolve("pairing/trusted-devices.json")
+            val peerA = DeviceCertificateGenerator.createEphemeralIdentity("phone-race-A", "Phone A", DeviceType.ANDROID_PHONE)
+                .toPairingBundle("https://127.0.0.1:8443").toTrustedPeer()
+            val peerB = DeviceCertificateGenerator.createEphemeralIdentity("phone-race-B", "Phone B", DeviceType.ANDROID_PHONE)
+                .toPairingBundle("https://127.0.0.1:8444").toTrustedPeer()
+
+            // Two independent FileDeviceTrustStore instances sharing the same file (simulating Gateway + CLI processes)
+            val gatewayStore = FileDeviceTrustStore(trustFile)
+            gatewayStore.pairPeer(peerA)
+            val cliStore = FileDeviceTrustStore(trustFile)
+            assertNotNull(cliStore.findByDeviceId("phone-race-A"))
+
+            val startGate = java.util.concurrent.CountDownLatch(1)
+            val gatewayErr = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val cliErr = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+
+            val gatewayThread = Thread {
+                runCatching {
+                    startGate.await()
+                    repeat(80) { i ->
+                        gatewayStore.recordConnectionStatus("phone-race-A", if (i % 2 == 0) "ONLINE" else "OFFLINE")
+                        if (i == 40) {
+                            // Also perform an unrelated security mutation (pairing peerB) concurrently!
+                            gatewayStore.pairPeer(peerB)
+                        }
+                        gatewayStore.findByDeviceId("phone-race-A")
+                    }
+                }.onFailure { gatewayErr.set(it) }
+            }
+            val cliThread = Thread {
+                runCatching {
+                    startGate.await()
+                    Thread.sleep(5L)
+                    assertTrue("CLI revoke must remove phone-race-A", cliStore.revoke("phone-race-A"))
+                }.onFailure { cliErr.set(it) }
+            }
+
+            gatewayThread.start()
+            cliThread.start()
+            startGate.countDown()
+            gatewayThread.join(5_000)
+            cliThread.join(5_000)
+
+            assertNull("Gateway thread threw: ${gatewayErr.get()}", gatewayErr.get())
+            assertNull("CLI thread threw: ${cliErr.get()}", cliErr.get())
+
+            // Reload fresh instance from disk — phone-race-A MUST stay revoked, peerB MUST survive!
+            val reloaded = FileDeviceTrustStore(trustFile)
+            assertNull("Revoked device MUST NEVER be resurrected by concurrent status updates!", reloaded.findByDeviceId("phone-race-A"))
+            assertNull("Gateway instance MUST observe revocation!", gatewayStore.findByDeviceId("phone-race-A"))
+            assertNull("CLI instance MUST observe revocation!", cliStore.findByDeviceId("phone-race-A"))
+            assertNotNull("Concurrent unrelated pairing peerB MUST NOT be lost!", reloaded.findByDeviceId("phone-race-B"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `permission bindings enforce full cert scope and tool digest and stores fail closed on corrupt or unwritable files`() {
+        val tempDir = Files.createTempDirectory("paos-bind-test-").toFile()
+        try {
+            val perms = InMemoryDevicePermissionStore()
+            val certA = "a".repeat(64)
+            val certB = "b".repeat(64)
+            val scopeA = "local-android|android-binder|pkg=com.paos.todo:sig=111|paos.todo"
+            val scopeB = "local-android|android-binder|pkg=com.paos.todo:sig=222|paos.todo"
+            val hashA = "1".repeat(64)
+            val hashB = "2".repeat(64)
+
+            perms.grantTool("mac-1", "paos.todo", "todo.create", certA, scopeA, hashA)
+            perms.grantDataEgress("mac-1", "paos.todo", DataClassification.METADATA, certA, scopeA)
+
+            // Exact binding allowed
+            assertTrue(perms.isToolAllowed("mac-1", "paos.todo", "todo.create", certA, scopeA, hashA))
+            assertTrue(perms.isDataEgressAllowed("mac-1", "paos.todo", DataClassification.METADATA, certA, scopeA))
+
+            // Any mismatch in peer cert, target app scope, or tool definition hash -> DENIED!
+            assertFalse(perms.isToolAllowed("mac-1", "paos.todo", "todo.create", certB, scopeA, hashA))
+            assertFalse(perms.isToolAllowed("mac-1", "paos.todo", "todo.create", certA, scopeB, hashA))
+            assertFalse(perms.isToolAllowed("mac-1", "paos.todo", "todo.create", certA, scopeA, hashB))
+            assertFalse(perms.isDataEgressAllowed("mac-1", "paos.todo", DataClassification.METADATA, certB, scopeA))
+            assertFalse(perms.isDataEgressAllowed("mac-1", "paos.todo", DataClassification.METADATA, certA, scopeB))
+
+            // Corrupt files fail closed (zero trusted devices, zero permissions)
+            val corruptTrustFile = tempDir.resolve("corrupt-trust.json").apply { writeText("{corrupt json!!!") }
+            val corruptTrust = FileDeviceTrustStore(corruptTrustFile)
+            assertTrue(corruptTrust.peers.value.isEmpty())
+
+            val corruptPermFile = tempDir.resolve("corrupt-perms.json").apply { writeText("NOT_JSON") }
+            val corruptPerms = FileDevicePermissionStore(corruptPermFile)
+            assertFalse(corruptPerms.isToolAllowed("mac-1", "paos.todo", "todo.create"))
+
+            // Persistence failure aborts mutation (default-deny; never silently mutates memory!)
+            val blockingRegularFile = tempDir.resolve("not-a-directory").apply { writeText("block") }
+            val impossibleTrustFile = java.io.File(blockingRegularFile, "trusted.json")
+            val failingStore = FileDeviceTrustStore(impossibleTrustFile)
+            val peer = DeviceCertificateGenerator.createEphemeralIdentity("phone-fail", "Phone Fail", DeviceType.ANDROID_PHONE)
+                .toPairingBundle("https://127.0.0.1:8443").toTrustedPeer()
+            var threw = false
+            try {
+                failingStore.pairPeer(peer)
+            } catch (_: Exception) {
+                threw = true
+            }
+            assertTrue("Persistence failure MUST throw and abort mutation", threw)
+            assertNull("Memory state MUST NOT contain unpersisted peer on persistence failure", failingStore.findByDeviceId("phone-fail"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

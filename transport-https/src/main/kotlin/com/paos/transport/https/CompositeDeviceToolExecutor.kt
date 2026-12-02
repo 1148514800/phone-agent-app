@@ -5,16 +5,22 @@ import com.paos.agent.core.AgentCallableTool
 import com.paos.agent.core.AgentToolCallRequest
 import com.paos.agent.core.AgentToolCallResult
 import com.paos.agent.core.AgentToolExecutor
+import com.paos.agent.core.IdempotencyRecordPresence
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.network.DeviceErrorType
 import com.paos.network.DeviceProtocol
 import com.paos.network.DeviceTrustStore
+import com.paos.network.EgressStatus
 import com.paos.network.TrustedPeerDevice
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class DiscoveredRemoteDeviceSnapshot(
     val peer: TrustedPeerDevice,
@@ -32,28 +38,27 @@ data class RemoteDiscoveredApp(
 
 /**
  * Unifies local Android Binder tools and paired remote HTTPS device tools into a single
- * [AgentToolExecutor] (Phase 3 Sections 6 & 12).
+ * [AgentToolExecutor] (Phase 3 & Phase 3.1).
  *
- * Guarantees:
- * - Zero device-specific Agent Loop: local and remote tools register through the same [ToolRegistry].
- * - Offline or unreachable remote devices degrade gracefully and NEVER break local Notes/Todo execution.
- * - Cross-device identity isolation: remote tools carry `deviceId = peer.deviceId`, `transportKind = "https-mtls"`,
- *   and `principalId = "cert:<sha256[0..15]>"`, ensuring zero routing collisions or permission inheritance.
+ * Phase 3.1 Hardening:
+ * - Probes enabled remote peers CONCURRENTLY under a strict bounded total budget (`totalDiscoveryBudgetMs`)
+ *   so offline remote devices NEVER stall local Notes/Todo tool discovery!
+ * - Passes cached `outputSchema` to [HttpsDeviceClient.callTool] for strict client-side schema verification.
+ * - Preserves separated execution vs. egress status (`executionSucceeded=true, egressStatus=DENIED -> remoteEgressDenied=true`)
+ *   so Agent Runtime never treats a committed write with denied egress as a failed write!
  */
 class CompositeDeviceToolExecutor(
     private val localExecutor: AgentToolExecutor,
     private val trustStore: DeviceTrustStore,
     private val remoteClient: HttpsDeviceClient,
     private val localDeviceIdProvider: () -> String,
-    private val discoveryTimeoutMs: Int = DeviceProtocol.DEFAULT_DISCOVERY_TIMEOUT_MS.toInt()
+    private val discoveryTimeoutMs: Int = DeviceProtocol.DEFAULT_DISCOVERY_TIMEOUT_MS.toInt(),
+    private val totalDiscoveryBudgetMs: Long = DeviceProtocol.DEFAULT_TOTAL_DISCOVERY_BUDGET_MS
 ) : AgentToolExecutor {
 
     private val _remoteSnapshots = MutableStateFlow<Map<String, DiscoveredRemoteDeviceSnapshot>>(emptyMap())
     val remoteSnapshots: StateFlow<Map<String, DiscoveredRemoteDeviceSnapshot>> = _remoteSnapshots.asStateFlow()
 
-    /**
-     * Refreshes discovered remote apps/tools for a single paired peer (used by Devices UI "Refresh").
-     */
     suspend fun refreshPeer(peer: TrustedPeerDevice): DiscoveredRemoteDeviceSnapshot {
         val appsResult = remoteClient.listApps(peer, timeoutMs = discoveryTimeoutMs)
         val snapshot = when (appsResult) {
@@ -128,19 +133,40 @@ class CompositeDeviceToolExecutor(
         combined.addAll(localExecutor.listAuthorizedTools())
 
         val enabledPeers = trustStore.peers.value.filter { it.outboundToolsEnabled }
-        for (peer in enabledPeers) {
-            try {
-                val snap = refreshPeer(peer)
-                if (snap.reachable) {
-                    snap.apps.forEach { combined.addAll(it.tools) }
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                // Offline remote device must NEVER break local tool discovery!
+        if (enabledPeers.isEmpty()) return combined
+
+        // Concurrent bounded discovery so offline remote peers NEVER block local Notes/Todo discovery!
+        val remoteTools = withTimeoutOrNull(totalDiscoveryBudgetMs) {
+            coroutineScope {
+                enabledPeers.map { peer ->
+                    async {
+                        try {
+                            val snap = refreshPeer(peer)
+                            if (snap.reachable) snap.apps.flatMap { it.tools } else emptyList()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    }
+                }.awaitAll().flatten()
             }
-        }
+        }.orEmpty()
+
+        combined.addAll(remoteTools)
         return combined
+    }
+
+    override suspend fun checkIdempotencyRecordPresence(
+        trustRef: AgentAppTrustRef,
+        aapToolName: String,
+        idempotencyKey: String
+    ): IdempotencyRecordPresence {
+        val localDevId = localDeviceIdProvider()
+        if (trustRef.transportKind != "https-mtls" || trustRef.deviceId == localDevId) {
+            return localExecutor.checkIdempotencyRecordPresence(trustRef, aapToolName, idempotencyKey)
+        }
+        return IdempotencyRecordPresence.UNKNOWN
     }
 
     override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
@@ -149,7 +175,6 @@ class CompositeDeviceToolExecutor(
             return localExecutor.executeTool(request)
         }
 
-        // Re-verify peer is STILL paired, enabled, and matches pinned cert prefix LIVE before calling!
         val peer = trustStore.findByDeviceId(request.trustRef.deviceId)
             ?: return AgentToolCallResult(
                 status = ToolExecutionStatus.DENIED_PERMISSION,
@@ -185,6 +210,7 @@ class CompositeDeviceToolExecutor(
             arguments = request.arguments,
             operationId = request.idempotencyKey,
             isWrite = isWrite,
+            expectedOutputSchema = cachedTool?.outputSchema,
             toolTimeoutMs = request.timeoutMs,
             readTimeoutMs = (request.timeoutMs.toInt() + 5_000).coerceAtLeast(10_000)
         )
@@ -194,10 +220,13 @@ class CompositeDeviceToolExecutor(
             is RemoteRpcResult.Success -> {
                 trustStore.recordConnectionStatus(peer.deviceId, "ONLINE")
                 val r = rpcResult.value
+                val egressDenied = r.egressStatus == EgressStatus.DENIED
                 AgentToolCallResult(
                     status = if (r.replayed) ToolExecutionStatus.REPLAYED else ToolExecutionStatus.SUCCESS,
-                    output = r.output,
-                    durationMs = durationMs
+                    output = if (egressDenied) null else r.output,
+                    durationMs = durationMs,
+                    remoteEgressDenied = egressDenied,
+                    remoteEgressMessage = r.egressMessage
                 )
             }
             is RemoteRpcResult.Failure -> {
@@ -214,7 +243,8 @@ class CompositeDeviceToolExecutor(
                     rpcResult.errorType == DeviceErrorType.IDEMPOTENCY_CONFLICT -> ToolExecutionStatus.IDEMPOTENCY_CONFLICT
                     rpcResult.errorType == DeviceErrorType.INVALID_ARGUMENTS -> ToolExecutionStatus.INVALID_ARGUMENTS
                     rpcResult.errorType == DeviceErrorType.APP_UNAVAILABLE ||
-                        rpcResult.errorType == DeviceErrorType.SERVER_STOPPED -> ToolExecutionStatus.DENIED_UNAVAILABLE
+                        rpcResult.errorType == DeviceErrorType.SERVER_STOPPED ||
+                        rpcResult.errorType == DeviceErrorType.CLIENT_DISCONNECTED -> ToolExecutionStatus.DENIED_UNAVAILABLE
                     else -> ToolExecutionStatus.FAILED
                 }
                 AgentToolCallResult(

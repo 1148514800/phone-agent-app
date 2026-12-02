@@ -646,7 +646,24 @@ class AgentRuntime(
 
                             // 4. Enforce UNIFIED DataClassification Cloud Egress Policy on BOTH local & remote tool outputs!
                             var cloudEgressBlocked = false
-                            val toolMessageContent: String = if (execResult.isSuccess && execResult.output != null) {
+                            val toolMessageContent: String = if (execResult.isSuccess && execResult.remoteEgressDenied) {
+                                // Phase 3.1 Section 2: Remote operation SUCCEEDED, but remote cross-device egress withheld payload!
+                                // Never treat this as execution failure and explicitly warn model NOT to repeat the write.
+                                cloudEgressBlocked = true
+                                val obj = buildJsonObject {
+                                    put("status", "SUCCESS_EGRESS_DENIED")
+                                    put("executionSucceeded", true)
+                                    put("sourceAppId", tool.trustRef.appId)
+                                    put("toolName", tool.aapToolName)
+                                    put("replayed", execResult.status == ToolExecutionStatus.REPLAYED)
+                                    put(
+                                        "message",
+                                        execResult.remoteEgressMessage
+                                            ?: "Operation succeeded on '${tool.trustRef.deviceName}', but return data was not authorized for cross-device transfer. Do NOT repeat the operation."
+                                    )
+                                }
+                                AapCodec.json.encodeToString(JsonObject.serializer(), obj)
+                            } else if (execResult.isSuccess && execResult.output != null) {
                                 val effectiveClassification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
                                 val requiredScope = CloudEgressClassifier.requiredScopeForClassification(effectiveClassification)
 

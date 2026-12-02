@@ -7,6 +7,7 @@ import com.paos.network.InMemoryDeviceTrustStore
 import com.paos.network.TrustedPeerDevice
 import com.paos.protocol.AapCodec
 import kotlinx.serialization.Serializable
+import java.io.IOException
 
 @Serializable
 private data class StoredPeersList(val peers: List<TrustedPeerDevice> = emptyList())
@@ -16,9 +17,12 @@ class SharedPrefsDeviceTrustStore(context: Context) : InMemoryDeviceTrustStore(
 ) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    override fun onMutated(current: List<TrustedPeerDevice>) {
+    override fun persistUpdated(current: List<TrustedPeerDevice>) {
         val raw = AapCodec.json.encodeToString(StoredPeersList.serializer(), StoredPeersList(current))
-        prefs.edit().putString(KEY_PEERS, raw).apply()
+        val committed = prefs.edit().putString(KEY_PEERS, raw).commit()
+        if (!committed) {
+            throw IOException("Failed to durably persist trusted device store; mutation rejected (default-deny).")
+        }
     }
 
     companion object {
@@ -27,6 +31,7 @@ class SharedPrefsDeviceTrustStore(context: Context) : InMemoryDeviceTrustStore(
 
         private fun loadPeers(prefs: android.content.SharedPreferences): List<TrustedPeerDevice> {
             val raw = prefs.getString(KEY_PEERS, null) ?: return emptyList()
+            // Fail closed on corrupt JSON
             return runCatching {
                 AapCodec.json.decodeFromString(StoredPeersList.serializer(), raw).peers
             }.getOrDefault(emptyList())
@@ -39,9 +44,12 @@ class SharedPrefsDevicePermissionStore(context: Context) : InMemoryDevicePermiss
 ) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    override fun onMutated(current: DevicePermissionSnapshot) {
+    override fun persistUpdated(current: DevicePermissionSnapshot) {
         val raw = AapCodec.json.encodeToString(DevicePermissionSnapshot.serializer(), current)
-        prefs.edit().putString(KEY_SNAPSHOT, raw).apply()
+        val committed = prefs.edit().putString(KEY_SNAPSHOT, raw).commit()
+        if (!committed) {
+            throw IOException("Failed to durably persist device permission store; mutation rejected (default-deny).")
+        }
     }
 
     companion object {
@@ -50,6 +58,7 @@ class SharedPrefsDevicePermissionStore(context: Context) : InMemoryDevicePermiss
 
         private fun loadSnapshot(prefs: android.content.SharedPreferences): DevicePermissionSnapshot {
             val raw = prefs.getString(KEY_SNAPSHOT, null) ?: return DevicePermissionSnapshot()
+            // Fail closed on corrupt JSON
             return runCatching {
                 AapCodec.json.decodeFromString(DevicePermissionSnapshot.serializer(), raw)
             }.getOrDefault(DevicePermissionSnapshot())

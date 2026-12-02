@@ -60,13 +60,17 @@ class PhoneNetworkServer(
                 localAppsProvider = { snapshotConnectedLocalApps() },
                 secureToolExecutor = secureToolExecutor,
                 devicePermissionStore = permissionStore,
+                deviceTrustStore = trustStore,
                 crossDeviceEgressPrompt = crossDeviceEgressPrompt,
                 approvalTimeoutMs = approvalTimeoutMs
             )
             val server = HttpsDeviceServer(
                 keyMaterial = km,
                 trustStore = trustStore,
-                backend = backend
+                backend = backend,
+                onServerStopping = {
+                    secureToolExecutor.cancelAllPendingRemoteRequests("SERVER_STOPPED")
+                }
             )
             val boundPort = server.start(bindHost = bindHost.trim().ifBlank { "127.0.0.1" }, port = port)
             activeServer = server

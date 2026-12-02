@@ -6,7 +6,10 @@ import com.paos.protocol.DataClassification
 import com.paos.protocol.JsonSchemaValidator
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,16 +18,120 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class CallSourceKind {
     LOCAL_AGENT,
     MANUAL_DEBUG,
     REMOTE_DEVICE,
     SAFE_RETRY
+}
+
+enum class AuthorizationCheckStage {
+    PRE_APPROVAL,
+    POST_APPROVAL,
+    PRE_DISPATCH,
+    PRE_RETRY,
+    PRE_EGRESS
+}
+
+data class RemoteAuthorizationCheckResult(
+    val allowed: Boolean,
+    val errorCode: String? = null,
+    val safeReason: String? = null
+) {
+    companion object {
+        val ALLOWED = RemoteAuthorizationCheckResult(allowed = true)
+        fun denied(errorCode: String, reason: String) =
+            RemoteAuthorizationCheckResult(allowed = false, errorCode = errorCode, safeReason = reason)
+    }
+}
+
+/**
+ * Live remote device trust & permission verifier invoked directly inside [SecureToolExecutor]
+ * at EVERY security checkpoint: pre-approval, post-approval, pre-dispatch, pre-retry, and pre-egress.
+ */
+fun interface RemoteAuthorizationVerifier {
+    fun verify(
+        caller: TrustedCallerPrincipal,
+        trustRef: AgentAppTrustRef,
+        tool: AgentCallableTool,
+        stage: AuthorizationCheckStage
+    ): RemoteAuthorizationCheckResult
+}
+
+/**
+ * Privacy-safe persisted metadata record for an approved / executed remote write operation (Phase 3.1 Section 4).
+ * NEVER stores private argument plaintext — stores only canonical SHA-256 hash and identity/tool bindings.
+ */
+@Serializable
+data class PersistedRemoteOpRecord(
+    val callerNamespace: String,
+    val peerDeviceId: String,
+    val peerCertSha256: String,
+    val targetGrantScopeKey: String,
+    val aapToolName: String,
+    val idempotencyKey: String,
+    val canonicalArgsHash: String,
+    val toolDefinitionHash: String,
+    val idempotencyRequired: Boolean,
+    val state: String, // APPROVED_IN_FLIGHT or CONFIRMED_SUCCESS
+    val timestampIso: String = Instant.now().toString()
+)
+
+interface RemoteOperationLedger {
+    fun find(callerNamespace: String, targetGrantScopeKey: String, aapToolName: String, idempotencyKey: String): PersistedRemoteOpRecord?
+    /** Returns true ONLY if durably saved; false aborts dispatch (default-deny). */
+    fun save(record: PersistedRemoteOpRecord): Boolean
+    fun revokeForDevice(peerDeviceId: String)
+}
+
+class InMemoryRemoteOperationLedger(
+    initial: List<PersistedRemoteOpRecord> = emptyList()
+) : RemoteOperationLedger {
+    private val map = LinkedHashMap<String, PersistedRemoteOpRecord>(64, 0.75f, true)
+
+    init {
+        initial.forEach { rec -> map[ledgerKey(rec.callerNamespace, rec.targetGrantScopeKey, rec.aapToolName, rec.idempotencyKey)] = rec }
+    }
+
+    @Synchronized
+    override fun find(
+        callerNamespace: String,
+        targetGrantScopeKey: String,
+        aapToolName: String,
+        idempotencyKey: String
+    ): PersistedRemoteOpRecord? = map[ledgerKey(callerNamespace, targetGrantScopeKey, aapToolName, idempotencyKey)]
+
+    @Synchronized
+    override fun save(record: PersistedRemoteOpRecord): Boolean {
+        map[ledgerKey(record.callerNamespace, record.targetGrantScopeKey, record.aapToolName, record.idempotencyKey)] = record
+        while (map.size > MAX_ENTRIES) {
+            val eldest = map.keys.firstOrNull() ?: break
+            map.remove(eldest)
+        }
+        return true
+    }
+
+    @Synchronized
+    override fun revokeForDevice(peerDeviceId: String) {
+        val toRemove = map.entries.filter { it.value.peerDeviceId == peerDeviceId }.map { it.key }
+        toRemove.forEach { map.remove(it) }
+    }
+
+    companion object {
+        private const val MAX_ENTRIES = 256
+        fun ledgerKey(callerNamespace: String, targetGrantScopeKey: String, aapToolName: String, idempotencyKey: String): String =
+            "$callerNamespace|$targetGrantScopeKey|$aapToolName|$idempotencyKey"
+    }
 }
 
 /**
@@ -41,7 +148,7 @@ data class TrustedCallerPrincipal(
             CallSourceKind.LOCAL_AGENT -> "local:agent:$deviceId"
             CallSourceKind.MANUAL_DEBUG -> "local:debug:$deviceId"
             CallSourceKind.SAFE_RETRY -> "local:retry:$deviceId"
-            CallSourceKind.REMOTE_DEVICE -> "remote:dev=$deviceId:fp=${certSha256.orEmpty().take(16)}"
+            CallSourceKind.REMOTE_DEVICE -> "remote:dev=$deviceId:fp=${certSha256.orEmpty().lowercase()}"
         }
 
     val displaySummary: String
@@ -60,7 +167,7 @@ data class TrustedCallerPrincipal(
             TrustedCallerPrincipal(CallSourceKind.MANUAL_DEBUG, deviceId, deviceName)
 
         fun remoteDevice(deviceId: String, deviceName: String, certSha256: String): TrustedCallerPrincipal =
-            TrustedCallerPrincipal(CallSourceKind.REMOTE_DEVICE, deviceId, deviceName, certSha256)
+            TrustedCallerPrincipal(CallSourceKind.REMOTE_DEVICE, deviceId, deviceName, certSha256.lowercase())
     }
 }
 
@@ -77,6 +184,8 @@ data class SecureToolExecutionRequest(
     val timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
     val approvalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS,
     val allowDestructive: Boolean = false,
+    /** Live transport liveness probe (returns false immediately if client socket closed or server stopped). */
+    val isRequestAlive: () -> Boolean = { true },
     val onStateChanged: ((SecureExecutionPhase, String) -> Unit)? = null
 ) {
     companion object {
@@ -102,31 +211,44 @@ data class SecureToolExecutionOutcome(
     val isSuccess: Boolean get() = blockedStatus == null && toolResult.isSuccess
 }
 
+private data class PendingRemoteWaitHandle(
+    val handleId: String,
+    val peerDeviceId: String,
+    val appId: String,
+    val toolName: String,
+    val job: Job?,
+    val dispatched: AtomicBoolean = AtomicBoolean(false),
+    @Volatile var cancelReasonCode: String? = null
+)
+
 /**
- * Unified, transport-agnostic Secure Tool Execution Layer (PAOS Phase 3 Section 4.1).
+ * Unified, transport-agnostic Secure Tool Execution Layer (PAOS Phase 3 & Phase 3.1).
  *
- * ALL production tool invocations MUST route through this executor:
+ * ALL production tool invocations route strictly through this executor:
  * - Phone Agent local LLM calls ([CallSourceKind.LOCAL_AGENT])
  * - Manual Debug Console calls ([CallSourceKind.MANUAL_DEBUG])
  * - Paired remote device HTTPS calls ([CallSourceKind.REMOTE_DEVICE])
  * - User-initiated Safe Retries ([CallSourceKind.SAFE_RETRY])
  *
- * Enforces uniformly across every caller:
- * - Verified caller identity & target trusted app/tool identity
- * - Live authorization & live tool definition consistency (before AND after approval)
- * - Strict JSON Schema input validation
- * - Side-effect policy (DESTRUCTIVE blocked by default)
- * - Cryptographically bound user approval with explicit timeout & cancellation
- * - Server-controlled per-caller / per-device idempotency namespaces
- * - Unified write serialization (`writeMutex`) and durable [PendingWriteJournal]
- * - Operation-ID-owned journal clearing (old operations can NEVER clear another operation's journal)
- * - Exact identity/hash verification for Safe Retry (expired/dismissed/mismatched retries rejected)
+ * Phase 3.1 Hardening:
+ * - Remote device certificate trust & per-tool permission verification runs INSIDE [SecureToolExecutor]
+ *   at PRE_APPROVAL, POST_APPROVAL, PRE_DISPATCH, PRE_RETRY, and PRE_EGRESS.
+ * - Revoking a device or tool permission immediately cancels matching pending (undispatched) remote approvals
+ *   WITHOUT affecting local tool executions or other paired devices.
+ * - Client disconnect / expired approval / stopped server NEVER late-executes an undispatched write,
+ *   and cleanly distinguishes pre-dispatch cancel (zero side effects, clean journal) from post-dispatch OUTCOME_UNKNOWN.
+ * - Collision-free 192-bit SHA-256 remote idempotency key derivation over full canonical identity + full operationId
+ *   (no truncation collisions on long operationIds; mandatory valid operationId for all remote writes).
+ * - Persistent privacy-safe [RemoteOperationLedger] (zero plaintext private args) verifying cert, tool definition,
+ *   and target business idempotency record presence before allowing automatic safe replay.
  */
 class SecureToolExecutor(
     private val toolExecutor: AgentToolExecutor,
     private val approvalGate: ApprovalGate,
     private val pendingWriteJournal: PendingWriteJournal = InMemoryPendingWriteJournal(),
-    private val defaultToolTimeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
+    private val defaultToolTimeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
+    @Volatile var remoteAuthorizationVerifier: RemoteAuthorizationVerifier? = null,
+    private val remoteOperationLedger: RemoteOperationLedger = InMemoryRemoteOperationLedger()
 ) {
     private val writeMutex = Mutex()
 
@@ -136,12 +258,11 @@ class SecureToolExecutor(
     private val _unresolvedWriteSummary = MutableStateFlow<PersistedPendingWriteSummary?>(pendingWriteJournal.load())
     val unresolvedWriteSummary: StateFlow<PersistedPendingWriteSummary?> = _unresolvedWriteSummary.asStateFlow()
 
-    /**
-     * Bounded in-memory ledger of remote idempotent writes confirmed in this session.
-     * Key = "$callerNamespace|$grantScopeKey|$aapToolName|$idempotencyKey", Value = canonicalArgsHash.
-     * Enables safe same-key replay after a mid-response network drop while rejecting mismatched args with IDEMPOTENCY_CONFLICT.
-     */
-    private val confirmedRemoteOps = LinkedHashMap<String, String>(32, 0.75f, true)
+    /** Tracks remote writes confirmed within THIS process lifetime (vs. reloaded from disk after restart). */
+    private val inSessionConfirmedLedgerKeys = ConcurrentHashMap.newKeySet<String>()
+
+    /** Active undispatched remote approval waiters indexed by handleId for targeted revocation cancellation. */
+    private val pendingRemoteApprovals = ConcurrentHashMap<String, PendingRemoteWaitHandle>()
 
     suspend fun listAuthorizedTools(): List<AgentCallableTool> = toolExecutor.listAuthorizedTools()
 
@@ -149,9 +270,65 @@ class SecureToolExecutor(
         _unresolvedWrite.value != null || _unresolvedWriteSummary.value != null || pendingWriteJournal.load() != null
 
     /**
-     * Explicit user dismissal of an unresolved write after manually verifying the target app.
-     * Mutually exclusive with all writes and safe retries via [writeMutex].
+     * Cancels all pending (undispatched) remote requests belonging to [peerDeviceId].
+     * Never cancels local agent/debug calls or other devices' calls!
      */
+    fun cancelPendingRequestsForDevice(peerDeviceId: String, reasonCode: String = "DEVICE_NOT_PAIRED") {
+        remoteOperationLedger.revokeForDevice(peerDeviceId)
+        pendingRemoteApprovals.values.forEach { handle ->
+            if (handle.peerDeviceId == peerDeviceId && !handle.dispatched.get()) {
+                handle.cancelReasonCode = reasonCode
+                handle.job?.cancel(CancellationException("Remote device '$peerDeviceId' revoked ($reasonCode)"))
+            }
+        }
+    }
+
+    /**
+     * Cancels all pending (undispatched) remote requests for a specific [peerDeviceId] + [appId] + [toolName].
+     * Never cancels local calls or other devices' calls!
+     */
+    fun cancelPendingRequestsForTool(
+        peerDeviceId: String,
+        appId: String,
+        toolName: String?,
+        reasonCode: String = "DEVICE_PERMISSION_DENIED"
+    ) {
+        pendingRemoteApprovals.values.forEach { handle ->
+            val appMatches = appId == "*" || handle.appId == appId
+            val toolMatches = toolName == null || handle.toolName == toolName
+            if (handle.peerDeviceId == peerDeviceId && appMatches && toolMatches && !handle.dispatched.get()) {
+                handle.cancelReasonCode = reasonCode
+                handle.job?.cancel(CancellationException("Tool permission revoked for '$peerDeviceId' ($reasonCode)"))
+            }
+        }
+    }
+
+    /**
+     * Cancels all pending (undispatched) remote requests (e.g., when Phone Network Server stops).
+     * Never cancels local agent/debug executions!
+     */
+    fun cancelAllPendingRemoteRequests(reasonCode: String = "SERVER_STOPPED") {
+        pendingRemoteApprovals.values.forEach { handle ->
+            if (!handle.dispatched.get()) {
+                handle.cancelReasonCode = reasonCode
+                handle.job?.cancel(CancellationException("Network server stopped ($reasonCode)"))
+            }
+        }
+    }
+
+    /**
+     * Verifies remote device trust & authorization right before transmitting tool output across the network (PRE_EGRESS).
+     */
+    fun verifyRemotePreEgress(
+        caller: TrustedCallerPrincipal,
+        trustRef: AgentAppTrustRef,
+        tool: AgentCallableTool
+    ): RemoteAuthorizationCheckResult {
+        if (caller.sourceKind != CallSourceKind.REMOTE_DEVICE) return RemoteAuthorizationCheckResult.ALLOWED
+        val verifier = remoteAuthorizationVerifier ?: return RemoteAuthorizationCheckResult.ALLOWED
+        return verifier.verify(caller, trustRef, tool, AuthorizationCheckStage.PRE_EGRESS)
+    }
+
     fun dismissUnresolvedWrite(expectedOperationId: String? = null): Boolean {
         if (!writeMutex.tryLock()) return false
         return try {
@@ -175,6 +352,15 @@ class SecureToolExecutor(
      */
     suspend fun execute(request: SecureToolExecutionRequest): SecureToolExecutionOutcome {
         currentCoroutineContext().ensureActive()
+
+        if (!request.isRequestAlive()) {
+            return blockedOutcome(
+                blockedStatus = "CLIENT_DISCONNECTED",
+                status = ToolExecutionStatus.DENIED_UNAVAILABLE,
+                errorType = "CLIENT_DISCONNECTED",
+                message = "Client disconnected before tool execution started; operation was NOT dispatched."
+            )
+        }
 
         // 1. Resolve live authorized tool from underlying executor
         val liveToolInitial = findLiveAuthorizedTool(request.trustRef, request.aapToolName)
@@ -202,6 +388,9 @@ class SecureToolExecutor(
                 message = "Tool '${request.aapToolName}' on '${request.trustRef.appId}' is not authorized or unavailable."
             )
         }
+
+        // 1b. Remote authorization checkpoint #1: PRE_APPROVAL (inside SecureToolExecutor!)
+        checkRemoteAuth(request.caller, liveToolInitial, AuthorizationCheckStage.PRE_APPROVAL)?.let { return it }
 
         // 2. Verify live tool definition matches caller's discovered expectation (if provided)
         if (request.expectedToolDefinition != null && !toolDefinitionMatches(request.expectedToolDefinition, liveToolInitial)) {
@@ -239,8 +428,20 @@ class SecureToolExecutor(
 
         val isWriteOp = liveToolInitial.sideEffect != SideEffect.READ_ONLY
         if (!isWriteOp) {
-            // READ_ONLY tool: execute directly with timeout & safe error sanitization
             return executeReadOnlyTool(request, liveToolInitial)
+        }
+
+        // 4b. Remote write operations MUST provide a valid, stable clientOperationId (Phase 3.1 Section 4)
+        if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE) {
+            if (!isValidClientOperationId(request.clientOperationId)) {
+                return blockedOutcome(
+                    blockedStatus = "INVALID_ARGUMENTS",
+                    status = ToolExecutionStatus.INVALID_ARGUMENTS,
+                    errorType = "INVALID_ARGUMENTS",
+                    message = "Remote write tool '${liveToolInitial.aapToolName}' requires a valid stable operationId matching ^[A-Za-z0-9._:/-]{1,128}$.",
+                    effectiveTool = liveToolInitial
+                )
+            }
         }
 
         // 5. WRITE tool: serialize ALL writes across Phone Agent, Manual Debug, Remote Devices, and Safe Retry
@@ -251,16 +452,12 @@ class SecureToolExecutor(
 
     /**
      * Explicit user-initiated safe retry for an OUTCOME_UNKNOWN write operation.
-     * Enforces Section 4.4: validates exact identity match against current unresolved write & journal
-     * so dismissed, expired, or mismatched retry requests can NEVER execute.
      */
     suspend fun retryUnresolvedWrite(retry: PendingWriteRetry): AgentToolCallResult {
         return writeMutex.withLock {
             val activeInMemory = _unresolvedWrite.value
             val activeJournal = pendingWriteJournal.load()
 
-            // Strictly verify the unresolved operation is still active in the authoritative Journal
-            // (and matches in-memory state when held by this executor) so dismissed/expired/mismatched retries NEVER execute!
             if (activeJournal == null) {
                 return@withLock AgentToolCallResult(
                     status = ToolExecutionStatus.FAILED,
@@ -304,7 +501,6 @@ class SecureToolExecutor(
                 )
             }
 
-            // Re-verify live authorized tool identity, permissions, tool definition, and schema
             val liveTool = findLiveAuthorizedTool(retry.trustRef, retry.aapToolName)
                 ?: return@withLock AgentToolCallResult(
                     status = ToolExecutionStatus.DENIED_PERMISSION,
@@ -379,6 +575,17 @@ class SecureToolExecutor(
         liveTool: AgentCallableTool
     ): SecureToolExecutionOutcome {
         currentCoroutineContext().ensureActive()
+        if (!request.isRequestAlive()) {
+            return blockedOutcome(
+                blockedStatus = "CLIENT_DISCONNECTED",
+                status = ToolExecutionStatus.DENIED_UNAVAILABLE,
+                errorType = "CLIENT_DISCONNECTED",
+                message = "Client disconnected before read execution.",
+                effectiveTool = liveTool
+            )
+        }
+        checkRemoteAuth(request.caller, liveTool, AuthorizationCheckStage.PRE_DISPATCH)?.let { return it }
+
         request.onStateChanged?.invoke(SecureExecutionPhase.EXECUTING_TOOL, "Executing ${liveTool.aapToolName}...")
         val startNs = System.nanoTime()
         val result = try {
@@ -413,9 +620,19 @@ class SecureToolExecutor(
         liveToolBeforeApproval: AgentCallableTool
     ): SecureToolExecutionOutcome {
         currentCoroutineContext().ensureActive()
+        if (!request.isRequestAlive()) {
+            return blockedOutcome(
+                blockedStatus = "CLIENT_DISCONNECTED",
+                status = ToolExecutionStatus.DENIED_UNAVAILABLE,
+                errorType = "CLIENT_DISCONNECTED",
+                message = "Client disconnected before write approval; write was NOT dispatched.",
+                effectiveTool = liveToolBeforeApproval
+            )
+        }
 
         val canonicalArgsHash = CanonicalJson.sha256Hex(request.arguments)
-        val serverIdempotencyKey = buildNamespacedIdempotencyKey(request, canonicalArgsHash)
+        val serverIdempotencyKey = buildNamespacedIdempotencyKey(request, liveToolBeforeApproval.trustRef, canonicalArgsHash)
+        val liveDefHash = computeToolDefinitionHash(liveToolBeforeApproval)
 
         // Check BOTH in-memory unresolved write AND durable journal!
         val existingInMemory = _unresolvedWrite.value
@@ -426,9 +643,6 @@ class SecureToolExecutor(
         if (existingSummary != null) {
             _unresolvedWriteSummary.value = existingSummary
 
-            // Special Case (Phase 3 Section 14): If an authenticated REMOTE_DEVICE retries the EXACT SAME
-            // logical operation (same verified device namespace + app + tool + idempotencyKey) whose outcome
-            // is currently OUTCOME_UNKNOWN, verify args hash strictly and safely replay with the SAME key!
             if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE &&
                 !request.clientOperationId.isNullOrBlank() &&
                 existingInMemory != null &&
@@ -437,6 +651,9 @@ class SecureToolExecutor(
                 existingInMemory.aapToolName == liveToolBeforeApproval.aapToolName &&
                 existingInMemory.idempotencyKey == serverIdempotencyKey
             ) {
+                // Re-verify live remote trust & permission BEFORE retrying!
+                checkRemoteAuth(request.caller, liveToolBeforeApproval, AuthorizationCheckStage.PRE_RETRY)?.let { return it }
+
                 if (existingInMemory.canonicalArgsHash != canonicalArgsHash) {
                     return blockedOutcome(
                         blockedStatus = "IDEMPOTENCY_CONFLICT",
@@ -473,74 +690,70 @@ class SecureToolExecutor(
             )
         }
 
-        // Check confirmed remote operation replay ledger (handles response-lost retry after Phone already committed!)
-        val ledgerKey = buildReplayLedgerKey(
-            request.caller.callerNamespace,
-            liveToolBeforeApproval.trustRef.grantScopeKey,
-            liveToolBeforeApproval.aapToolName,
-            serverIdempotencyKey
-        )
-        val priorConfirmedHash = if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && !request.clientOperationId.isNullOrBlank()) {
-            confirmedRemoteOps[ledgerKey]
-        } else {
-            null
-        }
-        if (priorConfirmedHash != null) {
-            if (priorConfirmedHash != canonicalArgsHash) {
-                return blockedOutcome(
-                    blockedStatus = "IDEMPOTENCY_CONFLICT",
-                    status = ToolExecutionStatus.IDEMPOTENCY_CONFLICT,
-                    errorType = "IDEMPOTENCY_CONFLICT",
-                    message = "Operation ID '${request.clientOperationId}' was already committed with different arguments.",
-                    effectiveTool = liveToolBeforeApproval,
-                    idempotencyKey = serverIdempotencyKey
-                )
-            }
-            if (!liveToolBeforeApproval.idempotencyRequired) {
-                return blockedOutcome(
-                    blockedStatus = "MANUAL_VERIFICATION_REQUIRED",
-                    status = ToolExecutionStatus.FAILED,
-                    errorType = "MANUAL_VERIFICATION_REQUIRED",
-                    message = "Tool '${liveToolBeforeApproval.aapToolName}' does not support persistent idempotency replay; verify manually.",
-                    effectiveTool = liveToolBeforeApproval,
-                    idempotencyKey = serverIdempotencyKey
-                )
-            }
-            // Safe same-key replay of already-approved & committed remote write after network drop:
-            // Re-verify live tool & dispatch with exact serverIdempotencyKey so target app returns REPLAYED.
-            return dispatchPreApprovedWriteLocked(
-                request = request,
-                liveTool = liveToolBeforeApproval,
-                canonicalArgsHash = canonicalArgsHash,
-                serverIdempotencyKey = serverIdempotencyKey,
-                approvalDurationMs = 0L
+        // Check persistent RemoteOperationLedger for previously approved/confirmed remote operation replay!
+        if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && !request.clientOperationId.isNullOrBlank()) {
+            val ledgerRecord = remoteOperationLedger.find(
+                callerNamespace = request.caller.callerNamespace,
+                targetGrantScopeKey = liveToolBeforeApproval.trustRef.grantScopeKey,
+                aapToolName = liveToolBeforeApproval.aapToolName,
+                idempotencyKey = serverIdempotencyKey
             )
+            if (ledgerRecord != null) {
+                return handleRemoteLedgerReplayLocked(
+                    request = request,
+                    liveTool = liveToolBeforeApproval,
+                    liveDefHash = liveDefHash,
+                    canonicalArgsHash = canonicalArgsHash,
+                    ledgerRecord = ledgerRecord
+                )
+            }
         }
 
-        // Request cryptographically bound User Approval with explicit timeout & cancellation support!
-        request.onStateChanged?.invoke(
-            SecureExecutionPhase.WAITING_APPROVAL,
-            "Waiting for user approval: ${liveToolBeforeApproval.aapToolName}"
-        )
+        // Remote authorization checkpoint #1 (inside write lock): PRE_APPROVAL
+        checkRemoteAuth(request.caller, liveToolBeforeApproval, AuthorizationCheckStage.PRE_APPROVAL)?.let { return it }
+
         val approvalStartNs = System.nanoTime()
-        val approvalReq = ApprovalRequest(
-            runId = request.runId,
-            trustRef = liveToolBeforeApproval.trustRef,
-            aapToolName = liveToolBeforeApproval.aapToolName,
-            modelAlias = request.modelAlias,
-            sideEffect = liveToolBeforeApproval.sideEffect,
-            arguments = request.arguments,
-            canonicalArgsHash = canonicalArgsHash,
-            impactSummary = "${request.caller.displaySummary} requests ${liveToolBeforeApproval.sideEffect.name.lowercase()} operation '${liveToolBeforeApproval.aapToolName}' in ${liveToolBeforeApproval.trustRef.displayOrigin(liveToolBeforeApproval.aapToolName)}.",
-            callerSummary = request.caller.displaySummary,
-            callerNamespace = request.caller.callerNamespace
-        )
+        var waitHandle: PendingRemoteWaitHandle? = null
         val receipt = try {
-            withTimeout(request.approvalTimeoutMs.coerceAtLeast(1L)) {
-                approvalGate.requestApproval(approvalReq)
+            request.onStateChanged?.invoke(
+                SecureExecutionPhase.WAITING_APPROVAL,
+                "Waiting for user approval: ${liveToolBeforeApproval.aapToolName}"
+            )
+            val approvalReq = ApprovalRequest(
+                runId = request.runId,
+                trustRef = liveToolBeforeApproval.trustRef,
+                aapToolName = liveToolBeforeApproval.aapToolName,
+                modelAlias = request.modelAlias,
+                sideEffect = liveToolBeforeApproval.sideEffect,
+                arguments = request.arguments,
+                canonicalArgsHash = canonicalArgsHash,
+                impactSummary = "${request.caller.displaySummary} requests ${liveToolBeforeApproval.sideEffect.name.lowercase()} operation '${liveToolBeforeApproval.aapToolName}' in ${liveToolBeforeApproval.trustRef.displayOrigin(liveToolBeforeApproval.aapToolName)}.",
+                callerSummary = request.caller.displaySummary,
+                callerNamespace = request.caller.callerNamespace
+            )
+            // Launch approval in a child Job so targeted device/tool revocation cancels ONLY the approval wait,
+            // allowing the parent RPC coroutine to return a clean DEVICE_NOT_PAIRED / DEVICE_PERMISSION_DENIED error!
+            coroutineScope {
+                val approvalDeferred = async {
+                    withTimeout(request.approvalTimeoutMs.coerceAtLeast(1L)) {
+                        approvalGate.requestApproval(approvalReq)
+                    }
+                }
+                if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE) {
+                    val handle = PendingRemoteWaitHandle(
+                        handleId = "wait-${UUID.randomUUID().toString().take(12)}",
+                        peerDeviceId = request.caller.deviceId,
+                        appId = liveToolBeforeApproval.trustRef.appId,
+                        toolName = liveToolBeforeApproval.aapToolName,
+                        job = approvalDeferred
+                    )
+                    waitHandle = handle
+                    pendingRemoteApprovals[handle.handleId] = handle
+                }
+                approvalDeferred.await()
             }
         } catch (_: TimeoutCancellationException) {
-            // Approval expired BEFORE dispatch -> NEVER execute late!
+            waitHandle?.let { pendingRemoteApprovals.remove(it.handleId) }
             return blockedOutcome(
                 blockedStatus = "APPROVAL_EXPIRED",
                 status = ToolExecutionStatus.DENIED_PERMISSION,
@@ -549,67 +762,219 @@ class SecureToolExecutor(
                 effectiveTool = liveToolBeforeApproval,
                 approvalDurationMs = elapsedMs(approvalStartNs)
             )
-        }
-        val approvalDurationMs = elapsedMs(approvalStartNs)
-        currentCoroutineContext().ensureActive()
-
-        val bindingValid = receipt.decision == ApprovalDecision.APPROVED &&
-            receipt.approvedRunId == request.runId &&
-            receipt.approvedTrustScopeKey == liveToolBeforeApproval.trustRef.grantScopeKey &&
-            receipt.approvedToolName == liveToolBeforeApproval.aapToolName &&
-            receipt.approvedCanonicalArgsHash == canonicalArgsHash &&
-            (receipt.approvedCallerNamespace == request.caller.callerNamespace ||
-                (request.caller.sourceKind == CallSourceKind.LOCAL_AGENT && receipt.approvedCallerNamespace == "local:agent"))
-
-        if (!bindingValid) {
-            val statusLabel = if (receipt.decision == ApprovalDecision.REJECTED) {
-                "USER_REJECTED"
-            } else {
-                "APPROVAL_BINDING_MISMATCH"
+        } catch (ce: CancellationException) {
+            val cancelReason = waitHandle?.cancelReasonCode
+            waitHandle?.let { pendingRemoteApprovals.remove(it.handleId) }
+            // Undispatched cancellation (client disconnected / device revoked / permission revoked / server stopped):
+            // NEVER touches PendingWriteJournal and NEVER marks OUTCOME_UNKNOWN!
+            if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && cancelReason != null) {
+                return blockedOutcome(
+                    blockedStatus = cancelReason,
+                    status = ToolExecutionStatus.DENIED_PERMISSION,
+                    errorType = cancelReason,
+                    message = "Pending remote write cancelled before dispatch ($cancelReason); zero side effects executed.",
+                    effectiveTool = liveToolBeforeApproval,
+                    approvalDurationMs = elapsedMs(approvalStartNs)
+                )
             }
-            return blockedOutcome(
-                blockedStatus = statusLabel,
-                status = ToolExecutionStatus.DENIED_PERMISSION,
-                errorType = statusLabel,
-                message = if (statusLabel == "USER_REJECTED") {
-                    "User explicitly declined to approve '${liveToolBeforeApproval.aapToolName}'. Do not claim this action succeeded."
+            if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && !request.isRequestAlive()) {
+                return blockedOutcome(
+                    blockedStatus = "CLIENT_DISCONNECTED",
+                    status = ToolExecutionStatus.DENIED_UNAVAILABLE,
+                    errorType = "CLIENT_DISCONNECTED",
+                    message = "Remote client disconnected during approval; write was NOT dispatched.",
+                    effectiveTool = liveToolBeforeApproval,
+                    approvalDurationMs = elapsedMs(approvalStartNs)
+                )
+            }
+            throw ce
+        }
+
+        val approvalDurationMs = elapsedMs(approvalStartNs)
+
+        try {
+            currentCoroutineContext().ensureActive()
+
+            // Verify client connection & server are STILL alive right after approval (zero late dispatch!)
+            if (!request.isRequestAlive()) {
+                return blockedOutcome(
+                    blockedStatus = "CLIENT_DISCONNECTED",
+                    status = ToolExecutionStatus.DENIED_UNAVAILABLE,
+                    errorType = "CLIENT_DISCONNECTED",
+                    message = "Remote client disconnected before approval completed; write was NOT dispatched.",
+                    effectiveTool = liveToolBeforeApproval,
+                    approvalDurationMs = approvalDurationMs
+                )
+            }
+
+            val bindingValid = receipt.decision == ApprovalDecision.APPROVED &&
+                receipt.approvedRunId == request.runId &&
+                receipt.approvedTrustScopeKey == liveToolBeforeApproval.trustRef.grantScopeKey &&
+                receipt.approvedToolName == liveToolBeforeApproval.aapToolName &&
+                receipt.approvedCanonicalArgsHash == canonicalArgsHash &&
+                (receipt.approvedCallerNamespace == request.caller.callerNamespace ||
+                    (request.caller.sourceKind == CallSourceKind.LOCAL_AGENT && receipt.approvedCallerNamespace == "local:agent"))
+
+            if (!bindingValid) {
+                val statusLabel = if (receipt.decision == ApprovalDecision.REJECTED) {
+                    "USER_REJECTED"
                 } else {
-                    "Approval receipt did not match exact run, caller, tool identity, or canonical arguments; execution blocked."
-                },
-                effectiveTool = liveToolBeforeApproval,
-                approvalDurationMs = approvalDurationMs
+                    "APPROVAL_BINDING_MISMATCH"
+                }
+                return blockedOutcome(
+                    blockedStatus = statusLabel,
+                    status = ToolExecutionStatus.DENIED_PERMISSION,
+                    errorType = statusLabel,
+                    message = if (statusLabel == "USER_REJECTED") {
+                        "User explicitly declined to approve '${liveToolBeforeApproval.aapToolName}'. Do not claim this action succeeded."
+                    } else {
+                        "Approval receipt did not match exact run, caller, tool identity, or canonical arguments; execution blocked."
+                    },
+                    effectiveTool = liveToolBeforeApproval,
+                    approvalDurationMs = approvalDurationMs
+                )
+            }
+
+            // Re-verify live tool authorization AND live tool definition AFTER approval!
+            val liveToolAfterApproval = findLiveAuthorizedTool(request.trustRef, request.aapToolName)
+            if (liveToolAfterApproval == null) {
+                return blockedOutcome(
+                    blockedStatus = "DENIED_PERMISSION",
+                    status = ToolExecutionStatus.DENIED_PERMISSION,
+                    errorType = "PERMISSION_DENIED",
+                    message = "Tool '${liveToolBeforeApproval.aapToolName}' on '${liveToolBeforeApproval.trustRef.appId}' is no longer authorized or connected.",
+                    effectiveTool = liveToolBeforeApproval,
+                    approvalDurationMs = approvalDurationMs
+                )
+            }
+            if (!toolDefinitionMatches(liveToolBeforeApproval, liveToolAfterApproval)) {
+                return blockedOutcome(
+                    blockedStatus = "TOOL_DEFINITION_CHANGED",
+                    status = ToolExecutionStatus.FAILED,
+                    errorType = "TOOL_DEFINITION_CHANGED",
+                    message = "Live tool definition for '${liveToolBeforeApproval.aapToolName}' changed after approval (sideEffect/schema/classification/idempotency mismatch); execution blocked.",
+                    effectiveTool = liveToolAfterApproval,
+                    approvalDurationMs = approvalDurationMs
+                )
+            }
+
+            // Remote authorization checkpoint #2: POST_APPROVAL (catches device unpair / perm revoke during approval!)
+            checkRemoteAuth(request.caller, liveToolAfterApproval, AuthorizationCheckStage.POST_APPROVAL)?.let {
+                return it.copy(approvalDurationMs = approvalDurationMs)
+            }
+
+            return dispatchPreApprovedWriteLocked(
+                request = request,
+                liveTool = liveToolAfterApproval,
+                canonicalArgsHash = canonicalArgsHash,
+                serverIdempotencyKey = serverIdempotencyKey,
+                approvalDurationMs = approvalDurationMs,
+                waitHandle = waitHandle
+            )
+        } finally {
+            waitHandle?.let { pendingRemoteApprovals.remove(it.handleId) }
+        }
+    }
+
+    private suspend fun handleRemoteLedgerReplayLocked(
+        request: SecureToolExecutionRequest,
+        liveTool: AgentCallableTool,
+        liveDefHash: String,
+        canonicalArgsHash: String,
+        ledgerRecord: PersistedRemoteOpRecord
+    ): SecureToolExecutionOutcome {
+        // 1. Re-verify live peer trust & permissions BEFORE allowing replay!
+        checkRemoteAuth(request.caller, liveTool, AuthorizationCheckStage.PRE_RETRY)?.let { return it }
+
+        // 2. Verify full peer certificate SHA-256 matches original execution!
+        val currentCert = request.caller.certSha256.orEmpty().lowercase()
+        if (currentCert.isBlank() || ledgerRecord.peerCertSha256 != currentCert) {
+            return blockedOutcome(
+                blockedStatus = "DEVICE_IDENTITY_MISMATCH",
+                status = ToolExecutionStatus.DENIED_PERMISSION,
+                errorType = "DEVICE_IDENTITY_MISMATCH",
+                message = "Remote replay refused: caller certificate does not match original approved operation.",
+                effectiveTool = liveTool,
+                idempotencyKey = ledgerRecord.idempotencyKey
             )
         }
 
-        // Re-verify live tool authorization AND live tool definition AFTER approval (Section 4.4)!
-        val liveToolAfterApproval = findLiveAuthorizedTool(request.trustRef, request.aapToolName)
-        if (liveToolAfterApproval == null) {
+        // 3. Reject mutated arguments on same operationId!
+        if (ledgerRecord.canonicalArgsHash != canonicalArgsHash) {
             return blockedOutcome(
-                blockedStatus = "DENIED_PERMISSION",
-                status = ToolExecutionStatus.DENIED_PERMISSION,
-                errorType = "PERMISSION_DENIED",
-                message = "Tool '${liveToolBeforeApproval.aapToolName}' on '${liveToolBeforeApproval.trustRef.appId}' is no longer authorized or connected.",
-                effectiveTool = liveToolBeforeApproval,
-                approvalDurationMs = approvalDurationMs
+                blockedStatus = "IDEMPOTENCY_CONFLICT",
+                status = ToolExecutionStatus.IDEMPOTENCY_CONFLICT,
+                errorType = "IDEMPOTENCY_CONFLICT",
+                message = "Operation ID '${request.clientOperationId}' was already committed with different arguments.",
+                effectiveTool = liveTool,
+                idempotencyKey = ledgerRecord.idempotencyKey
             )
         }
-        if (!toolDefinitionMatches(liveToolBeforeApproval, liveToolAfterApproval)) {
+
+        // 4. Reject if tool no longer guarantees persistent idempotency OR tool definition changed!
+        if (!ledgerRecord.idempotencyRequired || !liveTool.idempotencyRequired) {
+            return blockedOutcome(
+                blockedStatus = "MANUAL_VERIFICATION_REQUIRED",
+                status = ToolExecutionStatus.FAILED,
+                errorType = "MANUAL_VERIFICATION_REQUIRED",
+                message = "Tool '${liveTool.aapToolName}' does not support persistent idempotency replay; verify manually.",
+                effectiveTool = liveTool,
+                idempotencyKey = ledgerRecord.idempotencyKey
+            )
+        }
+        if (ledgerRecord.toolDefinitionHash != liveDefHash) {
             return blockedOutcome(
                 blockedStatus = "TOOL_DEFINITION_CHANGED",
                 status = ToolExecutionStatus.FAILED,
                 errorType = "TOOL_DEFINITION_CHANGED",
-                message = "Live tool definition for '${liveToolBeforeApproval.aapToolName}' changed after approval (sideEffect/schema/classification/idempotency mismatch); execution blocked.",
-                effectiveTool = liveToolAfterApproval,
-                approvalDurationMs = approvalDurationMs
+                message = "Remote replay refused: live tool definition for '${liveTool.aapToolName}' changed since original approval.",
+                effectiveTool = liveTool,
+                idempotencyKey = ledgerRecord.idempotencyKey
+            )
+        }
+
+        // 5. Verify original business idempotency record is STILL valid in target app before automatic replay!
+        val ledgerKey = InMemoryRemoteOperationLedger.ledgerKey(
+            request.caller.callerNamespace,
+            liveTool.trustRef.grantScopeKey,
+            liveTool.aapToolName,
+            ledgerRecord.idempotencyKey
+        )
+        val inCurrentSession = ledgerKey in inSessionConfirmedLedgerKeys
+        val presence = toolExecutor.checkIdempotencyRecordPresence(
+            trustRef = liveTool.trustRef,
+            aapToolName = liveTool.aapToolName,
+            idempotencyKey = ledgerRecord.idempotencyKey
+        )
+        if (presence == IdempotencyRecordPresence.MISSING) {
+            inSessionConfirmedLedgerKeys.remove(ledgerKey)
+            return blockedOutcome(
+                blockedStatus = "MANUAL_VERIFICATION_REQUIRED",
+                status = ToolExecutionStatus.FAILED,
+                errorType = "MANUAL_VERIFICATION_REQUIRED",
+                message = "Remote replay refused: original business idempotency record is missing (target app data may have been cleared); manual verification required.",
+                effectiveTool = liveTool,
+                idempotencyKey = ledgerRecord.idempotencyKey
+            )
+        }
+        if (presence == IdempotencyRecordPresence.UNKNOWN && !inCurrentSession) {
+            return blockedOutcome(
+                blockedStatus = "MANUAL_VERIFICATION_REQUIRED",
+                status = ToolExecutionStatus.FAILED,
+                errorType = "MANUAL_VERIFICATION_REQUIRED",
+                message = "Remote replay refused after gateway restart: cannot confirm original business idempotency record still exists in '${liveTool.trustRef.appName}'; manual verification required.",
+                effectiveTool = liveTool,
+                idempotencyKey = ledgerRecord.idempotencyKey
             )
         }
 
         return dispatchPreApprovedWriteLocked(
             request = request,
-            liveTool = liveToolAfterApproval,
+            liveTool = liveTool,
             canonicalArgsHash = canonicalArgsHash,
-            serverIdempotencyKey = serverIdempotencyKey,
-            approvalDurationMs = approvalDurationMs
+            serverIdempotencyKey = ledgerRecord.idempotencyKey,
+            approvalDurationMs = 0L,
+            waitHandle = null
         )
     }
 
@@ -618,6 +983,8 @@ class SecureToolExecutor(
         liveTool: AgentCallableTool,
         existingOp: PendingWriteRetry
     ): SecureToolExecutionOutcome {
+        checkRemoteAuth(request.caller, liveTool, AuthorizationCheckStage.PRE_DISPATCH)?.let { return it }
+
         val defMatches = liveTool.sideEffect == existingOp.approvedSideEffect &&
             (existingOp.approvedInputSchema == null || liveTool.inputSchema == existingOp.approvedInputSchema) &&
             (existingOp.approvedOutputSchema == null || liveTool.outputSchema == existingOp.approvedOutputSchema) &&
@@ -659,12 +1026,12 @@ class SecureToolExecutor(
 
         if (result.isSuccess) {
             clearUnresolvedIfOwnedBy(existingOp.operationId)
-            recordConfirmedRemoteOp(
-                request.caller.callerNamespace,
-                liveTool.trustRef.grantScopeKey,
-                liveTool.aapToolName,
-                existingOp.idempotencyKey,
-                existingOp.canonicalArgsHash
+            recordRemoteOpInLedger(
+                caller = request.caller,
+                liveTool = liveTool,
+                idempotencyKey = existingOp.idempotencyKey,
+                canonicalArgsHash = existingOp.canonicalArgsHash,
+                state = "CONFIRMED_SUCCESS"
             )
             return SecureToolExecutionOutcome(
                 toolResult = sanitizeToolResult(result),
@@ -705,9 +1072,26 @@ class SecureToolExecutor(
         liveTool: AgentCallableTool,
         canonicalArgsHash: String,
         serverIdempotencyKey: String,
-        approvalDurationMs: Long
+        approvalDurationMs: Long,
+        waitHandle: PendingRemoteWaitHandle?
     ): SecureToolExecutionOutcome {
         currentCoroutineContext().ensureActive()
+
+        // Final pre-dispatch liveness & remote authorization checkpoint #3 (PRE_DISPATCH)!
+        if (!request.isRequestAlive()) {
+            return blockedOutcome(
+                blockedStatus = "CLIENT_DISCONNECTED",
+                status = ToolExecutionStatus.DENIED_UNAVAILABLE,
+                errorType = "CLIENT_DISCONNECTED",
+                message = "Client disconnected right before dispatch; write was NOT executed.",
+                effectiveTool = liveTool,
+                idempotencyKey = serverIdempotencyKey,
+                approvalDurationMs = approvalDurationMs
+            )
+        }
+        checkRemoteAuth(request.caller, liveTool, AuthorizationCheckStage.PRE_DISPATCH)?.let {
+            return it.copy(approvalDurationMs = approvalDurationMs)
+        }
 
         val preRecordedWrite = PendingWriteRetry(
             runId = request.runId,
@@ -737,7 +1121,32 @@ class SecureToolExecutor(
                 approvalDurationMs = approvalDurationMs
             )
         }
+
+        // Persist privacy-safe APPROVED_IN_FLIGHT remote ledger entry BEFORE dispatch (default-deny if save fails!)
+        if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
+            val savedLedger = recordRemoteOpInLedger(
+                caller = request.caller,
+                liveTool = liveTool,
+                idempotencyKey = serverIdempotencyKey,
+                canonicalArgsHash = canonicalArgsHash,
+                state = "APPROVED_IN_FLIGHT"
+            )
+            if (!savedLedger) {
+                clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
+                return blockedOutcome(
+                    blockedStatus = "JOURNAL_PERSIST_FAILED",
+                    status = ToolExecutionStatus.FAILED,
+                    errorType = "JOURNAL_PERSIST_FAILED",
+                    message = "Could not durably persist remote operation ledger before dispatch; write was NOT executed.",
+                    effectiveTool = liveTool,
+                    idempotencyKey = serverIdempotencyKey,
+                    approvalDurationMs = approvalDurationMs
+                )
+            }
+        }
+
         _unresolvedWriteSummary.value = summary
+        waitHandle?.dispatched?.set(true)
 
         var inFlightOp: PendingWriteRetry? = preRecordedWrite
         request.onStateChanged?.invoke(SecureExecutionPhase.EXECUTING_TOOL, "Executing ${liveTool.aapToolName}...")
@@ -763,8 +1172,7 @@ class SecureToolExecutor(
                 durationMs = elapsedMs(startNs)
             )
         } catch (ce: CancellationException) {
-            // CRITICAL: Write had ALREADY been dispatched across IPC/network!
-            // Preserve OUTCOME_UNKNOWN in both memory and durable journal before propagating cancellation.
+            // Post-dispatch cancellation: MUST preserve OUTCOME_UNKNOWN!
             val active = inFlightOp
             if (active != null) {
                 val unknownOp = active.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
@@ -776,7 +1184,6 @@ class SecureToolExecutor(
             throw ce
         }
 
-        // Normal return: clear inFlightOp and transition write state explicitly
         inFlightOp = null
         val execDurationMs = elapsedMs(startNs)
 
@@ -784,12 +1191,12 @@ class SecureToolExecutor(
             execResult.isSuccess -> {
                 clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
                 if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
-                    recordConfirmedRemoteOp(
-                        request.caller.callerNamespace,
-                        liveTool.trustRef.grantScopeKey,
-                        liveTool.aapToolName,
-                        serverIdempotencyKey,
-                        canonicalArgsHash
+                    recordRemoteOpInLedger(
+                        caller = request.caller,
+                        liveTool = liveTool,
+                        idempotencyKey = serverIdempotencyKey,
+                        canonicalArgsHash = canonicalArgsHash,
+                        state = "CONFIRMED_SUCCESS"
                     )
                 }
                 SecureToolExecutionOutcome(
@@ -819,7 +1226,6 @@ class SecureToolExecutor(
                 )
             }
             else -> {
-                // Definitive pre-commit failure -> clear ONLY if journal is owned by this operationId!
                 clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
                 SecureToolExecutionOutcome(
                     toolResult = sanitizeToolResult(execResult),
@@ -832,6 +1238,58 @@ class SecureToolExecutor(
                 )
             }
         }
+    }
+
+    private fun checkRemoteAuth(
+        caller: TrustedCallerPrincipal,
+        liveTool: AgentCallableTool,
+        stage: AuthorizationCheckStage
+    ): SecureToolExecutionOutcome? {
+        if (caller.sourceKind != CallSourceKind.REMOTE_DEVICE) return null
+        val verifier = remoteAuthorizationVerifier ?: return null
+        val res = verifier.verify(caller, liveTool.trustRef, liveTool, stage)
+        if (res.allowed) return null
+        val errCode = res.errorCode ?: "DEVICE_PERMISSION_DENIED"
+        return blockedOutcome(
+            blockedStatus = errCode,
+            status = ToolExecutionStatus.DENIED_PERMISSION,
+            errorType = errCode,
+            message = res.safeReason ?: "Remote authorization failed at stage ${stage.name}.",
+            effectiveTool = liveTool
+        )
+    }
+
+    private fun recordRemoteOpInLedger(
+        caller: TrustedCallerPrincipal,
+        liveTool: AgentCallableTool,
+        idempotencyKey: String,
+        canonicalArgsHash: String,
+        state: String
+    ): Boolean {
+        val rec = PersistedRemoteOpRecord(
+            callerNamespace = caller.callerNamespace,
+            peerDeviceId = caller.deviceId,
+            peerCertSha256 = caller.certSha256.orEmpty().lowercase(),
+            targetGrantScopeKey = liveTool.trustRef.grantScopeKey,
+            aapToolName = liveTool.aapToolName,
+            idempotencyKey = idempotencyKey,
+            canonicalArgsHash = canonicalArgsHash,
+            toolDefinitionHash = computeToolDefinitionHash(liveTool),
+            idempotencyRequired = liveTool.idempotencyRequired,
+            state = state
+        )
+        val saved = remoteOperationLedger.save(rec)
+        if (saved && state == "CONFIRMED_SUCCESS") {
+            inSessionConfirmedLedgerKeys.add(
+                InMemoryRemoteOperationLedger.ledgerKey(
+                    caller.callerNamespace,
+                    liveTool.trustRef.grantScopeKey,
+                    liveTool.aapToolName,
+                    idempotencyKey
+                )
+            )
+        }
+        return saved
     }
 
     private suspend fun findLiveAuthorizedTool(
@@ -850,9 +1308,6 @@ class SecureToolExecutor(
             live.outputDataClassification == expected.outputDataClassification &&
             live.idempotencyRequired == expected.idempotencyRequired
 
-    /**
-     * Strictly guarantees an old or unrelated operation can NEVER clear another operation's Journal (Section 4.4).
-     */
     private fun clearUnresolvedIfOwnedBy(operationId: String) {
         if (_unresolvedWrite.value?.operationId == operationId) {
             _unresolvedWrite.value = null
@@ -865,53 +1320,37 @@ class SecureToolExecutor(
         }
     }
 
-    private fun recordConfirmedRemoteOp(
-        callerNamespace: String,
-        grantScopeKey: String,
-        aapToolName: String,
-        idempotencyKey: String,
-        canonicalArgsHash: String
-    ) {
-        val key = buildReplayLedgerKey(callerNamespace, grantScopeKey, aapToolName, idempotencyKey)
-        confirmedRemoteOps[key] = canonicalArgsHash
-        if (confirmedRemoteOps.size > MAX_CONFIRMED_REMOTE_OPS) {
-            val eldest = confirmedRemoteOps.keys.firstOrNull()
-            if (eldest != null) confirmedRemoteOps.remove(eldest)
-        }
-    }
-
-    private fun buildReplayLedgerKey(
-        callerNamespace: String,
-        grantScopeKey: String,
-        aapToolName: String,
-        idempotencyKey: String
-    ): String = "$callerNamespace|$grantScopeKey|$aapToolName|$idempotencyKey"
-
     /**
-     * Derives server-controlled, caller-namespaced idempotency keys (Section 14):
-     * - Remote devices are strictly namespaced by authenticated `deviceId` (SHA-256 prefix) + client logical `operationId`.
-     *   Two different remote devices using the same `operationId` ALWAYS receive disjoint keys!
-     * - Manual debug calls are namespaced under `dbg-` so they cannot collide with Agent or remote keys.
-     * - Local agent calls are namespaced under `paos-` bound to `runId`, call sequence, and `canonicalArgsHash`.
+     * Derives collision-free, server-controlled, caller-namespaced idempotency keys (Phase 3.1 Section 4):
+     * - Remote devices hash the FULL canonical identity (`deviceId` + full `certSha256` + `targetGrantScopeKey` +
+     *   `aapToolName` + FULL un-truncated `clientOperationId`) via SHA-256 -> `r2-<48 hex chars>` (192-bit security,
+     *   length 51 <= 64 AAP max). Two distinct long operationIds NEVER collide!
      */
     internal fun buildNamespacedIdempotencyKey(
         request: SecureToolExecutionRequest,
+        targetTrustRef: AgentAppTrustRef = request.trustRef,
         canonicalArgsHash: String
     ): String {
         val sanitize = { s: String -> s.replace(Regex("[^A-Za-z0-9._:-]"), "").take(28) }
         return when (request.caller.sourceKind) {
             CallSourceKind.REMOTE_DEVICE -> {
-                val devHash = sha256Prefix(request.caller.deviceId, 12)
-                val opPart = request.clientOperationId?.takeIf { it.isNotBlank() }
-                    ?.let { sanitize(it) }
-                    ?: "auto-${UUID.randomUUID().toString().take(12)}"
-                "dev-${devHash}-op-${opPart}".take(64)
+                val fullOpId = requireNotNull(request.clientOperationId) {
+                    "Remote write requires valid clientOperationId"
+                }
+                val canonicalInput = buildString {
+                    append("v1|dev=").append(request.caller.deviceId)
+                    append("|fp=").append(request.caller.certSha256.orEmpty().lowercase())
+                    append("|scope=").append(targetTrustRef.grantScopeKey)
+                    append("|tool=").append(request.aapToolName)
+                    append("|op=").append(fullOpId)
+                }
+                "r2-${sha256Prefix(canonicalInput, 48)}"
             }
             CallSourceKind.MANUAL_DEBUG -> {
-                val opPart = request.clientOperationId?.takeIf { it.isNotBlank() }
-                    ?.let { sanitize(it) }
+                val rawOp = request.clientOperationId?.takeIf { it.isNotBlank() }
                     ?: "op-${UUID.randomUUID().toString().take(12)}"
-                "dbg-${opPart}".take(64)
+                val hashPart = sha256Prefix("dbg|${targetTrustRef.grantScopeKey}|${request.aapToolName}|$rawOp", 32)
+                "dbg-$hashPart"
             }
             CallSourceKind.LOCAL_AGENT, CallSourceKind.SAFE_RETRY -> {
                 val safeRun = sanitize(request.runId).take(16)
@@ -956,6 +1395,20 @@ class SecureToolExecutor(
     private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000L
 
     companion object {
-        private const val MAX_CONFIRMED_REMOTE_OPS = 128
+        private val VALID_OP_ID_REGEX = Regex("^[A-Za-z0-9._:/-]{1,128}$")
+
+        fun isValidClientOperationId(opId: String?): Boolean =
+            !opId.isNullOrBlank() && VALID_OP_ID_REGEX.matches(opId)
+
+        fun computeToolDefinitionHash(tool: AgentCallableTool): String {
+            val obj = buildJsonObject {
+                put("sideEffect", tool.sideEffect.name)
+                put("inputSchema", tool.inputSchema)
+                put("outputSchema", tool.outputSchema)
+                put("outputDataClassification", tool.outputDataClassification?.name ?: "UNDECLARED_PRIVATE")
+                put("idempotencyRequired", tool.idempotencyRequired)
+            }
+            return CanonicalJson.sha256Hex(obj)
+        }
     }
 }

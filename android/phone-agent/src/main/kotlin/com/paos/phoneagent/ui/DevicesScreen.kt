@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -63,8 +64,10 @@ import com.paos.network.DeviceCertificateGenerator
 import com.paos.network.DevicePermissionStore
 import com.paos.network.DeviceTrustStore
 import com.paos.network.PairingBundle
+import com.paos.network.ToolDefinitionDigest
 import com.paos.network.TrustedPeerDevice
 import com.paos.phoneagent.security.ModelConfigState
+import com.paos.phoneagent.service.PhoneNetworkForegroundService
 import com.paos.protocol.AapCodec
 import com.paos.protocol.DataClassification
 import com.paos.transport.https.CompositeDeviceToolExecutor
@@ -85,6 +88,7 @@ fun DevicesTabScreen(
 ) {
     val keyMaterial = remember { identityStore.loadOrCreateKeyMaterial() }
     val peers by trustStore.peers.collectAsState()
+    val peerTelemetry by trustStore.telemetry.collectAsState()
     val permSnapshot by permissionStore.snapshot.collectAsState()
     val serverRunning by networkServer.isRunning.collectAsState()
     val listenEndpoint by networkServer.listenEndpoint.collectAsState()
@@ -93,6 +97,7 @@ fun DevicesTabScreen(
     val cloudGrants by cloudEgressStore.grants.collectAsState()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     var bindHost by remember { mutableStateOf(PhoneNetworkServer.detectPreferredBindHost()) }
     var portText by remember { mutableStateOf(PhoneNetworkServer.DEFAULT_PORT.toString()) }
@@ -189,8 +194,12 @@ fun DevicesTabScreen(
                                 scope.launch {
                                     if (enable) {
                                         val p = portText.toIntOrNull() ?: PhoneNetworkServer.DEFAULT_PORT
-                                        withContext(Dispatchers.IO) { networkServer.start(bindHost.trim(), p) }
+                                        val startedFgs = PhoneNetworkForegroundService.start(context, bindHost.trim(), p)
+                                        if (!startedFgs) {
+                                            withContext(Dispatchers.IO) { networkServer.start(bindHost.trim(), p) }
+                                        }
                                     } else {
+                                        PhoneNetworkForegroundService.stop(context)
                                         withContext(Dispatchers.IO) { networkServer.stop() }
                                     }
                                 }
@@ -281,8 +290,11 @@ fun DevicesTabScreen(
 
         items(peers, key = { it.deviceId }) { peer ->
             val snap = remoteSnapshots[peer.deviceId]
+            val connStatus = peerTelemetry[peer.deviceId]?.lastConnectionStatus
+                ?: trustStore.connectionStatusOf(peer.deviceId)
             PairedDeviceCard(
                 peer = peer,
+                connectionStatus = connStatus,
                 remoteSnapshot = snap,
                 connectedLocalApps = connectedLocalApps,
                 permissionStore = permissionStore,
@@ -470,6 +482,7 @@ fun DevicesTabScreen(
 @Composable
 private fun PairedDeviceCard(
     peer: TrustedPeerDevice,
+    connectionStatus: String,
     remoteSnapshot: com.paos.transport.https.DiscoveredRemoteDeviceSnapshot?,
     connectedLocalApps: List<DiscoveredApp>,
     permissionStore: DevicePermissionStore,
@@ -483,8 +496,8 @@ private fun PairedDeviceCard(
 ) {
     val providerFp = modelState.config?.computeFingerprint()
     val statusColor = when {
-        remoteSnapshot?.reachable == true || peer.lastConnectionStatus == "ONLINE" -> Color(0xFF15803D)
-        peer.lastConnectionStatus == "OFFLINE" -> Color(0xFFB45309)
+        remoteSnapshot?.reachable == true || connectionStatus == "ONLINE" -> Color(0xFF15803D)
+        connectionStatus == "OFFLINE" -> Color(0xFFB45309)
         else -> Color(0xFF1D4ED8)
     }
 
@@ -521,7 +534,7 @@ private fun PairedDeviceCard(
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            peer.lastConnectionStatus,
+                            connectionStatus,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = statusColor
@@ -620,7 +633,18 @@ private fun PairedDeviceCard(
                 ) {
                     Text("${localApp.appName} (${localApp.appId})", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
                     localApp.tools.forEach { tool ->
-                        val allowed = com.paos.network.InMemoryDevicePermissionStore.toolKey(peer.deviceId, localApp.appId, tool.name) in permSnapshot.toolGrants
+                        val toolHash = remember(tool) { ToolDefinitionDigest.compute(tool) }
+                        // Reference permSnapshot so Compose recomposes on permission updates
+                        val allowed = remember(permSnapshot, peer.certSha256, localApp.identity.grantScopeKey, toolHash) {
+                            permissionStore.isToolAllowed(
+                                peerDeviceId = peer.deviceId,
+                                appId = localApp.appId,
+                                toolName = tool.name,
+                                peerCertSha256 = peer.certSha256,
+                                targetAppScopeKey = localApp.identity.grantScopeKey,
+                                toolDefinitionHash = toolHash
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -634,15 +658,41 @@ private fun PairedDeviceCard(
                             Switch(
                                 checked = allowed,
                                 onCheckedChange = { enable ->
-                                    if (enable) permissionStore.grantTool(peer.deviceId, localApp.appId, tool.name)
-                                    else permissionStore.revokeTool(peer.deviceId, localApp.appId, tool.name)
+                                    if (enable) {
+                                        permissionStore.grantTool(
+                                            peerDeviceId = peer.deviceId,
+                                            appId = localApp.appId,
+                                            toolName = tool.name,
+                                            peerCertSha256 = peer.certSha256,
+                                            targetAppScopeKey = localApp.identity.grantScopeKey,
+                                            toolDefinitionHash = toolHash
+                                        )
+                                    } else {
+                                        permissionStore.revokeTool(peer.deviceId, localApp.appId, tool.name)
+                                    }
                                 }
                             )
                         }
                     }
-                    // Cross-Device Data Egress switches for this app
-                    val metaKey = com.paos.network.InMemoryDevicePermissionStore.egressKey(peer.deviceId, localApp.appId, DataClassification.METADATA)
-                    val privKey = com.paos.network.InMemoryDevicePermissionStore.egressKey(peer.deviceId, localApp.appId, DataClassification.PRIVATE_CONTENT)
+                    // Cross-Device Data Egress switches for this app (bound to peer cert + target app identity)
+                    val metaAllowed = remember(permSnapshot, peer.certSha256, localApp.identity.grantScopeKey) {
+                        permissionStore.isDataEgressAllowed(
+                            peerDeviceId = peer.deviceId,
+                            appId = localApp.appId,
+                            classification = DataClassification.METADATA,
+                            peerCertSha256 = peer.certSha256,
+                            targetAppScopeKey = localApp.identity.grantScopeKey
+                        )
+                    }
+                    val privAllowed = remember(permSnapshot, peer.certSha256, localApp.identity.grantScopeKey) {
+                        permissionStore.isDataEgressAllowed(
+                            peerDeviceId = peer.deviceId,
+                            appId = localApp.appId,
+                            classification = DataClassification.PRIVATE_CONTENT,
+                            peerCertSha256 = peer.certSha256,
+                            targetAppScopeKey = localApp.identity.grantScopeKey
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -650,10 +700,19 @@ private fun PairedDeviceCard(
                     ) {
                         Text("Export Metadata to ${peer.deviceName}", style = MaterialTheme.typography.labelSmall)
                         Switch(
-                            checked = metaKey in permSnapshot.egressGrants,
+                            checked = metaAllowed,
                             onCheckedChange = { enable ->
-                                if (enable) permissionStore.grantDataEgress(peer.deviceId, localApp.appId, DataClassification.METADATA)
-                                else permissionStore.revokeDataEgress(peer.deviceId, localApp.appId, DataClassification.METADATA)
+                                if (enable) {
+                                    permissionStore.grantDataEgress(
+                                        peerDeviceId = peer.deviceId,
+                                        appId = localApp.appId,
+                                        classification = DataClassification.METADATA,
+                                        peerCertSha256 = peer.certSha256,
+                                        targetAppScopeKey = localApp.identity.grantScopeKey
+                                    )
+                                } else {
+                                    permissionStore.revokeDataEgress(peer.deviceId, localApp.appId, DataClassification.METADATA)
+                                }
                             }
                         )
                     }
@@ -664,10 +723,19 @@ private fun PairedDeviceCard(
                     ) {
                         Text("Export Private Content to ${peer.deviceName}", style = MaterialTheme.typography.labelSmall)
                         Switch(
-                            checked = privKey in permSnapshot.egressGrants,
+                            checked = privAllowed,
                             onCheckedChange = { enable ->
-                                if (enable) permissionStore.grantDataEgress(peer.deviceId, localApp.appId, DataClassification.PRIVATE_CONTENT)
-                                else permissionStore.revokeDataEgress(peer.deviceId, localApp.appId, DataClassification.PRIVATE_CONTENT)
+                                if (enable) {
+                                    permissionStore.grantDataEgress(
+                                        peerDeviceId = peer.deviceId,
+                                        appId = localApp.appId,
+                                        classification = DataClassification.PRIVATE_CONTENT,
+                                        peerCertSha256 = peer.certSha256,
+                                        targetAppScopeKey = localApp.identity.grantScopeKey
+                                    )
+                                } else {
+                                    permissionStore.revokeDataEgress(peer.deviceId, localApp.appId, DataClassification.PRIVATE_CONTENT)
+                                }
                             }
                         )
                     }

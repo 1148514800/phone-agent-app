@@ -171,13 +171,15 @@ class MutualTlsHttpsIntegrationTest {
             },
             secureToolExecutor = secureExecutor,
             devicePermissionStore = phonePerms,
+            deviceTrustStore = phoneTrust,
             approvalTimeoutMs = approvalTimeoutMs
         )
 
         val server = HttpsDeviceServer(
             keyMaterial = phoneKeys,
             trustStore = phoneTrust,
-            backend = backend
+            backend = backend,
+            onServerStopping = { secureExecutor.cancelAllPendingRemoteRequests("SERVER_STOPPED") }
         )
 
         val port: Int = server.start("127.0.0.1", 0)

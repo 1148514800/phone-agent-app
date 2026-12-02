@@ -33,14 +33,13 @@ Goal: Validate true multi-APP extensibility and cross-APP Agent collaboration (`
 
 ---
 
-## Phase 3 (`v0.4.0`) — CORE ENGINEERING COMPLETE (User Validation Pending for Criteria O & P)
+## Phase 3 (`v0.4.0`) & Phase 3.1 (`v0.4.1` Security Closure) — SECURITY CLOSURE COMPLETE (Criterion O Physical Phone Still Pending)
 
-Goal: Establish secure bidirectional LAN interconnect between Mac and Android using unified AAP v0.1, mutual TLS (mTLS) pinned-certificate device pairing, a unified `SecureToolExecutor`, Desktop Gateway, Mac CLI, Phone Gateway network service, and Devices UI.
+Goal: Establish secure bidirectional LAN interconnect between Mac and Android using unified AAP v0.1, mutual TLS (mTLS) pinned-certificate device pairing, a unified `SecureToolExecutor`, Desktop Gateway, Mac CLI, Phone Gateway network service, and Devices UI — followed by Phase 3.1 remote security hardening before Phase 4 Harness integration.
 
-- Pre-hardening: unified `SecureToolExecutor` across Phone Agent, Manual Debug Console, Paired Mac RPC, and Safe Retry; Notes free-text tools unified under `private_content`; Todo transactional conditional completion fix (`AND status != 'completed'`).
-- New pure-JVM modules shared across Mac & Android: `:network-core` (device identity, EC P-256 X.509 v3 cert builder, pairing bundles, 3-layer stores, `DeviceProtocol`), `:transport-https` (strict TLSv1.2/TLSv1.3 mTLS server/client with SHA-256 + DER pinning, `CompositeDeviceToolExecutor`), `:desktop-gateway` (`paos.desktop` read-only demo provider isolated in `$PAOS_ENV_ROOT/desktop`), and `:desktop-cli` (`./scripts/desktop.sh`).
-- Android extensions: `AndroidKeyStore` EC P-256 device identity, default-OFF foreground `PhoneNetworkServer`, new **Devices** tab, shared cross-tab write approval & cross-device egress modals, and explicit device origin display in Chat & Approval UI.
-- **Gate Status**: **17 / 18 Criteria PASS** (`106 / 106` automated tests PASS + user-verified real cloud model **Criterion P** PASS on `2026-12-02`); **Criterion O** (physical Android Wi-Fi LAN) remains **`BLOCKED`** pending physical phone hardware (see [`docs/PHASE3_REPORT.md`](PHASE3_REPORT.md)).
+- Phase 3 (`v0.4.0`): unified `SecureToolExecutor` across Phone Agent, Manual Debug Console, Paired Mac RPC, and Safe Retry; Notes free-text tools unified under `private_content`; Todo transactional conditional completion fix; new `:network-core`, `:transport-https`, `:desktop-gateway`, `:desktop-cli` pure-JVM modules; Android `AndroidKeyStore` EC P-256 identity, `PhoneNetworkServer`, **Devices** tab, and shared cross-tab approval/egress modals.
+- Phase 3.1 (`v0.4.1` Security Closure): 5-stage live remote authorization & targeted undispatched approval cancellation inside `SecureToolExecutor`; TCP client-disconnect watcher; separated `executionSucceeded` vs. `egressStatus` (`SUCCESS_EGRESS_DENIED`); cross-process `AtomicLockedFile` trust/permission stores + ephemeral `DeviceConnectionTelemetry`; collision-free 192-bit SHA-256 `r2-...` idempotency keys + privacy-safe `RemoteOperationLedger` + `IdempotencyRecordPresence` replay guards; CLI `ToolDescriptor.sideEffect` & strict client response/schema validation; `PhoneNetworkForegroundService` & bounded concurrent discovery (`2.5 s`).
+- **Gate Status**: **117 / 117 automated tests PASS** (`83` JVM/unit/real-mTLS + `34` Android Emulator E2E + Logcat zero-leak scan) + user-verified real cloud model **Criterion P** PASS (`2026-12-02`); **Criterion O** (physical Android Wi-Fi LAN) remains **`BLOCKED`** pending physical phone hardware (see [`docs/PHASE3_REPORT.md`](PHASE3_REPORT.md) and [`docs/PHASE3_1_REPORT.md`](PHASE3_1_REPORT.md)). Cleared to open Phase 4 Harness integration.
 
 ---
 

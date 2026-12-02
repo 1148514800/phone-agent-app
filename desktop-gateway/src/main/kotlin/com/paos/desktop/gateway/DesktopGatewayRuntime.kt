@@ -5,6 +5,7 @@ import com.paos.agent.core.ApprovalReceipt
 import com.paos.agent.core.ApprovalRequest
 import com.paos.agent.core.InMemoryPendingWriteJournal
 import com.paos.agent.core.SecureToolExecutor
+import com.paos.network.AtomicLockedFile
 import com.paos.network.DeviceCertificateGenerator
 import com.paos.network.DeviceKeyMaterial
 import com.paos.network.DeviceType
@@ -45,6 +46,7 @@ class DesktopGatewayRuntime(
     val keyMaterial: DeviceKeyMaterial
     val trustStore: FileDeviceTrustStore
     val permissionStore: FileDevicePermissionStore
+    val remoteOperationLedger: FileRemoteOperationLedger
     val demoProvider: DesktopDemoProvider
     val secureToolExecutor: SecureToolExecutor
     val server: HttpsDeviceServer
@@ -58,6 +60,7 @@ class DesktopGatewayRuntime(
         )
         trustStore = FileDeviceTrustStore(envPaths.trustStoreFile)
         permissionStore = FileDevicePermissionStore(envPaths.permissionStoreFile)
+        remoteOperationLedger = FileRemoteOperationLedger(envPaths.remoteOpLedgerFile)
         demoProvider = DesktopDemoProvider(
             demoDataDir = envPaths.demoDataDir,
             identityProvider = { keyMaterial.identity }
@@ -69,7 +72,8 @@ class DesktopGatewayRuntime(
         secureToolExecutor = SecureToolExecutor(
             toolExecutor = demoProvider.toAgentToolExecutor(),
             approvalGate = denyWritesGate,
-            pendingWriteJournal = InMemoryPendingWriteJournal()
+            pendingWriteJournal = InMemoryPendingWriteJournal(),
+            remoteOperationLedger = remoteOperationLedger
         )
         val backend = SecureDeviceRpcBackend(
             localIdentityProvider = { keyMaterial.identity },
@@ -85,12 +89,16 @@ class DesktopGatewayRuntime(
                 )
             },
             secureToolExecutor = secureToolExecutor,
-            devicePermissionStore = permissionStore
+            devicePermissionStore = permissionStore,
+            deviceTrustStore = trustStore
         )
         server = HttpsDeviceServer(
             keyMaterial = keyMaterial,
             trustStore = trustStore,
-            backend = backend
+            backend = backend,
+            onServerStopping = {
+                secureToolExecutor.cancelAllPendingRemoteRequests("SERVER_STOPPED")
+            }
         )
     }
 
@@ -126,8 +134,7 @@ class DesktopGatewayRuntime(
 
     private fun writeState(state: DesktopGatewayState) {
         val json = AapCodec.json.encodeToString(DesktopGatewayState.serializer(), state)
-        envPaths.stateFile.writeText(json)
-        DeviceCertificateGenerator.setPosixPermissionsQuietly(envPaths.stateFile, "rw-------")
+        AtomicLockedFile.updateAtomically(envPaths.stateFile) { Unit to json }
     }
 
     private fun appendMetadataLog(line: String) {

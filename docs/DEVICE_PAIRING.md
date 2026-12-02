@@ -1,4 +1,4 @@
-# PAOS Secure Device Pairing & Trust Model (`v0.4.0`)
+# PAOS Secure Device Pairing & Trust Model (`v0.4.1`)
 
 ## 1. Cryptographic Trust Model
 
@@ -16,7 +16,7 @@ PAOS Phase 3 uses **standard Mutual TLS (mTLS over TLSv1.3 / TLSv1.2)** with **e
   - **Unpaired device / wrong cert / MITM cert**: Rejected during TLS handshake before any JSON-RPC bytes are processed.
   - **Forged `deviceId`**: Rejected with `DEVICE_IDENTITY_MISMATCH` (`-32011`).
   - **Certificate Rotation**: `DeviceTrustStore.pairPeer` refuses to silently overwrite an existing `deviceId` with a different `certSha256`; the old pairing must be explicitly revoked first (wiping all old permissions).
-  - **Revocation**: `DeviceTrustStore.revoke(deviceId)` + `DevicePermissionStore.revokeAllForDevice(deviceId)` immediately invalidates future requests (`Connection: close` prevents stale keep-alive reuse).
+  - **Revocation & Cross-Process Atomic Storage (`v0.4.1`)**: `DeviceTrustStore.revoke(deviceId)` + `DevicePermissionStore.revokeAllForDevice(deviceId)` immediately invalidate future requests (`Connection: close` prevents stale keep-alive reuse) AND cancel pending undispatched remote write approvals inside `SecureToolExecutor`. Mac trust/permission files use cross-process `AtomicLockedFile` (`FileChannel.lock()` + `0600` temp file + `fsync` + `ATOMIC_MOVE`), and ephemeral online/offline status (`DeviceConnectionTelemetry`) is kept strictly in memory so status updates can never resurrect a revoked device. Per-device grants bind full 64-hex peer cert SHA-256, target app `grantScopeKey`, and live `toolDefinitionHash`, failing closed on corrupt files or persistence failures.
   - **Mac Private Key Storage Boundary**: On Mac, PKCS#12 + random passphrase files are protected by OS user-account isolation (`0600` permissions under `$PAOS_ENV_ROOT/desktop/identity/`). Anyone with full access to the user's macOS login account or root can read local user files; production hardening in future phases can migrate Mac private keys to macOS Keychain / Secure Enclave.
 
 ## 2. Three-Layer Authorization Model

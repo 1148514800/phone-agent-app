@@ -71,11 +71,27 @@ data class AgentToolCallResult(
     val errorCode: Int? = null,
     val errorType: String? = null,
     val safeErrorMessage: String? = null,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    /** True when the remote tool executed and succeeded, but return data was withheld by cross-device egress policy. */
+    val remoteEgressDenied: Boolean = false,
+    val remoteEgressMessage: String? = null
 ) {
     val isSuccess: Boolean get() = status == ToolExecutionStatus.SUCCESS || status == ToolExecutionStatus.REPLAYED
     val isOutcomeUncertain: Boolean
         get() = status == ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN || status == ToolExecutionStatus.OUTCOME_UNKNOWN
+}
+
+/**
+ * Result of checking whether a target app still holds the original business idempotency record
+ * before permitting an automatic cross-device safe replay (Phase 3.1 Section 4).
+ */
+enum class IdempotencyRecordPresence {
+    /** Explicitly verified that the target app still holds the business idempotency record for this key. */
+    PRESENT,
+    /** Explicitly verified that the target app no longer holds the record (e.g., app data was cleared). */
+    MISSING,
+    /** Target app / transport does not expose an existence probe. */
+    UNKNOWN
 }
 
 /**
@@ -91,4 +107,14 @@ interface AgentToolExecutor {
 
     /** Executes a single structured tool request after re-checking identity and permissions. */
     suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult
+
+    /**
+     * Optional probe used before automatic replay of a previously confirmed remote write
+     * (e.g., after Gateway restart or target app data wipe).
+     */
+    suspend fun checkIdempotencyRecordPresence(
+        trustRef: AgentAppTrustRef,
+        aapToolName: String,
+        idempotencyKey: String
+    ): IdempotencyRecordPresence = IdempotencyRecordPresence.UNKNOWN
 }

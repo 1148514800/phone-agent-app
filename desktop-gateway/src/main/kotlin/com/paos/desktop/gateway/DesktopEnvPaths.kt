@@ -14,6 +14,7 @@ data class DesktopEnvPaths(val desktopRoot: File) {
     val logsDir: File = File(desktopRoot, "logs")
     val trustStoreFile: File = File(pairingDir, "trusted-devices.json")
     val permissionStoreFile: File = File(pairingDir, "device-permissions.json")
+    val remoteOpLedgerFile: File = File(pairingDir, "remote-op-ledger.json")
     val stateFile: File = File(desktopRoot, "gateway-state.json")
     val pidFile: File = File(desktopRoot, "gateway.pid")
     val logFile: File = File(logsDir, "desktop-gateway.log")

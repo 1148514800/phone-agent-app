@@ -12,19 +12,21 @@ import com.paos.network.DeviceToolCallParams
 import com.paos.network.DeviceToolCallResult
 import com.paos.network.DeviceToolsListParams
 import com.paos.network.DeviceToolsListResult
+import com.paos.network.EgressStatus
 import com.paos.network.TrustedPeerDevice
 import com.paos.protocol.AapCodec
-import com.paos.protocol.AapResponseEnvelope
+import com.paos.protocol.AapJsonNumbers
+import com.paos.protocol.JsonSchemaValidator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -51,15 +53,14 @@ sealed class RemoteRpcResult<out T> {
 }
 
 /**
- * Mutual TLS (mTLS) HTTPS JSON-RPC 2.0 client (Phase 3 Sections 7, 8, 14).
+ * Mutual TLS (mTLS) HTTPS JSON-RPC 2.0 client (Phase 3 & Phase 3.1).
  *
- * Security & Reliability guarantees:
- * - Enforces `https://` strictly (never plaintext HTTP).
- * - Uses per-connection pinned-certificate `SSLContext` + per-connection `HostnameVerifier` (zero global overrides).
- * - `instanceFollowRedirects = false` (never forwards device client certs or private data on HTTP redirects).
- * - Strictly distinguishes pre-send failures (TLS reject / connection refused) from post-send failures
- *   (read timeout / socket closed mid-response / malformed JSON-RPC -> `outcomeUncertain = true` for writes!).
- * - Supports coroutine cancellation by calling `conn.disconnect()` immediately.
+ * Phase 3.1 Hardening (Section 4):
+ * - Strictly validates BOTH success AND error envelopes:
+ *   - Request ID matching on BOTH success and error responses (null ID allowed ONLY for PARSE_ERROR / INVALID_REQUEST / PAYLOAD_TOO_LARGE).
+ *   - Error code <-> DeviceErrorType consistency validation.
+ *   - Protocol version (`0.1`), `deviceId`, `appId`, `toolName`, `status`, `egressStatus`, and `outputSchema` validation!
+ * - Any untrusted/invalid response after sending a write call is conservatively marked `OUTCOME_UNKNOWN`.
  */
 class HttpsDeviceClient(
     private val localKeyMaterialProvider: () -> DeviceKeyMaterial,
@@ -119,7 +120,7 @@ class HttpsDeviceClient(
             appId = appId,
             claimedDeviceId = localId
         )
-        return callRpc(
+        val res = callRpc(
             peer = peer,
             method = DeviceProtocol.METHOD_DEVICE_TOOLS_LIST,
             paramsObj = AapCodec.json.encodeToJsonElement(DeviceToolsListParams.serializer(), params).jsonObject,
@@ -128,6 +129,13 @@ class HttpsDeviceClient(
             readTimeoutMs = timeoutMs,
             expectedServerDeviceId = peer.deviceId
         )
+        if (res is RemoteRpcResult.Success && res.value.appId != appId) {
+            return RemoteRpcResult.Failure(
+                errorType = DeviceErrorType.PROTOCOL_RESPONSE_INVALID,
+                safeMessage = "device/tools/list response appId '${res.value.appId}' did not match requested '$appId'."
+            )
+        }
+        return res
     }
 
     suspend fun callTool(
@@ -137,6 +145,7 @@ class HttpsDeviceClient(
         arguments: JsonObject,
         operationId: String? = null,
         isWrite: Boolean = false,
+        expectedOutputSchema: JsonObject? = null,
         toolTimeoutMs: Long = 10_000L,
         readTimeoutMs: Int = defaultReadTimeoutMs,
         claimedDeviceIdOverride: String? = null
@@ -151,7 +160,7 @@ class HttpsDeviceClient(
             timeoutMs = toolTimeoutMs,
             claimedDeviceId = claimedDeviceIdOverride ?: localId
         )
-        return callRpc(
+        val rawRes = callRpc(
             peer = peer,
             method = DeviceProtocol.METHOD_DEVICE_TOOLS_CALL,
             paramsObj = AapCodec.json.encodeToJsonElement(DeviceToolCallParams.serializer(), params).jsonObject,
@@ -160,11 +169,67 @@ class HttpsDeviceClient(
             readTimeoutMs = readTimeoutMs,
             expectedServerDeviceId = peer.deviceId
         )
+        if (rawRes !is RemoteRpcResult.Success) return rawRes
+
+        // Phase 3.1 Section 4: Strict tool identity, status, egress consistency, and outputSchema verification!
+        val result = rawRes.value
+        val validationError = validateToolCallResult(
+            result = result,
+            expectedDeviceId = peer.deviceId,
+            expectedAppId = appId,
+            expectedToolName = toolName,
+            expectedOutputSchema = expectedOutputSchema
+        )
+        if (validationError != null) {
+            return RemoteRpcResult.Failure(
+                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.PROTOCOL_RESPONSE_INVALID,
+                safeMessage = if (isWrite) {
+                    "Write response failed protocol/schema validation ($validationError); marking OUTCOME_UNKNOWN."
+                } else {
+                    "Remote tool response rejected: $validationError"
+                },
+                outcomeUncertain = isWrite
+            )
+        }
+        return rawRes
     }
 
-    /**
-     * Sends raw bytes directly to the peer's RPC endpoint (useful for negative integration tests such as oversized bodies).
-     */
+    private fun validateToolCallResult(
+        result: DeviceToolCallResult,
+        expectedDeviceId: String,
+        expectedAppId: String,
+        expectedToolName: String,
+        expectedOutputSchema: JsonObject?
+    ): String? {
+        if (result.protocolVersion != DeviceProtocol.PROTOCOL_VERSION) {
+            return "protocolVersion mismatch (expected=${DeviceProtocol.PROTOCOL_VERSION}, actual=${result.protocolVersion})"
+        }
+        if (result.deviceId != expectedDeviceId) {
+            return "deviceId mismatch (expected=$expectedDeviceId, actual=${result.deviceId})"
+        }
+        if (result.appId != expectedAppId) {
+            return "appId mismatch (expected=$expectedAppId, actual=${result.appId})"
+        }
+        if (result.toolName != expectedToolName) {
+            return "toolName mismatch (expected=$expectedToolName, actual=${result.toolName})"
+        }
+        if (result.status !in VALID_TOOL_RESULT_STATUSES) {
+            return "invalid tool result status '${result.status}'"
+        }
+        val outObj = result.output
+        if (result.egressStatus == EgressStatus.DENIED && outObj != null) {
+            return "protocol invariant violated: egressStatus=DENIED must have null output"
+        }
+        if (expectedOutputSchema != null && result.egressStatus == EgressStatus.ALLOWED && outObj != null) {
+            val violations = JsonSchemaValidator.validate(expectedOutputSchema, outObj)
+            if (violations.isNotEmpty()) {
+                val first = violations.first()
+                return "outputSchema validation failed at ${first.path}: ${first.message}"
+            }
+        }
+        return null
+    }
+
     suspend fun sendRawBody(
         peer: TrustedPeerDevice,
         rawBodyBytes: ByteArray,
@@ -329,8 +394,9 @@ class HttpsDeviceClient(
 
         if (statusCode in 300..399) {
             return RemoteRpcResult.Failure(
-                errorType = DeviceErrorType.EXECUTION_FAILED,
+                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.PROTOCOL_RESPONSE_INVALID,
                 safeMessage = "HTTP redirects are prohibited for device RPC (HTTP $statusCode).",
+                outcomeUncertain = isWrite,
                 httpStatus = statusCode
             )
         }
@@ -340,7 +406,7 @@ class HttpsDeviceClient(
                 ?: throw IllegalArgumentException("Not a JSON object")
         } catch (_: Exception) {
             return RemoteRpcResult.Failure(
-                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.EXECUTION_FAILED,
+                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.PROTOCOL_RESPONSE_INVALID,
                 safeMessage = if (isWrite) {
                     "Malformed JSON-RPC response after write dispatch; outcome is OUTCOME_UNKNOWN."
                 } else {
@@ -354,41 +420,60 @@ class HttpsDeviceClient(
         val rpcVersion = (envObj["jsonrpc"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         if (rpcVersion != "2.0") {
             return RemoteRpcResult.Failure(
-                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.EXECUTION_FAILED,
+                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.PROTOCOL_RESPONSE_INVALID,
                 safeMessage = "Invalid JSON-RPC version in response.",
                 outcomeUncertain = isWrite,
                 httpStatus = statusCode
             )
         }
 
-        // Strict JSON-RPC 2.0 validation: mutual exclusion + matching request ID
         val hasResult = envObj.containsKey("result")
         val hasError = envObj.containsKey("error")
         if (hasResult == hasError) {
             return RemoteRpcResult.Failure(
-                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.EXECUTION_FAILED,
+                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.PROTOCOL_RESPONSE_INVALID,
                 safeMessage = "Invalid JSON-RPC response (must contain exactly one of result or error).",
                 outcomeUncertain = isWrite,
                 httpStatus = statusCode
             )
         }
-        val respId = (envObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        if (hasResult && respId != reqId) {
-            return RemoteRpcResult.Failure(
-                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.EXECUTION_FAILED,
-                safeMessage = "JSON-RPC response ID mismatch (expected=$reqId, actual=$respId).",
-                outcomeUncertain = isWrite,
-                httpStatus = statusCode
-            )
-        }
+
+        val idElem = envObj["id"]
+        val respIdStr = (idElem as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val idIsNull = idElem is JsonNull
 
         if (hasError) {
             val errObj = envObj["error"] as? JsonObject
-            val errData = errObj?.get("data") as? JsonObject
-            val errTypeStr = (errData?.get("errorType") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            val errMsg = (errObj?.get("message") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            val detailsObj = errData?.get("details") as? JsonObject
-            val mappedType = DeviceErrorType.fromNameOrNull(errTypeStr) ?: DeviceErrorType.EXECUTION_FAILED
+                ?: return protocolInvalidFailure(isWrite, "Error response 'error' field must be an object.", statusCode)
+            val errCode = AapJsonNumbers.parseStrictInt(errObj["code"])
+                ?: return protocolInvalidFailure(isWrite, "Error response missing strict integer 'code'.", statusCode)
+            val errMsg = (errObj["message"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: return protocolInvalidFailure(isWrite, "Error response missing string 'message'.", statusCode)
+            val errData = errObj["data"] as? JsonObject
+                ?: return protocolInvalidFailure(isWrite, "Error response missing object 'data'.", statusCode)
+            val errTypeStr = (errData["errorType"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: return protocolInvalidFailure(isWrite, "Error response missing string 'data.errorType'.", statusCode)
+            val mappedType = DeviceErrorType.fromNameOrNull(errTypeStr)
+                ?: return protocolInvalidFailure(isWrite, "Error response contains unknown errorType '$errTypeStr'.", statusCode)
+            if (errCode != mappedType.code) {
+                return protocolInvalidFailure(
+                    isWrite,
+                    "Error code $errCode contradicts errorType '${mappedType.name}' (expected ${mappedType.code}).",
+                    statusCode
+                )
+            }
+
+            // Phase 3.1 Section 4: Strictly verify ERROR response ID matches reqId!
+            val allowNullErrorId = idIsNull && mappedType in NULL_ID_ALLOWED_ERRORS
+            if (!allowNullErrorId && respIdStr != reqId) {
+                return protocolInvalidFailure(
+                    isWrite,
+                    "Error response ID mismatch (expected=$reqId, actual=${idElem ?: "missing"}).",
+                    statusCode
+                )
+            }
+
+            val detailsObj = errData["details"] as? JsonObject
             val detailsUnknown = detailsObj?.get("outcomeUnknown")?.jsonPrimitive?.booleanOrNull == true
             val uncertain = mappedType == DeviceErrorType.OUTCOME_UNKNOWN || detailsUnknown
             return RemoteRpcResult.Failure(
@@ -399,39 +484,53 @@ class HttpsDeviceClient(
             )
         }
 
-        // Verify returned deviceId matches expected peer deviceId
+        // Success response MUST match exact reqId
+        if (respIdStr != reqId) {
+            return protocolInvalidFailure(isWrite, "JSON-RPC response ID mismatch (expected=$reqId, actual=$respIdStr).", statusCode)
+        }
+
         val resultObj = envObj["result"] as? JsonObject
-            ?: return RemoteRpcResult.Failure(
-                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.EXECUTION_FAILED,
-                safeMessage = "JSON-RPC response 'result' must be a JSON object.",
+            ?: return protocolInvalidFailure(isWrite, "JSON-RPC response 'result' must be a JSON object.", statusCode)
+
+        val returnedProtoVer = (resultObj["protocolVersion"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (returnedProtoVer != DeviceProtocol.PROTOCOL_VERSION) {
+            return protocolInvalidFailure(
+                isWrite,
+                "Remote response protocolVersion mismatch (expected=${DeviceProtocol.PROTOCOL_VERSION}, actual=$returnedProtoVer).",
+                statusCode
+            )
+        }
+
+        val returnedDevId = (resultObj["deviceId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (returnedDevId != expectedServerDeviceId) {
+            return RemoteRpcResult.Failure(
+                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.DEVICE_IDENTITY_MISMATCH,
+                safeMessage = "Remote response deviceId '$returnedDevId' did not match pinned peer '$expectedServerDeviceId'.",
                 outcomeUncertain = isWrite,
                 httpStatus = statusCode
-            )
-        val returnedDevId = (resultObj["deviceId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        if (returnedDevId != null && returnedDevId != expectedServerDeviceId) {
-            return RemoteRpcResult.Failure(
-                errorType = DeviceErrorType.DEVICE_IDENTITY_MISMATCH,
-                safeMessage = "Remote response deviceId '$returnedDevId' did not match pinned peer '$expectedServerDeviceId'."
             )
         }
 
         val decoded = try {
             AapCodec.json.decodeFromJsonElement(resultSerializer, resultObj)
         } catch (_: Exception) {
-            return RemoteRpcResult.Failure(
-                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.EXECUTION_FAILED,
-                safeMessage = if (isWrite) {
-                    "Failed to decode write response; outcome is OUTCOME_UNKNOWN."
-                } else {
-                    "Failed to decode remote JSON-RPC result."
-                },
-                outcomeUncertain = isWrite,
-                httpStatus = statusCode
-            )
+            return protocolInvalidFailure(isWrite, "Failed to decode remote JSON-RPC result payload.", statusCode)
         }
 
         return RemoteRpcResult.Success(decoded)
     }
+
+    private fun protocolInvalidFailure(isWrite: Boolean, detail: String, httpStatus: Int?): RemoteRpcResult.Failure =
+        RemoteRpcResult.Failure(
+            errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.PROTOCOL_RESPONSE_INVALID,
+            safeMessage = if (isWrite) {
+                "Untrusted/invalid response after write dispatch ($detail); outcome is OUTCOME_UNKNOWN."
+            } else {
+                "Invalid remote protocol response: $detail"
+            },
+            outcomeUncertain = isWrite,
+            httpStatus = httpStatus
+        )
 
     private fun validateHttpsEndpoint(endpointUrl: String): URI {
         val uri = URI(endpointUrl.trim())
@@ -457,5 +556,17 @@ class HttpsDeviceClient(
             if (total >= maxBytes) break
         }
         return out.toString(Charsets.UTF_8.name())
+    }
+
+    companion object {
+        private val VALID_TOOL_RESULT_STATUSES = setOf("SUCCESS", "REPLAYED", "FAILED", "OUTCOME_UNKNOWN")
+        private val NULL_ID_ALLOWED_ERRORS = setOf(
+            DeviceErrorType.PARSE_ERROR,
+            DeviceErrorType.INVALID_REQUEST,
+            DeviceErrorType.PAYLOAD_TOO_LARGE,
+            DeviceErrorType.DEVICE_NOT_PAIRED,
+            DeviceErrorType.RATE_LIMIT_EXCEEDED,
+            DeviceErrorType.SERVER_STOPPED
+        )
     }
 }

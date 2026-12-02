@@ -1,10 +1,7 @@
 package com.paos.transport.https
 
 import com.paos.agent.core.SafeErrorSanitizer
-import com.paos.network.DeviceAppsListParams
-import com.paos.network.DeviceAppsListResult
 import com.paos.network.DeviceCertificateGenerator
-import com.paos.network.DeviceDescribeParams
 import com.paos.network.DeviceDescribeResult
 import com.paos.network.DeviceErrorType
 import com.paos.network.DeviceKeyMaterial
@@ -13,21 +10,20 @@ import com.paos.network.DeviceToolCallParams
 import com.paos.network.DeviceToolCallResult
 import com.paos.network.DeviceToolsListParams
 import com.paos.network.DeviceToolsListResult
+import com.paos.network.DeviceAppsListResult
 import com.paos.network.DeviceTrustStore
 import com.paos.network.TrustedPeerDevice
 import com.paos.protocol.AapCodec
-import com.paos.protocol.AapErrorData
-import com.paos.protocol.AapErrorObject
-import com.paos.protocol.AapResponseEnvelope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -35,7 +31,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.BufferedInputStream
@@ -43,6 +38,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
@@ -51,15 +47,13 @@ import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
 /**
- * Pure Kotlin/JVM + Android compatible Mutual TLS (mTLS) HTTPS JSON-RPC 2.0 server (Phase 3 Sections 7, 8, 9).
+ * Pure Kotlin/JVM + Android compatible Mutual TLS (mTLS) HTTPS JSON-RPC 2.0 server (Phase 3 & Phase 3.1).
  *
- * Runs identically on macOS JVM (Desktop Gateway) and Android (Phone Gateway) with zero external server deps:
- * - Enforces `needClientAuth = true` over TLSv1.3 / TLSv1.2 with live [DeviceTrustStore] SHA-256 pinning.
- * - Re-verifies peer trust LIVE on every request and always sends `Connection: close` so revoked peers
- *   cannot keep stale keep-alive sockets open.
- * - Enforces strict 64 KiB body cap, bounded concurrent connections, and per-peer rate limiting.
- * - Rejects forged `claimedDeviceId` mismatches against the mTLS-authenticated peer identity.
- * - Cancels in-flight request coroutines on `stop()`, ensuring pending approvals never execute late.
+ * Phase 3.1 Hardening:
+ * - Active client-disconnect monitor while processing `device/tools/call`: because every HTTP/1.1 request
+ *   strictly uses `Connection: close`, any EOF/IOException on `socket.inputStream` after reading the request body
+ *   signals client disconnection and IMMEDIATELY cancels the in-flight RPC coroutine before undispatched writes execute!
+ * - `stop()` invokes `onServerStopping` to cancel all pending undispatched remote approvals immediately.
  */
 class HttpsDeviceServer(
     private val keyMaterial: DeviceKeyMaterial,
@@ -69,6 +63,7 @@ class HttpsDeviceServer(
     private val maxRequestsPerMinutePerPeer: Int = 60,
     private val maxPayloadBytes: Int = DeviceProtocol.MAX_PAYLOAD_BYTES,
     private val socketReadTimeoutMs: Int = 15_000,
+    private val onServerStopping: (() -> Unit)? = null,
     /** Test-only hook: if returns true, drops the socket BEFORE sending the HTTP response after execution! */
     @Volatile var dropResponseAfterExecutionForTest: ((method: String, peerDeviceId: String) -> Boolean)? = null
 ) {
@@ -123,6 +118,7 @@ class HttpsDeviceServer(
     fun stop() {
         if (!running.compareAndSet(true, false)) return
         _isRunning.value = false
+        runCatching { onServerStopping?.invoke() }
         runCatching { serverSocket?.close() }
         serverSocket = null
         boundPort = -1
@@ -154,7 +150,7 @@ class HttpsDeviceServer(
 
             scope.launch {
                 try {
-                    handleConnection(client)
+                    handleConnection(client, scope)
                 } finally {
                     runCatching { client.close() }
                     concurrencySemaphore.release()
@@ -163,12 +159,11 @@ class HttpsDeviceServer(
         }
     }
 
-    private suspend fun handleConnection(socket: SSLSocket) {
+    private suspend fun handleConnection(socket: SSLSocket, scope: CoroutineScope) {
         socket.soTimeout = socketReadTimeoutMs
         socket.enabledProtocols = MutualTlsConfig.filterSecureTlsProtocols(socket.supportedProtocols)
         socket.needClientAuth = true
 
-        // Perform TLS handshake and extract verified client certificate
         try {
             socket.startHandshake()
         } catch (e: Exception) {
@@ -210,7 +205,6 @@ class HttpsDeviceServer(
         val method = parts[0]
         val path = parts[1].substringBefore("?")
 
-        // Read HTTP headers (strictly bounded)
         var contentLength = -1
         var headerLines = 0
         while (true) {
@@ -258,7 +252,7 @@ class HttpsDeviceServer(
             readTotal += n
         }
 
-        // Re-check live trust right before processing RPC (handles concurrent revocation!)
+        // Re-check live trust right before processing RPC
         val livePeer = trustStore.findByCertSha256(peerFp)
         if (livePeer == null || !running.get()) {
             val errType = if (!running.get()) DeviceErrorType.SERVER_STOPPED else DeviceErrorType.DEVICE_NOT_PAIRED
@@ -271,12 +265,53 @@ class HttpsDeviceServer(
             return
         }
 
+        // Ephemeral telemetry update ONLY (NEVER touches trusted-devices.json on disk!)
         trustStore.recordConnectionStatus(livePeer.deviceId, "ONLINE")
 
         val bodyText = bodyBytes.toString(Charsets.UTF_8)
-        val (rpcMethod, responseJson) = processJsonRpc(livePeer, bodyText)
+        val connectionAlive = AtomicBoolean(true)
+        val isAliveCheck = { connectionAlive.get() && running.get() && !socket.isClosed }
 
-        // Optional test hook simulating network drop AFTER execution but BEFORE sending HTTP response!
+        val rpcDeferred = scope.async {
+            processJsonRpc(livePeer, bodyText, isAliveCheck)
+        }
+
+        // Active disconnect watcher: detects TCP FIN/RST while waiting for user approval!
+        val monitorJob = scope.launch {
+            runCatching { socket.soTimeout = 150 }
+            while (isActive && rpcDeferred.isActive) {
+                if (!running.get() || socket.isClosed || socket.isInputShutdown || socket.isOutputShutdown) {
+                    connectionAlive.set(false)
+                    rpcDeferred.cancel(CancellationException("Client disconnected"))
+                    break
+                }
+                try {
+                    val b = input.read()
+                    if (b == -1) {
+                        // Peer closed its output / disconnected TCP while awaiting response!
+                        connectionAlive.set(false)
+                        rpcDeferred.cancel(CancellationException("Client disconnected (EOF)"))
+                        break
+                    }
+                } catch (_: SocketTimeoutException) {
+                    // Expected on live idle socket waiting for server response; keep polling
+                } catch (_: IOException) {
+                    connectionAlive.set(false)
+                    rpcDeferred.cancel(CancellationException("Client disconnected (IO)"))
+                    break
+                }
+            }
+        }
+
+        val (rpcMethod, responseJson) = try {
+            rpcDeferred.await()
+        } catch (_: CancellationException) {
+            monitorJob.cancel()
+            return
+        } finally {
+            monitorJob.cancel()
+        }
+
         val shouldDrop = dropResponseAfterExecutionForTest?.invoke(rpcMethod ?: "", livePeer.deviceId) == true
         if (shouldDrop) {
             runCatching { socket.close() }
@@ -297,15 +332,19 @@ class HttpsDeviceServer(
         writeHttpJsonResponse(socket, 200, "OK", responseJson)
     }
 
-    private suspend fun processJsonRpc(peer: TrustedPeerDevice, rawJson: String): Pair<String?, String> {
+    private suspend fun processJsonRpc(
+        peer: TrustedPeerDevice,
+        rawJson: String,
+        isConnectionAlive: () -> Boolean
+    ): Pair<String?, String> {
         val rootElem: JsonElement = try {
             AapCodec.json.parseToJsonElement(rawJson)
         } catch (_: Exception) {
-            return null to encodeErrorEnvelope(JsonNull, DeviceErrorType.INVALID_ARGUMENTS, "Malformed JSON payload.", customCode = -32700, customType = "PARSE_ERROR")
+            return null to encodeErrorEnvelope(JsonNull, DeviceErrorType.PARSE_ERROR, "Malformed JSON payload.")
         }
 
         if (rootElem is JsonArray || rootElem !is JsonObject) {
-            return null to encodeErrorEnvelope(JsonNull, DeviceErrorType.INVALID_ARGUMENTS, "JSON-RPC batch and non-object requests are rejected.", customCode = -32600, customType = "INVALID_REQUEST")
+            return null to encodeErrorEnvelope(JsonNull, DeviceErrorType.INVALID_REQUEST, "JSON-RPC batch and non-object requests are rejected.")
         }
 
         val jsonrpc = (rootElem["jsonrpc"] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -314,10 +353,9 @@ class HttpsDeviceServer(
         val paramsObj = rootElem["params"] as? JsonObject ?: JsonObject(emptyMap())
 
         if (jsonrpc != "2.0" || idElem == null || idElem is JsonNull || method.isNullOrBlank()) {
-            return method to encodeErrorEnvelope(idElem ?: JsonNull, DeviceErrorType.INVALID_ARGUMENTS, "Invalid JSON-RPC 2.0 request envelope.", customCode = -32600, customType = "INVALID_REQUEST")
+            return method to encodeErrorEnvelope(idElem ?: JsonNull, DeviceErrorType.INVALID_REQUEST, "Invalid JSON-RPC 2.0 request envelope.")
         }
 
-        // Verify optional claimedDeviceId NEVER mismatches authenticated mTLS peer deviceId (forged identity defense!)
         val claimedId = (paramsObj["claimedDeviceId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         if (!claimedId.isNullOrBlank() && claimedId != peer.deviceId) {
             return method to encodeErrorEnvelope(
@@ -366,7 +404,7 @@ class HttpsDeviceServer(
                 }.getOrNull()
                     ?: return method to encodeErrorEnvelope(idElem, DeviceErrorType.INVALID_ARGUMENTS, "Invalid device/tools/call params.")
 
-                when (val callOutcome = backend.callToolForPeer(peer, parsed)) {
+                when (val callOutcome = backend.callToolForPeer(peer, parsed, isConnectionAlive)) {
                     is DeviceRpcCallOutcome.Success -> {
                         method to encodeSuccessEnvelope(
                             idElem,
@@ -384,7 +422,7 @@ class HttpsDeviceServer(
                 }
             }
             else -> {
-                method to encodeErrorEnvelope(idElem, DeviceErrorType.INVALID_ARGUMENTS, "Unknown method '$method'.", customCode = -32601, customType = "METHOD_NOT_FOUND")
+                method to encodeErrorEnvelope(idElem, DeviceErrorType.METHOD_NOT_FOUND, "Unknown method '$method'.")
             }
         }
     }
@@ -402,19 +440,17 @@ class HttpsDeviceServer(
         id: JsonElement,
         errorType: DeviceErrorType,
         message: String,
-        outcomeUncertain: Boolean = false,
-        customCode: Int? = null,
-        customType: String? = null
+        outcomeUncertain: Boolean = false
     ): String {
         val safeMsg = SafeErrorSanitizer.sanitize(message)
         val obj = buildJsonObject {
             put("jsonrpc", "2.0")
             put("id", id)
             put("error", buildJsonObject {
-                put("code", customCode ?: errorType.code)
+                put("code", errorType.code)
                 put("message", safeMsg)
                 put("data", buildJsonObject {
-                    put("errorType", customType ?: errorType.name)
+                    put("errorType", errorType.name)
                     put("retryable", outcomeUncertain || errorType == DeviceErrorType.RATE_LIMIT_EXCEEDED)
                     put("details", buildJsonObject {
                         if (outcomeUncertain) put("outcomeUnknown", true)

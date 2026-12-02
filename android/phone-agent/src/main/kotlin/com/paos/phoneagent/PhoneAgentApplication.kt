@@ -12,6 +12,7 @@ import com.paos.gateway.SharedPrefsCallHistoryStore
 import com.paos.gateway.SharedPrefsDevicePermissionStore
 import com.paos.gateway.SharedPrefsDeviceTrustStore
 import com.paos.gateway.SharedPrefsPermissionStore
+import com.paos.gateway.SharedPrefsRemoteOperationLedger
 import com.paos.phoneagent.security.KeystoreSecretStore
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.security.SharedPrefsCloudEgressStore
@@ -42,6 +43,7 @@ class PhoneAgentApplication : Application() {
     val deviceIdentityStore: AndroidDeviceIdentityStore by lazy { AndroidDeviceIdentityStore(this) }
     val deviceTrustStore: SharedPrefsDeviceTrustStore by lazy { SharedPrefsDeviceTrustStore(this) }
     val devicePermissionStore: SharedPrefsDevicePermissionStore by lazy { SharedPrefsDevicePermissionStore(this) }
+    val remoteOperationLedger: SharedPrefsRemoteOperationLedger by lazy { SharedPrefsRemoteOperationLedger(this) }
     val httpsDeviceClient: HttpsDeviceClient by lazy {
         HttpsDeviceClient(localKeyMaterialProvider = { deviceIdentityStore.loadOrCreateKeyMaterial() })
     }
@@ -70,7 +72,8 @@ class PhoneAgentApplication : Application() {
         SecureToolExecutor(
             toolExecutor = compositeToolExecutor,
             approvalGate = interactionCoordinator,
-            pendingWriteJournal = pendingWriteJournal
+            pendingWriteJournal = pendingWriteJournal,
+            remoteOperationLedger = remoteOperationLedger
         )
     }
 

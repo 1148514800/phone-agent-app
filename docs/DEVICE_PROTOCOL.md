@@ -19,8 +19,9 @@ PAOS Phase 3 extends the AAP v0.1 capability ecosystem across Mac and Android de
 - **Concurrency & Rate Limits**: Default max **8** concurrent TLS connections and **60** requests/minute per authenticated peer device.
 - **Timeouts**:
   - Connect timeout: `5,000 ms`
-  - Discovery (`device/describe`, `device/apps/list`, `device/tools/list`): `4,000 ms`
+  - Discovery (`device/describe`, `device/apps/list`, `device/tools/list`): `2,000 ms` per peer, `2,500 ms` concurrent total discovery budget (so offline/hanging peers never stall local tools)
   - On-phone user write approval timeout: `60,000 ms` (expired approvals return `USER_APPROVAL_EXPIRED` and NEVER execute late)
+  - Cross-device one-time data egress prompt timeout: `30,000 ms`
   - Tool execution timeout: default `10,000 ms` (bounded `500..30,000 ms`)
   - Client read timeout for writes: `70,000 ms` (covers approval + tool execution)
 
@@ -78,12 +79,16 @@ Result:
   "appId": "paos.todo",
   "toolName": "todo.create",
   "status": "SUCCESS",
+  "executionSucceeded": true,
   "output": { "todoId": "...", "status": "pending", "priority": "high", "createdAt": "..." },
   "replayed": false,
   "outputDataClassification": "metadata",
+  "egressStatus": "ALLOWED",
+  "egressMessage": null,
   "outcomeUncertain": false
 }
 ```
+> **Execution vs. Egress Separation (`v0.4.1`)**: When a write operation commits (`executionSucceeded: true`, `status: "SUCCESS"` or `"REPLAYED"`) but cross-device return-data egress is denied, the server returns `egressStatus: "DENIED"`, `output: null`, and a human-readable `egressMessage` instead of failing the write — preventing duplicate writes while withholding unauthorized output.
 
 ## 5. Error Codes
 
@@ -92,7 +97,7 @@ Result:
 | `DEVICE_NOT_PAIRED` | `-32010` | Client certificate is unknown or revoked |
 | `DEVICE_IDENTITY_MISMATCH` | `-32011` | `claimedDeviceId` or response `deviceId` does not match pinned peer |
 | `DEVICE_PERMISSION_DENIED` | `-32012` | Layer 2 per-device app/tool grant missing |
-| `CROSS_DEVICE_EGRESS_DENIED` | `-32013` | Layer 3 cross-device data egress grant missing or denied (`SENSITIVE` is never auto-exported) |
+| `CROSS_DEVICE_EGRESS_DENIED` | `-32013` | Layer 3 cross-device data egress grant missing or denied for read tools (`SENSITIVE` is never auto-exported) |
 | `USER_APPROVAL_REJECTED` | `-32014` | User explicitly rejected write action on device |
 | `USER_APPROVAL_EXPIRED` | `-32015` | User approval timed out before dispatch (zero side effects) |
 | `WRITE_PAUSED_PENDING_RESOLUTION` | `-32016` | Target device has an unresolved `OUTCOME_UNKNOWN` write |
@@ -100,20 +105,26 @@ Result:
 | `RATE_LIMIT_EXCEEDED` | `-32018` | Per-peer request rate limit exceeded |
 | `SERVER_STOPPED` | `-32019` | Target device network service stopped |
 | `OUTCOME_UNKNOWN` | `-32020` | Post-send failure/timeout/malformed response on a write |
+| `CLIENT_DISCONNECTED` | `-32021` | Client disconnected before dispatch (zero side effects) |
+| `TOOL_DEFINITION_CHANGED` | `-32022` | Live tool definition changed since approval/recording |
+| `MANUAL_VERIFICATION_REQUIRED` | `-32023` | Automatic replay blocked because target business idempotency record is missing or unconfirmable |
+| `PROTOCOL_RESPONSE_INVALID` | `-32024` | Client rejected response failing ID, error-code, identity, invariant, or `outputSchema` validation |
 | `UNSUPPORTED_PROTOCOL_VERSION` | `-32004` | Protocol version mismatch |
 | `IDEMPOTENCY_CONFLICT` | `-32005` | Same `operationId` reused with different arguments |
 | `APP_UNAVAILABLE` | `-32006` | Target app disconnected or unavailable |
 | `TOOL_NOT_FOUND` | `-32001` | Tool does not exist on target app |
-| `INVALID_ARGUMENTS` | `-32602` | Schema validation or argument error |
+| `INVALID_ARGUMENTS` | `-32602` | Schema validation, missing/invalid `operationId`, or argument error |
 
-## 6. Cross-Device Write Idempotency & Uncertainty Rules
+## 6. Cross-Device Write Idempotency & Uncertainty Rules (`v0.4.1`)
 
-1. The remote client generates a stable logical `operationId` (never reusing raw JSON-RPC `id`).
-2. The receiving device's `SecureToolExecutor` derives a **server-controlled, peer-namespaced** idempotency key: `dev-<sha256(authenticatedDeviceId)[0..11]>-op-<sanitizedOperationId>`. Two different remote devices using the same `operationId` receive disjoint keys and can never inherit each other's operations.
-3. **Pre-send vs. Post-send Distinction**:
+1. Every remote write MUST supply a valid, stable `operationId` matching `^[A-Za-z0-9._:/-]{1,128}$` (never reusing raw JSON-RPC `id`). CLI determines read vs. write strictly from trusted `ToolDescriptor.sideEffect`.
+2. `SecureToolExecutor` derives a **collision-free 192-bit SHA-256 server-namespaced idempotency key**: `r2-<sha256("v1|dev=<deviceId>|fp=<certSha256>|scope=<grantScopeKey>|tool=<toolName>|op=<fullOperationId>")[0..47]>`. Long `operationId`s sharing a long prefix never collide.
+3. **Privacy-Safe `RemoteOperationLedger`**: Approved/executed remote writes persist only SHA-256 argument hashes and identity/tool-definition bindings (never plaintext private arguments).
+4. **Pre-send / Undispatched vs. Post-dispatch Distinction**:
    - Connection refused / TLS handshake rejection -> `preSendFailure = true` (definitely not executed).
-   - Socket reset, read timeout, or malformed JSON-RPC response AFTER writing request bytes -> `outcomeUncertain = true` (`OUTCOME_UNKNOWN`). Never treated as definitive failure.
-4. **Safe Same-Key Retry**:
-   - Retrying with the **exact same** `operationId` and **identical** arguments re-verifies peer trust, Layer 2 permissions, live tool definition, and `idempotencyRequired == true`, returning `replayed = true` with zero duplicate records.
+   - Device unpair, tool revocation, client TCP disconnect, approval timeout, or server stop BEFORE dispatch -> cancelled immediately with zero side effects and clean `PendingWriteJournal`.
+   - Socket reset, read timeout, or invalid/malformed response (ID mismatch, identity mismatch, `outputSchema` violation) AFTER sending a write -> `outcomeUncertain = true` (`OUTCOME_UNKNOWN`).
+5. **Safe Same-Key Retry**:
+   - Retrying with the **exact same** `operationId` and **identical** arguments re-verifies live device pairing, full cert SHA-256, Layer 2 permissions, live `toolDefinitionHash`, and target app business idempotency record presence (`PRESENT`).
+   - If the peer is unpaired, tool definition drifted (`TOOL_DEFINITION_CHANGED`), or the target app's business idempotency record is missing/unconfirmable after restart (`MANUAL_VERIFICATION_REQUIRED`), automatic replay is refused with zero duplicate writes.
    - Reusing the same `operationId` with **different** arguments is rejected with `IDEMPOTENCY_CONFLICT` (`-32005`).
-   - Tools without persistent idempotency refuse automatic safe retry and require manual verification.
