@@ -66,20 +66,23 @@ class TodoRepository(private val database: TodoDatabase) {
         return todo
     }
 
-    suspend fun completeTodoManual(todoId: String): TodoEntity {
+    suspend fun completeTodoManual(todoId: String): TodoEntity = database.withTransaction {
         val existing = todoDao.getById(todoId)
             ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Todo not found for todoId='$todoId'")
         if (existing.status == TodoValues.STATUS_COMPLETED) {
-            return existing
+            return@withTransaction existing
         }
         val nowIso = Instant.now().toString()
-        todoDao.markCompleted(
+        val updatedRows = todoDao.markCompleted(
             todoId = existing.todoId,
             status = TodoValues.STATUS_COMPLETED,
             updatedAtIso = nowIso,
             completedAtIso = nowIso
         )
-        return existing.copy(
+        if (updatedRows == 0) {
+            return@withTransaction todoDao.getById(existing.todoId) ?: existing
+        }
+        existing.copy(
             status = TodoValues.STATUS_COMPLETED,
             updatedAtIso = nowIso,
             completedAtIso = nowIso
@@ -202,13 +205,18 @@ class TodoRepository(private val database: TodoDatabase) {
             val (alreadyCompleted, effectiveCompletedAt) = if (todo.status == TodoValues.STATUS_COMPLETED) {
                 true to (todo.completedAtIso ?: todo.updatedAtIso)
             } else {
-                todoDao.markCompleted(
+                val updatedRows = todoDao.markCompleted(
                     todoId = todo.todoId,
                     status = TodoValues.STATUS_COMPLETED,
                     updatedAtIso = nowIso,
                     completedAtIso = nowIso
                 )
-                false to nowIso
+                if (updatedRows == 0) {
+                    val refreshed = todoDao.getById(todo.todoId) ?: todo
+                    true to (refreshed.completedAtIso ?: refreshed.updatedAtIso)
+                } else {
+                    false to nowIso
+                }
             }
 
             val output = buildJsonObject {

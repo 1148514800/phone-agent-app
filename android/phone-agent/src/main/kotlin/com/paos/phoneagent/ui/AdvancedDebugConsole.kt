@@ -59,12 +59,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.paos.agent.core.AgentAppTrustRef
 import com.paos.agent.core.PersistedPendingWriteSummary
+import com.paos.agent.core.SecureToolExecutionOutcome
 import com.paos.gateway.AppConnectionStatus
 import com.paos.gateway.CallHistoryEntry
 import com.paos.gateway.DiscoveredApp
-import com.paos.gateway.GatewayCallResult
 import com.paos.gateway.PhoneGateway
+import com.paos.phoneagent.session.AgentSessionController
 import com.paos.protocol.AapConstants
 import com.paos.protocol.SideEffect
 import com.paos.protocol.ToolDescriptor
@@ -84,12 +86,15 @@ private val debugPrettyJson = Json { prettyPrint = true; encodeDefaults = true }
 
 /**
  * Advanced Protocol & Manual Tool Debug Console (moved from default home to Settings in Phase 1).
- * Strictly isolated from the Agent Runtime execution path.
+ * Phase 3 Section 4.1: ALL invocations route strictly through unified [com.paos.agent.core.SecureToolExecutor]
+ * via [AgentSessionController.executeManualDebugTool] — NEVER bypassing unresolved-write locks,
+ * schema validation, or user write approval via direct PhoneGateway.callTool!
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AdvancedDebugConsoleScreen(
     gateway: PhoneGateway,
+    sessionController: AgentSessionController,
     unresolvedWriteSummary: PersistedPendingWriteSummary? = null,
     onRescan: () -> Unit,
     onBack: () -> Unit
@@ -104,7 +109,7 @@ fun AdvancedDebugConsoleScreen(
     val currentInvoke = invokeTarget
     if (currentInvoke != null) {
         ManualToolInvocationScreen(
-            gateway = gateway,
+            sessionController = sessionController,
             app = currentInvoke.first,
             tool = currentInvoke.second,
             grantedPermissions = grants[currentInvoke.first.identity.grantScopeKey].orEmpty(),
@@ -290,7 +295,7 @@ private fun GatewayHistoryList(history: List<CallHistoryEntry>, onClear: () -> U
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ManualToolInvocationScreen(
-    gateway: PhoneGateway,
+    sessionController: AgentSessionController,
     app: DiscoveredApp,
     tool: ToolDescriptor,
     grantedPermissions: Set<String>,
@@ -315,9 +320,8 @@ private fun ManualToolInvocationScreen(
     var idempotencyKey by remember(tool.name) {
         mutableStateOf(if (tool.idempotency.required) "idem-${UUID.randomUUID().toString().take(12)}" else "")
     }
-    var protocolVersion by remember { mutableStateOf(AapConstants.PROTOCOL_VERSION) }
     var running by remember { mutableStateOf(false) }
-    var lastResult by remember { mutableStateOf<GatewayCallResult?>(null) }
+    var lastOutcome by remember { mutableStateOf<SecureToolExecutionOutcome?>(null) }
     var localParseError by remember { mutableStateOf<String?>(null) }
 
     fun buildArgumentsFromFields(): JsonObject = buildJsonObject {
@@ -429,14 +433,6 @@ private fun ManualToolInvocationScreen(
                 }
             }
 
-            OutlinedTextField(
-                value = protocolVersion,
-                onValueChange = { protocolVersion = it },
-                label = { Text("protocolVersion") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
             if (localParseError != null) {
                 Text(localParseError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
@@ -448,7 +444,7 @@ private fun ManualToolInvocationScreen(
                     modifier = Modifier.fillMaxWidth().testTag("card_debug_write_blocked")
                 ) {
                     Text(
-                        text = "Write execution blocked: unresolved ${unresolvedWriteSummary!!.state} write '${unresolvedWriteSummary.aapToolName}' (key=${unresolvedWriteSummary.idempotencyKey}) must be resolved in Chat first.",
+                        text = "Write execution blocked by SecureToolExecutor: unresolved ${unresolvedWriteSummary!!.state} write '${unresolvedWriteSummary.aapToolName}' (key=${unresolvedWriteSummary.idempotencyKey}) must be resolved in Chat first.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF9A3412),
                         modifier = Modifier.padding(12.dp)
@@ -458,10 +454,6 @@ private fun ManualToolInvocationScreen(
 
             Button(
                 onClick = {
-                    if (blockedByUnresolvedWrite) {
-                        localParseError = "Blocked while unresolved write is pending resolution."
-                        return@Button
-                    }
                     val args = if (useRawJsonMode) {
                         try {
                             Json.parseToJsonElement(rawArgsText).jsonObject
@@ -475,16 +467,23 @@ private fun ManualToolInvocationScreen(
                     running = true
                     localParseError = null
                     scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            gateway.callTool(
-                                appId = app.appId,
+                        val trustRef = AgentAppTrustRef(
+                            deviceId = app.identity.deviceId,
+                            transportKind = app.identity.transportKind,
+                            principalId = app.identity.principalId,
+                            appId = app.appId,
+                            appName = app.appName,
+                            deviceName = if (app.identity.deviceId == "local-android") "Android" else app.identity.deviceId
+                        )
+                        val outcome = withContext(Dispatchers.IO) {
+                            sessionController.executeManualDebugTool(
+                                trustRef = trustRef,
                                 toolName = tool.name,
                                 arguments = args,
-                                idempotencyKey = idempotencyKey.takeIf { it.isNotBlank() },
-                                protocolVersion = protocolVersion.trim()
+                                clientOperationId = idempotencyKey.takeIf { it.isNotBlank() }
                             )
                         }
-                        lastResult = res
+                        lastOutcome = outcome
                         running = false
                     }
                 },
@@ -500,9 +499,9 @@ private fun ManualToolInvocationScreen(
                 }
             }
 
-            val result = lastResult
-            if (result != null) {
-                val isErr = result.envelope.isError
+            val outcome = lastOutcome
+            if (outcome != null) {
+                val isErr = !outcome.isSuccess
                 Card(
                     modifier = Modifier.fillMaxWidth().testTag("card_tool_result"),
                     colors = CardDefaults.cardColors(
@@ -512,20 +511,19 @@ private fun ManualToolInvocationScreen(
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = if (isErr) {
-                                "ERROR: ${result.envelope.error?.data?.errorType} (${result.envelope.error?.code}) • ${result.durationMs}ms"
+                                "ERROR: ${outcome.blockedStatus ?: outcome.toolResult.errorType ?: outcome.toolResult.status.name} • ${outcome.executionDurationMs}ms"
                             } else {
-                                "SUCCESS • ${result.durationMs}ms"
+                                "${outcome.toolResult.status.name} • ${outcome.executionDurationMs}ms"
                             },
                             fontWeight = FontWeight.Bold,
                             color = if (isErr) Color(0xFF991B1B) else Color(0xFF166534),
                             modifier = Modifier.testTag("txt_tool_result_header")
                         )
                         Spacer(Modifier.height(8.dp))
-                        val formatted = remember(result.rawResponseJson) {
-                            runCatching {
-                                val elem = Json.parseToJsonElement(result.rawResponseJson)
-                                debugPrettyJson.encodeToString(JsonElement.serializer(), elem)
-                            }.getOrDefault(result.rawResponseJson)
+                        val displayBody = remember(outcome) {
+                            outcome.toolResult.output?.let {
+                                debugPrettyJson.encodeToString(JsonObject.serializer(), it)
+                            } ?: outcome.toolResult.safeErrorMessage ?: outcome.toolResult.status.name
                         }
                         Box(
                             modifier = Modifier
@@ -535,7 +533,7 @@ private fun ManualToolInvocationScreen(
                                 .padding(10.dp)
                         ) {
                             Text(
-                                formatted,
+                                displayBody,
                                 color = Color(0xFFE2E8F0),
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.bodySmall

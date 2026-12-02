@@ -33,12 +33,21 @@ Goal: Validate true multi-APP extensibility and cross-APP Agent collaboration (`
 
 ---
 
-## Phase 3 — Cross-Device Bridge (Desktop <-> Phone), Hybrid Models & Ecosystem Tooling
+## Phase 3 (`v0.4.0`) — CORE ENGINEERING COMPLETE (User Validation Pending for Criteria O & P)
 
-Entry Criteria: Phase 2 Criterion O verified `PASS` against a real OpenAI-compatible cloud model.
+Goal: Establish secure bidirectional LAN interconnect between Mac and Android using unified AAP v0.1, mutual TLS (mTLS) pinned-certificate device pairing, a unified `SecureToolExecutor`, Desktop Gateway, Mac CLI, Phone Gateway network service, and Devices UI.
 
-- Authenticated HTTPS / mTLS LAN transport and optional end-to-end encrypted relay implementing `AapTransport` so Desktop Agents can invoke Phone APPs and Phone Agent can invoke Desktop Harnesses.
-- Device pairing, certificate pinning, and device-scoped addressing (`deviceId + appId + toolName`) handled strictly at the Gateway layer.
-- Stateless **MCP Adapter** exposing permitted phone tools to desktop MCP clients while preserving Gateway permissions, approval rules, and idempotency keys.
-- Streaming model responses, optional local on-device `ModelProvider` / hybrid routing, and additional first-party APPs (Calendar, Finance, Fitness) following [`docs/APP_DEVELOPMENT_GUIDE.md`](APP_DEVELOPMENT_GUIDE.md).
-- Offline APPs (`Notes`, `Todo`, etc.) continue to require zero remote networking code or `INTERNET` permission.
+- Pre-hardening: unified `SecureToolExecutor` across Phone Agent, Manual Debug Console, Paired Mac RPC, and Safe Retry; Notes free-text tools unified under `private_content`; Todo transactional conditional completion fix (`AND status != 'completed'`).
+- New pure-JVM modules shared across Mac & Android: `:network-core` (device identity, EC P-256 X.509 v3 cert builder, pairing bundles, 3-layer stores, `DeviceProtocol`), `:transport-https` (strict TLSv1.2/TLSv1.3 mTLS server/client with SHA-256 + DER pinning, `CompositeDeviceToolExecutor`), `:desktop-gateway` (`paos.desktop` read-only demo provider isolated in `$PAOS_ENV_ROOT/desktop`), and `:desktop-cli` (`./scripts/desktop.sh`).
+- Android extensions: `AndroidKeyStore` EC P-256 device identity, default-OFF foreground `PhoneNetworkServer`, new **Devices** tab, shared cross-tab write approval & cross-device egress modals, and explicit device origin display in Chat & Approval UI.
+- **Gate Status**: **106 / 106 automated tests PASS** (`72` JVM/unit/real-mTLS + `34` Android Binder/UI/real bidirectional Mac-emulator E2E); Criteria **A–N, Q, R = PASS**; Criteria **O** (physical Android Wi-Fi LAN) and **P** (real cloud model Scenario C) marked **`BLOCKED`** pending user hardware/credentials (see [`docs/PHASE3_REPORT.md`](PHASE3_REPORT.md)).
+
+---
+
+## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
+
+Entry Criteria: Phase 3 user validation of Criteria **O** and **P** completed.
+
+- Stateless **MCP Adapter** exposing permitted tools to desktop MCP clients while preserving Gateway permissions, approval rules, and idempotency keys.
+- Mac Keychain / Secure Enclave private key backing, optional QR/mDNS assisted pairing UX, and additional Desktop/Phone capability providers.
+- Streaming model responses, optional local on-device `ModelProvider` / hybrid routing, and additional offline first-party APPs (Calendar, Finance, Fitness).

@@ -27,6 +27,8 @@ dependencies {
     api(project(":android:protocol-core"))
     api(project(":android:agent-core"))
     api(project(":android:transport-binder"))
+    api(project(":network-core"))
+    api(project(":transport-https"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
 

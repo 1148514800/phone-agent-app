@@ -32,7 +32,9 @@ data class ApprovalRequest(
     val sideEffect: SideEffect,
     val arguments: JsonObject,
     val canonicalArgsHash: String = CanonicalJson.sha256Hex(arguments),
-    val impactSummary: String
+    val impactSummary: String,
+    val callerSummary: String = "Local Phone Agent",
+    val callerNamespace: String = "local:agent"
 ) {
     fun approve(): ApprovalReceipt = ApprovalReceipt(
         approvalId = approvalId,
@@ -40,7 +42,8 @@ data class ApprovalRequest(
         approvedRunId = runId,
         approvedTrustScopeKey = trustRef.grantScopeKey,
         approvedToolName = aapToolName,
-        approvedCanonicalArgsHash = canonicalArgsHash
+        approvedCanonicalArgsHash = canonicalArgsHash,
+        approvedCallerNamespace = callerNamespace
     )
 
     fun reject(): ApprovalReceipt = ApprovalReceipt(
@@ -49,7 +52,8 @@ data class ApprovalRequest(
         approvedRunId = runId,
         approvedTrustScopeKey = trustRef.grantScopeKey,
         approvedToolName = aapToolName,
-        approvedCanonicalArgsHash = canonicalArgsHash
+        approvedCanonicalArgsHash = canonicalArgsHash,
+        approvedCallerNamespace = callerNamespace
     )
 }
 
@@ -59,7 +63,8 @@ data class ApprovalReceipt(
     val approvedRunId: String,
     val approvedTrustScopeKey: String,
     val approvedToolName: String,
-    val approvedCanonicalArgsHash: String
+    val approvedCanonicalArgsHash: String,
+    val approvedCallerNamespace: String = "local:agent"
 )
 
 interface ApprovalGate {
@@ -161,7 +166,10 @@ data class PersistedPendingWriteSummary(
     val argumentKeys: List<String>,
     val idempotencyKey: String,
     val state: String,
-    val timestampIso: String = Instant.now().toString()
+    val timestampIso: String = Instant.now().toString(),
+    val deviceId: String = "local-android",
+    val deviceName: String = "Android",
+    val callerNamespace: String = "local:agent"
 )
 
 interface PendingWriteJournal {
@@ -257,5 +265,27 @@ object CloudEgressClassifier {
             )
         }
         return AapCodec.json.encodeToString(JsonObject.serializer(), obj)
+    }
+}
+
+/**
+ * Redacts credentials, bearer tokens, API keys, and PEM blocks from error summaries
+ * so network/model/tool errors never echo raw secrets or private content.
+ */
+object SafeErrorSanitizer {
+    private val BEARER_REGEX = Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/-]+=*")
+    private val SECRET_KEY_REGEX = Regex("\\b(?:sk|pk|key|tok|api)[_-][A-Za-z0-9_-]{8,}\\b")
+    private val PEM_REGEX = Regex("-----BEGIN [A-Z0-9 ]+-----[\\s\\S]*?-----END [A-Z0-9 ]+-----")
+
+    fun sanitize(raw: String?, fallback: String = "Operation failed.", maxLength: Int = 240): String {
+        if (raw.isNullOrBlank()) return fallback
+        val cleaned = raw
+            .replace(PEM_REGEX, "[REDACTED_PEM]")
+            .replace(BEARER_REGEX, "Bearer [REDACTED]")
+            .replace(SECRET_KEY_REGEX, "[REDACTED_SECRET]")
+            .replace(Regex("[\\r\\n\\t]+"), " ")
+            .trim()
+        if (cleaned.isEmpty()) return fallback
+        return if (cleaned.length > maxLength) cleaned.take(maxLength - 3) + "..." else cleaned
     }
 }

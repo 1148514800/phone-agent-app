@@ -6,7 +6,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.paos.gateway.AppConnectionStatus
@@ -83,9 +83,17 @@ class PhoneAgentUiAndPersistenceTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("input_arg_title").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("input_arg_title").performTextInput("UI_Agent_Created_Note")
-        composeRule.onNodeWithTag("input_arg_content").performTextInput("Created_via_Phone_Agent_UI")
+        composeRule.onNodeWithTag("input_arg_title").performTextReplacement("UI_Agent_Created_Note")
+        composeRule.onNodeWithTag("input_arg_content").performTextReplacement("Created_via_Phone_Agent_UI")
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn_execute_tool").performScrollTo().performClick()
+
+        // Phase 3 Section 4.1: Manual Debug writes now route strictly through unified SecureToolExecutor
+        // and require explicit user write confirmation via the shared approval modal!
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithTag("btn_approve_action").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("btn_approve_action").performClick()
 
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithTag("txt_tool_result_header").fetchSemanticsNodes().isNotEmpty()

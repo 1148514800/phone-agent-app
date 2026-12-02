@@ -24,6 +24,10 @@ for arg in "$@"; do
 done
 
 cleanup() {
+  ./scripts/desktop.sh stop >/dev/null 2>&1 || true
+  if [ -n "${SERIAL:-}" ]; then
+    adb -s "$SERIAL" forward --remove tcp:18444 >/dev/null 2>&1 || true
+  fi
   if [ "$KEEP_EMULATOR" != "1" ]; then
     echo ""
     echo "=== Cleanup: Stopping PAOS Emulator ==="
@@ -76,18 +80,19 @@ run_instrument() {
   echo "[PASS] Verified exact instrumentation summary: $expected_ok"
 }
 
-echo "=== PAOS Phase 0 + 0.1 + 1 + 1.1 + 2 End-to-End Acceptance Verification ==="
+echo "=== PAOS Phase 0 + 0.1 + 1 + 1.1 + 2 + 3 End-to-End Acceptance Verification ==="
 echo "Git HEAD : $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "Log file : $LOG_FILE"
 
 echo ""
-echo "=== [Step 0] Building All Required Debug & Instrumentation Test APKs ==="
+echo "=== [Step 0] Building All Required Debug, Instrumentation Test APKs & Desktop CLI ==="
 ./gradlew \
   :android:phone-agent:assembleDebug :android:phone-agent:assembleDebugAndroidTest \
   :android:apps:notes:assembleDebug :android:apps:notes:assembleDebugAndroidTest \
   :android:apps:todo:assembleDebug :android:apps:todo:assembleDebugAndroidTest \
   :android:apps:untrusted-caller:assembleDebug :android:apps:untrusted-caller:assembleDebugAndroidTest \
   :android:apps:test-fixtures:assembleDebug :android:apps:test-fixtures:assembleDebugAndroidTest \
+  :desktop-cli:installDist \
   --console=plain
 
 PHONE_AGENT_APK="android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk"
@@ -317,7 +322,7 @@ fi
 
 echo ""
 echo "=== [Phase 2 Todo Standalone Room & Compose UI + Multi-APP Binder & Mock HTTP Cross-APP E2E] ==="
-run_instrument "$SERIAL" 1 \
+run_instrument "$SERIAL" 2 \
   -e class com.paos.todo.TodoRoomAndToolsTest \
   com.paos.todo.test/androidx.test.runner.AndroidJUnitRunner
 
@@ -353,6 +358,155 @@ run_instrument "$SERIAL" 1 \
 adb -s "$SERIAL" install -r "$TODO_APK"
 
 echo ""
+echo "=== [Phase 3 Real Bidirectional Mac Desktop Gateway <-> Android Emulator mTLS E2E] ==="
+echo "NOTE: Automated emulator <-> Mac verification uses 10.0.2.2 and adb forward over REAL mTLS HTTPS."
+echo "      Physical Android phone Wi-Fi LAN verification (Criterion O) is tracked separately."
+
+./scripts/desktop.sh stop >/dev/null 2>&1 || true
+./scripts/desktop.sh start --bind 127.0.0.1 --port 18443
+
+EXCHANGE_HOST_DIR="$PAOS_ENV_ROOT/tmp/phase3-e2e"
+mkdir -p "$EXCHANGE_HOST_DIR"
+MAC_BUNDLE_HOST="$EXCHANGE_HOST_DIR/mac_bundle.json"
+PHONE_BUNDLE_HOST="$EXCHANGE_HOST_DIR/phone_bundle.json"
+EXCHANGE_EMU_DIR="/sdcard/Android/data/com.paos.phoneagent/files"
+
+./scripts/desktop.sh cli identity show --endpoint https://10.0.2.2:18443 --bundle-only > "$MAC_BUNDLE_HOST"
+adb -s "$SERIAL" shell mkdir -p "$EXCHANGE_EMU_DIR"
+adb -s "$SERIAL" push "$MAC_BUNDLE_HOST" "$EXCHANGE_EMU_DIR/mac_bundle.json"
+
+# Step 1: Pair Mac via real Devices Compose UI & export Phone's AndroidKeyStore public Pairing Bundle
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase3CrossDeviceE2eTest#step1PairMacViaDevicesUiAndExportPhoneBundle \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+adb -s "$SERIAL" pull "$EXCHANGE_EMU_DIR/phone_bundle.json" "$PHONE_BUNDLE_HOST"
+PHONE_DEV_ID="$(python3 -c "import json; print(json.load(open('$PHONE_BUNDLE_HOST'))['deviceId'])")"
+PHONE_CERT_FP="$(python3 -c "import json; print(json.load(open('$PHONE_BUNDLE_HOST'))['certSha256'])")"
+echo "Paired Phone Device ID: $PHONE_DEV_ID | Cert FP: ${PHONE_CERT_FP:0:16}..."
+
+# Pair Phone on Mac CLI with explicit SHA-256 fingerprint confirmation & grant Phone access to Mac paos.desktop
+./scripts/desktop.sh cli devices revoke --device "$PHONE_DEV_ID" >/dev/null 2>&1 || true
+./scripts/desktop.sh cli devices pair --bundle-file "$PHONE_BUNDLE_HOST" --confirm-fingerprint "$PHONE_CERT_FP"
+./scripts/desktop.sh cli devices grant --device "$PHONE_DEV_ID" --app paos.desktop --tool desktop.status --egress metadata
+./scripts/desktop.sh cli devices grant --device "$PHONE_DEV_ID" --app paos.desktop --tool desktop.demo.list --egress private_content
+./scripts/desktop.sh cli devices grant --device "$PHONE_DEV_ID" --app paos.desktop --tool desktop.demo.get --egress private_content
+
+# Step 2 (Scenarios B, C, D): Phone Agent -> Real Mac Desktop Gateway (mTLS) -> Real Todo + Real Notes + Offline Resilience
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase3CrossDeviceE2eTest#step2PhoneAgentCallsRealMacDesktopAndExecutesCrossDeviceCrossAppScenarioC \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+# Step 3 (Scenario A): Real Mac CLI -> adb forward -> Real Phone Gateway mTLS Server -> Real Binder Notes/Todo + On-Phone Approval + Idempotency + Revocation
+adb -s "$SERIAL" forward tcp:18444 tcp:18444
+adb -s "$SERIAL" shell rm -f "$EXCHANGE_EMU_DIR/phone_server_ready" "$EXCHANGE_EMU_DIR/mac_cli_phase1_done" "$EXCHANGE_EMU_DIR/phone_revoked_ready" "$EXCHANGE_EMU_DIR/mac_cli_all_done"
+
+P3_STEP3_LOG="$EXCHANGE_HOST_DIR/phase3_step3_instrument.log"
+adb -s "$SERIAL" shell am instrument -w -r \
+  -e class com.paos.phoneagent.Phase3CrossDeviceE2eTest#step3ServePhoneNetworkForRealMacCliWithLiveApprovalAndRevocation \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner > "$P3_STEP3_LOG" 2>&1 &
+STEP3_PID=$!
+
+# Wait for Phone Network Server ready marker
+READY_OK=0
+for _ in $(seq 1 60); do
+  if adb -s "$SERIAL" shell "[ -f $EXCHANGE_EMU_DIR/phone_server_ready ] && echo OK" 2>/dev/null | grep -Fq "OK"; then
+    READY_OK=1
+    break
+  fi
+  sleep 0.5
+done
+if [ "$READY_OK" != "1" ]; then
+  cat "$P3_STEP3_LOG" >&2
+  echo "ERROR: Phone Network Server did not become ready in time!" >&2
+  exit 1
+fi
+
+echo "--- Running REAL Mac CLI Scenario A commands over mTLS ---"
+APPS_OUT="$(./scripts/desktop.sh cli apps list --device "$PHONE_DEV_ID")"
+echo "$APPS_OUT"
+echo "$APPS_OUT" | grep -Fq "paos.notes"
+echo "$APPS_OUT" | grep -Fq "paos.todo"
+
+TOOLS_NOTES_OUT="$(./scripts/desktop.sh cli tools list --device "$PHONE_DEV_ID" --app paos.notes)"
+echo "$TOOLS_NOTES_OUT" | grep -Fq "notes.list"
+TOOLS_TODO_OUT="$(./scripts/desktop.sh cli tools list --device "$PHONE_DEV_ID" --app paos.todo)"
+echo "$TOOLS_TODO_OUT" | grep -Fq "todo.create"
+
+TODO_LIST_OUT="$(./scripts/desktop.sh cli call --device "$PHONE_DEV_ID" --app paos.todo --tool todo.list --args '{"status":"all"}')"
+echo "$TODO_LIST_OUT" | grep -Fq "Phase3_Mac_Task_1"
+
+NOTES_LIST_OUT="$(./scripts/desktop.sh cli call --device "$PHONE_DEV_ID" --app paos.notes --tool notes.list --args '{"limit":20}')"
+echo "$NOTES_LIST_OUT" | grep -Fq "Phase3_Mac_Summary_Note"
+FIRST_NOTE_ID="$(echo "$NOTES_LIST_OUT" | python3 -c "import sys, json; d=json.load(sys.stdin); print(d['output']['items'][0]['noteId'])")"
+NOTE_GET_OUT="$(./scripts/desktop.sh cli call --device "$PHONE_DEV_ID" --app paos.notes --tool notes.get --args "{\"noteId\":\"$FIRST_NOTE_ID\"}")"
+echo "$NOTE_GET_OUT" | grep -Fq '"status": "SUCCESS"'
+
+# Remote Write: Mac CLI calls todo.create -> approved on Phone UI -> verified replayed on same op-id -> conflict on mutated args!
+MAC_CREATE_OUT="$(./scripts/desktop.sh cli call --device "$PHONE_DEV_ID" --app paos.todo --tool todo.create --args '{"title":"Mac_CLI_Created_Todo","priority":"high"}' --op-id mac-e2e-op-1 --write)"
+echo "$MAC_CREATE_OUT"
+echo "$MAC_CREATE_OUT" | grep -Fq '"status": "SUCCESS"'
+MAC_TODO_ID="$(echo "$MAC_CREATE_OUT" | python3 -c "import sys, json; print(json.load(sys.stdin)['output']['todoId'])")"
+
+MAC_REPLAY_OUT="$(./scripts/desktop.sh cli call --device "$PHONE_DEV_ID" --app paos.todo --tool todo.create --args '{"title":"Mac_CLI_Created_Todo","priority":"high"}' --op-id mac-e2e-op-1 --write)"
+echo "$MAC_REPLAY_OUT" | grep -Fq '"replayed": true'
+echo "$MAC_REPLAY_OUT" | grep -Fq "$MAC_TODO_ID"
+
+set +e
+./scripts/desktop.sh cli call --device "$PHONE_DEV_ID" --app paos.todo --tool todo.create --args '{"title":"Mac_CLI_Conflicting_Title","priority":"high"}' --op-id mac-e2e-op-1 --write >/dev/null 2>&1
+CONFLICT_RC=$?
+set -e
+if [ "$CONFLICT_RC" -eq 0 ]; then
+  echo "ERROR: Expected IDEMPOTENCY_CONFLICT when reusing op-id with mutated arguments!" >&2
+  exit 1
+fi
+echo "[PASS] Mac CLI Scenario A read/write/approval/same-key replay/idempotency conflict verified over REAL mTLS!"
+
+# Signal Phone to revoke Mac pairing, wait for revocation marker, then verify Mac CLI is rejected!
+adb -s "$SERIAL" shell touch "$EXCHANGE_EMU_DIR/mac_cli_phase1_done"
+REVOKED_OK=0
+for _ in $(seq 1 40); do
+  if adb -s "$SERIAL" shell "[ -f $EXCHANGE_EMU_DIR/phone_revoked_ready ] && echo OK" 2>/dev/null | grep -Fq "OK"; then
+    REVOKED_OK=1
+    break
+  fi
+  sleep 0.5
+done
+[ "$REVOKED_OK" = "1" ]
+
+set +e
+./scripts/desktop.sh cli apps list --device "$PHONE_DEV_ID" >/dev/null 2>&1
+AFTER_REVOKE_RC=$?
+set -e
+if [ "$AFTER_REVOKE_RC" -eq 0 ]; then
+  echo "ERROR: Revoked Mac was still able to call Phone Gateway!" >&2
+  exit 1
+fi
+echo "[PASS] Unpaired/Revoked Mac immediately rejected over mTLS!"
+
+adb -s "$SERIAL" shell touch "$EXCHANGE_EMU_DIR/mac_cli_all_done"
+wait "$STEP3_PID"
+cat "$P3_STEP3_LOG"
+grep -Fq "OK (1 test)" "$P3_STEP3_LOG"
+echo "[PASS] Verified exact instrumentation summary: OK (1 test)"
+
+# Confirm Mac CLI-created todo is visibly rendered in PAOS Todo Compose UI!
+adb -s "$SERIAL" shell am start -W -n com.paos.todo/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/todo_phase3_ui.xml
+UI_P3_XML="$(adb -s "$SERIAL" shell cat /sdcard/todo_phase3_ui.xml)"
+if echo "$UI_P3_XML" | grep -Fq "Mac_CLI_Created_Todo"; then
+  echo "[PASS] Todo APP Compose UI displays 'Mac_CLI_Created_Todo' created via REAL Mac CLI over mTLS!"
+else
+  echo "ERROR: Todo APP UI dump did not contain 'Mac_CLI_Created_Todo'" >&2
+  exit 1
+fi
+
+./scripts/desktop.sh cli devices revoke --device "$PHONE_DEV_ID" >/dev/null 2>&1 || true
+./scripts/desktop.sh stop
+adb -s "$SERIAL" forward --remove tcp:18444 >/dev/null 2>&1 || true
+
+echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
 for secret in \
@@ -363,13 +517,15 @@ for secret in \
   "TODO_PRIVATE_SECRET_PHASE2_8841" \
   "sk-paos-keystore-verify-secret-42" \
   "sk-mock-local-e2e-key" \
-  "sk-phase2-mock-key"; do
+  "sk-phase2-mock-key" \
+  "sk-phase3-mock-key" \
+  "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
     exit 1
   fi
 done
-echo "[PASS] Zero private note/todo bodies or API keys found in Logcat."
+echo "[PASS] Zero private note/todo bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 E2E VERIFICATION CHECKS PASSED ==="

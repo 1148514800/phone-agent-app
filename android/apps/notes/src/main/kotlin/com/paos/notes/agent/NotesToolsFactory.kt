@@ -60,7 +60,9 @@ object NotesToolsFactory {
             requiredPermissions = listOf(PERM_WRITE),
             sideEffect = SideEffect.WRITE,
             idempotency = IdempotencySpec(required = true, scope = "caller_and_tool"),
-            outputDataClassification = DataClassification.METADATA
+            // Retains {noteId, title, createdAt} for AAP v0.1 conformance compatibility;
+            // contains user-authored free-text title -> classified strictly as PRIVATE_CONTENT.
+            outputDataClassification = DataClassification.PRIVATE_CONTENT
         )
 
         val listDescriptor = ToolDescriptor(
@@ -122,7 +124,8 @@ object NotesToolsFactory {
             requiredPermissions = listOf(PERM_READ),
             sideEffect = SideEffect.READ_ONLY,
             idempotency = IdempotencySpec(required = false, scope = "none"),
-            outputDataClassification = DataClassification.METADATA
+            // Returns user-authored free-text note titles -> classified strictly as PRIVATE_CONTENT.
+            outputDataClassification = DataClassification.PRIVATE_CONTENT
         )
 
         val getDescriptor = ToolDescriptor(

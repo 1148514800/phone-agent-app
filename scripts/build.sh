@@ -12,7 +12,7 @@ cd "$PAOS_PROJECT_ROOT"
 [ -x "./gradlew" ] || { echo "ERROR: ./gradlew not found." >&2; exit 1; }
 [ -f "$PAOS_SIGNING_PROPS" ] || { echo "ERROR: Signing config missing at $PAOS_SIGNING_PROPS. Run ./scripts/bootstrap.sh first." >&2; exit 1; }
 
-echo "=== Building PAOS Phase 2 Official APKs (Phone Agent, Notes, Todo) + Security Test APK ==="
+echo "=== Building PAOS Phase 3 Official APKs (Phone Agent, Notes, Todo), Desktop CLI & Security Test APK ==="
 echo "JAVA_HOME        : $JAVA_HOME"
 echo "ANDROID_HOME     : $ANDROID_HOME"
 echo "GRADLE_USER_HOME : $GRADLE_USER_HOME"
@@ -22,12 +22,14 @@ echo "GRADLE_USER_HOME : $GRADLE_USER_HOME"
   :android:apps:notes:assembleDebug \
   :android:apps:todo:assembleDebug \
   :android:apps:untrusted-caller:assembleDebug \
+  :desktop-cli:installDist \
   --console=plain "$@"
 
 PHONE_AGENT_APK="$PAOS_PROJECT_ROOT/android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk"
 NOTES_APK="$PAOS_PROJECT_ROOT/android/apps/notes/build/outputs/apk/debug/notes-debug.apk"
 TODO_APK="$PAOS_PROJECT_ROOT/android/apps/todo/build/outputs/apk/debug/todo-debug.apk"
 UNTRUSTED_APK="$PAOS_PROJECT_ROOT/android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk"
+DESKTOP_CLI_BIN="$PAOS_PROJECT_ROOT/desktop-cli/build/install/desktop-cli/bin/desktop-cli"
 
 echo ""
 echo "=== Built Official APKs ==="
@@ -40,6 +42,13 @@ for apk in "$PHONE_AGENT_APK" "$NOTES_APK" "$TODO_APK"; do
     exit 1
   fi
 done
+echo "=== Built Desktop Gateway & Mac CLI Distribution ==="
+if [ -x "$DESKTOP_CLI_BIN" ]; then
+  printf '  [OK] %s\n' "$DESKTOP_CLI_BIN"
+else
+  printf '  [MISSING] %s\n' "$DESKTOP_CLI_BIN" >&2
+  exit 1
+fi
 echo "=== Built Security Test APK ==="
 if [ -f "$UNTRUSTED_APK" ]; then
   SIZE="$(du -h "$UNTRUSTED_APK" | awk '{print $1}')"

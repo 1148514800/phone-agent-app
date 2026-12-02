@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -79,11 +80,16 @@ import com.paos.agent.core.CloudEgressStore
 import com.paos.agent.core.ConnectionTestReport
 import com.paos.agent.core.RunState
 import com.paos.agent.core.ToolExecutionRecord
+import com.paos.gateway.AndroidDeviceIdentityStore
 import com.paos.gateway.AppConnectionStatus
 import com.paos.gateway.DiscoveredApp
 import com.paos.gateway.PhoneGateway
+import com.paos.gateway.PhoneNetworkServer
 import com.paos.gateway.RejectedEndpoint
 import com.paos.gateway.TrustedAppIdentity
+import com.paos.network.DevicePermissionStore
+import com.paos.network.DeviceTrustStore
+import com.paos.transport.https.CompositeDeviceToolExecutor
 import com.paos.model.openai.EndpointUrlNormalizer
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.phoneagent.BuildConfig
@@ -121,7 +127,12 @@ class MainActivity : ComponentActivity() {
                         gateway = app.gateway,
                         modelConfigStore = app.modelConfigStore,
                         cloudEgressStore = app.cloudEgressStore,
-                        sessionController = app.sessionController
+                        sessionController = app.sessionController,
+                        identityStore = app.deviceIdentityStore,
+                        trustStore = app.deviceTrustStore,
+                        devicePermissionStore = app.devicePermissionStore,
+                        networkServer = app.phoneNetworkServer,
+                        compositeToolExecutor = app.compositeToolExecutor
                     )
                 }
             }
@@ -135,13 +146,22 @@ private fun PhoneAgentAppRoot(
     gateway: PhoneGateway,
     modelConfigStore: ModelConfigStore,
     cloudEgressStore: CloudEgressStore,
-    sessionController: AgentSessionController
+    sessionController: AgentSessionController,
+    identityStore: AndroidDeviceIdentityStore,
+    trustStore: DeviceTrustStore,
+    devicePermissionStore: DevicePermissionStore,
+    networkServer: PhoneNetworkServer,
+    compositeToolExecutor: CompositeDeviceToolExecutor
 ) {
     val apps by gateway.apps.collectAsState()
     val rejected by gateway.rejectedEndpoints.collectAsState()
     val grants by gateway.permissionStore.grants.collectAsState()
     val egressGrants by cloudEgressStore.grants.collectAsState()
     val modelState by modelConfigStore.state.collectAsState()
+    val peers by trustStore.peers.collectAsState()
+    val serverRunning by networkServer.isRunning.collectAsState()
+    val pendingApproval by sessionController.pendingApproval.collectAsState()
+    val pendingCrossDeviceEgress by sessionController.pendingCrossDeviceEgress.collectAsState()
     val scope = rememberCoroutineScope()
 
     // Phase 1 default home screen is Chat (tab 0)
@@ -166,124 +186,230 @@ private fun PhoneAgentAppRoot(
         val unresolvedSummary by sessionController.restoredPendingWrite.collectAsState()
         AdvancedDebugConsoleScreen(
             gateway = gateway,
+            sessionController = sessionController,
             unresolvedWriteSummary = unresolvedSummary,
             onRescan = { triggerRescan() },
             onBack = { showDebugConsole = false }
         )
-        return
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = when (selectedTab) {
-                                0 -> "PAOS Agent"
-                                1 -> "Apps & Permissions"
-                                else -> "Settings"
-                            },
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        val subtitle = when (selectedTab) {
-                            0 -> modelState.config?.let { "${it.providerName} • ${it.modelId}" } ?: "Model not configured"
-                            1 -> "${apps.count { it.status == AppConnectionStatus.CONNECTED }} connected app(s)"
-                            else -> "Model API, Privacy & Diagnostics"
-                        }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("txt_topbar_subtitle")
-                        )
-                    }
-                },
-                actions = {
-                    when (selectedTab) {
-                        0 -> {
-                            IconButton(
-                                onClick = { sessionController.startNewChat() },
-                                modifier = Modifier.testTag("btn_new_chat")
-                            ) {
-                                Icon(Icons.Default.AddComment, contentDescription = "New Chat")
+    } else {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = when (selectedTab) {
+                                    0 -> "PAOS Agent"
+                                    1 -> "Apps & Permissions"
+                                    2 -> "Devices (LAN mTLS)"
+                                    else -> "Settings"
+                                },
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val subtitle = when (selectedTab) {
+                                0 -> modelState.config?.let { "${it.providerName} • ${it.modelId}" } ?: "Model not configured"
+                                1 -> "${apps.count { it.status == AppConnectionStatus.CONNECTED }} connected app(s)"
+                                2 -> "${peers.size} paired device(s) • Server ${if (serverRunning) "ON" else "OFF"}"
+                                else -> "Model API, Privacy & Diagnostics"
                             }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("txt_topbar_subtitle")
+                            )
                         }
-                        1 -> {
-                            if (isScanning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.padding(end = 14.dp).size(20.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
+                    },
+                    actions = {
+                        when (selectedTab) {
+                            0 -> {
                                 IconButton(
-                                    onClick = { triggerRescan() },
-                                    modifier = Modifier.testTag("btn_rescan")
+                                    onClick = { sessionController.startNewChat() },
+                                    modifier = Modifier.testTag("btn_new_chat")
                                 ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Rescan Apps")
+                                    Icon(Icons.Default.AddComment, contentDescription = "New Chat")
+                                }
+                            }
+                            1 -> {
+                                if (isScanning) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.padding(end = 14.dp).size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    IconButton(
+                                        onClick = { triggerRescan() },
+                                        modifier = Modifier.testTag("btn_rescan")
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Rescan Apps")
+                                    }
                                 }
                             }
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    modifier = Modifier.testTag("tab_chat"),
-                    icon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) },
-                    label = { Text("Chat") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    modifier = Modifier.testTag("tab_apps"),
-                    icon = { Icon(Icons.Default.Apps, contentDescription = null) },
-                    label = { Text("Apps") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    modifier = Modifier.testTag("tab_settings"),
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("Settings") }
-                )
-            }
-        }
-    ) { innerPadding ->
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            when (selectedTab) {
-                0 -> ChatHomeTab(
-                    sessionController = sessionController,
-                    modelState = modelState,
-                    onOpenSettings = { selectedTab = 2 }
-                )
-                1 -> AppsManagementTab(
-                    apps = apps,
-                    rejected = rejected,
-                    grants = grants,
-                    egressGrants = egressGrants,
-                    modelState = modelState,
-                    cloudEgressStore = cloudEgressStore,
-                    onRescan = { triggerRescan() },
-                    onToggleLocalPerm = { identity, perm, enabled ->
-                        if (enabled) gateway.permissionStore.grant(identity, perm)
-                        else gateway.permissionStore.revoke(identity, perm)
                     },
-                    onRevokeAllLocalPerms = { identity -> gateway.permissionStore.revokeAll(identity) }
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
                 )
-                2 -> SettingsTab(
-                    modelConfigStore = modelConfigStore,
-                    modelState = modelState,
-                    cloudEgressStore = cloudEgressStore,
-                    onOpenDebugConsole = { showDebugConsole = true }
-                )
+            },
+            bottomBar = {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        modifier = Modifier.testTag("tab_chat"),
+                        icon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) },
+                        label = { Text("Chat") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        modifier = Modifier.testTag("tab_apps"),
+                        icon = { Icon(Icons.Default.Apps, contentDescription = null) },
+                        label = { Text("Apps") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        modifier = Modifier.testTag("tab_devices"),
+                        icon = { Icon(Icons.Default.Devices, contentDescription = null) },
+                        label = { Text("Devices") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        modifier = Modifier.testTag("tab_settings"),
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text("Settings") }
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                when (selectedTab) {
+                    0 -> ChatHomeTab(
+                        sessionController = sessionController,
+                        modelState = modelState,
+                        onOpenSettings = { selectedTab = 3 }
+                    )
+                    1 -> AppsManagementTab(
+                        apps = apps,
+                        rejected = rejected,
+                        grants = grants,
+                        egressGrants = egressGrants,
+                        modelState = modelState,
+                        cloudEgressStore = cloudEgressStore,
+                        onRescan = { triggerRescan() },
+                        onToggleLocalPerm = { identity, perm, enabled ->
+                            if (enabled) gateway.permissionStore.grant(identity, perm)
+                            else gateway.permissionStore.revoke(identity, perm)
+                        },
+                        onRevokeAllLocalPerms = { identity -> gateway.permissionStore.revokeAll(identity) }
+                    )
+                    2 -> DevicesTabScreen(
+                        identityStore = identityStore,
+                        trustStore = trustStore,
+                        permissionStore = devicePermissionStore,
+                        networkServer = networkServer,
+                        compositeToolExecutor = compositeToolExecutor,
+                        localApps = apps,
+                        cloudEgressStore = cloudEgressStore,
+                        modelState = modelState
+                    )
+                    3 -> SettingsTab(
+                        modelConfigStore = modelConfigStore,
+                        modelState = modelState,
+                        cloudEgressStore = cloudEgressStore,
+                        onOpenDebugConsole = { showDebugConsole = true }
+                    )
+                }
             }
         }
+    }
+
+    // Shared Write Approval Modal (visible across ALL tabs and Debug Console for Local Agent, Debug, and Remote Mac writes!)
+    val approval = pendingApproval
+    if (approval != null) {
+        val req = approval.request
+        val argsPretty = remember(req.approvalId) {
+            approvalPrettyJson.encodeToString(JsonObject.serializer(), req.arguments)
+        }
+        AlertDialog(
+            onDismissRequest = { sessionController.resolveApproval(false) },
+            modifier = Modifier.testTag("dialog_approval"),
+            title = { Text("Confirm ${req.sideEffect.name} Action", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Caller: ${req.callerSummary}", fontWeight = FontWeight.SemiBold, color = Color(0xFF1E3A8A))
+                    Text("Target: ${req.trustRef.displayOrigin(req.aapToolName)}", fontWeight = FontWeight.Medium)
+                    Text("Operation: ${req.aapToolName} (${req.trustRef.appId})", fontFamily = FontFamily.Monospace)
+                    Text(req.impactSummary, style = MaterialTheme.typography.bodySmall)
+                    Text("Parameters:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFF1F5F9), RoundedCornerShape(6.dp))
+                            .padding(8.dp)
+                    ) {
+                        Text(argsPretty, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { sessionController.resolveApproval(true) },
+                    modifier = Modifier.testTag("btn_approve_action")
+                ) {
+                    Text("Approve")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { sessionController.resolveApproval(false) },
+                    modifier = Modifier.testTag("btn_deny_action")
+                ) {
+                    Text("Deny")
+                }
+            }
+        )
+    }
+
+    // Shared One-Time Cross-Device Data Egress Modal (e.g., for sensitive or ungranted cross-device read)
+    val crossEgress = pendingCrossDeviceEgress
+    if (crossEgress != null) {
+        val req = crossEgress.request
+        AlertDialog(
+            onDismissRequest = { sessionController.resolveCrossDeviceEgress(false) },
+            modifier = Modifier.testTag("dialog_cross_device_egress"),
+            title = { Text("Send Data to ${req.peer.deviceName}?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Destination Device: ${req.peer.deviceName} (${req.peer.deviceId})", fontWeight = FontWeight.Medium)
+                    Text("Source App & Tool: ${req.appName} / ${req.toolName}", fontFamily = FontFamily.Monospace)
+                    Text("Classification: ${req.classification.name.lowercase()}", fontWeight = FontWeight.SemiBold)
+                    Text("Fields: ${req.outputFieldKeys.joinToString()}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Allows sending this response once over mTLS LAN. Once transmitted, data cannot be recalled from the remote device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { sessionController.resolveCrossDeviceEgress(true) },
+                    modifier = Modifier.testTag("btn_cross_egress_allow")
+                ) {
+                    Text("Allow Once")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { sessionController.resolveCrossDeviceEgress(false) },
+                    modifier = Modifier.testTag("btn_cross_egress_deny")
+                ) {
+                    Text("Deny")
+                }
+            }
+        )
     }
 }
 
@@ -295,7 +421,6 @@ private fun ChatHomeTab(
 ) {
     val messages by sessionController.messages.collectAsState()
     val runStatus by sessionController.runStatus.collectAsState()
-    val pendingApproval by sessionController.pendingApproval.collectAsState()
     val pendingEgress by sessionController.pendingEgress.collectAsState()
     val pendingWriteRetry by sessionController.pendingWriteRetry.collectAsState()
     val restoredPendingWrite by sessionController.restoredPendingWrite.collectAsState()
@@ -509,52 +634,6 @@ private fun ChatHomeTab(
         }
     }
 
-    // Write Approval Modal
-    val approval = pendingApproval
-    if (approval != null) {
-        val req = approval.request
-        val argsPretty = remember(req.approvalId) {
-            approvalPrettyJson.encodeToString(JsonObject.serializer(), req.arguments)
-        }
-        AlertDialog(
-            onDismissRequest = { sessionController.resolveApproval(false) },
-            modifier = Modifier.testTag("dialog_approval"),
-            title = { Text("Confirm ${req.sideEffect.name} Action", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Target App: ${req.trustRef.appName} (${req.trustRef.appId})", fontWeight = FontWeight.Medium)
-                    Text("Operation: ${req.aapToolName}", fontFamily = FontFamily.Monospace)
-                    Text(req.impactSummary, style = MaterialTheme.typography.bodySmall)
-                    Text("Parameters:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFFF1F5F9), RoundedCornerShape(6.dp))
-                            .padding(8.dp)
-                    ) {
-                        Text(argsPretty, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { sessionController.resolveApproval(true) },
-                    modifier = Modifier.testTag("btn_approve_action")
-                ) {
-                    Text("Approve")
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { sessionController.resolveApproval(false) },
-                    modifier = Modifier.testTag("btn_deny_action")
-                ) {
-                    Text("Deny")
-                }
-            }
-        )
-    }
-
     // One-Time Cloud Egress Approval Modal
     val egress = pendingEgress
     if (egress != null) {
@@ -565,7 +644,7 @@ private fun ChatHomeTab(
             title = { Text("Allow Cloud Data Upload?", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Source App: ${req.trustRef.appName} (${req.aapToolName})")
+                    Text("Source: ${req.trustRef.displayOrigin(req.aapToolName)}")
                     Text("Cloud Provider: ${req.providerName} (${req.endpointHost})")
                     Text("Data Scope: ${req.dataScope.displayLabel}", fontWeight = FontWeight.Medium)
                     Text(req.outputPreviewSummary, style = MaterialTheme.typography.bodySmall)
@@ -665,11 +744,13 @@ private fun ToolRecordPill(rec: ToolExecutionRecord) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "${rec.aapToolName} (${rec.appId})",
+            text = rec.displayOrigin(),
             fontFamily = FontFamily.Monospace,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
         )
+        Spacer(Modifier.width(6.dp))
         Text(
             text = "${rec.status} • ${rec.durationMs}ms",
             style = MaterialTheme.typography.labelSmall,

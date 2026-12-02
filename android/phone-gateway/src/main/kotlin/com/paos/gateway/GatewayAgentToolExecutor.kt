@@ -160,6 +160,7 @@ class GatewayAgentToolExecutor(
         transportKind = identity.transportKind,
         principalId = identity.principalId,
         appId = appId,
-        appName = appName
+        appName = appName,
+        deviceName = if (identity.deviceId == "local-android") "Android" else identity.deviceId
     )
 }

@@ -84,7 +84,7 @@ interface TodoDao {
         """
         UPDATE todos
         SET status = :status, updatedAtIso = :updatedAtIso, completedAtIso = :completedAtIso
-        WHERE todoId = :todoId
+        WHERE todoId = :todoId AND status != 'completed'
         """
     )
     suspend fun markCompleted(

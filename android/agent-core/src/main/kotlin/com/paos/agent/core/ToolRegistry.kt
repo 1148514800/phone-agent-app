@@ -8,7 +8,7 @@ data class RegisteredModelTool(
 ) {
     fun toModelDefinition(): ModelToolDefinition = ModelToolDefinition(
         name = modelAlias,
-        description = "[${tool.trustRef.appName} / ${tool.aapToolName}] ${tool.description}",
+        description = "[${tool.trustRef.deviceName} / ${tool.trustRef.appName} / ${tool.aapToolName}] ${tool.description}",
         parametersSchema = tool.inputSchema
     )
 }

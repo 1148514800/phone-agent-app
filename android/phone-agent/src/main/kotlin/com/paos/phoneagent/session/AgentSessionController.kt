@@ -1,11 +1,9 @@
 package com.paos.phoneagent.session
 
-import com.paos.agent.core.AgentRuntime
+import com.paos.agent.core.AgentAppTrustRef
 import com.paos.agent.core.AgentRunStatusSnapshot
+import com.paos.agent.core.AgentRuntime
 import com.paos.agent.core.AgentToolExecutor
-import com.paos.agent.core.ApprovalGate
-import com.paos.agent.core.ApprovalReceipt
-import com.paos.agent.core.ApprovalRequest
 import com.paos.agent.core.ChatRole
 import com.paos.agent.core.CloudEgressPrompt
 import com.paos.agent.core.CloudEgressPromptDecision
@@ -17,8 +15,12 @@ import com.paos.agent.core.PendingWriteJournal
 import com.paos.agent.core.PendingWriteRetry
 import com.paos.agent.core.PersistedPendingWriteSummary
 import com.paos.agent.core.RunState
+import com.paos.agent.core.SecureToolExecutionOutcome
+import com.paos.agent.core.SecureToolExecutionRequest
+import com.paos.agent.core.SecureToolExecutor
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.agent.core.ToolExecutionStatus
+import com.paos.agent.core.TrustedCallerPrincipal
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CompletableDeferred
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -44,41 +47,49 @@ data class ChatUiMessage(
     val timestampIso: String = Instant.now().toString()
 )
 
-data class PendingApprovalUi(
-    val request: ApprovalRequest,
-    val deferred: CompletableDeferred<ApprovalReceipt>
-)
-
 data class PendingEgressUi(
     val request: CloudEgressPromptRequest,
     val deferred: CompletableDeferred<CloudEgressPromptDecision>
 )
 
 /**
- * Coordinates interactive chat sessions, approval modals, one-time cloud egress prompts,
- * cancellation, cross-provider/revocation session isolation, and safe same-key write retries.
- *
- * Holds ONLY the restricted [AgentToolExecutor] via [AgentRuntime] — never PhoneGateway or PermissionStore.
+ * Coordinates interactive chat sessions, shared approval modals, one-time cloud egress prompts,
+ * manual debug invocations through unified [SecureToolExecutor], cancellation, cross-provider/revocation
+ * session isolation, and safe same-key write retries.
  */
 class AgentSessionController(
-    toolExecutor: AgentToolExecutor,
+    val secureToolExecutor: SecureToolExecutor,
+    private val interactionCoordinator: SharedUiInteractionCoordinator,
     private val modelConfigStore: ModelConfigStore,
-    private val cloudEgressStore: CloudEgressStore,
-    private val pendingWriteJournal: PendingWriteJournal = InMemoryPendingWriteJournal()
+    private val cloudEgressStore: CloudEgressStore
 ) {
+    /**
+     * Backward-compatible constructor for existing instrumentation tests.
+     */
+    constructor(
+        toolExecutor: AgentToolExecutor,
+        modelConfigStore: ModelConfigStore,
+        cloudEgressStore: CloudEgressStore,
+        pendingWriteJournal: PendingWriteJournal = InMemoryPendingWriteJournal()
+    ) : this(
+        secureToolExecutor = createCompatExecutor(toolExecutor, pendingWriteJournal),
+        interactionCoordinator = compatCoordinatorHolder.get()!!,
+        modelConfigStore = modelConfigStore,
+        cloudEgressStore = cloudEgressStore
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _messages = MutableStateFlow<List<ChatUiMessage>>(emptyList())
     val messages: StateFlow<List<ChatUiMessage>> = _messages.asStateFlow()
 
-    private val _pendingApproval = MutableStateFlow<PendingApprovalUi?>(null)
-    val pendingApproval: StateFlow<PendingApprovalUi?> = _pendingApproval.asStateFlow()
+    val pendingApproval: StateFlow<PendingApprovalUi?> = interactionCoordinator.pendingApproval
+    val pendingCrossDeviceEgress: StateFlow<PendingCrossDeviceEgressUi?> = interactionCoordinator.pendingCrossDeviceEgress
 
     private val _pendingEgress = MutableStateFlow<PendingEgressUi?>(null)
     val pendingEgress: StateFlow<PendingEgressUi?> = _pendingEgress.asStateFlow()
 
-    private val _pendingWriteRetry = MutableStateFlow<PendingWriteRetry?>(null)
-    val pendingWriteRetry: StateFlow<PendingWriteRetry?> = _pendingWriteRetry.asStateFlow()
+    val pendingWriteRetry: StateFlow<PendingWriteRetry?> = secureToolExecutor.unresolvedWrite
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
@@ -95,20 +106,6 @@ class AgentSessionController(
     @Volatile
     private var activeJob: Job? = null
 
-    private val approvalGate = object : ApprovalGate {
-        override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
-            val deferred = CompletableDeferred<ApprovalReceipt>()
-            _pendingApproval.value = PendingApprovalUi(request, deferred)
-            return try {
-                deferred.await()
-            } finally {
-                if (_pendingApproval.value?.request?.approvalId == request.approvalId) {
-                    _pendingApproval.value = null
-                }
-            }
-        }
-    }
-
     private val egressPrompt = object : CloudEgressPrompt {
         override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
             val deferred = CompletableDeferred<CloudEgressPromptDecision>()
@@ -124,18 +121,15 @@ class AgentSessionController(
     }
 
     private val runtime = AgentRuntime(
-        toolExecutor = toolExecutor,
-        approvalGate = approvalGate,
+        secureExecutor = secureToolExecutor,
         cloudEgressStore = cloudEgressStore,
-        cloudEgressPrompt = egressPrompt,
-        pendingWriteJournal = pendingWriteJournal
+        cloudEgressPrompt = egressPrompt
     )
 
     val runStatus: StateFlow<AgentRunStatusSnapshot> = runtime.status
     val restoredPendingWrite: StateFlow<PersistedPendingWriteSummary?> = runtime.unresolvedWriteSummary
 
     init {
-        // Observe ModelConfig changes: switching Provider / Base URL / Model ID immediately isolates session
         scope.launch {
             modelConfigStore.state.collect { state ->
                 val nextFp = state.config?.computeFingerprint()
@@ -151,7 +145,6 @@ class AgentSessionController(
             }
         }
 
-        // Observe Cloud Egress revocations: immediately cancel active run & scrub affected model context
         scope.launch {
             cloudEgressStore.grants.collect { currentGrants ->
                 val revoked = lastObservedEgressGrants - currentGrants
@@ -161,6 +154,28 @@ class AgentSessionController(
                 }
             }
         }
+    }
+
+    /**
+     * Executes a manual debug console tool call strictly through unified [SecureToolExecutor]
+     * (never bypassing unresolved-write locks, schema validation, or user write approval!).
+     */
+    suspend fun executeManualDebugTool(
+        trustRef: AgentAppTrustRef,
+        toolName: String,
+        arguments: JsonObject,
+        clientOperationId: String?
+    ): SecureToolExecutionOutcome {
+        return secureToolExecutor.execute(
+            SecureToolExecutionRequest(
+                caller = TrustedCallerPrincipal.manualDebug(),
+                runId = "dbg-${UUID.randomUUID().toString().take(10)}",
+                trustRef = trustRef,
+                aapToolName = toolName,
+                arguments = arguments,
+                clientOperationId = clientOperationId
+            )
+        )
     }
 
     private fun isolateSessionForPolicyChange(notice: String) {
@@ -174,15 +189,12 @@ class AgentSessionController(
             )
         )
         _lastError.value = null
-        // Intentionally NEVER clears _pendingWriteRetry or _restoredPendingWrite!
     }
 
     private fun onCloudEgressRevoked(currentGrants: Set<String>) {
-        // Cancel any active run immediately so settings changes cannot race with outgoing model requests
         if (activeJob?.isActive == true) {
             stopActiveRun()
         }
-        // Scrub any history turns that depended on revoked grants or one-time egress
         synchronized(sessionHistory) {
             val retained = sessionHistory.filter { msg ->
                 !msg.oneTimeEgressScoped && msg.egressProvenance.all { it.storageKey in currentGrants }
@@ -208,7 +220,6 @@ class AgentSessionController(
             return
         }
 
-        // Synchronous double-check in case model config changed just before sendMessage (before collector ran)
         if (boundProviderFingerprint != null && boundProviderFingerprint != provider.providerFingerprint) {
             boundProviderFingerprint = provider.providerFingerprint
             sessionGeneration.incrementAndGet()
@@ -218,7 +229,6 @@ class AgentSessionController(
             boundProviderFingerprint = provider.providerFingerprint
         }
 
-        // Synchronous double-check on revoked cloud egress grants before snapshotting prior history
         val liveGrants = cloudEgressStore.grants.value
         val priorSnapshot = synchronized(sessionHistory) {
             val valid = sessionHistory.filter { msg ->
@@ -234,7 +244,6 @@ class AgentSessionController(
         }
 
         _lastError.value = null
-        // IMPORTANT: Do NOT clear _pendingWriteRetry or _restoredPendingWrite on normal sendMessage!
         val myGen = sessionGeneration.get()
         _messages.value = _messages.value + ChatUiMessage(isUser = true, text = text)
 
@@ -245,12 +254,6 @@ class AgentSessionController(
                 modelProvider = provider
             )
 
-            // Always preserve unresolved write state even if user started a new chat while write was in flight!
-            if (result.pendingWriteRetry != null) {
-                _pendingWriteRetry.value = result.pendingWriteRetry
-            }
-
-            // Guard against late responses from old/superseded runs polluting a new chat session
             if (sessionGeneration.get() != myGen) {
                 return@launch
             }
@@ -319,9 +322,9 @@ class AgentSessionController(
     }
 
     fun stopActiveRun() {
-        _pendingApproval.value?.let { pending ->
-            pending.deferred.complete(pending.request.reject())
-            _pendingApproval.value = null
+        val currentRunId = runtime.status.value.runId
+        if (currentRunId != null) {
+            interactionCoordinator.rejectActiveApprovalForRun(currentRunId)
         }
         _pendingEgress.value?.let { pending ->
             pending.deferred.complete(CloudEgressPromptDecision.DENY)
@@ -330,12 +333,9 @@ class AgentSessionController(
         activeJob?.cancel()
     }
 
-    fun resolveApproval(approved: Boolean) {
-        val pending = _pendingApproval.value ?: return
-        _pendingApproval.value = null
-        val receipt = if (approved) pending.request.approve() else pending.request.reject()
-        pending.deferred.complete(receipt)
-    }
+    fun resolveApproval(approved: Boolean) = interactionCoordinator.resolveApproval(approved)
+
+    fun resolveCrossDeviceEgress(allowOnce: Boolean) = interactionCoordinator.resolveCrossDeviceEgress(allowOnce)
 
     fun resolveCloudEgress(allowOnce: Boolean) {
         val pending = _pendingEgress.value ?: return
@@ -346,13 +346,12 @@ class AgentSessionController(
     }
 
     fun retryPendingWriteWithSameKey() {
-        val retry = _pendingWriteRetry.value ?: return
+        val retry = pendingWriteRetry.value ?: return
         if (activeJob?.isActive == true) return
         val myGen = sessionGeneration.get()
         activeJob = scope.launch {
             val res = runtime.retryTimedOutWriteWithSameKey(retry)
             if (res.isSuccess) {
-                _pendingWriteRetry.value = null
                 val label = if (res.status == ToolExecutionStatus.REPLAYED) {
                     "Safe retry confirmed original write succeeded (replayed with same idempotencyKey; zero duplicate created)."
                 } else {
@@ -373,7 +372,9 @@ class AgentSessionController(
                                 argumentKeys = retry.argumentKeys,
                                 status = res.status.name,
                                 idempotencyKey = retry.idempotencyKey,
-                                durationMs = res.durationMs
+                                durationMs = res.durationMs,
+                                deviceId = retry.trustRef.deviceId,
+                                deviceName = retry.trustRef.deviceName
                             )
                         )
                     )
@@ -386,20 +387,12 @@ class AgentSessionController(
         }
     }
 
-    /**
-     * Explicit user confirmation to clear an unresolved write after manually verifying the target app.
-     * Mutually exclusive with active runs/retries via [AgentRuntime.dismissUnresolvedWrite].
-     */
     fun dismissPendingWrite(): Boolean {
         if (activeJob?.isActive == true) {
             _lastError.value = "Cannot dismiss unresolved write while a task is running."
             return false
         }
-        val cleared = runtime.dismissUnresolvedWrite()
-        if (cleared) {
-            _pendingWriteRetry.value = null
-        }
-        return cleared
+        return runtime.dismissUnresolvedWrite()
     }
 
     fun startNewChat() {
@@ -408,6 +401,22 @@ class AgentSessionController(
         synchronized(sessionHistory) { sessionHistory.clear() }
         _messages.value = emptyList()
         _lastError.value = null
-        // IMPORTANT: Starting a new chat NEVER silently drops unresolved write state!
+    }
+
+    companion object {
+        private val compatCoordinatorHolder = ThreadLocal<SharedUiInteractionCoordinator>()
+
+        private fun createCompatExecutor(
+            toolExecutor: AgentToolExecutor,
+            journal: PendingWriteJournal
+        ): SecureToolExecutor {
+            val coord = SharedUiInteractionCoordinator()
+            compatCoordinatorHolder.set(coord)
+            return SecureToolExecutor(
+                toolExecutor = toolExecutor,
+                approvalGate = coord,
+                pendingWriteJournal = journal
+            )
+        }
     }
 }

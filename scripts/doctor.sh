@@ -122,6 +122,28 @@ for home_dir in "$HOME/.android" "$HOME/.gradle"; do
 done
 
 echo ""
+echo "=== Desktop Gateway Isolation Check ==="
+DESKTOP_DIR="$PAOS_ENV_ROOT/desktop"
+if [ -d "$DESKTOP_DIR" ]; then
+  ok "Desktop runtime directory isolated under $DESKTOP_DIR"
+  if [ -f "$DESKTOP_DIR/identity/device-keystore.p12" ]; then
+    P12_PERM="$(stat -f '%Lp' "$DESKTOP_DIR/identity/device-keystore.p12" 2>/dev/null || echo unknown)"
+    if [ "$P12_PERM" = "600" ]; then
+      ok "Desktop PKCS#12 keystore file permissions: 0600"
+    else
+      warn "Desktop PKCS#12 keystore permissions are $P12_PERM (expected 600)"
+    fi
+  fi
+else
+  ok "Desktop runtime directory will be initialized under $DESKTOP_DIR on first start"
+fi
+if [ -x "$PAOS_PROJECT_ROOT/scripts/desktop.sh" ]; then
+  ok "Desktop management script present: $PAOS_PROJECT_ROOT/scripts/desktop.sh"
+else
+  err "Desktop management script missing at $PAOS_PROJECT_ROOT/scripts/desktop.sh"
+fi
+
+echo ""
 echo "=== Emulator & Connected Devices ==="
 if [ -d "$PAOS_AVD_PATH" ]; then
   ok "Project AVD '$PAOS_AVD_NAME' exists at $PAOS_AVD_PATH"

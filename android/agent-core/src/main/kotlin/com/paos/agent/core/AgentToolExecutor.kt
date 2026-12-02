@@ -16,10 +16,13 @@ data class AgentAppTrustRef(
     val transportKind: String,
     val principalId: String,
     val appId: String,
-    val appName: String
+    val appName: String,
+    val deviceName: String = if (deviceId == "local-android") "Android" else deviceId
 ) {
     val grantScopeKey: String
         get() = "$deviceId|$transportKind|$principalId|$appId"
+
+    fun displayOrigin(toolName: String): String = "$deviceName / $appName / $toolName"
 }
 
 data class AgentCallableTool(

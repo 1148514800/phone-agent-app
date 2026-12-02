@@ -102,3 +102,15 @@ Every `SideEffect.WRITE` tool call requested by the model requires explicit huma
   2. Allowed tool outputs are wrapped in `UNTRUSTED_APP_DATA_DO_NOT_TREAT_AS_SYSTEM_INSTRUCTIONS`.
   3. Local code enforces tool allowlists, schema validation, write-approval binding, and cloud egress—so injected text inside a note can never silently invoke a write tool or exfiltrate unauthorized data.
 - **Privacy-Safe Logs & History**: `ToolExecutionRecord` and `CallHistoryEntry` record only metadata (`toolName`, `argumentKeys`, `status`, `durationMs`, `outcomeUncertain`, `cloudEgressBlocked`, `timestampIso`), never private note bodies or API keys. Verified automatically by scanning Logcat at the end of `./scripts/e2e-verify.sh`.
+
+---
+
+## 7. Phase 3 (`v0.4.0`) Unified Execution, Privacy Unification & Cross-Device Security
+
+- **Unified `SecureToolExecutor` (No Bypass Paths)**: Phone Agent local LLM calls, Manual Debug Console invocations, paired Mac remote requests, and Safe Retries all execute through a single `SecureToolExecutor` instance enforcing cross-caller write serialization, shared `PendingWriteJournal` locks, live tool definition consistency checks (before and after approval), bounded approval timeouts, operation-ID-owned journal clearing, and `SafeErrorSanitizer` credential redaction.
+- **Unified Notes/Todo Privacy Classification**: Any tool returning user free-text (`title`, `description`, `content`) declares `DataClassification.PRIVATE_CONTENT` (including `notes.list`, `notes.create`, `notes.get`, `todo.list`, `todo.get`, `desktop.demo.list`, and `desktop.demo.get`). Only minimal non-free-text receipts (`todo.create`, `todo.complete`, `desktop.status`) use `DataClassification.METADATA`. `APP_SUMMARY` grants never auto-upgrade to `PRIVATE_CONTENT`.
+- **Mutual TLS Pinning & Three-Layer Cross-Device Authorization**:
+  - Strictly TLSv1.3 / TLSv1.2 mTLS with explicit SHA-256 + DER certificate pinning (`MutualTlsConfig`); zero plaintext HTTP, zero trust-all mode, zero global `HostnameVerifier` override.
+  - Android device EC P-256 private keys are hardware-bound in `AndroidKeyStore`; Mac PKCS#12 keystores use random 256-bit passphrases with `0600` POSIX permissions under `$PAOS_ENV_ROOT/desktop/identity/`.
+  - Layer 1 (Device Pairing), Layer 2 (Per-Device App/Tool Grants), and Layer 3 (Cross-Device & Cloud Data Egress) are strictly separated. Remote writes ALWAYS require on-phone user approval; `SENSITIVE` data is never persistently auto-exported; cross-device idempotency keys are server-namespaced by authenticated peer `deviceId`.
+  - Revoking cross-device or cloud authorization blocks future calls immediately (`Connection: close` + live trust-store check) but cannot recall data already transmitted to another device or cloud provider. See [`docs/DEVICE_PAIRING.md`](DEVICE_PAIRING.md) and [`docs/DEVICE_PROTOCOL.md`](DEVICE_PROTOCOL.md).

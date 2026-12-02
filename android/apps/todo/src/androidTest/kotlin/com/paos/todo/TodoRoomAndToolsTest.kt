@@ -11,7 +11,11 @@ import com.paos.protocol.InMemoryAapTransport
 import com.paos.todo.agent.TodoToolsFactory
 import com.paos.todo.data.TodoDatabase
 import com.paos.todo.data.TodoRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
@@ -150,5 +154,49 @@ class TodoRoomAndToolsTest {
         assertEquals(1, listCompleted.result!!["output"]!!.jsonObject["items"]!!.jsonArray.size)
         val listPending = client.callTool(fullCaller, "todo.list", buildJsonObject { put("status", "pending") })
         assertEquals(1, listPending.result!!["output"]!!.jsonObject["items"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun concurrentManualAndAgentCompletionNeverOverwritesCompletedAt() = runBlocking {
+        val created = repo.createTodoManual(title = "Race Condition Guard Task")
+        val (manualRes, agentRes) = withContext(Dispatchers.IO) {
+            val m = async { repo.completeTodoManual(created.todoId) }
+            val a = async {
+                repo.completeTodoIdempotent(
+                    callerId = "android:pkg=com.paos.phoneagent",
+                    toolName = "todo.complete",
+                    idempotencyKey = "idem-race-complete-1",
+                    canonicalArgsHash = "hash-race-1",
+                    todoId = created.todoId
+                )
+            }
+            m.await() to a.await()
+        }
+
+        val persisted = repo.getTodo(created.todoId)!!
+        assertEquals("completed", persisted.status)
+        assertNotNull(persisted.completedAtIso)
+
+        val persistedTs = persisted.completedAtIso!!
+        // Follow-up manual completion MUST preserve exact original completedAtIso
+        kotlinx.coroutines.delay(25L)
+        val secondManual = repo.completeTodoManual(created.todoId)
+        assertEquals(persistedTs, secondManual.completedAtIso)
+        assertEquals(persistedTs, repo.getTodo(created.todoId)!!.completedAtIso)
+
+        // Follow-up agent completion with a NEW idempotency key MUST return alreadyCompleted=true and preserve completedAtIso
+        val secondAgent = repo.completeTodoIdempotent(
+            callerId = "android:pkg=com.paos.phoneagent",
+            toolName = "todo.complete",
+            idempotencyKey = "idem-race-complete-2",
+            canonicalArgsHash = "hash-race-2",
+            todoId = created.todoId
+        )
+        assertEquals(true, secondAgent.output["alreadyCompleted"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals(persistedTs, secondAgent.output["completedAt"]!!.jsonPrimitive.content)
+        assertEquals(persistedTs, repo.getTodo(created.todoId)!!.completedAtIso)
+        // Both initial winners saw a consistent completedAt timestamp
+        assertEquals(persistedTs, manualRes.completedAtIso)
+        assertEquals(persistedTs, agentRes.output["completedAt"]!!.jsonPrimitive.content)
     }
 }

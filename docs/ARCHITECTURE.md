@@ -1,10 +1,17 @@
-# Personal Agent OS (PAOS) — System Architecture (Phase 0 -> Phase 2 `v0.3.0`)
+# Personal Agent OS (PAOS) — System Architecture (Phase 0 -> Phase 3 `v0.4.0`)
 
 ## 1. Architectural Overview
 
-PAOS replaces brittle GUI automation (screenshots, accessibility scraping, simulated clicks) with a structured, transport-agnostic capability protocol (**AAP v0.1**). Multiple independent Android APKs (`com.paos.phoneagent`, `com.paos.notes`, `com.paos.todo`) communicate across process boundaries over Android Binder/AIDL while keeping LLM reasoning, protocol logic, security policy, transport, and application business logic strictly decoupled.
+PAOS replaces brittle GUI automation (screenshots, accessibility scraping, simulated clicks) with a structured, transport-agnostic capability protocol (**AAP v0.1**). Independent Android APKs (`com.paos.phoneagent`, `com.paos.notes`, `com.paos.todo`) communicate locally over Binder/AIDL, and in **Phase 3 (`v0.4.0`)** extend bidirectionally to **Mac Desktop Gateway / Mac CLI** over **Mutual TLS (mTLS) HTTPS** using the exact same AAP v0.1 schemas and a single unified **`SecureToolExecutor`**.
 
-In **Phase 2 (`v0.3.0`)**, **PAOS Todo (`com.paos.todo`)** joins **PAOS Notes (`com.paos.notes`)** as a second independent offline APK (zero `INTERNET` permission, separate Room DB `paos_todo.db`) discovered dynamically via `com.paos.action.AAP_SERVICE` with **zero Todo-specific code** in `AgentRuntime`, `PhoneGateway`, or `Phone Agent`'s manifest. Cross-APP tasks (`Notes -> Todo`, `Todo -> Notes`, multi-APP queries) are orchestrated solely by the generic sequential `AgentRuntime` loop without direct DB sharing between APPs.
+- **Unified Tool Execution Layer (`SecureToolExecutor`)**: Phone Agent LLM (`AgentRuntime`), Manual Debug Console (`AdvancedDebugConsoleScreen`), Paired Mac remote requests (`PhoneNetworkServer`), and Safe Retries all pass through ONE `SecureToolExecutor` instance enforcing write serialization (`writeMutex`), durable `PendingWriteJournal`, live tool consistency checks, user write approval with timeout/cancellation, and server-namespaced idempotency keys.
+- **Cross-Device Unification (`CompositeDeviceToolExecutor`)**: Local Android Binder apps and paired remote Mac tools (`paos.desktop`) register side-by-side in `ToolRegistry` via `AgentAppTrustRef(deviceId, transportKind, principalId, appId, appName, deviceName)` without any Mac-specific Agent Loop.
+- **Offline Business APKs Preserved**: `PAOS Notes` and `PAOS Todo` remain strictly offline with **zero `INTERNET` permission** and independent Room SQLite databases.
+
+See also:
+- [Cross-Device Network Protocol (`docs/DEVICE_PROTOCOL.md`)](DEVICE_PROTOCOL.md)
+- [Mac Desktop Gateway & CLI (`docs/DESKTOP_GATEWAY.md`)](DESKTOP_GATEWAY.md)
+- [Secure Device Pairing & Trust Model (`docs/DEVICE_PAIRING.md`)](DEVICE_PAIRING.md)
 
 ```
 +-------------------------------------------------------------------------+

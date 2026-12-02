@@ -1,16 +1,15 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 2 (`v0.3.0`): Multi-APP Ecosystem (`PAOS Notes` + `PAOS Todo`), Durable Write-Safety & Cross-APP Agent Orchestration**
+**Phase 3 (`v0.4.0`): Secure Mac <-> Android Bidirectional LAN Interconnect (mTLS), Unified `SecureToolExecutor`, Desktop Gateway & Mac CLI**
 
-PAOS explores an Agent-native mobile architecture where AI Agents interact with independent apps via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
+PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
-Phase 2 proves multi-APP extensibility by adding a second independent offline Android APK (**PAOS Todo**, `com.paos.todo`) with **zero Todo-specific code** in `AgentRuntime`, `PhoneGateway`, or `Phone Agent`'s manifest:
-1. **AAP v0.1 Protocol & Pure-JVM Core** (`protocol/`, `tests/conformance/`, `android/protocol-core/`) — JSON-RPC 2.0 capability discovery (`app/describe`, `tools/list`), tool execution (`tools/call`), backward-compatible `DataClassification` (`public`/`metadata`/`private_content`/`sensitive`), strict JSON Schema validation, and 64 KiB caps.
-2. **Pure-JVM Generic Agent Runtime** (`android/agent-core/`) — multi-turn sequential Agent Loop (`AgentRuntime`), pluggable `ModelProvider`, narrow `AgentToolExecutor`, collision-free `ToolRegistry`, bound `ApprovalGate`, unified `DataClassification` cloud egress policy, durable restart-safe `PendingWriteJournal` write blocking, live tool definition consistency checks, and versioned `AgentSystemPrompt` (`v1.1.0`).
-3. **OpenAI-Compatible Cloud Model Adapter** (`android/model-openai-compatible/`) — HTTPS-enforced Chat Completions adapter with Native Tool Calling, HTTP redirect blocking (`3xx`), path-case-preserving URL normalization, and 3-stage `testConnection()`.
-4. **Binder Transport, Agent SDK & Phone Gateway** (`android/transport-binder/`, `android/agent-sdk/`, `android/phone-gateway/`) — bounded AIDL IPC distinguishing pre-dispatch vs. post-dispatch uncertainty (`OUTCOME_UNKNOWN`), signature + UID + package + cert SHA-256 verification, `TrustedAppIdentity` pinning, dual schema validation, and `GatewayAgentToolExecutor` isolation.
-5. **Independent Phone Agent APK** (`android/phone-agent/`, `com.paos.phoneagent` `v0.3.0`) — Chat-first Material 3 UI (`Chat` / `Apps` / `Settings`), AndroidKeyStore AES-256-GCM URL-bound API key storage, per-APP local permission & cloud egress isolation, and guarded Advanced Debug Console.
-6. **Independent Offline Business APKs** — **PAOS Notes** (`com.paos.notes` `v0.1.1`) and **PAOS Todo** (`com.paos.todo` `v0.1.0`), each in its own Android process with its own private Room SQLite database, atomic write idempotency, standalone Compose UI, and **zero `INTERNET` permission**.
+Phase 3 extends PAOS across **Mac and Android** over **Mutual TLS (mTLS) HTTPS with pinned SHA-256 X.509 certificates** while keeping `Notes` and `Todo` strictly offline:
+1. **Unified Security Execution Layer (`SecureToolExecutor`)** (`android/agent-core/`) — protects ALL production call paths (Phone Agent local LLM, Manual Debug Console, Paired Mac remote requests, Safe Retry) under one shared `writeMutex`, durable `PendingWriteJournal`, live tool consistency checks, approval timeouts, and server-namespaced idempotency keys.
+2. **Cross-Device Identity, Pairing & mTLS Transport** (`network-core/`, `transport-https/`) — pure Kotlin/JVM modules shared by both Android and Mac implementing EC P-256 X.509 v3 certificate generation, out-of-band SHA-256 fingerprint pinning, strict TLSv1.2/TLSv1.3 mTLS server/client (`HttpsDeviceServer`, `HttpsDeviceClient`), and unified local+remote tool discovery (`CompositeDeviceToolExecutor`).
+3. **Mac Desktop Gateway & Mac CLI** (`desktop-gateway/`, `desktop-cli/`, `scripts/desktop.sh`) — isolated under `$PAOS_ENV_ROOT/desktop` (`0600` keys), exposing 3 strictly `READ_ONLY` synthetic demo tools (`paos.desktop`: `desktop.status`, `desktop.demo.list`, `desktop.demo.get`) with path-traversal & symlink defenses, plus runnable Mac CLI commands.
+4. **Phone Gateway Network Service & Devices UI** (`android/phone-gateway/`, `android/phone-agent/` `v0.4.0`) — hardware-backed `AndroidKeyStore` EC P-256 device identity, default-OFF foreground mTLS HTTPS server (`PhoneNetworkServer`), new **Devices** tab (`Chat` / `Apps` / `Devices` / `Settings`), 3-layer cross-device authorization, and shared on-phone write approval modals.
+5. **Independent Offline Business APKs** — **PAOS Notes** (`com.paos.notes`, free-text titles unified under `private_content`) and **PAOS Todo** (`com.paos.todo`, transactional conditional completion guard), each with private Room SQLite storage and **zero `INTERNET` permission**.
 
 ---
 
@@ -20,21 +19,25 @@ Phase 2 proves multi-APP extensibility by adding a second independent offline An
 phone-agent-app/
 ├── protocol/                        # AAP v0.1 spec (SPEC.md), JSON schemas, examples
 ├── tests/conformance/               # Cross-language JSON conformance test vectors
+├── network-core/                    # Pure Kotlin/JVM device identity, EC P-256 X.509, pairing, 3-layer stores, DeviceProtocol
+├── transport-https/                 # Pure Kotlin/JVM strict mTLS HTTPS server/client & CompositeDeviceToolExecutor
+├── desktop-gateway/                 # Mac Desktop Gateway & restricted read-only paos.desktop demo provider
+├── desktop-cli/                     # Runnable Mac CLI (gateway, devices, apps, tools, call)
 ├── android/
 │   ├── protocol-core/               # Pure Kotlin/JVM protocol engine & In-Memory transport
-│   ├── agent-core/                  # Pure Kotlin/JVM AgentRuntime, ModelProvider, ToolRegistry, Privacy/Approval
+│   ├── agent-core/                  # Pure Kotlin/JVM SecureToolExecutor, AgentRuntime, ToolRegistry, Privacy/Approval
 │   ├── model-openai-compatible/     # Pure Kotlin/JVM OpenAI-compatible HTTPS adapter (Native Tool Calling)
 │   ├── transport-binder/            # Minimal AIDL + BoundedIpcExecutor + BinderAapTransport
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
-│   ├── phone-gateway/               # Discovery, identity pinning, permissions, GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.3.0)
+│   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.0, Chat/Apps/Devices/Settings)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, zero INTERNET)
 │       ├── untrusted-caller/        # Differently signed test APK for negative security tests
 │       └── test-fixtures/           # Same-signed fixture APK for Binder/lifecycle/identity tests
-├── scripts/                         # Isolated macOS dev environment & build/test/emulator scripts
-└── docs/                            # Architecture, Runtime, Model Provider, Security/Privacy, Reports
+├── scripts/                         # Isolated macOS dev environment, desktop.sh, build/test/emulator/e2e scripts
+└── docs/                            # Architecture, Device Protocol, Pairing, Desktop Gateway, Reports
 ```
 
 ---
@@ -61,20 +64,27 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ./scripts/build.sh
 ```
 
-Built APK paths:
-- **Phone Agent (`v0.3.0`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
-- **Notes (`v0.1.1`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
-- **Todo (`v0.1.0`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
+Built artifacts:
+- **Phone Agent (`v0.4.0`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Notes (offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
+- **Todo (offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
+- **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 
 ### 3. Run Automated Tests
 
 ```bash
-# Pure-JVM protocol, Agent Runtime, Mock HTTP model provider & Android JVM unit tests (48 tests)
+# Pure-JVM protocol, SecureToolExecutor, Agent Runtime, real mTLS HTTPS, Desktop Gateway/CLI & Android unit tests (72 tests)
 ./scripts/test.sh --jvm-only
 
-# Full automated E2E suite on dedicated Android 35 emulator: Phase 0 + 0.1 + 1 + 1.1 + 2 (30 tests)
+# Full automated E2E suite on dedicated Android 35 emulator + real macOS Desktop Gateway/CLI: Phase 0–3 (34 passes)
 ./scripts/e2e-verify.sh
+
+# Mac Desktop Gateway & CLI shortcuts
+./scripts/desktop.sh start --bind 127.0.0.1 --port 8443
+./scripts/desktop.sh status
+./scripts/desktop.sh cli identity show --endpoint https://127.0.0.1:8443
+./scripts/desktop.sh stop
 ```
 
 ### 4. Manual Emulator / Device Installation & Walkthrough
@@ -118,4 +128,9 @@ Interactive Phase 1 walkthrough:
 - [Phase 0.1 (`v0.1.1`) Closure & Acceptance Report](docs/PHASE0_1_REPORT.md)
 - [Phase 1 (`v0.2.0`) Acceptance & Delivery Report](docs/PHASE1_REPORT.md)
 - [Phase 1.1 (`v0.2.1`) Closure & Remediation Report](docs/PHASE1_1_REPORT.md)
+- [Phase 2 (`v0.3.0`) Acceptance Report](docs/PHASE2_REPORT.md)
+- [Cross-Device Network Protocol (`v0.1`)](docs/DEVICE_PROTOCOL.md)
+- [Mac Desktop Gateway & CLI Guide](docs/DESKTOP_GATEWAY.md)
+- [Secure Device Pairing & Trust Model](docs/DEVICE_PAIRING.md)
+- [Phase 3 (`v0.4.0`) Acceptance & Verification Report](docs/PHASE3_REPORT.md)
 - [Phase 2 (`v0.3.0`) Acceptance & Delivery Report](docs/PHASE2_REPORT.md)

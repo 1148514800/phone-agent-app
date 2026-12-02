@@ -295,3 +295,10 @@ Every schema declared in `tools/list` MUST be actively enforced at runtime AND v
 - Any list/query tool MUST enforce a bounded page size via `inputSchema` (e.g., `limit` with `minimum: 1`, `maximum: 50`).
 - List tools MUST return compact summaries rather than unbounded full bodies or entire database dumps.
 - Responses MUST remain below the 64 KiB payload ceiling.
+
+---
+
+## 9. Unified `outputDataClassification` & Cross-Device Transport (`v0.4.0`)
+
+- **Data Classification Rule**: Any tool whose output includes user-authored free text (`title`, `description`, `content`, etc.) MUST declare `outputDataClassification: "private_content"` (or omit the field, which defaults strictly to `private_content`). Only minimal operational receipts containing zero user free text (IDs, enums, timestamps, counts) may declare `"metadata"`. `"sensitive"` tools are prohibited from automatic persistent cloud or cross-device export.
+- **Cross-Device Transport**: AAP v0.1 capabilities are transported across devices via the device-layer mTLS HTTPS JSON-RPC 2.0 protocol specified in [`docs/DEVICE_PROTOCOL.md`](../docs/DEVICE_PROTOCOL.md), preserving all AAP tool schemas, side-effect semantics, permissions, and persistent idempotency guarantees without requiring apps to add network code.
