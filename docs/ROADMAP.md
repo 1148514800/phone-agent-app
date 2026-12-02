@@ -40,7 +40,7 @@ Goal: Establish secure bidirectional LAN interconnect between Mac and Android us
 - Pre-hardening: unified `SecureToolExecutor` across Phone Agent, Manual Debug Console, Paired Mac RPC, and Safe Retry; Notes free-text tools unified under `private_content`; Todo transactional conditional completion fix (`AND status != 'completed'`).
 - New pure-JVM modules shared across Mac & Android: `:network-core` (device identity, EC P-256 X.509 v3 cert builder, pairing bundles, 3-layer stores, `DeviceProtocol`), `:transport-https` (strict TLSv1.2/TLSv1.3 mTLS server/client with SHA-256 + DER pinning, `CompositeDeviceToolExecutor`), `:desktop-gateway` (`paos.desktop` read-only demo provider isolated in `$PAOS_ENV_ROOT/desktop`), and `:desktop-cli` (`./scripts/desktop.sh`).
 - Android extensions: `AndroidKeyStore` EC P-256 device identity, default-OFF foreground `PhoneNetworkServer`, new **Devices** tab, shared cross-tab write approval & cross-device egress modals, and explicit device origin display in Chat & Approval UI.
-- **Gate Status**: **106 / 106 automated tests PASS** (`72` JVM/unit/real-mTLS + `34` Android Binder/UI/real bidirectional Mac-emulator E2E); Criteria **A–N, Q, R = PASS**; Criteria **O** (physical Android Wi-Fi LAN) and **P** (real cloud model Scenario C) marked **`BLOCKED`** pending user hardware/credentials (see [`docs/PHASE3_REPORT.md`](PHASE3_REPORT.md)).
+- **Gate Status**: **17 / 18 Criteria PASS** (`106 / 106` automated tests PASS + user-verified real cloud model **Criterion P** PASS on `2026-12-02`); **Criterion O** (physical Android Wi-Fi LAN) remains **`BLOCKED`** pending physical phone hardware (see [`docs/PHASE3_REPORT.md`](PHASE3_REPORT.md)).
 
 ---
 

@@ -6,7 +6,8 @@
 - **Phase 3 Objective**: Establish secure bidirectional LAN interconnect between Mac and Android using unified AAP v0.1 capability discovery/invocation, mutual TLS (mTLS) pinned-certificate pairing, a unified `SecureToolExecutor`, Desktop Gateway, Mac CLI, Phone Gateway HTTPS server, and Phone Agent Devices UI.
 - **Automated Verification Result**: **106 / 106 automated test executions PASSED** (**72** JVM/unit/real-mTLS integration tests + **34** Android instrumentation/Binder/UI/real bidirectional Mac-emulator E2E passes; `0` failures, `0` errors, `0` skipped).
 - **Phase 3 Core Engineering Gates (A–N, Q, R)**: **ALL PASS**.
-- **User-Environment Gates (O, P)**: Explicitly marked **`BLOCKED`** pending physical Android phone Wi-Fi LAN hardware (Criterion O) and user-supplied real cloud model credentials (Criterion P). Neither is fabricated or conflated with emulator/mock tests.
+- **Real Cloud Model Gate (P)**: **PASS** — User-executed on `2026-12-02` against live Mac Desktop Gateway (`https://192.168.31.12:8443`, `mac-658b486130b3`) and interactive Android Emulator (`android-1472815532e9`, `status=ONLINE` verified via `./scripts/desktop.sh cli devices list`) using a real OpenAI-compatible cloud model for Scenario C (`Mac paos.desktop -> PAOS Todo -> PAOS Notes`).
+- **Physical Device Gate (O)**: Explicitly marked **`BLOCKED`** pending a physical Android phone on Wi-Fi LAN (not conflated with emulator verification).
 
 ---
 
@@ -110,7 +111,7 @@ Log evidence: `.dev-env/logs/e2e-verify-20261202-131119.log` (all 34 instrumenta
 | --- | --- | --- |
 | **Automated Emulator <-> Mac E2E** (Criterion N) | Real Android API 35 Emulator (`AndroidKeyStore` EC P-256) <-> Real macOS Desktop Gateway & Mac CLI over **real mTLS HTTPS** via `10.0.2.2` and `adb forward`, with Loopback Mock HTTP LLM | **PASS** |
 | **Physical Android Phone Wi-Fi LAN** (Criterion O) | Real physical Android device <-> Mac over real Wi-Fi LAN (`192.168.x.x`) without `adb forward` | **BLOCKED** (no physical Android device connected; manual guide in `docs/DEVICE_PAIRING.md`) |
-| **Real Cloud Model Scenario C** (Criterion P) | Real user-configured cloud LLM API (e.g., OpenAI/DeepSeek/OpenRouter) executing `Mac -> Todo -> Notes` on synthetic data | **BLOCKED** (no user API credentials in automated environment; steps below) |
+| **Real Cloud Model Scenario C** (Criterion P) | Real user-configured cloud LLM API executing `Mac -> Todo -> Notes` on synthetic data over real mTLS (`android-1472815532e9` -> `https://192.168.31.12:8443`, `status=ONLINE`) | **PASS** (user-verified on `2026-12-02`) |
 
 ---
 
@@ -133,7 +134,7 @@ Log evidence: `.dev-env/logs/e2e-verify-20261202-131119.log` (all 34 instrumenta
 | **M** | Cloud egress and cross-device egress authorizations are independent | **PASS** | `Phase3CrossDeviceE2eTest#step2...` (Mac cloud egress DENY check), `DesktopGatewayTest`, `MutualTlsHttpsIntegrationTest` |
 | **N** | Emulator <-> real Mac bidirectional E2E passes | **PASS** | `./scripts/e2e-verify.sh` (`Phase3CrossDeviceE2eTest` steps 1–3 + live Mac CLI + Todo Compose UI dump) |
 | **O** | Physical Android phone Wi-Fi LAN verification | **BLOCKED** | No physical Android phone attached. Complete using `docs/DEVICE_PAIRING.md` Section 3. |
-| **P** | Real cloud model cross-device, cross-APP Scenario C | **BLOCKED** | Requires user's real cloud LLM API key. Run Phone Agent + Mac Desktop Gateway with prompt: *"读取 Mac 上的开发测试资料，提取两条需要完成的工作，添加到手机待办 APP，再保存一条总结笔记。"* |
+| **P** | Real cloud model cross-device, cross-APP Scenario C | **PASS** | User-executed on `2026-12-02` on interactive emulator (`android-1472815532e9`, `status=ONLINE`) <-> real Mac Desktop Gateway (`https://192.168.31.12:8443`) using real cloud LLM API for Scenario C (`Mac -> Todo -> Notes`) |
 | **Q** | All 78 prior Phase 0–2 tests + new Phase 3 tests pass | **PASS** | **106 / 106 PASS** (72 JVM/mTLS + 34 Android instrumentation/E2E) |
 | **R** | macOS project-scoped environment isolation preserved | **PASS** | `./scripts/doctor.sh` ALL REQUIRED CHECKS PASSED (`PAOS_ENV_ROOT=.dev-env`, `0600` keystore, no `~/.gradle`) |
 
@@ -145,5 +146,5 @@ Log evidence: `.dev-env/logs/e2e-verify-20261202-131119.log` (all 34 instrumenta
   - Manual pairing bundle exchange (QR scan and mDNS auto-discovery deferred).
   - Foreground-only Phone Gateway LAN service (no 24h background service, relay, or public internet access).
   - Mac Desktop private key stored in `0600` PKCS#12 under `$PAOS_ENV_ROOT/desktop/identity/` (macOS Keychain integration deferred).
-  - Criteria **O** (physical Android Wi-Fi LAN) and **P** (real cloud LLM Scenario C) remain pending user execution.
-- **Phase 4 Gate Recommendation**: **Conditional GO for user validation of O & P**. All engineering gates (**A–N, Q, R**) have passed with real mTLS and bidirectional Android-Mac E2E evidence. Recommend completing user checks **O** (physical LAN) and **P** (real cloud model Scenario C) before opening Phase 4.
+  - Criterion **O** (physical Android phone Wi-Fi LAN) remains pending physical Android hardware.
+- **Phase 4 Gate Recommendation**: **Conditional GO (17 / 18 Criteria PASS: A–N, P, Q, R = PASS; O = BLOCKED)**. Complete physical Android phone Wi-Fi LAN verification (**Criterion O**) when hardware is available, or explicitly waive Criterion O for emulator-verified development before opening Phase 4.
