@@ -1,0 +1,267 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App Name & Navigation -->
+    <string name="app_name">PAOS 手机助手</string>
+    <string name="nav_chat">聊天</string>
+    <string name="nav_apps">应用</string>
+    <string name="nav_devices">设备</string>
+    <string name="nav_settings">设置</string>
+
+    <!-- Top Bar Titles & Subtitles -->
+    <string name="topbar_title_chat">PAOS 助手</string>
+    <string name="topbar_title_apps">应用与权限</string>
+    <string name="topbar_title_devices">设备（局域网 mTLS）</string>
+    <string name="topbar_title_settings">设置</string>
+    <string name="topbar_subtitle_model_unconfigured">尚未配置模型</string>
+    <string name="topbar_subtitle_model_active">%1$s • %2$s</string>
+    <plurals name="topbar_subtitle_connected_apps">
+        <item quantity="other">已连接 %1$d 个应用</item>
+    </plurals>
+    <plurals name="topbar_subtitle_paired_devices">
+        <item quantity="other">已配对 %1$d 台设备</item>
+    </plurals>
+    <string name="topbar_subtitle_devices_format">%1$s • 服务%2$s</string>
+    <string name="topbar_subtitle_settings">语言、模型 API、隐私与高级诊断</string>
+    <string name="cd_new_chat">新建聊天</string>
+    <string name="cd_rescan_apps">重新扫描应用</string>
+    <string name="cd_back">返回</string>
+    <string name="cd_send">发送</string>
+    <string name="cd_refresh_remote_tools">刷新远程工具</string>
+    <string name="cd_clear_history">清空历史</string>
+
+    <!-- Common Actions & States -->
+    <string name="action_save">保存</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_close">关闭</string>
+    <string name="action_approve">允许执行</string>
+    <string name="action_deny">拒绝</string>
+    <string name="action_allow_once">仅允许本次</string>
+    <string name="action_stop">停止</string>
+    <string name="action_new">新建</string>
+    <string name="state_on">已开启</string>
+    <string name="state_off">已关闭</string>
+    <string name="state_pass">通过</string>
+    <string name="state_fail">失败</string>
+
+    <!-- Standardized Terminology (Side Effects, Data Classification, Run & Tool States) -->
+    <string name="side_effect_read_only">只读</string>
+    <string name="side_effect_write">写入</string>
+    <string name="side_effect_destructive">破坏性操作</string>
+    <string name="data_class_public">公开数据</string>
+    <string name="data_class_metadata">元数据</string>
+    <string name="data_class_private_content">私人内容</string>
+    <string name="data_class_sensitive">敏感数据</string>
+
+    <string name="run_state_idle">空闲</string>
+    <string name="run_state_thinking">正在思考…</string>
+    <string name="run_state_waiting_approval">等待审批…</string>
+    <string name="run_state_executing_tool">正在执行…</string>
+    <string name="run_state_completed">已完成</string>
+    <string name="run_state_failed">失败</string>
+    <string name="run_state_cancelled">已取消</string>
+
+    <string name="tool_status_success">已完成</string>
+    <string name="tool_status_replayed">已幂等重放</string>
+    <string name="tool_status_success_egress_denied">已成功（返回数据未授权）</string>
+    <string name="tool_status_outcome_unknown">执行结果未知</string>
+    <string name="tool_status_denied">已拒绝</string>
+    <string name="tool_status_egress_blocked">云端传输已拦截</string>
+    <string name="tool_status_failed">失败</string>
+    <string name="tool_status_cancelled">已取消</string>
+
+    <string name="app_status_connected">已连接</string>
+    <string name="app_status_disconnected">已断开</string>
+    <string name="app_status_identity_conflict">身份冲突</string>
+    <string name="app_status_unavailable">不可用</string>
+
+    <string name="device_status_online">在线</string>
+    <string name="device_status_offline">离线</string>
+    <string name="device_status_paired">已配对</string>
+    <string name="device_type_android">Android 手机</string>
+    <string name="device_type_mac">Mac 桌面端</string>
+
+    <!-- Chat Screen -->
+    <string name="chat_banner_configure_model">请先前往“设置”配置云端模型 API 后再开始对话。</string>
+    <string name="chat_banner_cloud_notice">聊天消息将发送至 %1$s（%2$s），本地应用数据默认禁止上传云端。</string>
+    <string name="chat_welcome_title">PAOS 个人助手</string>
+    <string name="chat_welcome_body">你可以直接提问，或让我协同操作已授权的 PAOS 应用（如笔记、待办）与已配对设备。所有写入操作均须先经你明确确认。</string>
+    <string name="chat_input_placeholder">向 PAOS 助手提问…</string>
+    <string name="chat_tool_section_header">工具调用（本地网关已校验）</string>
+    <string name="chat_pending_write_warning">执行结果未知（%1$s • key=%2$s）。为避免重复写入，新的写入操作已暂停，请先处理。</string>
+    <string name="chat_btn_safe_retry">安全重试</string>
+    <string name="chat_btn_mark_resolved">标记为已处理</string>
+    <string name="chat_restored_write_warning">上次退出前存在执行结果未知的写入操作（%1$s • key=%2$s）。系统未自动重试，请先检查 %3$s 后再标记为已处理。</string>
+    <string name="chat_btn_stop_generation">停止生成</string>
+
+    <!-- Session Notices & Localized Error Summaries -->
+    <string name="session_notice_provider_changed">模型供应商或配置已变更，之前的对话上下文已自动隔离，以防跨供应商数据泄露。</string>
+    <string name="session_notice_already_running">当前已有任务正在执行，请先停止或等待完成。</string>
+    <string name="session_notice_model_unconfigured">尚未配置模型 API，请前往“设置”填写 API Base URL、模型 ID 和 API Key。</string>
+    <string name="session_notice_task_stopped">任务已由用户取消。</string>
+    <string name="session_notice_run_failed">助手执行失败。</string>
+    <string name="session_notice_run_failed_detail">助手执行失败：%1$s</string>
+    <string name="session_notice_retry_replayed">安全重试已确认原写入操作成功（已使用原幂等键重放，未产生重复记录）。</string>
+    <string name="session_notice_retry_succeeded">安全重试已使用原幂等键执行成功。</string>
+    <string name="session_notice_retry_failed">安全重试失败（%1$s）。</string>
+    <string name="session_notice_cannot_dismiss_running">任务执行期间无法将未决写入标记为已处理。</string>
+
+    <!-- Security Modals: Write Approval, Cross-Device Egress, Cloud Egress -->
+    <string name="approval_title_write">确认写入操作</string>
+    <string name="approval_title_destructive">确认高风险破坏性操作</string>
+    <string name="approval_title_remote_write">确认远程设备写入操作</string>
+    <string name="approval_title_remote_destructive">确认远程设备高风险破坏性操作</string>
+    <string name="approval_caller_label">调用方：%1$s</string>
+    <string name="approval_caller_local_agent">本机手机助手</string>
+    <string name="approval_caller_manual_debug">高级诊断控制台</string>
+    <string name="approval_caller_remote">远程设备：%1$s</string>
+    <string name="approval_target_label">目标：%1$s</string>
+    <string name="approval_operation_label">操作：%1$s (%2$s)</string>
+    <string name="approval_risk_write">此操作将修改或新增 %1$s 中的数据，请仔细核对以下参数后再决定是否允许执行。</string>
+    <string name="approval_risk_destructive">高风险警告：此破坏性操作可能永久删除或覆盖 %1$s 中的数据且不可撤销，请谨慎确认！</string>
+    <string name="approval_remote_notice">此请求来自已配对的局域网远程设备（mTLS）。拒绝将立即终止请求且不会产生任何写入。</string>
+    <string name="approval_parameters_label">参数：</string>
+
+    <string name="cross_egress_title">确认跨设备数据传输至 %1$s</string>
+    <string name="cross_egress_dest_label">目标设备：%1$s (%2$s)</string>
+    <string name="cross_egress_source_label">来源应用与工具：%1$s / %2$s</string>
+    <string name="cross_egress_class_label">数据分类：%1$s</string>
+    <string name="cross_egress_fields_label">包含字段：%1$s</string>
+    <string name="cross_egress_sensitive_warning">高敏感数据警告：该返回值属于敏感数据，绝不会自动持久化导出。请仅在确认需要单次共享时允许。</string>
+    <string name="cross_egress_notice">允许后仅本次通过局域网 mTLS 发送该响应。数据一经发出，无法从远端设备撤回。</string>
+
+    <string name="cloud_egress_title">确认云端数据传输</string>
+    <string name="cloud_egress_source_label">来源：%1$s</string>
+    <string name="cloud_egress_provider_label">云端供应商：%1$s (%2$s)</string>
+    <string name="cloud_egress_scope_label">数据范围：%1$s</string>
+    <string name="cloud_egress_sensitive_warning">高敏感数据警告：敏感数据绝不会自动上传至云端模型。</string>
+    <string name="cloud_egress_notice">允许后仅本次将该工具输出发送给云端模型。拒绝后数据绝不会离开本机；已上传的数据无法撤回。</string>
+    <string name="cloud_scope_summary">元数据 / 应用摘要</string>
+    <string name="cloud_scope_private_content">私人内容</string>
+    <string name="cloud_scope_sensitive">敏感数据（仅限单次授权）</string>
+
+    <!-- Apps Management Screen -->
+    <string name="apps_empty_title">未发现受信任的 Agent 应用</string>
+    <string name="apps_btn_rescan">重新扫描已安装应用</string>
+    <string name="apps_blocked_prefix">已拦截：%1$s</string>
+    <string name="apps_available_tools_format">可用工具（%1$d）：%2$s</string>
+    <string name="apps_local_perms_title">本地应用权限</string>
+    <string name="apps_btn_revoke_all">撤销全部权限</string>
+    <string name="apps_perm_granted">已在本地授权</string>
+    <string name="apps_perm_denied">默认拒绝</string>
+    <string name="apps_cloud_egress_title">云端数据传输至 %1$s（%2$s）</string>
+    <string name="apps_cloud_egress_unconfigured">云端数据传输（请先配置模型供应商）</string>
+    <string name="apps_cloud_egress_hint">与本地读写权限完全独立，默认关闭。撤销后将立即阻止后续上传并清理受影响的本地上下文，但无法撤回已发送至云端的数据。</string>
+    <string name="apps_cloud_allow_summary">允许上传元数据 / 摘要</string>
+    <string name="apps_cloud_allow_private">允许上传私人内容</string>
+    <string name="apps_untrusted_title">已拦截不可信应用服务（%1$d）</string>
+
+    <!-- Devices Screen -->
+    <string name="devices_local_id_format">设备 ID：%1$s</string>
+    <string name="devices_server_on">服务已开启</string>
+    <string name="devices_server_off">服务已关闭</string>
+    <string name="devices_sha256_format">SHA-256 指纹：%1$s</string>
+    <string name="devices_lan_service_title">手机网关局域网服务（mTLS）</string>
+    <string name="devices_lan_service_listening">正在监听 %1$s • %2$s</string>
+    <plurals name="devices_trusted_count">
+        <item quantity="other">%1$d 台可信设备</item>
+    </plurals>
+    <string name="devices_lan_service_off_hint">默认关闭。仅在需要局域网配对或主动跨设备调用时前台开启。</string>
+    <string name="devices_field_bind_ip">监听 IP</string>
+    <string name="devices_field_port">端口</string>
+    <string name="devices_btn_pairing_info">配对信息</string>
+    <string name="devices_btn_pair_device">配对设备</string>
+    <string name="devices_empty_title">暂无已配对设备</string>
+    <string name="devices_empty_hint">点击“配对设备”粘贴 Mac 桌面网关的配对包 JSON，并通过带外方式核验其 SHA-256 证书指纹。</string>
+    <string name="devices_status_connecting">正在通过 mTLS 连接 %1$s…</string>
+    <string name="devices_status_refresh_result">%1$s：%2$s</string>
+    <string name="devices_status_unpaired">已解除与“%1$s”的配对并撤销其全部设备信任与权限。此前已传输的数据无法撤回。</string>
+    <string name="devices_status_copied_bundle">已复制手机配对包 JSON 至剪贴板。</string>
+    <string name="devices_status_paired_ok">已配对“%1$s”，如需开放本机工具请在下方显式授权。</string>
+    <string name="devices_bundle_dialog_title">本机配对信息（仅含公钥证书）</string>
+    <string name="devices_bundle_device_id">设备 ID：%1$s</string>
+    <string name="devices_bundle_endpoint">连接地址：%1$s</string>
+    <string name="devices_bundle_verify_fp">请在 Mac 端核验以下 SHA-256 指纹：\n%1$s</string>
+    <string name="devices_bundle_private_key_note">设备私钥受 Android Keystore 硬件保护，绝不会被导出。</string>
+    <string name="devices_btn_copy_json">复制 JSON</string>
+    <string name="devices_pair_dialog_title">配对设备（mTLS）</string>
+    <string name="devices_pair_paste_hint">粘贴远端设备的配对包 JSON（可在 Mac 端运行 ./scripts/desktop.sh cli identity show 获取）。</string>
+    <string name="devices_pair_input_label">配对包 JSON</string>
+    <string name="devices_pair_confirm_fp_title">请核验带外证书指纹：</string>
+    <string name="devices_pair_name_format">设备名称：%1$s（%2$s）</string>
+    <string name="devices_pair_sha256_box">SHA-256 指纹：\n%1$s</string>
+    <string name="devices_pair_pin_note">配对将严格锁定该证书指纹，默认不授予任何本机应用或数据权限。</string>
+    <string name="devices_btn_verify_bundle">校验配对包</string>
+    <string name="devices_btn_confirm_pair">确认指纹并配对</string>
+    <string name="devices_error_invalid_json">配对包 JSON 格式无效：%1$s</string>
+    <string name="devices_error_integrity">证书配对包完整性校验失败：%1$s</string>
+    <string name="devices_error_pair_failed">配对失败：%1$s</string>
+    <string name="devices_toggle_outbound_tools">允许手机助手调用该设备远程工具</string>
+    <string name="devices_remote_tools_authorized">已授权工具：%1$s</string>
+    <string name="devices_remote_tools_none">远端设备暂未授予可用工具</string>
+    <string name="devices_remote_cloud_upload">允许云端数据传输（私人内容 -> %1$s）</string>
+    <string name="devices_incoming_access_title">授予 %1$s 的本机访问权限</string>
+    <string name="devices_incoming_access_hint">与本机助手权限相互独立。所有写入操作必须在本机二次确认；敏感数据绝不自动导出。撤销权限会立即阻断后续调用并取消待审批请求，但无法撤回已传出数据。</string>
+    <string name="devices_export_metadata">跨设备数据传输：元数据 -> %1$s</string>
+    <string name="devices_export_private">跨设备数据传输：私人内容 -> %1$s</string>
+    <string name="devices_btn_unpair">解除配对</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_language_title">应用语言</string>
+    <string name="settings_language_current">当前语言：%1$s</string>
+    <string name="settings_language_hint">切换后立即生效，不会清除笔记、待办、模型配置、设备配对或权限信息。</string>
+    <string name="settings_model_title">云端模型 API（OpenAI 兼容）</string>
+    <string name="settings_model_hint">API Key 通过 Android Keystore（AES-256-GCM）加密存储，并与 API Base URL 强绑定。</string>
+    <string name="settings_field_provider_name">模型供应商</string>
+    <string name="settings_field_base_url">API Base URL（https://…）</string>
+    <string name="settings_field_api_key_stored">API Key（已加密保存，留空则保持不变）</string>
+    <string name="settings_field_api_key_required">API Key（必填）</string>
+    <string name="settings_endpoint_changed_warning">模型供应商或 Base URL 已变更，请重新输入 API Key 以确认凭据绑定。</string>
+    <string name="settings_field_model_id">模型 ID（需支持原生 Tool Calling）</string>
+    <string name="settings_field_timeout_sec">超时时间（秒）</string>
+    <string name="settings_field_max_tokens">最大 Token 数</string>
+    <string name="settings_btn_save_config">保存配置</string>
+    <string name="settings_btn_test_connection">测试连接</string>
+    <string name="settings_btn_testing">正在测试…</string>
+    <string name="settings_feedback_saved">模型配置已安全保存。</string>
+    <string name="settings_feedback_save_failed">保存配置失败：%1$s</string>
+    <string name="settings_feedback_save_first">请先保存有效的模型配置与 API Key。</string>
+    <string name="settings_check_network">1. 网络可达性</string>
+    <string name="settings_check_auth">2. 鉴权有效性</string>
+    <string name="settings_check_tools">3. 原生工具调用支持</string>
+    <string name="settings_check_row_format">%1$s：%2$s</string>
+    <string name="settings_privacy_title">数据隐私与云端数据传输</string>
+    <string name="settings_privacy_hint">授予本地应用读写权限不会自动允许上传云端。请在“应用”页按应用管理云端数据传输，或在下方一键撤销全部授权。撤销仅阻止后续上传并清理受影响的本地上下文，无法撤回已发送至云端的数据。</string>
+    <string name="settings_btn_revoke_all_egress">撤销全部云端数据传输授权</string>
+    <string name="settings_diagnostics_title">高级诊断</string>
+    <string name="settings_diagnostics_hint">查看 AAP v0.1 Schema、经由 SecureToolExecutor 手动调用工具，以及浏览仅含元数据的网关调用历史。</string>
+    <string name="settings_btn_open_diagnostics">打开高级诊断</string>
+
+    <!-- Advanced Diagnostics Console -->
+    <string name="diag_title">高级诊断</string>
+    <string name="diag_tab_tools">工具与 Schema</string>
+    <string name="diag_tab_history">调用历史（%1$d）</string>
+    <string name="diag_btn_invoke">调用</string>
+    <string name="diag_btn_view_schema">查看输入 Schema</string>
+    <string name="diag_btn_hide_schema">隐藏 Schema</string>
+    <string name="diag_history_notice">仅记录元数据（不保存参数明文或原始密钥）</string>
+    <string name="diag_history_ok">成功（%1$dms）</string>
+    <string name="diag_history_keys_none">参数键：（无）</string>
+    <string name="diag_history_keys_format">参数键：%1$s</string>
+    <string name="diag_missing_perms">缺少本地权限：%1$s。</string>
+    <string name="diag_raw_json_mode">原始 JSON 参数模式</string>
+    <string name="diag_args_json_label">参数 JSON</string>
+    <string name="diag_write_blocked_warning">SecureToolExecutor 已阻止写入：存在未决 %1$s 写入“%2$s”（key=%3$s），请先在“聊天”页处理。</string>
+    <string name="diag_error_invalid_json">JSON 格式无效：%1$s</string>
+    <string name="diag_btn_executing">正在执行…</string>
+    <string name="diag_btn_execute_tool">执行 %1$s</string>
+    <string name="diag_result_error_header">错误：%1$s • %2$dms</string>
+    <string name="diag_result_ok_header">%1$s • %2$dms</string>
+
+    <!-- Foreground Network Service Notification -->
+    <string name="fgs_channel_name">PAOS 局域网 mTLS 服务</string>
+    <string name="fgs_channel_description">PAOS 本地局域网 mTLS 设备网关的前台运行状态通知。</string>
+    <string name="fgs_notification_title">PAOS 手机网关（局域网 mTLS）</string>
+    <string name="fgs_notification_starting">正在 %1$s:%2$d 上启动 PAOS 局域网 mTLS 服务…</string>
+    <string name="fgs_notification_listening">正在通过 mTLS 监听：%1$s</string>
+    <string name="fgs_action_stop_server">停止服务</string>
+</resources>

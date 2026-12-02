@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PAOS 笔记</string>
+    <string name="notes_subtitle_format">%1$s • AAP v0.1 • %2$s</string>
+    <plurals name="notes_count">
+        <item quantity="other">%1$d 条笔记</item>
+    </plurals>
+    <string name="notes_cd_create">新建笔记</string>
+    <string name="notes_cd_back">返回</string>
+    <string name="notes_empty_title">暂无笔记</string>
+    <string name="notes_empty_hint">点击右下角 + 手动新建笔记，或通过手机 Agent 调用 notes.create 创建。</string>
+    <string name="notes_detail_title">笔记详情</string>
+    <string name="notes_detail_id_format">编号：%1$s</string>
+    <string name="notes_detail_created_format">创建时间：%1$s</string>
+    <string name="notes_empty_body">（无正文）</string>
+    <string name="notes_new_title">新建笔记</string>
+    <string name="notes_field_title_label">标题（1–%1$d 字）</string>
+    <string name="notes_field_content_label">正文</string>
+    <string name="notes_btn_save">保存</string>
+    <string name="notes_btn_cancel">取消</string>
+    <string name="notes_error_title_empty">标题不能为空。</string>
+    <string name="notes_error_title_too_long">标题不能超过 %1$d 个字符。</string>
+    <string name="notes_error_save_failed">保存笔记失败。</string>
+    <string name="notes_error_save_failed_detail">保存笔记失败：%1$s</string>
+</resources>

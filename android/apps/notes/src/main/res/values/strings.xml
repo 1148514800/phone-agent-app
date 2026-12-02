@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PAOS Notes</string>
+    <string name="notes_subtitle_format">%1$s • AAP v0.1 • %2$s</string>
+    <plurals name="notes_count">
+        <item quantity="one">%1$d note</item>
+        <item quantity="other">%1$d notes</item>
+    </plurals>
+    <string name="notes_cd_create">Create Note</string>
+    <string name="notes_cd_back">Back</string>
+    <string name="notes_empty_title">No notes yet</string>
+    <string name="notes_empty_hint">Tap + to create a note manually, or invoke notes.create from Phone Agent.</string>
+    <string name="notes_detail_title">Note Details</string>
+    <string name="notes_detail_id_format">ID: %1$s</string>
+    <string name="notes_detail_created_format">Created: %1$s</string>
+    <string name="notes_empty_body">(No content)</string>
+    <string name="notes_new_title">New Note</string>
+    <string name="notes_field_title_label">Title (1–%1$d chars)</string>
+    <string name="notes_field_content_label">Content</string>
+    <string name="notes_btn_save">Save</string>
+    <string name="notes_btn_cancel">Cancel</string>
+    <string name="notes_error_title_empty">Title cannot be empty.</string>
+    <string name="notes_error_title_too_long">Title cannot exceed %1$d characters.</string>
+    <string name="notes_error_save_failed">Failed to save note.</string>
+    <string name="notes_error_save_failed_detail">Failed to save note: %1$s</string>
+</resources>

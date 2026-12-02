@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.paos.gateway.PhoneNetworkServer
 import com.paos.phoneagent.PhoneAgentApplication
+import com.paos.phoneagent.R
 import com.paos.phoneagent.ui.MainActivity
 
 /**
@@ -46,7 +47,7 @@ class PhoneNetworkForegroundService : Service() {
                     ?: PhoneNetworkServer.DEFAULT_PORT
 
                 ensureNotificationChannel()
-                promoteToForeground(buildNotification("Starting PAOS LAN mTLS service on $bindHost:$port..."))
+                promoteToForeground(buildNotification(getString(R.string.fgs_notification_starting, bindHost, port)))
 
                 val boundPort = app.phoneNetworkServer.start(bindHost, port)
                 if (boundPort <= 0) {
@@ -55,7 +56,7 @@ class PhoneNetworkForegroundService : Service() {
                 } else {
                     val endpoint = app.phoneNetworkServer.listenEndpoint.value ?: "https://$bindHost:$boundPort"
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    nm.notify(NOTIFICATION_ID, buildNotification("Listening via mTLS on $endpoint"))
+                    nm.notify(NOTIFICATION_ID, buildNotification(getString(R.string.fgs_notification_listening, endpoint)))
                 }
                 return START_NOT_STICKY
             }
@@ -106,10 +107,10 @@ class PhoneNetworkForegroundService : Service() {
             if (existing == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "PAOS LAN mTLS Service",
+                    getString(R.string.fgs_channel_name),
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Active foreground status for PAOS local-network mTLS device gateway."
+                    description = getString(R.string.fgs_channel_description)
                 }
                 nm.createNotificationChannel(channel)
             }
@@ -137,11 +138,11 @@ class PhoneNetworkForegroundService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("PAOS Phone Gateway (LAN mTLS)")
+            .setContentTitle(getString(R.string.fgs_notification_title))
             .setContentText(contentText)
             .setOngoing(true)
             .setContentIntent(openPi)
-            .addAction(android.R.drawable.ic_media_pause, "Stop Server", stopPi)
+            .addAction(android.R.drawable.ic_media_pause, getString(R.string.fgs_action_stop_server), stopPi)
             .build()
     }
 

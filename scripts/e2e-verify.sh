@@ -507,6 +507,96 @@ fi
 adb -s "$SERIAL" forward --remove tcp:18444 >/dev/null 2>&1 || true
 
 echo ""
+echo "=== [Phase 3.2 Multi-Language Support: Independent Per-App Locale, Chinese Tool Flow, Restart Persistence & Screenshots] ==="
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.notes.NotesLocalizationE2eTest#notesResolvesSystemLocalesSwitchesZhAndEnAndCreatesChineseNote \
+  com.paos.notes.test/androidx.test.runner.AndroidJUnitRunner
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.todo.TodoLocalizationE2eTest#todoResolvesSystemLocalesSwitchesZhAndEnAndCreatesCompletesTodoPreservingDbEnums \
+  com.paos.todo.test/androidx.test.runner.AndroidJUnitRunner
+
+run_instrument "$SERIAL" 2 \
+  -e class com.paos.phoneagent.Phase32LocalizationE2eTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+# Real cold-restart persistence (am force-stop) & 3-APP independent per-app language verification + real screenshots!
+SCREENSHOT_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_2"
+mkdir -p "$SCREENSHOT_DIR"
+
+# 1. Set independent per-app locales: Phone Agent=zh-CN, Notes=en, Todo=zh-CN -> cold restart all 3 APPs!
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales zh-CN
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.notes --locales en
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.todo --locales zh-CN
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+adb -s "$SERIAL" shell am force-stop com.paos.notes
+adb -s "$SERIAL" shell am force-stop com.paos.todo
+
+# Verify Phone Agent cold-restarts in Simplified Chinese + capture screenshot
+adb -s "$SERIAL" shell am start -W -n com.paos.phoneagent/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/p32_agent_zh.xml
+AGENT_ZH_XML="$(adb -s "$SERIAL" shell cat /sdcard/p32_agent_zh.xml)"
+echo "$AGENT_ZH_XML" | grep -Fq "PAOS 助手"
+echo "$AGENT_ZH_XML" | grep -Fq "聊天"
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_DIR/phone-agent-zh.png"
+echo "[PASS] Phone Agent persisted Simplified Chinese after cold force-stop restart (screenshot saved)."
+
+# Verify Notes stayed independently in English while Phone Agent & Todo are Chinese + capture screenshot
+adb -s "$SERIAL" shell am start -W -n com.paos.notes/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/p32_notes_en.xml
+NOTES_EN_XML="$(adb -s "$SERIAL" shell cat /sdcard/p32_notes_en.xml)"
+echo "$NOTES_EN_XML" | grep -Fq "PAOS Notes"
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_DIR/notes-en.png"
+echo "[PASS] Notes remained independently in English after cold restart (screenshot saved)."
+
+# Verify Todo persisted Simplified Chinese after cold restart + capture screenshot
+adb -s "$SERIAL" shell am start -W -n com.paos.todo/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/p32_todo_zh.xml
+TODO_ZH_XML="$(adb -s "$SERIAL" shell cat /sdcard/p32_todo_zh.xml)"
+echo "$TODO_ZH_XML" | grep -Fq "PAOS 待办"
+echo "$TODO_ZH_XML" | grep -Fq "待完成"
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_DIR/todo-zh.png"
+echo "[PASS] Todo persisted Simplified Chinese after cold force-stop restart (screenshot saved)."
+
+# 2. Switch opposite languages: Phone Agent=en, Notes=zh-CN, Todo=en -> cold restart & verify + capture screenshots
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales en
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.notes --locales zh-CN
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.todo --locales en
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+adb -s "$SERIAL" shell am force-stop com.paos.notes
+adb -s "$SERIAL" shell am force-stop com.paos.todo
+
+adb -s "$SERIAL" shell am start -W -n com.paos.phoneagent/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/p32_agent_en.xml
+AGENT_EN_XML="$(adb -s "$SERIAL" shell cat /sdcard/p32_agent_en.xml)"
+echo "$AGENT_EN_XML" | grep -Fq "PAOS Agent"
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_DIR/phone-agent-en.png"
+
+adb -s "$SERIAL" shell am start -W -n com.paos.notes/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/p32_notes_zh.xml
+NOTES_ZH_XML="$(adb -s "$SERIAL" shell cat /sdcard/p32_notes_zh.xml)"
+echo "$NOTES_ZH_XML" | grep -Fq "PAOS 笔记"
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_DIR/notes-zh.png"
+
+adb -s "$SERIAL" shell am start -W -n com.paos.todo/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/p32_todo_en.xml
+TODO_EN_XML="$(adb -s "$SERIAL" shell cat /sdcard/p32_todo_en.xml)"
+echo "$TODO_EN_XML" | grep -Fq "PAOS Todo"
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_DIR/todo-en.png"
+echo "[PASS] Verified all 3 APPs switch independently between zh-CN & en across cold restarts (6 screenshots captured)."
+
+# 3. Restore all 3 APPs to Follow System (empty per-app locale list)
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales ""
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.notes --locales ""
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.todo --locales ""
+
+echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
 for secret in \
@@ -519,6 +609,7 @@ for secret in \
   "sk-mock-local-e2e-key" \
   "sk-phase2-mock-key" \
   "sk-phase3-mock-key" \
+  "sk-p32-test-key" \
   "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
@@ -528,4 +619,4 @@ done
 echo "[PASS] Zero private note/todo bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 E2E VERIFICATION CHECKS PASSED ==="

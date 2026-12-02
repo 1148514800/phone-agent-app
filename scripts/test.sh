@@ -34,6 +34,7 @@ echo ""
 echo "=== 2. Running Android Module Unit Tests ==="
 ./gradlew \
   :android:agent-sdk:testDebugUnitTest \
+  :android:app-locale:testDebugUnitTest \
   :android:transport-binder:testDebugUnitTest \
   :android:phone-gateway:testDebugUnitTest \
   :android:apps:notes:testDebugUnitTest \

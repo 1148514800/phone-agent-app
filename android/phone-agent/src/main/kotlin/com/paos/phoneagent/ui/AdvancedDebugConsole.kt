@@ -51,30 +51,32 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.paos.agent.core.AgentAppTrustRef
 import com.paos.agent.core.PersistedPendingWriteSummary
 import com.paos.agent.core.SecureToolExecutionOutcome
-import com.paos.gateway.AppConnectionStatus
 import com.paos.gateway.CallHistoryEntry
 import com.paos.gateway.DiscoveredApp
 import com.paos.gateway.PhoneGateway
+import com.paos.locale.AppLocaleManager
+import com.paos.phoneagent.R
 import com.paos.phoneagent.session.AgentSessionController
-import com.paos.protocol.AapConstants
 import com.paos.protocol.SideEffect
 import com.paos.protocol.ToolDescriptor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -85,10 +87,9 @@ import java.util.UUID
 private val debugPrettyJson = Json { prettyPrint = true; encodeDefaults = true }
 
 /**
- * Advanced Protocol & Manual Tool Debug Console (moved from default home to Settings in Phase 1).
- * Phase 3 Section 4.1: ALL invocations route strictly through unified [com.paos.agent.core.SecureToolExecutor]
- * via [AgentSessionController.executeManualDebugTool] — NEVER bypassing unresolved-write locks,
- * schema validation, or user write approval via direct PhoneGateway.callTool!
+ * Advanced Protocol & Manual Tool Diagnostics Console.
+ * All invocations route strictly through unified [com.paos.agent.core.SecureToolExecutor].
+ * Technical identifiers (appId, toolName, idempotencyKey, protocol error codes, raw JSON) remain untranslated.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -103,7 +104,7 @@ fun AdvancedDebugConsoleScreen(
     val grants by gateway.permissionStore.grants.collectAsState()
     val history by gateway.historyStore.history.collectAsState()
 
-    var subTab by remember { mutableIntStateOf(0) }
+    var subTab by rememberSaveable { mutableIntStateOf(0) }
     var invokeTarget by remember { mutableStateOf<Pair<DiscoveredApp, ToolDescriptor>?>(null) }
 
     val currentInvoke = invokeTarget
@@ -122,15 +123,21 @@ fun AdvancedDebugConsoleScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Advanced Tool Console", fontWeight = FontWeight.SemiBold) },
+                title = { Text(stringResource(R.string.diag_title), fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("btn_debug_back")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back)
+                        )
                     }
                 },
                 actions = {
                     IconButton(onClick = onRescan, modifier = Modifier.testTag("btn_debug_rescan")) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Rescan")
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.cd_rescan_apps)
+                        )
                     }
                 }
             )
@@ -141,12 +148,12 @@ fun AdvancedDebugConsoleScreen(
                 Tab(
                     selected = subTab == 0,
                     onClick = { subTab = 0 },
-                    text = { Text("Tools & Schemas") }
+                    text = { Text(stringResource(R.string.diag_tab_tools)) }
                 )
                 Tab(
                     selected = subTab == 1,
                     onClick = { subTab = 1 },
-                    text = { Text("Gateway History (${history.size})") }
+                    text = { Text(stringResource(R.string.diag_tab_history, history.size)) }
                 )
             }
 
@@ -164,7 +171,7 @@ fun AdvancedDebugConsoleScreen(
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Text("${app.appName} (${app.appId})", fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = "${app.packageName} • v${app.appVersion} • ${app.status}",
+                                    text = "${app.packageName} • v${app.appVersion} • ${LocalizedStatusFormatter.appStatusLabel(app.status)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -195,18 +202,24 @@ fun AdvancedDebugConsoleScreen(
                                                     ) {
                                                         Icon(Icons.Default.PlayArrow, contentDescription = null)
                                                         Spacer(Modifier.width(4.dp))
-                                                        Text("Invoke")
+                                                        Text(stringResource(R.string.diag_btn_invoke))
                                                     }
                                                 }
                                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    AssistChip(onClick = {}, label = { Text(tool.sideEffect.name.lowercase()) })
+                                                    AssistChip(
+                                                        onClick = {},
+                                                        label = { Text(LocalizedStatusFormatter.sideEffectLabel(tool.sideEffect)) }
+                                                    )
                                                     tool.requiredPermissions.forEach { perm ->
                                                         val ok = perm in appGrants
                                                         AssistChip(onClick = {}, label = { Text(if (ok) "$perm ✓" else "$perm ✗") })
                                                     }
                                                 }
                                                 TextButton(onClick = { showSchema = !showSchema }) {
-                                                    Text(if (showSchema) "Hide Schema" else "View Input Schema")
+                                                    Text(
+                                                        if (showSchema) stringResource(R.string.diag_btn_hide_schema)
+                                                        else stringResource(R.string.diag_btn_view_schema)
+                                                    )
                                                 }
                                                 if (showSchema) {
                                                     val schemaText = remember(tool.inputSchema) {
@@ -247,6 +260,7 @@ fun AdvancedDebugConsoleScreen(
 
 @Composable
 private fun GatewayHistoryList(history: List<CallHistoryEntry>, onClear: () -> Unit) {
+    val context = LocalContext.current
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -254,37 +268,55 @@ private fun GatewayHistoryList(history: List<CallHistoryEntry>, onClear: () -> U
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "Metadata only (no argument values or raw errors)",
+                stringResource(R.string.diag_history_notice),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (history.isNotEmpty()) {
                 IconButton(onClick = onClear) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = "Clear History")
+                    Icon(
+                        Icons.Default.DeleteOutline,
+                        contentDescription = stringResource(R.string.cd_clear_history)
+                    )
                 }
             }
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(history, key = { it.id }) { entry ->
+                val ts = remember(entry.timestampIso, context.resources.configuration.locales) {
+                    AppLocaleManager.formatIsoTimestamp(entry.timestampIso, context)
+                }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = Color.White)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${entry.appId} / ${entry.toolName}", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = if (entry.success) "OK (${entry.durationMs}ms)" else "${entry.errorType} [${entry.errorCode ?: ""}]",
+                                "${entry.appId} / ${entry.toolName}",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (entry.success) {
+                                    stringResource(R.string.diag_history_ok, entry.durationMs)
+                                } else {
+                                    "${entry.errorType} [${entry.errorCode ?: ""}]"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (entry.success) Color(0xFF15803D) else Color(0xFFB91C1C)
                             )
                         }
                         Text(
-                            text = if (entry.argumentKeys.isEmpty()) "keys: (none)" else "keys: ${entry.argumentKeys.joinToString()}",
+                            text = if (entry.argumentKeys.isEmpty()) {
+                                stringResource(R.string.diag_history_keys_none)
+                            } else {
+                                stringResource(R.string.diag_history_keys_format, entry.argumentKeys.joinToString())
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
-                        Text(entry.timestampIso, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(ts, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -303,6 +335,7 @@ private fun ManualToolInvocationScreen(
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val propsObj = tool.inputSchema["properties"] as? JsonObject ?: JsonObject(emptyMap())
     val fieldValues = remember(tool.name) {
         mutableStateMapOf<String, String>().apply {
@@ -348,7 +381,10 @@ private fun ManualToolInvocationScreen(
                 title = { Text(tool.name, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("btn_back")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back)
+                        )
                     }
                 }
             )
@@ -366,7 +402,7 @@ private fun ManualToolInvocationScreen(
             if (missing.isNotEmpty()) {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))) {
                     Text(
-                        text = "Missing permission(s): ${missing.joinToString()}.",
+                        text = stringResource(R.string.diag_missing_perms, missing.joinToString()),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF92400E),
                         modifier = Modifier.padding(12.dp)
@@ -379,7 +415,7 @@ private fun ManualToolInvocationScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Raw JSON Arguments Mode")
+                Text(stringResource(R.string.diag_raw_json_mode))
                 Switch(
                     checked = useRawJsonMode,
                     onCheckedChange = { enabled ->
@@ -396,7 +432,7 @@ private fun ManualToolInvocationScreen(
                 OutlinedTextField(
                     value = rawArgsText,
                     onValueChange = { rawArgsText = it; localParseError = null },
-                    label = { Text("Arguments JSON") },
+                    label = { Text(stringResource(R.string.diag_args_json_label)) },
                     minLines = 5,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -428,7 +464,7 @@ private fun ManualToolInvocationScreen(
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedButton(onClick = { idempotencyKey = "idem-${UUID.randomUUID().toString().take(12)}" }) {
-                        Text("New")
+                        Text(stringResource(R.string.action_new))
                     }
                 }
             }
@@ -444,7 +480,12 @@ private fun ManualToolInvocationScreen(
                     modifier = Modifier.fillMaxWidth().testTag("card_debug_write_blocked")
                 ) {
                     Text(
-                        text = "Write execution blocked by SecureToolExecutor: unresolved ${unresolvedWriteSummary!!.state} write '${unresolvedWriteSummary.aapToolName}' (key=${unresolvedWriteSummary.idempotencyKey}) must be resolved in Chat first.",
+                        text = stringResource(
+                            R.string.diag_write_blocked_warning,
+                            unresolvedWriteSummary!!.state,
+                            unresolvedWriteSummary.aapToolName,
+                            unresolvedWriteSummary.idempotencyKey
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF9A3412),
                         modifier = Modifier.padding(12.dp)
@@ -458,7 +499,7 @@ private fun ManualToolInvocationScreen(
                         try {
                             Json.parseToJsonElement(rawArgsText).jsonObject
                         } catch (e: Exception) {
-                            localParseError = "Invalid JSON: ${e.message}"
+                            localParseError = context.getString(R.string.diag_error_invalid_json, e.message ?: "syntax error")
                             return@Button
                         }
                     } else {
@@ -493,9 +534,9 @@ private fun ManualToolInvocationScreen(
                 if (running) {
                     CircularProgressIndicator(modifier = Modifier.height(18.dp).width(18.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("Executing...")
+                    Text(stringResource(R.string.diag_btn_executing))
                 } else {
-                    Text("Execute ${tool.name}")
+                    Text(stringResource(R.string.diag_btn_execute_tool, tool.name))
                 }
             }
 
@@ -511,9 +552,17 @@ private fun ManualToolInvocationScreen(
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = if (isErr) {
-                                "ERROR: ${outcome.blockedStatus ?: outcome.toolResult.errorType ?: outcome.toolResult.status.name} • ${outcome.executionDurationMs}ms"
+                                stringResource(
+                                    R.string.diag_result_error_header,
+                                    outcome.blockedStatus ?: outcome.toolResult.errorType ?: outcome.toolResult.status.name,
+                                    outcome.executionDurationMs
+                                )
                             } else {
-                                "${outcome.toolResult.status.name} • ${outcome.executionDurationMs}ms"
+                                stringResource(
+                                    R.string.diag_result_ok_header,
+                                    outcome.toolResult.status.name,
+                                    outcome.executionDurationMs
+                                )
                             },
                             fontWeight = FontWeight.Bold,
                             color = if (isErr) Color(0xFF991B1B) else Color(0xFF166534),

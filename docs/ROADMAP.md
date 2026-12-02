@@ -39,7 +39,17 @@ Goal: Establish secure bidirectional LAN interconnect between Mac and Android us
 
 - Phase 3 (`v0.4.0`): unified `SecureToolExecutor` across Phone Agent, Manual Debug Console, Paired Mac RPC, and Safe Retry; Notes free-text tools unified under `private_content`; Todo transactional conditional completion fix; new `:network-core`, `:transport-https`, `:desktop-gateway`, `:desktop-cli` pure-JVM modules; Android `AndroidKeyStore` EC P-256 identity, `PhoneNetworkServer`, **Devices** tab, and shared cross-tab approval/egress modals.
 - Phase 3.1 (`v0.4.1` Security Closure): 5-stage live remote authorization & targeted undispatched approval cancellation inside `SecureToolExecutor`; TCP client-disconnect watcher; separated `executionSucceeded` vs. `egressStatus` (`SUCCESS_EGRESS_DENIED`); cross-process `AtomicLockedFile` trust/permission stores + ephemeral `DeviceConnectionTelemetry`; collision-free 192-bit SHA-256 `r2-...` idempotency keys + privacy-safe `RemoteOperationLedger` + `IdempotencyRecordPresence` replay guards; CLI `ToolDescriptor.sideEffect` & strict client response/schema validation; `PhoneNetworkForegroundService` & bounded concurrent discovery (`2.5 s`).
-- **Gate Status**: **117 / 117 automated tests PASS** (`83` JVM/unit/real-mTLS + `34` Android Emulator E2E + Logcat zero-leak scan) + user-verified real cloud model **Criterion P** PASS (`2026-12-02`); **Criterion O** (physical Android Wi-Fi LAN) remains **`BLOCKED`** pending physical phone hardware (see [`docs/PHASE3_REPORT.md`](PHASE3_REPORT.md) and [`docs/PHASE3_1_REPORT.md`](PHASE3_1_REPORT.md)). Cleared to open Phase 4 Harness integration.
+- **Gate Status**: **117 / 117 automated tests PASS** (`83` JVM/unit/real-mTLS + `34` Android Emulator E2E + Logcat zero-leak scan) + user-verified real cloud model **Criterion P** PASS (`2026-12-02`); **Criterion O** (physical Android Wi-Fi LAN) remains **`BLOCKED`** pending physical phone hardware (see [`docs/PHASE3_REPORT.md`](PHASE3_REPORT.md) and [`docs/PHASE3_1_REPORT.md`](PHASE3_1_REPORT.md)).
+
+---
+
+## Phase 3.2 (`v0.4.2`) — Multi-Language Support (Simplified Chinese & English) — COMPLETED
+
+Goal: Deliver complete, natural Simplified Chinese (`zh-CN`) and English (`en`, default/fallback) interfaces with independent per-app language switching (**Follow System / 简体中文 / English**) across **PAOS Phone Agent (`v0.4.2`)**, **PAOS Notes (`v0.1.2`)**, and **PAOS Todo (`v0.1.1`)** without modifying AAP v0.1 protocols, DB enums, or Phase 3.1 security boundaries.
+
+- Shared lightweight `:android:app-locale` module built on official AndroidX `AppCompatDelegate.setApplicationLocales` / `LocaleListCompat`, `locales_config.xml`, and `AppLocalesMetadataHolderService` (`autoStoreLocales="true"`).
+- Complete UI-layer localization across all screens, security/approval/egress modals, and `PhoneNetworkForegroundService` notifications; verified in-flight approval continuity and zero duplicate writes across live language switches.
+- **Gate Status**: **125 / 125 automated tests PASS** (`87` JVM/unit/mTLS/integrity + `38` Android Emulator E2E + cold-restart 3-APP independent locale verification + 6 bilingual screenshots + Logcat zero-leak audit). Android 12 and below runtime persistence (`API <= 32`) and physical-phone Wi-Fi LAN (Criterion O) remain **`BLOCKED`** pending respective hardware/AVD; Phase 3.1 audit P1 items remain tracked for future remote Harness integration (see [`docs/LOCALIZATION.md`](LOCALIZATION.md) and [`docs/PHASE3_2_REPORT.md`](PHASE3_2_REPORT.md)).
 
 ---
 

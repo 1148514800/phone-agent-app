@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PAOS Todo</string>
+    <string name="todo_subtitle">Offline private storage • AAP v0.1 (paos.todo)</string>
+    <string name="todo_cd_new">New Todo</string>
+    <string name="todo_cd_completed">Completed</string>
+    <string name="todo_cd_mark_complete">Mark Completed</string>
+    <string name="todo_metric_total">Total</string>
+    <string name="todo_metric_pending">Pending</string>
+    <string name="todo_metric_completed">Completed</string>
+    <string name="todo_filter_all">All (%1$d)</string>
+    <string name="todo_filter_pending">Pending (%1$d)</string>
+    <string name="todo_filter_completed">Completed (%1$d)</string>
+    <string name="todo_empty_all">No todos yet.\nTap + to add one, or authorize PAOS Phone Agent.</string>
+    <string name="todo_empty_filtered">No tasks match this filter.</string>
+    <string name="todo_priority_low">Low</string>
+    <string name="todo_priority_normal">Normal</string>
+    <string name="todo_priority_high">High</string>
+    <string name="todo_status_pending">Pending</string>
+    <string name="todo_status_completed">Completed</string>
+    <string name="todo_due_prefix">Due %1$s</string>
+    <string name="todo_new_title">New Todo</string>
+    <string name="todo_field_title">Title *</string>
+    <string name="todo_field_description">Description (optional)</string>
+    <string name="todo_field_priority">Priority</string>
+    <string name="todo_field_due_date">Due Date (YYYY-MM-DD, optional)</string>
+    <string name="todo_btn_save">Save</string>
+    <string name="todo_btn_cancel">Cancel</string>
+    <string name="todo_btn_close">Close</string>
+    <string name="todo_btn_mark_completed">Mark Completed</string>
+    <string name="todo_error_title_empty">Title cannot be empty.</string>
+    <string name="todo_error_invalid_due_date">Invalid due date (use YYYY-MM-DD).</string>
+    <string name="todo_error_save_failed">Failed to save todo.</string>
+    <string name="todo_detail_status_priority">Status: %1$s  •  Priority: %2$s</string>
+    <string name="todo_detail_due_date">Due Date: %1$s</string>
+    <string name="todo_detail_no_description">(No description)</string>
+    <string name="todo_detail_created">Created: %1$s</string>
+    <string name="todo_detail_completed">Completed: %1$s</string>
+</resources>

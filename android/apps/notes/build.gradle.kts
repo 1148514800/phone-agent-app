@@ -35,8 +35,8 @@ android {
         applicationId = "com.paos.notes"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PAOS_CERT_SHA256", "\"$pinnedCertSha256\"")
@@ -87,6 +87,7 @@ android {
 
 dependencies {
     implementation(project(":android:agent-sdk"))
+    implementation(project(":android:app-locale"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

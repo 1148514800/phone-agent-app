@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="paos_lang_follow_system">跟随系统</string>
+    <string name="paos_lang_zh_cn">简体中文</string>
+    <string name="paos_lang_en">English</string>
+    <string name="paos_lang_dialog_title">应用语言</string>
+    <string name="paos_lang_dialog_hint">仅作用于当前应用，不修改系统全局语言。不支持的系统语言将自动回退为英文。</string>
+    <string name="paos_lang_close">关闭</string>
+    <string name="paos_lang_button_cd">切换语言</string>
+</resources>

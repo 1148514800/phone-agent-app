@@ -1,0 +1,107 @@
+package com.paos.locale
+
+import android.content.Context
+import androidx.annotation.StringRes
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
+
+/**
+ * Supported per-app language preferences shared across PAOS Phone Agent, Notes, and Todo.
+ *
+ * Uses Android's official [AppCompatDelegate.setApplicationLocales] + [LocaleListCompat]:
+ * - Android 13+ (API 33+): syncs natively with system Per-App Language settings (`LocaleManager`).
+ * - Android 8–12 (API 26–32): persists automatically via `AppLocalesMetadataHolderService` (`autoStoreLocales=true`).
+ * - Never modifies global system locale; each independent PAOS APK stores its own language preference.
+ */
+enum class AppLanguageOption(
+    val languageTag: String,
+    @StringRes val labelRes: Int,
+    val testTag: String
+) {
+    FOLLOW_SYSTEM(
+        languageTag = "",
+        labelRes = R.string.paos_lang_follow_system,
+        testTag = "option_lang_system"
+    ),
+    SIMPLIFIED_CHINESE(
+        languageTag = "zh-CN",
+        labelRes = R.string.paos_lang_zh_cn,
+        testTag = "option_lang_zh_cn"
+    ),
+    ENGLISH(
+        languageTag = "en",
+        labelRes = R.string.paos_lang_en,
+        testTag = "option_lang_en"
+    );
+
+    fun toLocaleListCompat(): LocaleListCompat =
+        if (languageTag.isEmpty()) LocaleListCompat.getEmptyLocaleList()
+        else LocaleListCompat.forLanguageTags(languageTag)
+
+    companion object {
+        fun fromLocaleList(locales: LocaleListCompat): AppLanguageOption {
+            if (locales.isEmpty) return FOLLOW_SYSTEM
+            val primary = locales[0] ?: return FOLLOW_SYSTEM
+            return fromLanguageTag(primary.toLanguageTag())
+        }
+
+        fun fromLanguageTag(tag: String?): AppLanguageOption {
+            val normalized = tag?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return when {
+                normalized.isEmpty() -> FOLLOW_SYSTEM
+                normalized == "zh" ||
+                    normalized.startsWith("zh-cn") ||
+                    normalized.startsWith("zh-hans") ||
+                    normalized.startsWith("zh_cn") -> SIMPLIFIED_CHINESE
+                normalized == "en" || normalized.startsWith("en-") || normalized.startsWith("en_") -> ENGLISH
+                else -> ENGLISH
+            }
+        }
+    }
+}
+
+object AppLocaleManager {
+
+    /** Returns the currently configured per-app language preference. */
+    fun currentOption(): AppLanguageOption =
+        AppLanguageOption.fromLocaleList(AppCompatDelegate.getApplicationLocales())
+
+    /**
+     * Applies [option] strictly to THIS application via [AppCompatDelegate.setApplicationLocales].
+     * No-op if the requested option is already active (prevents unnecessary Activity recreation).
+     */
+    fun applyOption(option: AppLanguageOption): Boolean {
+        val target = option.toLocaleListCompat()
+        val current = AppCompatDelegate.getApplicationLocales()
+        if (current.toLanguageTags() == target.toLanguageTags()) {
+            return false
+        }
+        AppCompatDelegate.setApplicationLocales(target)
+        return true
+    }
+
+    /** Returns the effective display [Locale] currently active for [context]. */
+    fun activeLocale(context: Context): Locale {
+        val locales = context.resources.configuration.locales
+        return if (!locales.isEmpty) locales[0] else Locale.getDefault()
+    }
+
+    /** Formats an ISO-8601 timestamp string using the active app locale (preserves raw fallback on parse error). */
+    fun formatIsoTimestamp(iso: String, context: Context): String {
+        val trimmed = iso.trim()
+        if (trimmed.isEmpty()) return trimmed
+        return runCatching {
+            val instant = Instant.parse(trimmed)
+            val zoned = instant.atZone(ZoneId.systemDefault())
+            val locale = activeLocale(context)
+            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                .withLocale(locale)
+                .format(zoned)
+        }.getOrDefault(trimmed)
+    }
+}

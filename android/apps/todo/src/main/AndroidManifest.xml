@@ -6,9 +6,10 @@
     <application
         android:name=".TodoApplication"
         android:allowBackup="false"
-        android:label="PAOS Todo"
+        android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/Theme.AppCompat.Light.NoActionBar">
 
         <activity
             android:name=".ui.MainActivity"
@@ -18,6 +19,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Auto-stores AppCompat per-app locale on Android 12 and below (API 26–32) -->
+        <service
+            android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
+            android:enabled="false"
+            android:exported="false">
+            <meta-data
+                android:name="autoStoreLocales"
+                android:value="true" />
+        </service>
 
         <!-- Protected by signature-level custom permission owned by com.paos.phoneagent
              AND runtime UID + package + certificate SHA-256 verification on every call. -->

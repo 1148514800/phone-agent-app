@@ -1,8 +1,8 @@
 package com.paos.phoneagent.ui
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,11 +66,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -87,17 +91,22 @@ import com.paos.gateway.PhoneGateway
 import com.paos.gateway.PhoneNetworkServer
 import com.paos.gateway.RejectedEndpoint
 import com.paos.gateway.TrustedAppIdentity
-import com.paos.network.DevicePermissionStore
-import com.paos.network.DeviceTrustStore
-import com.paos.transport.https.CompositeDeviceToolExecutor
+import com.paos.locale.AppLocaleManager
+import com.paos.locale.LanguageSelectorRadioGroup
 import com.paos.model.openai.EndpointUrlNormalizer
 import com.paos.model.openai.ModelProviderConfig
+import com.paos.network.DevicePermissionStore
+import com.paos.network.DeviceTrustStore
 import com.paos.phoneagent.BuildConfig
 import com.paos.phoneagent.PhoneAgentApplication
+import com.paos.phoneagent.R
 import com.paos.phoneagent.security.ModelConfigState
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.session.AgentSessionController
 import com.paos.phoneagent.session.ChatUiMessage
+import com.paos.protocol.DataClassification
+import com.paos.protocol.SideEffect
+import com.paos.transport.https.CompositeDeviceToolExecutor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -116,7 +125,7 @@ private val AgentColorScheme = lightColorScheme(
 
 private val approvalPrettyJson = Json { prettyPrint = true }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as PhoneAgentApplication
@@ -164,10 +173,9 @@ private fun PhoneAgentAppRoot(
     val pendingCrossDeviceEgress by sessionController.pendingCrossDeviceEgress.collectAsState()
     val scope = rememberCoroutineScope()
 
-    // Phase 1 default home screen is Chat (tab 0)
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var isScanning by remember { mutableStateOf(false) }
-    var showDebugConsole by remember { mutableStateOf(false) }
+    var showDebugConsole by rememberSaveable { mutableStateOf(false) }
 
     fun triggerRescan() {
         if (isScanning) return
@@ -179,7 +187,10 @@ private fun PhoneAgentAppRoot(
     }
 
     LaunchedEffect(Unit) {
-        triggerRescan()
+        // Avoid redundant rescans on Activity recreation (e.g., language switch) when apps are already populated
+        if (apps.isEmpty()) {
+            triggerRescan()
+        }
     }
 
     if (showDebugConsole) {
@@ -199,18 +210,32 @@ private fun PhoneAgentAppRoot(
                         Column {
                             Text(
                                 text = when (selectedTab) {
-                                    0 -> "PAOS Agent"
-                                    1 -> "Apps & Permissions"
-                                    2 -> "Devices (LAN mTLS)"
-                                    else -> "Settings"
+                                    0 -> stringResource(R.string.topbar_title_chat)
+                                    1 -> stringResource(R.string.topbar_title_apps)
+                                    2 -> stringResource(R.string.topbar_title_devices)
+                                    else -> stringResource(R.string.topbar_title_settings)
                                 },
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("txt_topbar_title")
                             )
                             val subtitle = when (selectedTab) {
-                                0 -> modelState.config?.let { "${it.providerName} • ${it.modelId}" } ?: "Model not configured"
-                                1 -> "${apps.count { it.status == AppConnectionStatus.CONNECTED }} connected app(s)"
-                                2 -> "${peers.size} paired device(s) • Server ${if (serverRunning) "ON" else "OFF"}"
-                                else -> "Model API, Privacy & Diagnostics"
+                                0 -> modelState.config?.let {
+                                    stringResource(R.string.topbar_subtitle_model_active, it.providerName, it.modelId)
+                                } ?: stringResource(R.string.topbar_subtitle_model_unconfigured)
+                                1 -> {
+                                    val count = apps.count { it.status == AppConnectionStatus.CONNECTED }
+                                    pluralStringResource(R.plurals.topbar_subtitle_connected_apps, count, count)
+                                }
+                                2 -> {
+                                    val pairedText = pluralStringResource(
+                                        R.plurals.topbar_subtitle_paired_devices,
+                                        peers.size,
+                                        peers.size
+                                    )
+                                    val srvState = stringResource(if (serverRunning) R.string.state_on else R.string.state_off)
+                                    stringResource(R.string.topbar_subtitle_devices_format, pairedText, srvState)
+                                }
+                                else -> stringResource(R.string.topbar_subtitle_settings)
                             }
                             Text(
                                 text = subtitle,
@@ -227,7 +252,10 @@ private fun PhoneAgentAppRoot(
                                     onClick = { sessionController.startNewChat() },
                                     modifier = Modifier.testTag("btn_new_chat")
                                 ) {
-                                    Icon(Icons.Default.AddComment, contentDescription = "New Chat")
+                                    Icon(
+                                        Icons.Default.AddComment,
+                                        contentDescription = stringResource(R.string.cd_new_chat)
+                                    )
                                 }
                             }
                             1 -> {
@@ -241,7 +269,10 @@ private fun PhoneAgentAppRoot(
                                         onClick = { triggerRescan() },
                                         modifier = Modifier.testTag("btn_rescan")
                                     ) {
-                                        Icon(Icons.Default.Refresh, contentDescription = "Rescan Apps")
+                                        Icon(
+                                            Icons.Default.Refresh,
+                                            contentDescription = stringResource(R.string.cd_rescan_apps)
+                                        )
                                     }
                                 }
                             }
@@ -257,28 +288,28 @@ private fun PhoneAgentAppRoot(
                         onClick = { selectedTab = 0 },
                         modifier = Modifier.testTag("tab_chat"),
                         icon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) },
-                        label = { Text("Chat") }
+                        label = { Text(stringResource(R.string.nav_chat)) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
                         modifier = Modifier.testTag("tab_apps"),
                         icon = { Icon(Icons.Default.Apps, contentDescription = null) },
-                        label = { Text("Apps") }
+                        label = { Text(stringResource(R.string.nav_apps)) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
                         modifier = Modifier.testTag("tab_devices"),
                         icon = { Icon(Icons.Default.Devices, contentDescription = null) },
-                        label = { Text("Devices") }
+                        label = { Text(stringResource(R.string.nav_devices)) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
                         modifier = Modifier.testTag("tab_settings"),
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                        label = { Text("Settings") }
+                        label = { Text(stringResource(R.string.nav_settings)) }
                     )
                 }
             }
@@ -325,24 +356,75 @@ private fun PhoneAgentAppRoot(
         }
     }
 
-    // Shared Write Approval Modal (visible across ALL tabs and Debug Console for Local Agent, Debug, and Remote Mac writes!)
+    // Shared Write Approval Modal (survives Activity recreation via Application-scoped SharedUiInteractionCoordinator!)
     val approval = pendingApproval
     if (approval != null) {
         val req = approval.request
         val argsPretty = remember(req.approvalId) {
             approvalPrettyJson.encodeToString(JsonObject.serializer(), req.arguments)
         }
+        val isRemote = req.callerNamespace.startsWith("remote:")
+        val isDestructive = req.sideEffect == SideEffect.DESTRUCTIVE
+        val callerDisplay = when {
+            isRemote -> stringResource(
+                R.string.approval_caller_remote,
+                req.callerSummary.removePrefix("Remote Device: ").ifBlank { req.callerSummary }
+            )
+            req.callerNamespace.startsWith("local:debug:") -> stringResource(R.string.approval_caller_manual_debug)
+            else -> stringResource(R.string.approval_caller_local_agent)
+        }
+        val titleText = when {
+            isRemote && isDestructive -> stringResource(R.string.approval_title_remote_destructive)
+            isRemote -> stringResource(R.string.approval_title_remote_write)
+            isDestructive -> stringResource(R.string.approval_title_destructive)
+            else -> stringResource(R.string.approval_title_write)
+        }
         AlertDialog(
             onDismissRequest = { sessionController.resolveApproval(false) },
             modifier = Modifier.testTag("dialog_approval"),
-            title = { Text("Confirm ${req.sideEffect.name} Action", fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    titleText,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDestructive) Color(0xFFB91C1C) else MaterialTheme.colorScheme.onSurface
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Caller: ${req.callerSummary}", fontWeight = FontWeight.SemiBold, color = Color(0xFF1E3A8A))
-                    Text("Target: ${req.trustRef.displayOrigin(req.aapToolName)}", fontWeight = FontWeight.Medium)
-                    Text("Operation: ${req.aapToolName} (${req.trustRef.appId})", fontFamily = FontFamily.Monospace)
-                    Text(req.impactSummary, style = MaterialTheme.typography.bodySmall)
-                    Text("Parameters:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        stringResource(R.string.approval_caller_label, callerDisplay),
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF1E3A8A)
+                    )
+                    Text(
+                        stringResource(R.string.approval_target_label, req.trustRef.displayOrigin(req.aapToolName)),
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        stringResource(R.string.approval_operation_label, req.aapToolName, req.trustRef.appId),
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = if (isDestructive) {
+                            stringResource(R.string.approval_risk_destructive, req.trustRef.appName)
+                        } else {
+                            stringResource(R.string.approval_risk_write, req.trustRef.appName)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isDestructive) Color(0xFFB91C1C) else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (isRemote) {
+                        Text(
+                            text = stringResource(R.string.approval_remote_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF92400E)
+                        )
+                    }
+                    Text(
+                        stringResource(R.string.approval_parameters_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -358,7 +440,7 @@ private fun PhoneAgentAppRoot(
                     onClick = { sessionController.resolveApproval(true) },
                     modifier = Modifier.testTag("btn_approve_action")
                 ) {
-                    Text("Approve")
+                    Text(stringResource(R.string.action_approve))
                 }
             },
             dismissButton = {
@@ -366,28 +448,57 @@ private fun PhoneAgentAppRoot(
                     onClick = { sessionController.resolveApproval(false) },
                     modifier = Modifier.testTag("btn_deny_action")
                 ) {
-                    Text("Deny")
+                    Text(stringResource(R.string.action_deny))
                 }
             }
         )
     }
 
-    // Shared One-Time Cross-Device Data Egress Modal (e.g., for sensitive or ungranted cross-device read)
+    // Shared One-Time Cross-Device Data Egress Modal
     val crossEgress = pendingCrossDeviceEgress
     if (crossEgress != null) {
         val req = crossEgress.request
         AlertDialog(
             onDismissRequest = { sessionController.resolveCrossDeviceEgress(false) },
             modifier = Modifier.testTag("dialog_cross_device_egress"),
-            title = { Text("Send Data to ${req.peer.deviceName}?", fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    stringResource(R.string.cross_egress_title, req.peer.deviceName),
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Destination Device: ${req.peer.deviceName} (${req.peer.deviceId})", fontWeight = FontWeight.Medium)
-                    Text("Source App & Tool: ${req.appName} / ${req.toolName}", fontFamily = FontFamily.Monospace)
-                    Text("Classification: ${req.classification.name.lowercase()}", fontWeight = FontWeight.SemiBold)
-                    Text("Fields: ${req.outputFieldKeys.joinToString()}", style = MaterialTheme.typography.bodySmall)
                     Text(
-                        "Allows sending this response once over mTLS LAN. Once transmitted, data cannot be recalled from the remote device.",
+                        stringResource(R.string.cross_egress_dest_label, req.peer.deviceName, req.peer.deviceId),
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        stringResource(R.string.cross_egress_source_label, req.appName, req.toolName),
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        stringResource(
+                            R.string.cross_egress_class_label,
+                            LocalizedStatusFormatter.dataClassificationLabel(req.classification)
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (req.classification == DataClassification.SENSITIVE) Color(0xFFB91C1C) else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        stringResource(R.string.cross_egress_fields_label, req.outputFieldKeys.joinToString()),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (req.classification == DataClassification.SENSITIVE) {
+                        Text(
+                            stringResource(R.string.cross_egress_sensitive_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFB91C1C)
+                        )
+                    }
+                    Text(
+                        stringResource(R.string.cross_egress_notice),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -398,7 +509,7 @@ private fun PhoneAgentAppRoot(
                     onClick = { sessionController.resolveCrossDeviceEgress(true) },
                     modifier = Modifier.testTag("btn_cross_egress_allow")
                 ) {
-                    Text("Allow Once")
+                    Text(stringResource(R.string.action_allow_once))
                 }
             },
             dismissButton = {
@@ -406,7 +517,7 @@ private fun PhoneAgentAppRoot(
                     onClick = { sessionController.resolveCrossDeviceEgress(false) },
                     modifier = Modifier.testTag("btn_cross_egress_deny")
                 ) {
-                    Text("Deny")
+                    Text(stringResource(R.string.action_deny))
                 }
             }
         )
@@ -419,14 +530,16 @@ private fun ChatHomeTab(
     modelState: ModelConfigState,
     onOpenSettings: () -> Unit
 ) {
+    val context = LocalContext.current
     val messages by sessionController.messages.collectAsState()
     val runStatus by sessionController.runStatus.collectAsState()
     val pendingEgress by sessionController.pendingEgress.collectAsState()
     val pendingWriteRetry by sessionController.pendingWriteRetry.collectAsState()
     val restoredPendingWrite by sessionController.restoredPendingWrite.collectAsState()
     val lastError by sessionController.lastError.collectAsState()
+    val lastErrorNotice by sessionController.lastErrorNotice.collectAsState()
 
-    var inputText by remember { mutableStateOf("") }
+    var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -438,7 +551,6 @@ private fun ChatHomeTab(
         runStatus.state == RunState.EXECUTING_TOOL
 
     Column(modifier = Modifier.fillMaxSize().testTag("screen_chat")) {
-        // Explicit cloud provider notice
         if (!modelState.isReady) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
@@ -450,13 +562,13 @@ private fun ChatHomeTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Configure a cloud Model API in Settings to start chatting.",
+                        text = stringResource(R.string.chat_banner_configure_model),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF92400E),
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = onOpenSettings, modifier = Modifier.testTag("btn_chat_go_settings")) {
-                        Text("Settings")
+                        Text(stringResource(R.string.nav_settings))
                     }
                 }
             }
@@ -469,14 +581,13 @@ private fun ChatHomeTab(
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = "Chat messages are sent to ${cfg.providerName} (${cfg.hostLabel()}). Local app data upload is disabled by default.",
+                    text = stringResource(R.string.chat_banner_cloud_notice, cfg.providerName, cfg.hostLabel()),
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF1E40AF)
                 )
             }
         }
 
-        // Messages area
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
@@ -491,9 +602,13 @@ private fun ChatHomeTab(
                         colors = CardDefaults.cardColors(containerColor = Color.White)
                     ) {
                         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("PAOS Personal Agent", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                text = "Ask a general question or ask me to work with your connected PAOS apps (such as Notes and Todo). Write actions always ask for your confirmation first.",
+                                stringResource(R.string.chat_welcome_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = stringResource(R.string.chat_welcome_body),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -519,7 +634,7 @@ private fun ChatHomeTab(
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Write OUTCOME_UNKNOWN (${retry.aapToolName} • key=${retry.idempotencyKey}). New writes are paused until resolved.",
+                        text = stringResource(R.string.chat_pending_write_warning, retry.aapToolName, retry.idempotencyKey),
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         color = Color(0xFF9A3412)
@@ -529,13 +644,13 @@ private fun ChatHomeTab(
                             onClick = { sessionController.retryPendingWriteWithSameKey() },
                             modifier = Modifier.testTag("btn_retry_same_key")
                         ) {
-                            Text("Retry Safe")
+                            Text(stringResource(R.string.chat_btn_safe_retry))
                         }
                         OutlinedButton(
                             onClick = { sessionController.dismissPendingWrite() },
                             modifier = Modifier.testTag("btn_dismiss_pending_write")
                         ) {
-                            Text("Mark Resolved")
+                            Text(stringResource(R.string.chat_btn_mark_resolved))
                         }
                     }
                 }
@@ -551,7 +666,12 @@ private fun ChatHomeTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Previous write had OUTCOME_UNKNOWN before exit (${restored.aapToolName}, key=${restored.idempotencyKey}). Not auto-retried — verify ${restored.appName} first.",
+                        text = stringResource(
+                            R.string.chat_restored_write_warning,
+                            restored.aapToolName,
+                            restored.idempotencyKey,
+                            restored.appName
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF9A3412),
                         modifier = Modifier.weight(1f)
@@ -560,7 +680,7 @@ private fun ChatHomeTab(
                         onClick = { sessionController.dismissPendingWrite() },
                         modifier = Modifier.testTag("btn_dismiss_restored_write")
                     ) {
-                        Text("Dismiss")
+                        Text(stringResource(R.string.chat_btn_mark_resolved))
                     }
                 }
             }
@@ -581,7 +701,7 @@ private fun ChatHomeTab(
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = runStatus.statusMessage ?: runStatus.state.name,
+                        text = LocalizedStatusFormatter.runStateLabel(runStatus.state),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF1E3A8A)
                     )
@@ -592,12 +712,15 @@ private fun ChatHomeTab(
                 ) {
                     Icon(Icons.Default.Stop, contentDescription = null, tint = Color(0xFFB91C1C))
                     Spacer(Modifier.width(4.dp))
-                    Text("Stop", color = Color(0xFFB91C1C))
+                    Text(stringResource(R.string.chat_btn_stop_generation), color = Color(0xFFB91C1C))
                 }
             }
-        } else if (lastError != null) {
+        } else if (lastErrorNotice != null || lastError != null) {
+            val localizedErr = lastErrorNotice?.let {
+                LocalizedStatusFormatter.formatSessionNotice(context, it.code, it.detail)
+            } ?: lastError!!
             Text(
-                text = lastError!!,
+                text = localizedErr,
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
@@ -614,7 +737,7 @@ private fun ChatHomeTab(
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    placeholder = { Text("Ask PAOS Agent...") },
+                    placeholder = { Text(stringResource(R.string.chat_input_placeholder)) },
                     maxLines = 4,
                     enabled = !isRunning,
                     modifier = Modifier.weight(1f).testTag("input_chat_message")
@@ -628,7 +751,10 @@ private fun ChatHomeTab(
                     enabled = !isRunning && inputText.isNotBlank(),
                     modifier = Modifier.testTag("btn_send_chat")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = stringResource(R.string.cd_send)
+                    )
                 }
             }
         }
@@ -641,15 +767,29 @@ private fun ChatHomeTab(
         AlertDialog(
             onDismissRequest = { sessionController.resolveCloudEgress(false) },
             modifier = Modifier.testTag("dialog_egress"),
-            title = { Text("Allow Cloud Data Upload?", fontWeight = FontWeight.Bold) },
+            title = { Text(stringResource(R.string.cloud_egress_title), fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Source: ${req.trustRef.displayOrigin(req.aapToolName)}")
-                    Text("Cloud Provider: ${req.providerName} (${req.endpointHost})")
-                    Text("Data Scope: ${req.dataScope.displayLabel}", fontWeight = FontWeight.Medium)
+                    Text(stringResource(R.string.cloud_egress_source_label, req.trustRef.displayOrigin(req.aapToolName)))
+                    Text(stringResource(R.string.cloud_egress_provider_label, req.providerName, req.endpointHost))
+                    Text(
+                        stringResource(
+                            R.string.cloud_egress_scope_label,
+                            LocalizedStatusFormatter.cloudScopeLabel(req.dataScope)
+                        ),
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (req.dataScope == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) {
+                        Text(
+                            stringResource(R.string.cloud_egress_sensitive_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFB91C1C)
+                        )
+                    }
                     Text(req.outputPreviewSummary, style = MaterialTheme.typography.bodySmall)
                     Text(
-                        text = "Allowing sends this tool output to the cloud provider once. Denied data is never transmitted.",
+                        text = stringResource(R.string.cloud_egress_notice),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -660,7 +800,7 @@ private fun ChatHomeTab(
                     onClick = { sessionController.resolveCloudEgress(true) },
                     modifier = Modifier.testTag("btn_egress_allow_once")
                 ) {
-                    Text("Allow Once")
+                    Text(stringResource(R.string.action_allow_once))
                 }
             },
             dismissButton = {
@@ -668,7 +808,7 @@ private fun ChatHomeTab(
                     onClick = { sessionController.resolveCloudEgress(false) },
                     modifier = Modifier.testTag("btn_egress_deny")
                 ) {
-                    Text("Deny")
+                    Text(stringResource(R.string.action_deny))
                 }
             }
         )
@@ -677,6 +817,8 @@ private fun ChatHomeTab(
 
 @Composable
 private fun ChatBubbleItem(msg: ChatUiMessage) {
+    val context = LocalContext.current
+    val renderedText = LocalizedStatusFormatter.formatChatMessageText(context, msg)
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (msg.isUser) Alignment.End else Alignment.Start
@@ -691,7 +833,7 @@ private fun ChatBubbleItem(msg: ChatUiMessage) {
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "Verified Tool Execution (Local Gateway)",
+                    text = stringResource(R.string.chat_tool_section_header),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF1E3A8A)
@@ -714,7 +856,7 @@ private fun ChatBubbleItem(msg: ChatUiMessage) {
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Text(
-                text = msg.text,
+                text = renderedText,
                 color = when {
                     msg.isUser -> Color.White
                     msg.isError -> Color(0xFF991B1B)
@@ -732,7 +874,7 @@ private fun ToolRecordPill(rec: ToolExecutionRecord) {
     val badgeColor = when {
         rec.outcomeUncertain -> Color(0xFFC2410C)
         rec.cloudEgressBlocked -> Color(0xFFB45309)
-        rec.status == "SUCCESS" || rec.status == "REPLAYED" -> Color(0xFF15803D)
+        rec.status == "SUCCESS" || rec.status == "REPLAYED" || rec.status == "SUCCESS_EGRESS_DENIED" -> Color(0xFF15803D)
         else -> Color(0xFFB91C1C)
     }
     Row(
@@ -752,7 +894,7 @@ private fun ToolRecordPill(rec: ToolExecutionRecord) {
         )
         Spacer(Modifier.width(6.dp))
         Text(
-            text = "${rec.status} • ${rec.durationMs}ms",
+            text = "${LocalizedStatusFormatter.toolRecordStatusLabel(rec)} • ${rec.durationMs}ms",
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
             color = badgeColor
@@ -785,9 +927,9 @@ private fun AppsManagementTab(
             item {
                 Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
                     Column(modifier = Modifier.padding(18.dp)) {
-                        Text("No Agent-native APPs discovered", style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.apps_empty_title), style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(6.dp))
-                        Button(onClick = onRescan) { Text("Rescan Installed Apps") }
+                        Button(onClick = onRescan) { Text(stringResource(R.string.apps_btn_rescan)) }
                     }
                 }
             }
@@ -826,21 +968,29 @@ private fun AppsManagementTab(
                                 .background(statusColor.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Text(app.status.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = statusColor)
+                            Text(
+                                LocalizedStatusFormatter.appStatusLabel(app.status),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = statusColor
+                            )
                         }
                     }
 
                     if (app.status == AppConnectionStatus.IDENTITY_CONFLICT) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Blocked: ${app.statusDetail}",
+                            text = stringResource(R.string.apps_blocked_prefix, app.statusDetail ?: ""),
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFB91C1C)
                         )
                     } else if (app.status == AppConnectionStatus.CONNECTED) {
                         Spacer(Modifier.height(8.dp))
+                        val toolsSummary = app.tools.map { tool ->
+                            "${tool.name} [${LocalizedStatusFormatter.sideEffectLabel(tool.sideEffect)}]"
+                        }.joinToString(", ")
                         Text(
-                            text = "Available Tools (${app.tools.size}): ${app.tools.joinToString(", ") { "${it.name} [${it.sideEffect.name.lowercase()}]" }}",
+                            text = stringResource(R.string.apps_available_tools_format, app.tools.size, toolsSummary),
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -855,13 +1005,17 @@ private fun AppsManagementTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Local APP Permissions", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                stringResource(R.string.apps_local_perms_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
                             if (appGrants.isNotEmpty()) {
                                 TextButton(
                                     onClick = { onRevokeAllLocalPerms(app.identity) },
                                     modifier = Modifier.testTag("btn_revoke_all_${app.appId}")
                                 ) {
-                                    Text("Revoke All")
+                                    Text(stringResource(R.string.apps_btn_revoke_all))
                                 }
                             }
                         }
@@ -876,7 +1030,7 @@ private fun AppsManagementTab(
                                 Column {
                                     Text(perm, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
                                     Text(
-                                        text = if (checked) "Granted locally" else "Denied (default)",
+                                        text = stringResource(if (checked) R.string.apps_perm_granted else R.string.apps_perm_denied),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (checked) Color(0xFF15803D) else Color(0xFFB91C1C)
                                     )
@@ -895,15 +1049,15 @@ private fun AppsManagementTab(
 
                         Text(
                             text = if (providerCfg != null) {
-                                "Cloud Data Egress to ${providerCfg.providerName} (${providerCfg.hostLabel()})"
+                                stringResource(R.string.apps_cloud_egress_title, providerCfg.providerName, providerCfg.hostLabel())
                             } else {
-                                "Cloud Data Egress (configure a model provider first)"
+                                stringResource(R.string.apps_cloud_egress_unconfigured)
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Independent from local read/write permissions. Default is OFF. Revoking stops future uploads and clears affected local model context, but cannot recall data already sent to the provider.",
+                            text = stringResource(R.string.apps_cloud_egress_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -919,7 +1073,11 @@ private fun AppsManagementTab(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Allow sending summaries/titles", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Text(
+                                    stringResource(R.string.apps_cloud_allow_summary),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Switch(
                                     checked = summaryAllowed,
                                     onCheckedChange = { enabled ->
@@ -935,7 +1093,11 @@ private fun AppsManagementTab(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Allow sending full private content", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Text(
+                                    stringResource(R.string.apps_cloud_allow_private),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Switch(
                                     checked = contentAllowed,
                                     onCheckedChange = { enabled ->
@@ -955,7 +1117,11 @@ private fun AppsManagementTab(
             item {
                 Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2))) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text("Blocked Untrusted Services (${rejected.size})", fontWeight = FontWeight.SemiBold, color = Color(0xFF991B1B))
+                        Text(
+                            stringResource(R.string.apps_untrusted_title, rejected.size),
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF991B1B)
+                        )
                         rejected.forEach { rej ->
                             Text("• ${rej.packageName}: ${rej.reason}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF7F1D1D))
                         }
@@ -976,8 +1142,10 @@ private fun SettingsTab(
     onOpenDebugConsole: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val existing = modelState.config
 
+    var currentLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
     var providerName by remember(existing) { mutableStateOf(existing?.providerName ?: "OpenAI-Compatible") }
     var baseUrl by remember(existing) { mutableStateOf(existing?.baseUrl ?: "https://api.openai.com/v1") }
     var apiKeyInput by remember { mutableStateOf("") }
@@ -1003,12 +1171,57 @@ private fun SettingsTab(
             .testTag("screen_settings"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // App Language Card (Phase 3.2)
+        Card(
+            modifier = Modifier.fillMaxWidth().testTag("card_app_language"),
+            colors = CardDefaults.cardColors(containerColor = Color.White)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        stringResource(R.string.settings_language_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.settings_language_current,
+                            stringResource(currentLanguage.labelRes)
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("txt_current_language")
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.settings_language_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LanguageSelectorRadioGroup(
+                    selected = currentLanguage,
+                    onSelect = { option ->
+                        currentLanguage = option
+                        AppLocaleManager.applyOption(option)
+                    }
+                )
+            }
+        }
+
         // Model API Configuration Card
         Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Cloud Model API (OpenAI-Compatible)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "API Keys are encrypted using Android Keystore (AES-256-GCM) and bound to the API Base URL.",
+                    stringResource(R.string.settings_model_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.settings_model_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1016,14 +1229,14 @@ private fun SettingsTab(
                 OutlinedTextField(
                     value = providerName,
                     onValueChange = { providerName = it; saveFeedback = null },
-                    label = { Text("Provider Name") },
+                    label = { Text(stringResource(R.string.settings_field_provider_name)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("input_provider_name")
                 )
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it; saveFeedback = null },
-                    label = { Text("API Base URL (https://...)") },
+                    label = { Text(stringResource(R.string.settings_field_base_url)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("input_base_url")
                 )
@@ -1033,9 +1246,9 @@ private fun SettingsTab(
                     label = {
                         Text(
                             if (modelState.hasBoundApiKey && !endpointChanged) {
-                                "API Key (stored encrypted; leave blank to keep)"
+                                stringResource(R.string.settings_field_api_key_stored)
                             } else {
-                                "API Key (required)"
+                                stringResource(R.string.settings_field_api_key_required)
                             }
                         )
                     },
@@ -1045,7 +1258,7 @@ private fun SettingsTab(
                 )
                 if (endpointChanged) {
                     Text(
-                        text = "Provider or Base URL changed — re-enter API Key to confirm credential binding.",
+                        text = stringResource(R.string.settings_endpoint_changed_warning),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFB45309)
                     )
@@ -1053,7 +1266,7 @@ private fun SettingsTab(
                 OutlinedTextField(
                     value = modelId,
                     onValueChange = { modelId = it; saveFeedback = null },
-                    label = { Text("Model ID (must support Native Tool Calling)") },
+                    label = { Text(stringResource(R.string.settings_field_model_id)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("input_model_id")
                 )
@@ -1061,14 +1274,14 @@ private fun SettingsTab(
                     OutlinedTextField(
                         value = timeoutSec,
                         onValueChange = { timeoutSec = it },
-                        label = { Text("Timeout (s)") },
+                        label = { Text(stringResource(R.string.settings_field_timeout_sec)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("input_timeout_sec")
                     )
                     OutlinedTextField(
                         value = maxTokens,
                         onValueChange = { maxTokens = it },
-                        label = { Text("Max Tokens") },
+                        label = { Text(stringResource(R.string.settings_field_max_tokens)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("input_max_tokens")
                     )
@@ -1103,15 +1316,18 @@ private fun SettingsTab(
                             if (saved.isSuccess) {
                                 apiKeyInput = ""
                                 saveIsError = false
-                                saveFeedback = "Model configuration saved securely."
+                                saveFeedback = context.getString(R.string.settings_feedback_saved)
                             } else {
                                 saveIsError = true
-                                saveFeedback = saved.exceptionOrNull()?.message ?: "Failed to save configuration."
+                                saveFeedback = context.getString(
+                                    R.string.settings_feedback_save_failed,
+                                    saved.exceptionOrNull()?.message ?: ""
+                                )
                             }
                         },
                         modifier = Modifier.weight(1f).testTag("btn_save_model_config")
                     ) {
-                        Text("Save")
+                        Text(stringResource(R.string.settings_btn_save_config))
                     }
 
                     OutlinedButton(
@@ -1119,7 +1335,7 @@ private fun SettingsTab(
                             val provider = modelConfigStore.buildProvider()
                             if (provider == null) {
                                 saveIsError = true
-                                saveFeedback = "Save a valid configuration and API Key first."
+                                saveFeedback = context.getString(R.string.settings_feedback_save_first)
                                 return@OutlinedButton
                             }
                             testing = true
@@ -1136,9 +1352,9 @@ private fun SettingsTab(
                         if (testing) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(6.dp))
-                            Text("Testing...")
+                            Text(stringResource(R.string.settings_btn_testing))
                         } else {
-                            Text("Test Connection")
+                            Text(stringResource(R.string.settings_btn_test_connection))
                         }
                     }
                 }
@@ -1152,9 +1368,9 @@ private fun SettingsTab(
                         )
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            CapabilityStatusRow("1. Network Reachable", report.networkReachable)
-                            CapabilityStatusRow("2. Authentication Valid", report.authValid)
-                            CapabilityStatusRow("3. Native Tool Calling Supported", report.toolCallingSupported)
+                            CapabilityStatusRow(stringResource(R.string.settings_check_network), report.networkReachable)
+                            CapabilityStatusRow(stringResource(R.string.settings_check_auth), report.authValid)
+                            CapabilityStatusRow(stringResource(R.string.settings_check_tools), report.toolCallingSupported)
                             Spacer(Modifier.height(4.dp))
                             Text(report.summary, style = MaterialTheme.typography.bodySmall)
                         }
@@ -1166,9 +1382,13 @@ private fun SettingsTab(
         // Data Privacy Card
         Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Data Privacy & Cloud Egress", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "Local app read/write permissions do NOT automatically grant cloud upload. Manage per-app cloud egress in the Apps tab or revoke all grants below. Note: Revoking authorization stops future uploads and clears affected local model context, but cannot recall data already transmitted to the cloud provider.",
+                    stringResource(R.string.settings_privacy_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.settings_privacy_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1179,7 +1399,7 @@ private fun SettingsTab(
                 ) {
                     Icon(Icons.Default.CloudOff, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text("Revoke All Cloud Data Egress Grants")
+                    Text(stringResource(R.string.settings_btn_revoke_all_egress))
                 }
             }
         }
@@ -1187,9 +1407,13 @@ private fun SettingsTab(
         // Advanced Diagnostics Entry
         Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Advanced Diagnostics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "Inspect AAP v0.1 schemas, manually invoke tools over Binder, and view metadata-only Gateway call history.",
+                    stringResource(R.string.settings_diagnostics_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.settings_diagnostics_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1199,7 +1423,7 @@ private fun SettingsTab(
                 ) {
                     Icon(Icons.Default.Build, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Open Manual Tool & Schema Console")
+                    Text(stringResource(R.string.settings_btn_open_diagnostics))
                 }
             }
         }
@@ -1216,7 +1440,11 @@ private fun CapabilityStatusRow(label: String, ok: Boolean) {
             modifier = Modifier.size(16.dp)
         )
         Text(
-            text = "$label: ${if (ok) "PASS" else "FAIL"}",
+            text = stringResource(
+                R.string.settings_check_row_format,
+                label,
+                stringResource(if (ok) R.string.state_pass else R.string.state_fail)
+            ),
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
             color = if (ok) Color(0xFF166534) else Color(0xFF991B1B)

@@ -37,6 +37,23 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
+enum class SessionNoticeCode {
+    PROVIDER_CHANGED,
+    TASK_ALREADY_RUNNING,
+    MODEL_NOT_CONFIGURED,
+    TASK_STOPPED,
+    RUN_FAILED,
+    SAFE_RETRY_REPLAYED,
+    SAFE_RETRY_SUCCEEDED,
+    SAFE_RETRY_FAILED,
+    CANNOT_DISMISS_WHILE_RUNNING
+}
+
+data class SessionErrorNotice(
+    val code: SessionNoticeCode,
+    val detail: String? = null
+)
+
 data class ChatUiMessage(
     val id: String = UUID.randomUUID().toString(),
     val isUser: Boolean,
@@ -44,7 +61,9 @@ data class ChatUiMessage(
     val toolRecords: List<ToolExecutionRecord> = emptyList(),
     val isError: Boolean = false,
     val hasUncertainWrite: Boolean = false,
-    val timestampIso: String = Instant.now().toString()
+    val timestampIso: String = Instant.now().toString(),
+    val noticeCode: SessionNoticeCode? = null,
+    val noticeDetail: String? = null
 )
 
 data class PendingEgressUi(
@@ -94,6 +113,9 @@ class AgentSessionController(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _lastErrorNotice = MutableStateFlow<SessionErrorNotice?>(null)
+    val lastErrorNotice: StateFlow<SessionErrorNotice?> = _lastErrorNotice.asStateFlow()
+
     private val sessionHistory = mutableListOf<ModelMessage>()
     private val sessionGeneration = AtomicLong(0L)
 
@@ -137,6 +159,7 @@ class AgentSessionController(
                 if (prevFp != null && nextFp != prevFp) {
                     boundProviderFingerprint = nextFp
                     isolateSessionForPolicyChange(
+                        noticeCode = SessionNoticeCode.PROVIDER_CHANGED,
                         notice = "Model provider or configuration changed. Previous conversation context was isolated to prevent cross-provider data leakage."
                     )
                 } else if (prevFp == null && nextFp != null) {
@@ -178,17 +201,19 @@ class AgentSessionController(
         )
     }
 
-    private fun isolateSessionForPolicyChange(notice: String) {
+    private fun isolateSessionForPolicyChange(noticeCode: SessionNoticeCode, notice: String) {
         sessionGeneration.incrementAndGet()
         stopActiveRun()
         synchronized(sessionHistory) { sessionHistory.clear() }
         _messages.value = listOf(
             ChatUiMessage(
                 isUser = false,
-                text = notice
+                text = notice,
+                noticeCode = noticeCode
             )
         )
         _lastError.value = null
+        _lastErrorNotice.value = null
     }
 
     private fun onCloudEgressRevoked(currentGrants: Set<String>) {
@@ -211,12 +236,14 @@ class AgentSessionController(
         if (text.isEmpty()) return
         if (activeJob?.isActive == true) {
             _lastError.value = "A task is already running. Stop it or wait for completion."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.TASK_ALREADY_RUNNING)
             return
         }
 
         val provider = modelConfigStore.buildProvider()
         if (provider == null) {
             _lastError.value = "Model API is not configured. Open Settings to configure Base URL, Model ID, and API Key."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.MODEL_NOT_CONFIGURED)
             return
         }
 
@@ -244,6 +271,7 @@ class AgentSessionController(
         }
 
         _lastError.value = null
+        _lastErrorNotice.value = null
         val myGen = sessionGeneration.get()
         _messages.value = _messages.value + ChatUiMessage(isUser = true, text = text)
 
@@ -300,7 +328,8 @@ class AgentSessionController(
                             text = msg,
                             toolRecords = result.toolRecords,
                             isError = true,
-                            hasUncertainWrite = result.hasUncertainWrite
+                            hasUncertainWrite = result.hasUncertainWrite,
+                            noticeCode = if (result.errorMessage == null) SessionNoticeCode.TASK_STOPPED else null
                         )
                     }
                 }
@@ -308,12 +337,15 @@ class AgentSessionController(
                     val msg = result.errorMessage ?: "Agent run failed."
                     if (sessionGeneration.get() == myGen) {
                         _lastError.value = msg
+                        _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.RUN_FAILED, result.errorMessage)
                         _messages.value = _messages.value + ChatUiMessage(
                             isUser = false,
                             text = msg,
                             toolRecords = result.toolRecords,
                             isError = true,
-                            hasUncertainWrite = result.hasUncertainWrite
+                            hasUncertainWrite = result.hasUncertainWrite,
+                            noticeCode = SessionNoticeCode.RUN_FAILED,
+                            noticeDetail = result.errorMessage
                         )
                     }
                 }
@@ -352,7 +384,8 @@ class AgentSessionController(
         activeJob = scope.launch {
             val res = runtime.retryTimedOutWriteWithSameKey(retry)
             if (res.isSuccess) {
-                val label = if (res.status == ToolExecutionStatus.REPLAYED) {
+                val isReplayed = res.status == ToolExecutionStatus.REPLAYED
+                val label = if (isReplayed) {
                     "Safe retry confirmed original write succeeded (replayed with same idempotencyKey; zero duplicate created)."
                 } else {
                     "Safe retry succeeded with original idempotencyKey."
@@ -361,6 +394,7 @@ class AgentSessionController(
                     _messages.value = _messages.value + ChatUiMessage(
                         isUser = false,
                         text = label,
+                        noticeCode = if (isReplayed) SessionNoticeCode.SAFE_RETRY_REPLAYED else SessionNoticeCode.SAFE_RETRY_SUCCEEDED,
                         toolRecords = listOf(
                             ToolExecutionRecord(
                                 toolCallId = "safe-retry-${retry.operationId}",
@@ -381,7 +415,9 @@ class AgentSessionController(
                 }
             } else {
                 if (sessionGeneration.get() == myGen) {
+                    val detail = res.safeErrorMessage ?: res.status.name
                     _lastError.value = res.safeErrorMessage ?: "Safe retry failed (${res.status})."
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.SAFE_RETRY_FAILED, detail)
                 }
             }
         }
@@ -390,6 +426,7 @@ class AgentSessionController(
     fun dismissPendingWrite(): Boolean {
         if (activeJob?.isActive == true) {
             _lastError.value = "Cannot dismiss unresolved write while a task is running."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.CANNOT_DISMISS_WHILE_RUNNING)
             return false
         }
         return runtime.dismissUnresolvedWrite()
@@ -401,6 +438,7 @@ class AgentSessionController(
         synchronized(sessionHistory) { sessionHistory.clear() }
         _messages.value = emptyList()
         _lastError.value = null
+        _lastErrorNotice.value = null
     }
 
     companion object {

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PAOS 待办</string>
+    <string name="todo_subtitle">离线私密存储 • AAP v0.1 (paos.todo)</string>
+    <string name="todo_cd_new">新建待办</string>
+    <string name="todo_cd_completed">已完成</string>
+    <string name="todo_cd_mark_complete">标记为已完成</string>
+    <string name="todo_metric_total">全部</string>
+    <string name="todo_metric_pending">待完成</string>
+    <string name="todo_metric_completed">已完成</string>
+    <string name="todo_filter_all">全部 (%1$d)</string>
+    <string name="todo_filter_pending">待完成 (%1$d)</string>
+    <string name="todo_filter_completed">已完成 (%1$d)</string>
+    <string name="todo_empty_all">暂无待办事项。\n点击右下角 + 添加待办，或授权手机 Agent 自动创建。</string>
+    <string name="todo_empty_filtered">当前筛选条件下暂无待办。</string>
+    <string name="todo_priority_low">低</string>
+    <string name="todo_priority_normal">普通</string>
+    <string name="todo_priority_high">高</string>
+    <string name="todo_status_pending">待完成</string>
+    <string name="todo_status_completed">已完成</string>
+    <string name="todo_due_prefix">截止：%1$s</string>
+    <string name="todo_new_title">新建待办</string>
+    <string name="todo_field_title">标题 *</string>
+    <string name="todo_field_description">描述（可选）</string>
+    <string name="todo_field_priority">优先级</string>
+    <string name="todo_field_due_date">截止日期（YYYY-MM-DD，可选）</string>
+    <string name="todo_btn_save">保存</string>
+    <string name="todo_btn_cancel">取消</string>
+    <string name="todo_btn_close">关闭</string>
+    <string name="todo_btn_mark_completed">标记为已完成</string>
+    <string name="todo_error_title_empty">标题不能为空。</string>
+    <string name="todo_error_invalid_due_date">截止日期格式无效，请使用 YYYY-MM-DD。</string>
+    <string name="todo_error_save_failed">保存待办失败。</string>
+    <string name="todo_detail_status_priority">状态：%1$s  •  优先级：%2$s</string>
+    <string name="todo_detail_due_date">截止日期：%1$s</string>
+    <string name="todo_detail_no_description">（无描述）</string>
+    <string name="todo_detail_created">创建时间：%1$s</string>
+    <string name="todo_detail_completed">完成时间：%1$s</string>
+</resources>

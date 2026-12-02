@@ -1,0 +1,270 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App Name & Navigation -->
+    <string name="app_name">PAOS Phone Agent</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_apps">Apps</string>
+    <string name="nav_devices">Devices</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Top Bar Titles & Subtitles -->
+    <string name="topbar_title_chat">PAOS Agent</string>
+    <string name="topbar_title_apps">Apps &amp; Permissions</string>
+    <string name="topbar_title_devices">Devices (LAN mTLS)</string>
+    <string name="topbar_title_settings">Settings</string>
+    <string name="topbar_subtitle_model_unconfigured">Model not configured</string>
+    <string name="topbar_subtitle_model_active">%1$s • %2$s</string>
+    <plurals name="topbar_subtitle_connected_apps">
+        <item quantity="one">%1$d connected app</item>
+        <item quantity="other">%1$d connected apps</item>
+    </plurals>
+    <plurals name="topbar_subtitle_paired_devices">
+        <item quantity="one">%1$d paired device</item>
+        <item quantity="other">%1$d paired devices</item>
+    </plurals>
+    <string name="topbar_subtitle_devices_format">%1$s • Server %2$s</string>
+    <string name="topbar_subtitle_settings">Language, Model API, Privacy &amp; Diagnostics</string>
+    <string name="cd_new_chat">New Chat</string>
+    <string name="cd_rescan_apps">Rescan Apps</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_send">Send</string>
+    <string name="cd_refresh_remote_tools">Refresh Remote Tools</string>
+    <string name="cd_clear_history">Clear History</string>
+
+    <!-- Common Actions & States -->
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_close">Close</string>
+    <string name="action_approve">Approve</string>
+    <string name="action_deny">Deny</string>
+    <string name="action_allow_once">Allow Once</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_new">New</string>
+    <string name="state_on">ON</string>
+    <string name="state_off">OFF</string>
+    <string name="state_pass">PASS</string>
+    <string name="state_fail">FAIL</string>
+
+    <!-- Standardized Terminology (Side Effects, Data Classification, Run & Tool States) -->
+    <string name="side_effect_read_only">Read Only</string>
+    <string name="side_effect_write">Write</string>
+    <string name="side_effect_destructive">Destructive</string>
+    <string name="data_class_public">Public</string>
+    <string name="data_class_metadata">Metadata</string>
+    <string name="data_class_private_content">Private Content</string>
+    <string name="data_class_sensitive">Sensitive</string>
+
+    <string name="run_state_idle">Idle</string>
+    <string name="run_state_thinking">Thinking…</string>
+    <string name="run_state_waiting_approval">Waiting for Approval…</string>
+    <string name="run_state_executing_tool">Executing Tool…</string>
+    <string name="run_state_completed">Completed</string>
+    <string name="run_state_failed">Failed</string>
+    <string name="run_state_cancelled">Cancelled</string>
+
+    <string name="tool_status_success">Completed</string>
+    <string name="tool_status_replayed">Replayed</string>
+    <string name="tool_status_success_egress_denied">Succeeded (Return Data Blocked)</string>
+    <string name="tool_status_outcome_unknown">Outcome Unknown</string>
+    <string name="tool_status_denied">Denied</string>
+    <string name="tool_status_egress_blocked">Cloud Upload Blocked</string>
+    <string name="tool_status_failed">Failed</string>
+    <string name="tool_status_cancelled">Cancelled</string>
+
+    <string name="app_status_connected">Connected</string>
+    <string name="app_status_disconnected">Disconnected</string>
+    <string name="app_status_identity_conflict">Identity Conflict</string>
+    <string name="app_status_unavailable">Unavailable</string>
+
+    <string name="device_status_online">Online</string>
+    <string name="device_status_offline">Offline</string>
+    <string name="device_status_paired">Paired</string>
+    <string name="device_type_android">Android Phone</string>
+    <string name="device_type_mac">Mac Desktop</string>
+
+    <!-- Chat Screen -->
+    <string name="chat_banner_configure_model">Configure a cloud Model API in Settings to start chatting.</string>
+    <string name="chat_banner_cloud_notice">Chat messages are sent to %1$s (%2$s). Local app data upload is disabled by default.</string>
+    <string name="chat_welcome_title">PAOS Personal Agent</string>
+    <string name="chat_welcome_body">Ask a general question or ask me to work with your connected PAOS apps (such as Notes and Todo) and paired devices. Write actions always require your explicit confirmation first.</string>
+    <string name="chat_input_placeholder">Ask PAOS Agent…</string>
+    <string name="chat_tool_section_header">Tool Call (Verified by Local Gateway)</string>
+    <string name="chat_pending_write_warning">Outcome Unknown (%1$s • key=%2$s). New writes are paused until resolved to prevent duplicate execution.</string>
+    <string name="chat_btn_safe_retry">Safe Retry</string>
+    <string name="chat_btn_mark_resolved">Mark Resolved</string>
+    <string name="chat_restored_write_warning">A previous write ended with Outcome Unknown before app exit (%1$s • key=%2$s). It was NOT auto-retried — verify %3$s first before marking resolved.</string>
+    <string name="chat_btn_stop_generation">Stop</string>
+
+    <!-- Session Notices & Localized Error Summaries -->
+    <string name="session_notice_provider_changed">Model provider or configuration changed. Previous conversation context was isolated to prevent cross-provider data leakage.</string>
+    <string name="session_notice_already_running">A task is already running. Stop it or wait for completion.</string>
+    <string name="session_notice_model_unconfigured">Model API is not configured. Open Settings to configure Base URL, Model ID, and API Key.</string>
+    <string name="session_notice_task_stopped">Task cancelled by user.</string>
+    <string name="session_notice_run_failed">Agent run failed.</string>
+    <string name="session_notice_run_failed_detail">Agent run failed: %1$s</string>
+    <string name="session_notice_retry_replayed">Safe Retry confirmed the original write already succeeded (replayed with same idempotencyKey; zero duplicate created).</string>
+    <string name="session_notice_retry_succeeded">Safe Retry succeeded with the original idempotencyKey.</string>
+    <string name="session_notice_retry_failed">Safe Retry failed (%1$s).</string>
+    <string name="session_notice_cannot_dismiss_running">Cannot mark unresolved write as resolved while a task is running.</string>
+
+    <!-- Security Modals: Write Approval, Cross-Device Egress, Cloud Egress -->
+    <string name="approval_title_write">Confirm Write Action</string>
+    <string name="approval_title_destructive">Confirm High-Risk Destructive Action</string>
+    <string name="approval_title_remote_write">Confirm Remote Device Write Action</string>
+    <string name="approval_title_remote_destructive">Confirm Remote High-Risk Destructive Action</string>
+    <string name="approval_caller_label">Caller: %1$s</string>
+    <string name="approval_caller_local_agent">Local Phone Agent</string>
+    <string name="approval_caller_manual_debug">Manual Diagnostics Console</string>
+    <string name="approval_caller_remote">Remote Device: %1$s</string>
+    <string name="approval_target_label">Target: %1$s</string>
+    <string name="approval_operation_label">Operation: %1$s (%2$s)</string>
+    <string name="approval_risk_write">This operation will modify or create data in %1$s. Verify the parameters carefully before approving.</string>
+    <string name="approval_risk_destructive">HIGH-RISK WARNING: This destructive operation may permanently delete or overwrite data in %1$s and cannot be undone.</string>
+    <string name="approval_remote_notice">This request originated from a paired remote device over LAN mTLS. Denying prevents execution with zero side effects.</string>
+    <string name="approval_parameters_label">Parameters:</string>
+
+    <string name="cross_egress_title">Confirm Cross-device Egress to %1$s</string>
+    <string name="cross_egress_dest_label">Destination Device: %1$s (%2$s)</string>
+    <string name="cross_egress_source_label">Source App &amp; Tool: %1$s / %2$s</string>
+    <string name="cross_egress_class_label">Data Classification: %1$s</string>
+    <string name="cross_egress_fields_label">Fields: %1$s</string>
+    <string name="cross_egress_sensitive_warning">HIGH SENSITIVITY WARNING: This payload is classified as Sensitive data and is never persistently auto-exported. Approve only if you explicitly intend to share it once.</string>
+    <string name="cross_egress_notice">Allows sending this response once over mTLS LAN. Once transmitted, data cannot be recalled from the remote device.</string>
+
+    <string name="cloud_egress_title">Confirm Cloud Egress</string>
+    <string name="cloud_egress_source_label">Source: %1$s</string>
+    <string name="cloud_egress_provider_label">Cloud Provider: %1$s (%2$s)</string>
+    <string name="cloud_egress_scope_label">Data Scope: %1$s</string>
+    <string name="cloud_egress_sensitive_warning">HIGH SENSITIVITY WARNING: Sensitive data is never auto-uploaded to cloud models.</string>
+    <string name="cloud_egress_notice">Allows uploading this tool output to the cloud provider once. Denied data is never transmitted; once uploaded, it cannot be recalled.</string>
+    <string name="cloud_scope_summary">Metadata / App Summary</string>
+    <string name="cloud_scope_private_content">Private Content</string>
+    <string name="cloud_scope_sensitive">Sensitive (One-Time Only)</string>
+
+    <!-- Apps Management Screen -->
+    <string name="apps_empty_title">No Agent-native APPs discovered</string>
+    <string name="apps_btn_rescan">Rescan Installed Apps</string>
+    <string name="apps_blocked_prefix">Blocked: %1$s</string>
+    <string name="apps_available_tools_format">Available Tools (%1$d): %2$s</string>
+    <string name="apps_local_perms_title">Local App Permissions</string>
+    <string name="apps_btn_revoke_all">Revoke All</string>
+    <string name="apps_perm_granted">Granted locally</string>
+    <string name="apps_perm_denied">Denied (default)</string>
+    <string name="apps_cloud_egress_title">Cloud Egress to %1$s (%2$s)</string>
+    <string name="apps_cloud_egress_unconfigured">Cloud Egress (configure a model provider first)</string>
+    <string name="apps_cloud_egress_hint">Independent from local read/write permissions. Default is OFF. Revoking stops future uploads and clears affected local model context, but cannot recall data already sent to the provider.</string>
+    <string name="apps_cloud_allow_summary">Allow sending metadata / summaries</string>
+    <string name="apps_cloud_allow_private">Allow sending private content</string>
+    <string name="apps_untrusted_title">Blocked Untrusted Services (%1$d)</string>
+
+    <!-- Devices Screen -->
+    <string name="devices_local_id_format">ID: %1$s</string>
+    <string name="devices_server_on">SERVER ON</string>
+    <string name="devices_server_off">SERVER OFF</string>
+    <string name="devices_sha256_format">SHA-256: %1$s</string>
+    <string name="devices_lan_service_title">Phone Gateway LAN Service (mTLS)</string>
+    <string name="devices_lan_service_listening">Listening on %1$s • %2$s</string>
+    <plurals name="devices_trusted_count">
+        <item quantity="one">%1$d trusted device</item>
+        <item quantity="other">%1$d trusted devices</item>
+    </plurals>
+    <string name="devices_lan_service_off_hint">Off by default. Enable only during active foreground LAN pairing or use.</string>
+    <string name="devices_field_bind_ip">Bind IP</string>
+    <string name="devices_field_port">Port</string>
+    <string name="devices_btn_pairing_info">Pairing Info</string>
+    <string name="devices_btn_pair_device">Pair Device</string>
+    <string name="devices_empty_title">No Paired Devices</string>
+    <string name="devices_empty_hint">Tap \"Pair Device\" to paste your Mac Desktop Gateway\'s Pairing Bundle JSON and verify its SHA-256 certificate fingerprint out-of-band.</string>
+    <string name="devices_status_connecting">Connecting via mTLS to %1$s…</string>
+    <string name="devices_status_refresh_result">%1$s: %2$s</string>
+    <string name="devices_status_unpaired">Unpaired \"%1$s\" and revoked all device trust and permissions. Previously transmitted data cannot be recalled.</string>
+    <string name="devices_status_copied_bundle">Copied Phone Pairing Bundle JSON to clipboard.</string>
+    <string name="devices_status_paired_ok">Paired \"%1$s\". Grant tool permissions below if needed.</string>
+    <string name="devices_bundle_dialog_title">Phone Pairing Info (Public Only)</string>
+    <string name="devices_bundle_device_id">Device ID: %1$s</string>
+    <string name="devices_bundle_endpoint">Endpoint: %1$s</string>
+    <string name="devices_bundle_verify_fp">Verify SHA-256 on Mac:\n%1$s</string>
+    <string name="devices_bundle_private_key_note">Private keys remain hardware-bound in Android Keystore and are NEVER exported.</string>
+    <string name="devices_btn_copy_json">Copy JSON</string>
+    <string name="devices_pair_dialog_title">Pair Device (mTLS)</string>
+    <string name="devices_pair_paste_hint">Paste the remote device\'s Pairing Bundle JSON (from ./scripts/desktop.sh cli identity show).</string>
+    <string name="devices_pair_input_label">Pairing Bundle JSON</string>
+    <string name="devices_pair_confirm_fp_title">Confirm Out-of-Band Fingerprint:</string>
+    <string name="devices_pair_name_format">Name: %1$s (%2$s)</string>
+    <string name="devices_pair_sha256_box">SHA-256:\n%1$s</string>
+    <string name="devices_pair_pin_note">Pairing pins this exact certificate. Zero local app permissions are granted automatically.</string>
+    <string name="devices_btn_verify_bundle">Verify Bundle</string>
+    <string name="devices_btn_confirm_pair">Confirm &amp; Pair</string>
+    <string name="devices_error_invalid_json">Invalid Pairing Bundle JSON: %1$s</string>
+    <string name="devices_error_integrity">Certificate bundle integrity check failed: %1$s</string>
+    <string name="devices_error_pair_failed">Failed to pair device: %1$s</string>
+    <string name="devices_toggle_outbound_tools">Use Remote Tools in Phone Agent</string>
+    <string name="devices_remote_tools_authorized">Authorized tools: %1$s</string>
+    <string name="devices_remote_tools_none">No authorized tools on remote peer</string>
+    <string name="devices_remote_cloud_upload">Allow Cloud Egress (Private Content -> %1$s)</string>
+    <string name="devices_incoming_access_title">Incoming Phone Access for %1$s</string>
+    <string name="devices_incoming_access_hint">Separate from local Phone Agent grants. Writes ALWAYS require on-phone confirmation. Sensitive data is never auto-exported. Revoking stops future calls and cancels pending approvals, but cannot recall already-sent data.</string>
+    <string name="devices_export_metadata">Cross-device Egress: Metadata -> %1$s</string>
+    <string name="devices_export_private">Cross-device Egress: Private Content -> %1$s</string>
+    <string name="devices_btn_unpair">Unpair</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_language_title">App Language</string>
+    <string name="settings_language_current">Current: %1$s</string>
+    <string name="settings_language_hint">Changes take effect immediately without losing notes, todos, model config, device pairings, or permissions.</string>
+    <string name="settings_model_title">Cloud Model API (OpenAI-Compatible)</string>
+    <string name="settings_model_hint">API Keys are encrypted using Android Keystore (AES-256-GCM) and bound to the API Base URL.</string>
+    <string name="settings_field_provider_name">Model Provider</string>
+    <string name="settings_field_base_url">API Base URL (https://…)</string>
+    <string name="settings_field_api_key_stored">API Key (stored encrypted; leave blank to keep)</string>
+    <string name="settings_field_api_key_required">API Key (required)</string>
+    <string name="settings_endpoint_changed_warning">Provider or Base URL changed — re-enter API Key to confirm credential binding.</string>
+    <string name="settings_field_model_id">Model ID (Native Tool Calling required)</string>
+    <string name="settings_field_timeout_sec">Timeout (s)</string>
+    <string name="settings_field_max_tokens">Max Tokens</string>
+    <string name="settings_btn_save_config">Save Configuration</string>
+    <string name="settings_btn_test_connection">Test Connection</string>
+    <string name="settings_btn_testing">Testing…</string>
+    <string name="settings_feedback_saved">Model configuration saved securely.</string>
+    <string name="settings_feedback_save_failed">Failed to save configuration: %1$s</string>
+    <string name="settings_feedback_save_first">Save a valid configuration and API Key first.</string>
+    <string name="settings_check_network">1. Network Reachable</string>
+    <string name="settings_check_auth">2. Authentication Valid</string>
+    <string name="settings_check_tools">3. Native Tool Calling Supported</string>
+    <string name="settings_check_row_format">%1$s: %2$s</string>
+    <string name="settings_privacy_title">Data Privacy &amp; Cloud Egress</string>
+    <string name="settings_privacy_hint">Local app read/write permissions do NOT automatically grant cloud upload. Manage per-app Cloud Egress in the Apps tab or revoke all grants below. Revoking stops future uploads and clears affected local model context, but cannot recall data already sent to the cloud provider.</string>
+    <string name="settings_btn_revoke_all_egress">Revoke All Cloud Egress Grants</string>
+    <string name="settings_diagnostics_title">Advanced Diagnostics</string>
+    <string name="settings_diagnostics_hint">Inspect AAP v0.1 schemas, manually invoke tools via SecureToolExecutor, and view metadata-only Gateway call history.</string>
+    <string name="settings_btn_open_diagnostics">Open Advanced Diagnostics</string>
+
+    <!-- Advanced Diagnostics Console -->
+    <string name="diag_title">Advanced Diagnostics</string>
+    <string name="diag_tab_tools">Tools &amp; Schemas</string>
+    <string name="diag_tab_history">Call History (%1$d)</string>
+    <string name="diag_btn_invoke">Invoke</string>
+    <string name="diag_btn_view_schema">View Input Schema</string>
+    <string name="diag_btn_hide_schema">Hide Schema</string>
+    <string name="diag_history_notice">Metadata only (no argument values or raw secrets)</string>
+    <string name="diag_history_ok">OK (%1$dms)</string>
+    <string name="diag_history_keys_none">keys: (none)</string>
+    <string name="diag_history_keys_format">keys: %1$s</string>
+    <string name="diag_missing_perms">Missing local permission(s): %1$s.</string>
+    <string name="diag_raw_json_mode">Raw JSON Arguments Mode</string>
+    <string name="diag_args_json_label">Arguments JSON</string>
+    <string name="diag_write_blocked_warning">Write execution blocked by SecureToolExecutor: unresolved %1$s write \"%2$s\" (key=%3$s) must be resolved in Chat first.</string>
+    <string name="diag_error_invalid_json">Invalid JSON: %1$s</string>
+    <string name="diag_btn_executing">Executing…</string>
+    <string name="diag_btn_execute_tool">Execute %1$s</string>
+    <string name="diag_result_error_header">ERROR: %1$s • %2$dms</string>
+    <string name="diag_result_ok_header">%1$s • %2$dms</string>
+
+    <!-- Foreground Network Service Notification -->
+    <string name="fgs_channel_name">PAOS LAN mTLS Service</string>
+    <string name="fgs_channel_description">Active foreground status for PAOS local-network mTLS device gateway.</string>
+    <string name="fgs_notification_title">PAOS Phone Gateway (LAN mTLS)</string>
+    <string name="fgs_notification_starting">Starting PAOS LAN mTLS service on %1$s:%2$d…</string>
+    <string name="fgs_notification_listening">Listening via mTLS on %1$s</string>
+    <string name="fgs_action_stop_server">Stop Server</string>
+</resources>

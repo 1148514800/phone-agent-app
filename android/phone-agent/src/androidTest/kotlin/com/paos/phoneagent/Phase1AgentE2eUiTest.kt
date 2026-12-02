@@ -65,17 +65,17 @@ class Phase1AgentE2eUiTest {
         }
 
         val testSecretKey = "sk-paos-keystore-verify-secret-42"
-        composeRule.onNodeWithTag("input_provider_name").performTextClearance()
+        composeRule.onNodeWithTag("input_provider_name").performScrollTo().performTextClearance()
         composeRule.onNodeWithTag("input_provider_name").performTextInput("TestOpenAI")
-        composeRule.onNodeWithTag("input_base_url").performTextClearance()
+        composeRule.onNodeWithTag("input_base_url").performScrollTo().performTextClearance()
         composeRule.onNodeWithTag("input_base_url").performTextInput("https://api.example.test/v1")
-        composeRule.onNodeWithTag("input_api_key").performTextInput(testSecretKey)
-        composeRule.onNodeWithTag("input_model_id").performTextClearance()
+        composeRule.onNodeWithTag("input_api_key").performScrollTo().performTextInput(testSecretKey)
+        composeRule.onNodeWithTag("input_model_id").performScrollTo().performTextClearance()
         composeRule.onNodeWithTag("input_model_id").performTextInput("gpt-4o-mini-test")
         composeRule.onNodeWithTag("btn_save_model_config").performScrollTo().performClick()
 
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Model configuration saved securely.", substring = true)
+            composeRule.onAllNodesWithTag("txt_save_feedback")
                 .fetchSemanticsNodes().isNotEmpty()
         }
 

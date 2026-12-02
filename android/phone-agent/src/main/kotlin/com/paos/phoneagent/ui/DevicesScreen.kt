@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +69,7 @@ import com.paos.network.DeviceTrustStore
 import com.paos.network.PairingBundle
 import com.paos.network.ToolDefinitionDigest
 import com.paos.network.TrustedPeerDevice
+import com.paos.phoneagent.R
 import com.paos.phoneagent.security.ModelConfigState
 import com.paos.phoneagent.service.PhoneNetworkForegroundService
 import com.paos.protocol.AapCodec
@@ -99,8 +103,8 @@ fun DevicesTabScreen(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    var bindHost by remember { mutableStateOf(PhoneNetworkServer.detectPreferredBindHost()) }
-    var portText by remember { mutableStateOf(PhoneNetworkServer.DEFAULT_PORT.toString()) }
+    var bindHost by rememberSaveable { mutableStateOf(PhoneNetworkServer.detectPreferredBindHost()) }
+    var portText by rememberSaveable { mutableStateOf(PhoneNetworkServer.DEFAULT_PORT.toString()) }
     var showLocalBundleDialog by remember { mutableStateOf(false) }
     var showPairDialog by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -137,7 +141,7 @@ fun DevicesTabScreen(
                             Column {
                                 Text(keyMaterial.identity.deviceName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = "ID: ${keyMaterial.identity.deviceId}",
+                                    text = stringResource(R.string.devices_local_id_format, keyMaterial.identity.deviceId),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -153,7 +157,7 @@ fun DevicesTabScreen(
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = if (serverRunning) "SERVER ON" else "SERVER OFF",
+                                text = stringResource(if (serverRunning) R.string.devices_server_on else R.string.devices_server_off),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (serverRunning) Color(0xFF15803D) else Color(0xFF475569)
@@ -162,7 +166,10 @@ fun DevicesTabScreen(
                     }
 
                     Text(
-                        text = "SHA-256: ${DeviceCertificateGenerator.formatFingerprint(keyMaterial.identity.certSha256)}",
+                        text = stringResource(
+                            R.string.devices_sha256_format,
+                            DeviceCertificateGenerator.formatFingerprint(keyMaterial.identity.certSha256)
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -177,12 +184,17 @@ fun DevicesTabScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Phone Gateway LAN Service (mTLS)", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                stringResource(R.string.devices_lan_service_title),
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            val trustedCountText = pluralStringResource(R.plurals.devices_trusted_count, peers.size, peers.size)
                             Text(
                                 text = if (serverRunning) {
-                                    "Listening on ${listenEndpoint ?: ""} • ${peers.size} trusted device(s)"
+                                    stringResource(R.string.devices_lan_service_listening, listenEndpoint ?: "", trustedCountText)
                                 } else {
-                                    "Off by default. Enable only during active foreground LAN pairing/use."
+                                    stringResource(R.string.devices_lan_service_off_hint)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -213,14 +225,14 @@ fun DevicesTabScreen(
                             OutlinedTextField(
                                 value = bindHost,
                                 onValueChange = { bindHost = it },
-                                label = { Text("Bind IP") },
+                                label = { Text(stringResource(R.string.devices_field_bind_ip)) },
                                 singleLine = true,
                                 modifier = Modifier.weight(2f)
                             )
                             OutlinedTextField(
                                 value = portText,
                                 onValueChange = { portText = it },
-                                label = { Text("Port") },
+                                label = { Text(stringResource(R.string.devices_field_port)) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
@@ -238,7 +250,7 @@ fun DevicesTabScreen(
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null)
                             Spacer(Modifier.width(4.dp))
-                            Text("Pairing Info")
+                            Text(stringResource(R.string.devices_btn_pairing_info))
                         }
                         Button(
                             onClick = { showPairDialog = true },
@@ -246,7 +258,7 @@ fun DevicesTabScreen(
                         ) {
                             Icon(Icons.Default.AddLink, contentDescription = null)
                             Spacer(Modifier.width(4.dp))
-                            Text("Pair Device")
+                            Text(stringResource(R.string.devices_btn_pair_device))
                         }
                     }
                 }
@@ -277,9 +289,13 @@ fun DevicesTabScreen(
                     colors = CardDefaults.cardColors(containerColor = Color.White)
                 ) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("No Paired Devices", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "Tap 'Pair Device' to paste your Mac Desktop Gateway's Pairing Bundle JSON and verify its SHA-256 certificate fingerprint out-of-band.",
+                            stringResource(R.string.devices_empty_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = stringResource(R.string.devices_empty_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -304,9 +320,13 @@ fun DevicesTabScreen(
                 modelState = modelState,
                 onRefresh = {
                     scope.launch {
-                        statusBanner = "Connecting via mTLS to ${peer.deviceName}..."
+                        statusBanner = context.getString(R.string.devices_status_connecting, peer.deviceName)
                         val refreshed = withContext(Dispatchers.IO) { compositeToolExecutor.refreshPeer(peer) }
-                        statusBanner = "${peer.deviceName}: ${refreshed.statusMessage}"
+                        statusBanner = context.getString(
+                            R.string.devices_status_refresh_result,
+                            peer.deviceName,
+                            refreshed.statusMessage
+                        )
                     }
                 },
                 onToggleOutboundTools = { enabled ->
@@ -316,7 +336,7 @@ fun DevicesTabScreen(
                     trustStore.revoke(peer.deviceId)
                     permissionStore.revokeAllForDevice(peer.deviceId)
                     compositeToolExecutor.removePeerSnapshot(peer.deviceId)
-                    statusBanner = "Unpaired '${peer.deviceName}' and revoked all cross-device permissions."
+                    statusBanner = context.getString(R.string.devices_status_unpaired, peer.deviceName)
                 }
             )
         }
@@ -331,16 +351,27 @@ fun DevicesTabScreen(
         val bundleJson = remember(bundle) { AapCodec.json.encodeToString(PairingBundle.serializer(), bundle) }
         AlertDialog(
             onDismissRequest = { showLocalBundleDialog = false },
-            title = { Text("Phone Pairing Info (Public Only)", fontWeight = FontWeight.Bold) },
+            title = { Text(stringResource(R.string.devices_bundle_dialog_title), fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Device ID: ${bundle.deviceId}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                    Text("Endpoint: ${bundle.endpointUrl}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                     Text(
-                        "Verify SHA-256 on Mac:\n${DeviceCertificateGenerator.formatFingerprint(bundle.certSha256)}",
+                        stringResource(R.string.devices_bundle_device_id, bundle.deviceId),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        stringResource(R.string.devices_bundle_endpoint, bundle.endpointUrl),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        stringResource(
+                            R.string.devices_bundle_verify_fp,
+                            DeviceCertificateGenerator.formatFingerprint(bundle.certSha256)
+                        ),
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.labelSmall
                     )
@@ -359,7 +390,7 @@ fun DevicesTabScreen(
                         )
                     }
                     Text(
-                        "Private keys remain hardware-bound in Android Keystore and are NEVER exported.",
+                        stringResource(R.string.devices_bundle_private_key_note),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -368,14 +399,16 @@ fun DevicesTabScreen(
             confirmButton = {
                 Button(onClick = {
                     clipboard.setText(AnnotatedString(bundleJson))
-                    statusBanner = "Copied Phone Pairing Bundle JSON to clipboard."
+                    statusBanner = context.getString(R.string.devices_status_copied_bundle)
                     showLocalBundleDialog = false
                 }) {
-                    Text("Copy JSON")
+                    Text(stringResource(R.string.devices_btn_copy_json))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showLocalBundleDialog = false }) { Text("Close") }
+                TextButton(onClick = { showLocalBundleDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
             }
         )
     }
@@ -388,7 +421,7 @@ fun DevicesTabScreen(
 
         AlertDialog(
             onDismissRequest = { showPairDialog = false },
-            title = { Text("Pair Remote Device (mTLS)", fontWeight = FontWeight.Bold) },
+            title = { Text(stringResource(R.string.devices_pair_dialog_title), fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -396,13 +429,13 @@ fun DevicesTabScreen(
                 ) {
                     if (verifiedBundle == null) {
                         Text(
-                            "Paste the remote device's Pairing Bundle JSON (from './scripts/desktop.sh cli identity show').",
+                            stringResource(R.string.devices_pair_paste_hint),
                             style = MaterialTheme.typography.bodySmall
                         )
                         OutlinedTextField(
                             value = rawJson,
                             onValueChange = { rawJson = it; parseErr = null },
-                            label = { Text("Pairing Bundle JSON") },
+                            label = { Text(stringResource(R.string.devices_pair_input_label)) },
                             minLines = 4,
                             maxLines = 8,
                             modifier = Modifier.fillMaxWidth().testTag("input_pairing_bundle_json")
@@ -412,13 +445,31 @@ fun DevicesTabScreen(
                         }
                     } else {
                         val b = verifiedBundle!!
-                        Text("Confirm Out-of-Band Fingerprint:", fontWeight = FontWeight.Bold)
-                        Text("Name: ${b.deviceName} (${b.deviceType.displayLabel})", style = MaterialTheme.typography.bodySmall)
-                        Text("ID: ${b.deviceId}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                        Text("Endpoint: ${b.endpointUrl}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(R.string.devices_pair_confirm_fp_title), fontWeight = FontWeight.Bold)
+                        Text(
+                            stringResource(
+                                R.string.devices_pair_name_format,
+                                b.deviceName,
+                                LocalizedStatusFormatter.deviceTypeLabel(b.deviceType)
+                            ),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            stringResource(R.string.devices_bundle_device_id, b.deviceId),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            stringResource(R.string.devices_bundle_endpoint, b.endpointUrl),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))) {
                             Text(
-                                text = "SHA-256:\n${DeviceCertificateGenerator.formatFingerprint(b.certSha256)}",
+                                text = stringResource(
+                                    R.string.devices_pair_sha256_box,
+                                    DeviceCertificateGenerator.formatFingerprint(b.certSha256)
+                                ),
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF92400E),
@@ -426,7 +477,7 @@ fun DevicesTabScreen(
                             )
                         }
                         Text(
-                            "Pairing pins this exact certificate. Zero local app permissions are granted automatically.",
+                            stringResource(R.string.devices_pair_pin_note),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -440,18 +491,18 @@ fun DevicesTabScreen(
                             val parsed = runCatching {
                                 AapCodec.json.decodeFromString(PairingBundle.serializer(), rawJson.trim())
                             }.getOrElse {
-                                parseErr = "Invalid JSON: ${it.message}"
+                                parseErr = context.getString(R.string.devices_error_invalid_json, it.message ?: "")
                                 return@Button
                             }
                             parsed.verifyIntegrity().getOrElse {
-                                parseErr = "Integrity check failed: ${it.message}"
+                                parseErr = context.getString(R.string.devices_error_integrity, it.message ?: "")
                                 return@Button
                             }
                             verifiedBundle = parsed
                         },
                         modifier = Modifier.testTag("btn_verify_and_pair")
                     ) {
-                        Text("Verify Bundle")
+                        Text(stringResource(R.string.devices_btn_verify_bundle))
                     }
                 } else {
                     Button(
@@ -459,21 +510,23 @@ fun DevicesTabScreen(
                             val b = verifiedBundle!!
                             try {
                                 trustStore.pairPeer(b.toTrustedPeer())
-                                statusBanner = "Paired '${b.deviceName}'. Grant tool permissions below if needed."
+                                statusBanner = context.getString(R.string.devices_status_paired_ok, b.deviceName)
                                 showPairDialog = false
                             } catch (e: Exception) {
-                                parseErr = e.message ?: "Failed to pair device."
+                                parseErr = context.getString(R.string.devices_error_pair_failed, e.message ?: "")
                                 verifiedBundle = null
                             }
                         },
                         modifier = Modifier.testTag("btn_confirm_pair_fingerprint")
                     ) {
-                        Text("Confirm & Pair")
+                        Text(stringResource(R.string.devices_btn_confirm_pair))
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showPairDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showPairDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             }
         )
     }
@@ -515,7 +568,7 @@ private fun PairedDeviceCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(peer.deviceName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "${peer.deviceType.displayLabel} • ${peer.deviceId}",
+                        "${LocalizedStatusFormatter.deviceTypeLabel(peer.deviceType)} • ${peer.deviceId}",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -534,25 +587,33 @@ private fun PairedDeviceCard(
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            connectionStatus,
+                            LocalizedStatusFormatter.deviceConnectionStatusLabel(connectionStatus),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = statusColor
                         )
                     }
                     IconButton(onClick = onRefresh, modifier = Modifier.testTag("btn_refresh_peer_${peer.deviceId}")) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh Remote Tools")
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.cd_refresh_remote_tools)
+                        )
                     }
                 }
             }
 
-            // Outbound Toggle: Allow Phone Agent to discover & call remote tools on this device
+            // Outbound Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Use Remote Tools in Phone Agent", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                Text(
+                    stringResource(R.string.devices_toggle_outbound_tools),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
                 Switch(
                     checked = peer.outboundToolsEnabled,
                     onCheckedChange = onToggleOutboundTools
@@ -577,11 +638,14 @@ private fun PairedDeviceCard(
                         Text("${remoteApp.appName} (${remoteApp.appId})", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
                         val toolNames = remoteApp.tools.joinToString(", ") { it.aapToolName }
                         Text(
-                            if (toolNames.isNotBlank()) "Authorized tools: $toolNames" else "No authorized tools on remote peer",
+                            if (toolNames.isNotBlank()) {
+                                stringResource(R.string.devices_remote_tools_authorized, toolNames)
+                            } else {
+                                stringResource(R.string.devices_remote_tools_none)
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace
                         )
-                        // Cloud Egress toggle for remote app data when Phone Agent sends it to Cloud LLM!
                         val firstToolRef = remoteApp.tools.firstOrNull()?.trustRef
                         if (firstToolRef != null && providerFp != null) {
                             val privKey = "${firstToolRef.grantScopeKey}|$providerFp|${CloudEgressDataScope.PRIVATE_CONTENT.id}"
@@ -592,7 +656,10 @@ private fun PairedDeviceCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "Allow Cloud Upload (Private Content -> ${modelState.config?.providerName})",
+                                    stringResource(
+                                        R.string.devices_remote_cloud_upload,
+                                        modelState.config?.providerName ?: ""
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -611,14 +678,14 @@ private fun PairedDeviceCard(
 
             HorizontalDivider()
 
-            // Incoming Layer 2 & Layer 3 Permissions: What this paired Mac may access on THIS Phone
+            // Incoming Layer 2 & Layer 3 Permissions
             Text(
-                "Incoming Phone Access for ${peer.deviceName}",
+                stringResource(R.string.devices_incoming_access_title, peer.deviceName),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "Separate from local Phone Agent grants. Writes ALWAYS require on-phone confirmation. Sensitive data is never auto-exported. Revoking stops future calls but cannot recall already-sent data.",
+                stringResource(R.string.devices_incoming_access_hint),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -634,7 +701,6 @@ private fun PairedDeviceCard(
                     Text("${localApp.appName} (${localApp.appId})", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
                     localApp.tools.forEach { tool ->
                         val toolHash = remember(tool) { ToolDefinitionDigest.compute(tool) }
-                        // Reference permSnapshot so Compose recomposes on permission updates
                         val allowed = remember(permSnapshot, peer.certSha256, localApp.identity.grantScopeKey, toolHash) {
                             permissionStore.isToolAllowed(
                                 peerDeviceId = peer.deviceId,
@@ -651,7 +717,7 @@ private fun PairedDeviceCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "${tool.name} (${tool.sideEffect.name.lowercase()})",
+                                "${tool.name} (${LocalizedStatusFormatter.sideEffectLabel(tool.sideEffect)})",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace
                             )
@@ -674,7 +740,6 @@ private fun PairedDeviceCard(
                             )
                         }
                     }
-                    // Cross-Device Data Egress switches for this app (bound to peer cert + target app identity)
                     val metaAllowed = remember(permSnapshot, peer.certSha256, localApp.identity.grantScopeKey) {
                         permissionStore.isDataEgressAllowed(
                             peerDeviceId = peer.deviceId,
@@ -698,7 +763,11 @@ private fun PairedDeviceCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Export Metadata to ${peer.deviceName}", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            stringResource(R.string.devices_export_metadata, peer.deviceName),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(
                             checked = metaAllowed,
                             onCheckedChange = { enable ->
@@ -721,7 +790,11 @@ private fun PairedDeviceCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Export Private Content to ${peer.deviceName}", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            stringResource(R.string.devices_export_private, peer.deviceName),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(
                             checked = privAllowed,
                             onCheckedChange = { enable ->
@@ -750,7 +823,7 @@ private fun PairedDeviceCard(
                 ) {
                     Icon(Icons.Default.DeleteForever, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text("Unpair & Revoke")
+                    Text(stringResource(R.string.devices_btn_unpair))
                 }
             }
         }
