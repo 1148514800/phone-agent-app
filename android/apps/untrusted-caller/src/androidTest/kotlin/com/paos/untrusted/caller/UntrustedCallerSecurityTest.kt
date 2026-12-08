@@ -82,4 +82,35 @@ class UntrustedCallerSecurityTest {
             securityExceptionThrown
         )
     }
+
+    @Test
+    fun differentlySignedCallerCannotBindToCalendarService() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val intent = Intent(BinderConstants.ACTION_AAP_SERVICE).apply {
+            component = ComponentName("com.paos.calendar", "com.paos.calendar.agent.CalendarAgentService")
+        }
+
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
+            override fun onServiceDisconnected(name: ComponentName?) = Unit
+        }
+
+        var securityExceptionThrown = false
+        var bound = false
+        try {
+            bound = context.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+        } catch (_: SecurityException) {
+            securityExceptionThrown = true
+        } finally {
+            if (bound) {
+                runCatching { context.unbindService(conn) }
+            }
+        }
+
+        assertFalse("Untrusted caller MUST NOT bind to CalendarAgentService", bound)
+        assertTrue(
+            "Expected SecurityException from Android signature-level permission enforcement on Calendar",
+            securityExceptionThrown
+        )
+    }
 }

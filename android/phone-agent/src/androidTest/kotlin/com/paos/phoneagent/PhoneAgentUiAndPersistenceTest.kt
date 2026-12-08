@@ -1,11 +1,13 @@
 package com.paos.phoneagent
 
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -59,9 +61,11 @@ class PhoneAgentUiAndPersistenceTest {
         // 1. Grant notes.read and notes.write via Apps & Permissions tab
         composeRule.onNodeWithTag("tab_apps").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("switch_perm_paos.notes_notes.write").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("screen_apps").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("switch_perm_paos.notes_notes.write"))
         composeRule.onNodeWithTag("switch_perm_paos.notes_notes.write").performClick()
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("switch_perm_paos.notes_notes.read"))
         composeRule.onNodeWithTag("switch_perm_paos.notes_notes.read").performClick()
         composeRule.waitForIdle()
 
@@ -76,8 +80,9 @@ class PhoneAgentUiAndPersistenceTest {
         composeRule.onNodeWithTag("btn_open_debug_console").performScrollTo().performClick()
 
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("btn_invoke_notes.create").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("list_debug_tools").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithTag("list_debug_tools").performScrollToNode(hasTestTag("btn_invoke_notes.create"))
         composeRule.onNodeWithTag("btn_invoke_notes.create").performClick()
 
         composeRule.waitUntil(timeoutMillis = 5_000L) {
@@ -156,8 +161,9 @@ class PhoneAgentUiAndPersistenceTest {
         // Revoke all permissions via Apps tab UI
         composeRule.onNodeWithTag("tab_apps").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("btn_revoke_all_paos.notes").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("screen_apps").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("btn_revoke_all_paos.notes"))
         composeRule.onNodeWithTag("btn_revoke_all_paos.notes").performClick()
         composeRule.waitForIdle()
 

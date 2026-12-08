@@ -80,7 +80,7 @@ run_instrument() {
   echo "[PASS] Verified exact instrumentation summary: $expected_ok"
 }
 
-echo "=== PAOS Phase 0 + 0.1 + 1 + 1.1 + 2 + 3 End-to-End Acceptance Verification ==="
+echo "=== PAOS Phase 0 + 0.1 + 1 + 1.1 + 2 + 3 + 3.2 + 3.3 End-to-End Acceptance Verification ==="
 echo "Git HEAD : $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "Log file : $LOG_FILE"
 
@@ -90,6 +90,7 @@ echo "=== [Step 0] Building All Required Debug, Instrumentation Test APKs & Desk
   :android:phone-agent:assembleDebug :android:phone-agent:assembleDebugAndroidTest \
   :android:apps:notes:assembleDebug :android:apps:notes:assembleDebugAndroidTest \
   :android:apps:todo:assembleDebug :android:apps:todo:assembleDebugAndroidTest \
+  :android:apps:calendar:assembleDebug :android:apps:calendar:assembleDebugAndroidTest \
   :android:apps:untrusted-caller:assembleDebug :android:apps:untrusted-caller:assembleDebugAndroidTest \
   :android:apps:test-fixtures:assembleDebug :android:apps:test-fixtures:assembleDebugAndroidTest \
   :desktop-cli:installDist \
@@ -101,10 +102,23 @@ NOTES_APK="android/apps/notes/build/outputs/apk/debug/notes-debug.apk"
 NOTES_TEST_APK="android/apps/notes/build/outputs/apk/androidTest/debug/notes-debug-androidTest.apk"
 TODO_APK="android/apps/todo/build/outputs/apk/debug/todo-debug.apk"
 TODO_TEST_APK="android/apps/todo/build/outputs/apk/androidTest/debug/todo-debug-androidTest.apk"
+CALENDAR_APK="android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk"
+CALENDAR_TEST_APK="android/apps/calendar/build/outputs/apk/androidTest/debug/calendar-debug-androidTest.apk"
 UNTRUSTED_APK="android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk"
 UNTRUSTED_TEST_APK="android/apps/untrusted-caller/build/outputs/apk/androidTest/debug/untrusted-caller-debug-androidTest.apk"
 FIXTURES_APK="android/apps/test-fixtures/build/outputs/apk/debug/test-fixtures-debug.apk"
 FIXTURES_TEST_APK="android/apps/test-fixtures/build/outputs/apk/androidTest/debug/test-fixtures-debug-androidTest.apk"
+
+echo ""
+echo "=== [Static Permission Audit] Verify Calendar APK requests ZERO INTERNET & ZERO system calendar permissions ==="
+AAPT2_BIN="$ANDROID_HOME/build-tools/${PAOS_ANDROID_BUILD_TOOLS}/aapt2"
+CAL_PERMS="$("$AAPT2_BIN" dump permissions "$CALENDAR_APK" 2>&1 || true)"
+echo "$CAL_PERMS"
+if echo "$CAL_PERMS" | grep -qE "android\.permission\.INTERNET|READ_CALENDAR|WRITE_CALENDAR"; then
+  echo "ERROR: Calendar APK must NOT request INTERNET or system calendar permissions!" >&2
+  exit 1
+fi
+echo "[PASS] Calendar APK requests zero INTERNET and zero system calendar permissions."
 
 ./scripts/emulator.sh start --headless
 SERIAL="$(./scripts/emulator.sh serial)"
@@ -120,6 +134,7 @@ adb -s "$SERIAL" logcat -c || true
 for pkg in \
   com.paos.notes com.paos.notes.test \
   com.paos.todo com.paos.todo.test \
+  com.paos.calendar com.paos.calendar.test \
   com.paos.phoneagent com.paos.phoneagent.test \
   com.paos.untrusted.caller com.paos.untrusted.caller.test \
   com.paos.test.fixtures com.paos.test.fixtures.test; do
@@ -127,24 +142,30 @@ for pkg in \
 done
 
 echo ""
-echo "=== [Criterion A & Phase 2 B] Independent 3-APK Install Order & Launch (Separate Processes/UIDs) ==="
+echo "=== [Criterion A & Phase 3.3] Independent 4-APK Install Order & Launch (Separate Processes/UIDs) ==="
 adb -s "$SERIAL" install -r "$PHONE_AGENT_APK"
 adb -s "$SERIAL" install -r "$NOTES_APK"
 adb -s "$SERIAL" install -r "$TODO_APK"
+adb -s "$SERIAL" install -r "$CALENDAR_APK"
 adb -s "$SERIAL" install -r "$PHONE_AGENT_TEST_APK"
 adb -s "$SERIAL" install -r "$NOTES_TEST_APK"
 adb -s "$SERIAL" install -r "$TODO_TEST_APK"
+adb -s "$SERIAL" install -r "$CALENDAR_TEST_APK"
 
 adb -s "$SERIAL" shell am start -W -n com.paos.phoneagent/.ui.MainActivity
 adb -s "$SERIAL" shell am start -W -n com.paos.notes/.ui.MainActivity
 adb -s "$SERIAL" shell am start -W -n com.paos.todo/.ui.MainActivity
+adb -s "$SERIAL" shell am start -W -n com.paos.calendar/.ui.MainActivity
 sleep 2
 adb -s "$SERIAL" shell ps -A | grep com.paos
 AGENT_UID="$(adb -s "$SERIAL" shell dumpsys package com.paos.phoneagent | awk '/(userId|appId)=/ {print $1; exit}')"
 NOTES_UID="$(adb -s "$SERIAL" shell dumpsys package com.paos.notes | awk '/(userId|appId)=/ {print $1; exit}')"
 TODO_UID="$(adb -s "$SERIAL" shell dumpsys package com.paos.todo | awk '/(userId|appId)=/ {print $1; exit}')"
-echo "Phone Agent UID: $AGENT_UID | Notes UID: $NOTES_UID | Todo UID: $TODO_UID"
-[ -n "$AGENT_UID" ] && [ -n "$NOTES_UID" ] && [ -n "$TODO_UID" ] && [ "$AGENT_UID" != "$NOTES_UID" ] && [ "$AGENT_UID" != "$TODO_UID" ] && [ "$NOTES_UID" != "$TODO_UID" ]
+CALENDAR_UID="$(adb -s "$SERIAL" shell dumpsys package com.paos.calendar | awk '/(userId|appId)=/ {print $1; exit}')"
+echo "Phone Agent UID: $AGENT_UID | Notes UID: $NOTES_UID | Todo UID: $TODO_UID | Calendar UID: $CALENDAR_UID"
+[ -n "$AGENT_UID" ] && [ -n "$NOTES_UID" ] && [ -n "$TODO_UID" ] && [ -n "$CALENDAR_UID" ] \
+  && [ "$AGENT_UID" != "$NOTES_UID" ] && [ "$AGENT_UID" != "$TODO_UID" ] && [ "$AGENT_UID" != "$CALENDAR_UID" ] \
+  && [ "$NOTES_UID" != "$TODO_UID" ] && [ "$NOTES_UID" != "$CALENDAR_UID" ] && [ "$TODO_UID" != "$CALENDAR_UID" ]
 
 echo ""
 echo "=== [Notes Room + Atomic Transaction Test] ==="
@@ -262,7 +283,7 @@ echo "=== [Criterion G] Differently Signed Untrusted Caller Blocked & Decoy Serv
 adb -s "$SERIAL" install -r "$UNTRUSTED_APK"
 adb -s "$SERIAL" install -r "$UNTRUSTED_TEST_APK"
 
-run_instrument "$SERIAL" 2 \
+run_instrument "$SERIAL" 3 \
   -e class com.paos.untrusted.caller.UntrustedCallerSecurityTest \
   com.paos.untrusted.caller.test/androidx.test.runner.AndroidJUnitRunner
 
@@ -597,7 +618,61 @@ adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.notes --locales ""
 adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.todo --locales ""
 
 echo ""
-echo "=== [Privacy Check] Verify Private Note/Todo Bodies & API Keys Never Logged to Logcat ==="
+echo "=== [Phase 3.3 Calendar APP, Three-APP Collaboration, UX Fixes & Bilingual Calendar Screenshots] ==="
+run_instrument "$SERIAL" 3 \
+  -e class com.paos.calendar.CalendarRoomAndToolsTest \
+  com.paos.calendar.test/androidx.test.runner.AndroidJUnitRunner
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.calendar.CalendarUiAndLocalizationE2eTest \
+  com.paos.calendar.test/androidx.test.runner.AndroidJUnitRunner
+
+run_instrument "$SERIAL" 4 \
+  -e class com.paos.phoneagent.Phase33CalendarAndTriAppE2eTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+# Verify Calendar uninstall resilience (Notes & Todo remain fully operational) -> reinstall Calendar
+safe_uninstall "$SERIAL" com.paos.calendar
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.CalendarUninstallResilienceE2eTest#verifyNotesAndTodoRemainOperationalWhenCalendarIsUninstalled \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$SERIAL" install -r "$CALENDAR_APK"
+adb -s "$SERIAL" install -r "$CALENDAR_TEST_APK"
+
+# Seed visible events via Calendar UI test and capture real bilingual Chinese & English Calendar screenshots + cold-restart persistence
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.calendar.CalendarUiAndLocalizationE2eTest \
+  com.paos.calendar.test/androidx.test.runner.AndroidJUnitRunner
+
+SCREENSHOT_P33_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_3"
+mkdir -p "$SCREENSHOT_P33_DIR"
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.calendar --locales zh-CN
+adb -s "$SERIAL" shell am force-stop com.paos.calendar
+adb -s "$SERIAL" shell am start -W -n com.paos.calendar/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/p33_cal_zh.xml
+CAL_ZH_XML="$(adb -s "$SERIAL" shell cat /sdcard/p33_cal_zh.xml)"
+echo "$CAL_ZH_XML" | grep -Fq "PAOS 日历"
+echo "$CAL_ZH_XML" | grep -Fq "今天"
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_P33_DIR/calendar-zh.png"
+echo "[PASS] Calendar persisted Simplified Chinese after cold force-stop restart (screenshot saved)."
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.calendar --locales en
+adb -s "$SERIAL" shell am force-stop com.paos.calendar
+adb -s "$SERIAL" shell am start -W -n com.paos.calendar/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" shell uiautomator dump /sdcard/p33_cal_en.xml
+CAL_EN_XML="$(adb -s "$SERIAL" shell cat /sdcard/p33_cal_en.xml)"
+echo "$CAL_EN_XML" | grep -Fq "PAOS Calendar"
+echo "$CAL_EN_XML" | grep -Fq "Today"
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_P33_DIR/calendar-en.png"
+echo "[PASS] Calendar persisted English after cold force-stop restart (screenshot saved)."
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.calendar --locales ""
+
+echo ""
+echo "=== [Privacy Check] Verify Private Note/Todo/Calendar Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
 for secret in \
   "Typed_via_real_Notes_Compose_UI" \
@@ -610,13 +685,17 @@ for secret in \
   "sk-phase2-mock-key" \
   "sk-phase3-mock-key" \
   "sk-p32-test-key" \
+  "sk-scen-a" \
+  "sk-tri-app" \
+  "sk-scen-d" \
+  "sk-ram-only-draft-999" \
   "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
     exit 1
   fi
 done
-echo "[PASS] Zero private note/todo bodies, API keys, or private keys found in Logcat."
+echo "[PASS] Zero private note/todo/calendar bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 E2E VERIFICATION CHECKS PASSED ==="

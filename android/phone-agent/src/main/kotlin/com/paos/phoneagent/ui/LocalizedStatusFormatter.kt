@@ -53,25 +53,34 @@ object LocalizedStatusFormatter {
         RunState.CANCELLED -> stringResource(R.string.run_state_cancelled)
     }
 
-    @Composable
-    fun toolRecordStatusLabel(rec: ToolExecutionRecord): String = when {
+    /**
+     * Resolves the localized string resource ID for a [ToolExecutionRecord].
+     * Phase 3.3 Fix 10.1: `SUCCESS_EGRESS_DENIED` MUST be checked BEFORE `cloudEgressBlocked`
+     * so committed writes whose return payload was blocked never display as "Cloud Upload Blocked".
+     */
+    @androidx.annotation.StringRes
+    fun resolveToolStatusResId(rec: ToolExecutionRecord): Int = when {
         rec.outcomeUncertain || rec.status == "OUTCOME_UNKNOWN" || rec.status == "TIMEOUT_OUTCOME_UNKNOWN" ->
-            stringResource(R.string.tool_status_outcome_unknown)
-        rec.cloudEgressBlocked || rec.status == "CLOUD_EGRESS_DENIED" ->
-            stringResource(R.string.tool_status_egress_blocked)
+            R.string.tool_status_outcome_unknown
         rec.status == "SUCCESS_EGRESS_DENIED" ->
-            stringResource(R.string.tool_status_success_egress_denied)
+            R.string.tool_status_success_egress_denied
+        rec.cloudEgressBlocked || rec.status == "CLOUD_EGRESS_DENIED" ->
+            R.string.tool_status_egress_blocked
         rec.status == "REPLAYED" ->
-            stringResource(R.string.tool_status_replayed)
+            R.string.tool_status_replayed
         rec.status == "SUCCESS" ->
-            stringResource(R.string.tool_status_success)
+            R.string.tool_status_success
         rec.status == "USER_REJECTED" || rec.status.startsWith("DENIED") ->
-            stringResource(R.string.tool_status_denied)
+            R.string.tool_status_denied
         rec.status == "CANCELLED" ->
-            stringResource(R.string.tool_status_cancelled)
+            R.string.tool_status_cancelled
         else ->
-            stringResource(R.string.tool_status_failed)
+            R.string.tool_status_failed
     }
+
+    @Composable
+    fun toolRecordStatusLabel(rec: ToolExecutionRecord): String =
+        stringResource(resolveToolStatusResId(rec))
 
     @Composable
     fun appStatusLabel(status: AppConnectionStatus): String = when (status) {

@@ -53,6 +53,18 @@ Goal: Deliver complete, natural Simplified Chinese (`zh-CN`) and English (`en`, 
 
 ---
 
+## Phase 3.3 (`v0.4.3`) — Independent Calendar APP & Three-APP Personal Task Management — COMPLETED
+
+Goal: Deliver an independent, offline **PAOS Calendar** APP (`com.paos.calendar` / `paos.calendar`, `v0.1.0`), validate three-APP personal task collaboration (**Notes + Todo + Calendar**) through the generic `PhoneGateway` & `AgentRuntime`, and close the 3 Phase 3.2 UX follow-up items.
+
+- Independent offline **PAOS Calendar** APK (`android/apps/calendar`, zero `INTERNET` and zero system calendar permissions, private `paos_calendar.db`, Compose Material 3 Month View + native pickers + day-1 `zh-CN`/`en` localization via `:android:app-locale`).
+- 4 AAP v0.1 tools (`calendar.list`, `calendar.get`, `calendar.create`, `calendar.update`) with strict ISO-8601 UTC offset & IANA timezone validation, explicit DST gap/overlap rejection, half-open `[startAt, endAt)` interval overlap checks, optimistic `expectedRevision` locking, serialized transactional writes, idempotency-first replay, and privacy-safe `METADATA` write receipts.
+- Minimal generic device date/time/IANA timezone context in `AgentSystemPrompt` (`v1.2.1`) with zero Calendar-specific hardcoding; Calendar remote Mac permissions remain default-OFF.
+- Phase 3.2 UX fixes: `SUCCESS_EGRESS_DENIED` display priority (10.1), Settings draft preservation + RAM-only `TransientApiKeyDraftStore` across language switches (10.2), and in-place `PhoneNetworkForegroundService` notification localization without restarting `PhoneNetworkServer` (10.3).
+- **Gate Status**: **147 distinct / 148 total automated test executions PASS** (`99` JVM/unit/real-mTLS/integrity + `48` distinct / `49` executed Android Emulator E2E + static `aapt2` audit + Calendar bilingual cold-restart screenshots + Logcat zero-leak audit). Real Cloud Model Scenario C, Physical Android Phone Wi-Fi LAN (Criterion O), and Android <= 12 persistence remain **`BLOCKED`** pending live API key / hardware; Phase 3.1 audit P1 items remain tracked prior to Phase 4 Harness integration (see [`docs/CALENDAR_APP.md`](CALENDAR_APP.md) and [`docs/PHASE3_3_REPORT.md`](PHASE3_3_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria: Phase 3 user validation of Criteria **O** and **P** completed.

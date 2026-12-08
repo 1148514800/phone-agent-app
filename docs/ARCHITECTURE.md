@@ -1,12 +1,12 @@
-# Personal Agent OS (PAOS) — System Architecture (Phase 0 -> Phase 3 `v0.4.0`)
+# Personal Agent OS (PAOS) — System Architecture (Phase 0 -> Phase 3.3 `v0.4.3`)
 
 ## 1. Architectural Overview
 
-PAOS replaces brittle GUI automation (screenshots, accessibility scraping, simulated clicks) with a structured, transport-agnostic capability protocol (**AAP v0.1**). Independent Android APKs (`com.paos.phoneagent`, `com.paos.notes`, `com.paos.todo`) communicate locally over Binder/AIDL, and in **Phase 3 (`v0.4.0`)** extend bidirectionally to **Mac Desktop Gateway / Mac CLI** over **Mutual TLS (mTLS) HTTPS** using the exact same AAP v0.1 schemas and a single unified **`SecureToolExecutor`**.
+PAOS replaces brittle GUI automation (screenshots, accessibility scraping, simulated clicks) with a structured, transport-agnostic capability protocol (**AAP v0.1**). Independent Android APKs (`com.paos.phoneagent`, `com.paos.notes`, `com.paos.todo`, `com.paos.calendar`) communicate locally over Binder/AIDL, and extend bidirectionally to **Mac Desktop Gateway / Mac CLI** over **Mutual TLS (mTLS) HTTPS** using the exact same AAP v0.1 schemas and a single unified **`SecureToolExecutor`**.
 
 - **Unified Tool Execution Layer (`SecureToolExecutor`)**: Phone Agent LLM (`AgentRuntime`), Manual Debug Console (`AdvancedDebugConsoleScreen`), Paired Mac remote requests (`PhoneNetworkServer`), and Safe Retries all pass through ONE `SecureToolExecutor` instance enforcing write serialization (`writeMutex`), durable `PendingWriteJournal`, live tool consistency checks, user write approval with timeout/cancellation, and server-namespaced idempotency keys.
-- **Cross-Device Unification (`CompositeDeviceToolExecutor`)**: Local Android Binder apps and paired remote Mac tools (`paos.desktop`) register side-by-side in `ToolRegistry` via `AgentAppTrustRef(deviceId, transportKind, principalId, appId, appName, deviceName)` without any Mac-specific Agent Loop.
-- **Offline Business APKs Preserved**: `PAOS Notes` and `PAOS Todo` remain strictly offline with **zero `INTERNET` permission** and independent Room SQLite databases.
+- **Cross-Device Unification (`CompositeDeviceToolExecutor`)**: Local Android Binder apps and paired remote Mac tools (`paos.desktop`) register side-by-side in `ToolRegistry` via `AgentAppTrustRef(deviceId, transportKind, principalId, appId, appName, deviceName)` without any app-specific or Mac-specific Agent Loop hardcoding.
+- **Offline Business APKs Preserved**: `PAOS Notes`, `PAOS Todo`, and `PAOS Calendar` (`v0.1.0`) remain strictly offline with **zero `INTERNET` permission** (and zero system calendar permissions for Calendar) and independent Room SQLite databases.
 
 See also:
 - [Cross-Device Network Protocol (`docs/DEVICE_PROTOCOL.md`)](DEVICE_PROTOCOL.md)
@@ -83,6 +83,8 @@ See also:
 | `android/phone-agent` | Android APK (`com.paos.phoneagent`) | Owns `com.paos.permission.BIND_AGENT_APP`; holds `INTERNET` strictly for cloud LLM HTTPS calls; `KeystoreSecretStore` (AES-256-GCM), `ModelConfigStore`, `SharedPrefsCloudEgressStore`, `AgentSessionController`, Chat-first Compose UI & isolated `AdvancedDebugConsole`. |
 | `android/apps/notes` | Android APK (`com.paos.notes`) | Independent offline Agent-native Notes APP (zero `INTERNET`) with Room DB (`paos_notes.db`: `notes`, `idempotency_records`), Compose manual UI, and `NotesAgentService`. |
 | `android/apps/todo` | Android APK (`com.paos.todo`) | Independent offline Agent-native Todo APP (zero `INTERNET`) with Room DB (`paos_todo.db`: `todos`, `idempotency_records`), standalone Compose UI, and `TodoAgentService` (`todo.create`, `todo.list`, `todo.get`, `todo.complete`). |
+| `android/apps/calendar` | Android APK (`com.paos.calendar`) | Independent offline Agent-native Calendar APP (zero `INTERNET`, zero system calendar permissions) with Room DB (`paos_calendar.db`: `calendar_events`, `calendar_idempotency_records`), Compose Month View UI, and `CalendarAgentService` (`calendar.list`, `calendar.get`, `calendar.create`, `calendar.update`). |
+| `android/app-locale` | Android Library | Shared lightweight per-app locale helper (`AppCompatDelegate.setApplicationLocales`), localized timestamp formatters, and reusable Compose language pickers shared by all 4 Android APKs. |
 | `android/apps/untrusted-caller` | Android Test APK (`com.paos.untrusted.caller`) | Signed with a separate untrusted keystore (`paos-untrusted-test.jks`) to verify OS-level signature permission rejection and Gateway untrusted-service filtering. |
 | `android/apps/test-fixtures` | Android Test APK (`com.paos.test.fixtures`) | Signed with first-party dev key; used strictly during E2E verification for same-signed non-Gateway caller rejection, duplicate `appId` conflict, slow-response timeout + idempotent retry, and malformed Binder response rejection. |
 | `tests/conformance` | Language-agnostic JSON | Fixed AAP v0.1 conformance vectors executed identically against `InMemoryAapTransport` (JVM) and `BinderAapTransport` (Android). |

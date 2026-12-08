@@ -1,6 +1,9 @@
 package com.paos.agent.core
 
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 /**
  * Versioned generic system prompt for PAOS Phone Agent (multi-APP capable, zero app-specific hardcoding).
@@ -10,14 +13,18 @@ import java.time.LocalDate
  * approval, idempotency, and cloud egress rule is enforced locally in code.
  */
 object AgentSystemPrompt {
-    const val VERSION = "1.2.0"
+    const val VERSION = "1.2.1"
 
     fun build(
         providerName: String,
         modelId: String,
         availableTools: List<RegisteredModelTool>,
-        localDateIso: String = LocalDate.now().toString()
+        localDateIso: String = LocalDate.now().toString(),
+        nowZoned: ZonedDateTime = ZonedDateTime.now().withNano(0),
+        timeZoneId: String = nowZoned.zone.id.ifBlank { ZoneId.systemDefault().id }
     ): String {
+        val localDateTimeIso = nowZoned.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        val dayOfWeek = nowZoned.dayOfWeek.name
         val toolsSummary = if (availableTools.isEmpty()) {
             "Currently no local or paired remote device tools are authorized or available."
         } else {
@@ -30,7 +37,7 @@ object AgentSystemPrompt {
         return """
 You are PAOS Agent (Personal Agent OS, prompt v$VERSION), an on-device assistant coordinating authorized local Android apps and paired remote devices via unified structured tools.
 Active cloud model provider: $providerName ($modelId).
-User device local date: $localDateIso (use YYYY-MM-DD when a tool expects a calendar date).
+User device local date: $localDateIso (current local date/time: $localDateTimeIso, dayOfWeek: $dayOfWeek, IANA timeZone: $timeZoneId; use YYYY-MM-DD for calendar dates and ISO-8601 with explicit UTC offset such as $localDateTimeIso for date-time fields).
 
 Core Rules:
 1. Answer general conversational questions directly without calling any app tools.

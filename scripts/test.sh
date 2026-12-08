@@ -39,6 +39,7 @@ echo "=== 2. Running Android Module Unit Tests ==="
   :android:phone-gateway:testDebugUnitTest \
   :android:apps:notes:testDebugUnitTest \
   :android:apps:todo:testDebugUnitTest \
+  :android:apps:calendar:testDebugUnitTest \
   :android:phone-agent:testDebugUnitTest \
   --console=plain
 
@@ -69,5 +70,6 @@ echo "=== 3. Running Android Instrumented Integration Tests on Verified PAOS Emu
 ANDROID_SERIAL="$PAOS_SERIAL" ./gradlew \
   :android:apps:notes:connectedDebugAndroidTest \
   :android:apps:todo:connectedDebugAndroidTest \
+  :android:apps:calendar:connectedDebugAndroidTest \
   :android:phone-agent:connectedDebugAndroidTest \
   --console=plain

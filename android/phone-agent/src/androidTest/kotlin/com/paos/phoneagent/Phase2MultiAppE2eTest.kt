@@ -1,12 +1,13 @@
 package com.paos.phoneagent
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -72,10 +73,12 @@ class Phase2MultiAppE2eTest {
         // 2. Verify Phone Agent Apps tab displays BOTH apps and their available tools
         composeRule.onNodeWithTag("tab_apps").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("txt_tools_paos.notes").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("screen_apps").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("txt_tools_paos.notes"))
         composeRule.onNodeWithTag("txt_tools_paos.notes").assertIsDisplayed()
-        composeRule.onNodeWithTag("txt_tools_paos.todo").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("txt_tools_paos.todo"))
+        composeRule.onNodeWithTag("txt_tools_paos.todo").assertIsDisplayed()
 
         // 3. Verify strict permission isolation between Notes and Todo
         runBlocking {

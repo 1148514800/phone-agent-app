@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PAOS Calendar</string>
+    <string name="calendar_topbar_title">PAOS Calendar</string>
+    <string name="calendar_btn_today">Today</string>
+    <string name="calendar_cd_prev_month">Previous month</string>
+    <string name="calendar_cd_next_month">Next month</string>
+    <string name="calendar_cd_language">Language</string>
+    <string name="calendar_cd_new_event">New event</string>
+
+    <string name="calendar_selected_day_header">Schedule • %1$s</string>
+    <string name="calendar_selected_day_empty">No events scheduled on this day. Tap + to create one.</string>
+    <string name="calendar_badge_cross_day">Multi-day</string>
+    <string name="calendar_badge_timezone">%1$s</string>
+    <string name="calendar_time_range">%1$s – %2$s</string>
+    <string name="calendar_cross_day_time_range">%1$s → %2$s</string>
+
+    <string name="calendar_dialog_new_title">New Event</string>
+    <string name="calendar_dialog_edit_title">Edit Event</string>
+    <string name="calendar_field_title">Title</string>
+    <string name="calendar_field_description">Description (optional)</string>
+    <string name="calendar_field_start">Start</string>
+    <string name="calendar_field_end">End</string>
+    <string name="calendar_field_timezone">Time zone: %1$s</string>
+    <string name="calendar_btn_pick_date">Date</string>
+    <string name="calendar_btn_pick_time">Time</string>
+    <string name="calendar_btn_save">Save</string>
+    <string name="calendar_btn_save_allow_overlap">Allow Overlap &amp; Save</string>
+    <string name="calendar_btn_cancel">Cancel</string>
+    <string name="calendar_btn_close">Close</string>
+    <string name="calendar_btn_edit">Edit</string>
+
+    <string name="calendar_detail_time_label">Time</string>
+    <string name="calendar_detail_timezone_label">Time zone</string>
+    <string name="calendar_detail_description_label">Description</string>
+    <string name="calendar_detail_no_description">No description</string>
+    <string name="calendar_detail_revision">Revision #%1$d</string>
+
+    <string name="calendar_error_title_blank">Please enter an event title.</string>
+    <string name="calendar_error_end_before_start">End time must be after start time.</string>
+    <string name="calendar_error_dst_gap">Selected local time does not exist due to Daylight Saving Time transition.</string>
+    <string name="calendar_error_dst_overlap">Selected local time is ambiguous due to Daylight Saving Time fallback. Choose another time.</string>
+    <string name="calendar_error_revision_mismatch">This event was modified elsewhere. Close and reopen to review the latest version.</string>
+    <string name="calendar_error_generic">Unable to save event: %1$s</string>
+
+    <string name="calendar_conflict_warning_title">Schedule Conflict Detected</string>
+    <string name="calendar_conflict_warning_body">This time overlaps with existing event(s). Adjust the time or explicitly allow overlap.</string>
+    <string name="calendar_conflict_item_format">• %1$s (%2$s)</string>
+
+    <plurals name="calendar_subtitle_count">
+        <item quantity="one">%1$d event • AAP v0.1</item>
+        <item quantity="other">%1$d events • AAP v0.1</item>
+    </plurals>
+    <plurals name="calendar_day_event_count">
+        <item quantity="one">%1$d event</item>
+        <item quantity="other">%1$d events</item>
+    </plurals>
+</resources>

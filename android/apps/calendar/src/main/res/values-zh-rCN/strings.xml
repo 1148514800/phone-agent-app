@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PAOS 日历</string>
+    <string name="calendar_topbar_title">PAOS 日历</string>
+    <string name="calendar_btn_today">今天</string>
+    <string name="calendar_cd_prev_month">上个月</string>
+    <string name="calendar_cd_next_month">下个月</string>
+    <string name="calendar_cd_language">切换语言</string>
+    <string name="calendar_cd_new_event">新建日程</string>
+
+    <string name="calendar_selected_day_header">日程 • %1$s</string>
+    <string name="calendar_selected_day_empty">当天暂无日程，点击右下角 + 新建日程。</string>
+    <string name="calendar_badge_cross_day">跨天</string>
+    <string name="calendar_badge_timezone">%1$s</string>
+    <string name="calendar_time_range">%1$s – %2$s</string>
+    <string name="calendar_cross_day_time_range">%1$s → %2$s</string>
+
+    <string name="calendar_dialog_new_title">新建日程</string>
+    <string name="calendar_dialog_edit_title">编辑日程</string>
+    <string name="calendar_field_title">标题</string>
+    <string name="calendar_field_description">描述（可选）</string>
+    <string name="calendar_field_start">开始时间</string>
+    <string name="calendar_field_end">结束时间</string>
+    <string name="calendar_field_timezone">时区：%1$s</string>
+    <string name="calendar_btn_pick_date">日期</string>
+    <string name="calendar_btn_pick_time">时间</string>
+    <string name="calendar_btn_save">保存</string>
+    <string name="calendar_btn_save_allow_overlap">允许重叠并保存</string>
+    <string name="calendar_btn_cancel">取消</string>
+    <string name="calendar_btn_close">关闭</string>
+    <string name="calendar_btn_edit">编辑</string>
+
+    <string name="calendar_detail_time_label">时间</string>
+    <string name="calendar_detail_timezone_label">时区</string>
+    <string name="calendar_detail_description_label">描述</string>
+    <string name="calendar_detail_no_description">无描述</string>
+    <string name="calendar_detail_revision">修订版本 #%1$d</string>
+
+    <string name="calendar_error_title_blank">请输入日程标题。</string>
+    <string name="calendar_error_end_before_start">结束时间必须晚于开始时间。</string>
+    <string name="calendar_error_dst_gap">所选本地时间因夏令时跳变不存在，请重新选择。</string>
+    <string name="calendar_error_dst_overlap">所选本地时间因夏令时回拨存在歧义，请选择其他时间。</string>
+    <string name="calendar_error_revision_mismatch">该日程已被其他操作更新，请关闭并重新打开以查看最新版本。</string>
+    <string name="calendar_error_generic">无法保存日程：%1$s</string>
+
+    <string name="calendar_conflict_warning_title">检测到时间冲突</string>
+    <string name="calendar_conflict_warning_body">该时间段与已有日程重叠，请调整时间或明确允许重叠保存。</string>
+    <string name="calendar_conflict_item_format">• %1$s（%2$s）</string>
+
+    <plurals name="calendar_subtitle_count">
+        <item quantity="other">%1$d 条日程 • AAP v0.1</item>
+    </plurals>
+    <plurals name="calendar_day_event_count">
+        <item quantity="other">%1$d 条日程</item>
+    </plurals>
+</resources>

@@ -159,7 +159,7 @@ fun AdvancedDebugConsoleScreen(
 
             if (subTab == 0) {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(16.dp),
+                    modifier = Modifier.fillMaxSize().padding(16.dp).testTag("list_debug_tools"),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(apps, key = { it.identity.grantScopeKey + ":" + it.serviceName }) { app ->

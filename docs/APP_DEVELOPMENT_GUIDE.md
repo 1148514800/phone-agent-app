@@ -1,6 +1,6 @@
 # PAOS Agent-Native APP Development Guide
 
-This guide explains how to build and connect a new independent Android APP (e.g., Calendar, Finance, Fitness) to **Personal Agent OS (PAOS)** using `android/agent-sdk` and **AAP v0.1**, using **PAOS Todo (`android/apps/todo`)** as the complete reference implementation.
+This guide explains how to build and connect a new independent Android APP (e.g., Finance, Fitness, Habit Tracker) to **Personal Agent OS (PAOS)** using `android/agent-sdk`, `android/app-locale`, and **AAP v0.1**, using **PAOS Todo (`android/apps/todo`)** and **PAOS Calendar (`android/apps/calendar`)** as complete reference implementations.
 
 > **Key Architectural Goal**: Adding a new PAOS APP requires **zero changes** to `AgentRuntime`, `PhoneGateway`, `ModelProvider`, or `Phone Agent`'s AndroidManifest!
 
@@ -11,7 +11,7 @@ This guide explains how to build and connect a new independent Android APP (e.g.
 1. Create `android/apps/<your-app>/` and add `include(":android:apps:<your-app>")` to `settings.gradle.kts`.
 2. Configure `build.gradle.kts`:
    - Give your APP a unique `applicationId` (e.g., `com.paos.todo`) and independent Room database file (e.g., `paos_todo.db`).
-   - Depend on `implementation(project(":android:agent-sdk"))` (which transitively provides `:android:protocol-core` and `:android:transport-binder`).
+   - Depend on `implementation(project(":android:agent-sdk"))` (which transitively provides `:android:protocol-core` and `:android:transport-binder`) and `implementation(project(":android:app-locale"))` for day-1 multi-language support (**Follow System / 简体中文 / English**).
    - Sign with the same first-party keystore (`paosDev`) and inject `PAOS_CERT_SHA256` into `BuildConfig` (mirroring `android/apps/todo/build.gradle.kts`).
 3. Keep your APP **strictly least-privilege** in `AndroidManifest.xml`:
    - Do **NOT** request `INTERNET`, `QUERY_ALL_PACKAGES`, Accessibility, or Root unless your own standalone app truly requires network access.

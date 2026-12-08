@@ -102,6 +102,8 @@ import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
 import com.paos.phoneagent.security.ModelConfigState
 import com.paos.phoneagent.security.ModelConfigStore
+import com.paos.phoneagent.security.TransientApiKeyDraftStore
+import com.paos.phoneagent.service.PhoneNetworkForegroundService
 import com.paos.phoneagent.session.AgentSessionController
 import com.paos.phoneagent.session.ChatUiMessage
 import com.paos.protocol.DataClassification
@@ -129,12 +131,16 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as PhoneAgentApplication
+        if (app.phoneNetworkServer.isRunning.value) {
+            PhoneNetworkForegroundService.refreshNotificationIfRunning(this)
+        }
         setContent {
             MaterialTheme(colorScheme = AgentColorScheme) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                     PhoneAgentAppRoot(
                         gateway = app.gateway,
                         modelConfigStore = app.modelConfigStore,
+                        transientApiKeyDraftStore = app.transientApiKeyDraftStore,
                         cloudEgressStore = app.cloudEgressStore,
                         sessionController = app.sessionController,
                         identityStore = app.deviceIdentityStore,
@@ -147,6 +153,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            (application as? PhoneAgentApplication)?.transientApiKeyDraftStore?.clear()
+        }
+        super.onDestroy()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -154,6 +167,7 @@ class MainActivity : AppCompatActivity() {
 private fun PhoneAgentAppRoot(
     gateway: PhoneGateway,
     modelConfigStore: ModelConfigStore,
+    transientApiKeyDraftStore: TransientApiKeyDraftStore,
     cloudEgressStore: CloudEgressStore,
     sessionController: AgentSessionController,
     identityStore: AndroidDeviceIdentityStore,
@@ -347,6 +361,7 @@ private fun PhoneAgentAppRoot(
                     )
                     3 -> SettingsTab(
                         modelConfigStore = modelConfigStore,
+                        transientApiKeyDraftStore = transientApiKeyDraftStore,
                         modelState = modelState,
                         cloudEgressStore = cloudEgressStore,
                         onOpenDebugConsole = { showDebugConsole = true }
@@ -873,8 +888,9 @@ private fun ChatBubbleItem(msg: ChatUiMessage) {
 private fun ToolRecordPill(rec: ToolExecutionRecord) {
     val badgeColor = when {
         rec.outcomeUncertain -> Color(0xFFC2410C)
+        rec.status == "SUCCESS_EGRESS_DENIED" -> Color(0xFF15803D)
         rec.cloudEgressBlocked -> Color(0xFFB45309)
-        rec.status == "SUCCESS" || rec.status == "REPLAYED" || rec.status == "SUCCESS_EGRESS_DENIED" -> Color(0xFF15803D)
+        rec.status == "SUCCESS" || rec.status == "REPLAYED" -> Color(0xFF15803D)
         else -> Color(0xFFB91C1C)
     }
     Row(
@@ -1137,6 +1153,7 @@ private fun AppsManagementTab(
 @Composable
 private fun SettingsTab(
     modelConfigStore: ModelConfigStore,
+    transientApiKeyDraftStore: TransientApiKeyDraftStore,
     modelState: ModelConfigState,
     cloudEgressStore: CloudEgressStore,
     onOpenDebugConsole: () -> Unit
@@ -1144,14 +1161,18 @@ private fun SettingsTab(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val existing = modelState.config
+    val savedConfigKey = existing?.let {
+        "${it.providerName}|${it.baseUrl}|${it.modelId}|${it.timeoutMs}|${it.maxOutputTokens}"
+    }
 
     var currentLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
-    var providerName by remember(existing) { mutableStateOf(existing?.providerName ?: "OpenAI-Compatible") }
-    var baseUrl by remember(existing) { mutableStateOf(existing?.baseUrl ?: "https://api.openai.com/v1") }
-    var apiKeyInput by remember { mutableStateOf("") }
-    var modelId by remember(existing) { mutableStateOf(existing?.modelId ?: "") }
-    var timeoutSec by remember(existing) { mutableStateOf(((existing?.timeoutMs ?: 30_000L) / 1000L).toString()) }
-    var maxTokens by remember(existing) { mutableStateOf((existing?.maxOutputTokens ?: 1024).toString()) }
+    var providerName by rememberSaveable(savedConfigKey) { mutableStateOf(existing?.providerName ?: "OpenAI-Compatible") }
+    var baseUrl by rememberSaveable(savedConfigKey) { mutableStateOf(existing?.baseUrl ?: "https://api.openai.com/v1") }
+    // Unsaved API key draft lives ONLY in RAM (TransientApiKeyDraftStore), never in SavedState / Bundle / disk.
+    var apiKeyInput by remember { mutableStateOf(transientApiKeyDraftStore.peek()) }
+    var modelId by rememberSaveable(savedConfigKey) { mutableStateOf(existing?.modelId ?: "") }
+    var timeoutSec by rememberSaveable(savedConfigKey) { mutableStateOf(((existing?.timeoutMs ?: 30_000L) / 1000L).toString()) }
+    var maxTokens by rememberSaveable(savedConfigKey) { mutableStateOf((existing?.maxOutputTokens ?: 1024).toString()) }
 
     var saveFeedback by remember { mutableStateOf<String?>(null) }
     var saveIsError by remember { mutableStateOf(false) }
@@ -1207,6 +1228,7 @@ private fun SettingsTab(
                     onSelect = { option ->
                         currentLanguage = option
                         AppLocaleManager.applyOption(option)
+                        PhoneNetworkForegroundService.refreshNotificationIfRunning(context)
                     }
                 )
             }
@@ -1242,7 +1264,11 @@ private fun SettingsTab(
                 )
                 OutlinedTextField(
                     value = apiKeyInput,
-                    onValueChange = { apiKeyInput = it; saveFeedback = null },
+                    onValueChange = {
+                        apiKeyInput = it
+                        transientApiKeyDraftStore.update(it)
+                        saveFeedback = null
+                    },
                     label = {
                         Text(
                             if (modelState.hasBoundApiKey && !endpointChanged) {
@@ -1315,6 +1341,7 @@ private fun SettingsTab(
                             val saved = modelConfigStore.saveConfig(cfg, apiKeyInput.takeIf { it.isNotBlank() })
                             if (saved.isSuccess) {
                                 apiKeyInput = ""
+                                transientApiKeyDraftStore.clear()
                                 saveIsError = false
                                 saveFeedback = context.getString(R.string.settings_feedback_saved)
                             } else {

@@ -17,6 +17,7 @@ import com.paos.phoneagent.security.KeystoreSecretStore
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.security.SharedPrefsCloudEgressStore
 import com.paos.phoneagent.security.SharedPrefsPendingWriteJournal
+import com.paos.phoneagent.security.TransientApiKeyDraftStore
 import com.paos.phoneagent.session.AgentSessionController
 import com.paos.phoneagent.session.SharedUiInteractionCoordinator
 import com.paos.transport.https.CompositeDeviceToolExecutor
@@ -36,6 +37,7 @@ class PhoneAgentApplication : Application() {
 
     val secretStore: KeystoreSecretStore by lazy { KeystoreSecretStore(this) }
     val modelConfigStore: ModelConfigStore by lazy { ModelConfigStore(this, secretStore) }
+    val transientApiKeyDraftStore: TransientApiKeyDraftStore by lazy { TransientApiKeyDraftStore() }
     val cloudEgressStore: SharedPrefsCloudEgressStore by lazy { SharedPrefsCloudEgressStore(this) }
     val pendingWriteJournal: SharedPrefsPendingWriteJournal by lazy { SharedPrefsPendingWriteJournal(this) }
 

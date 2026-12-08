@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Phase 3.3 Calendar APP requires ZERO dangerous permissions, NO Internet,
+         NO system calendar permissions, NO Accessibility Service, NO Root, and NO QUERY_ALL_PACKAGES. -->
+
+    <application
+        android:name=".CalendarApplication"
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AppCompat.Light.NoActionBar">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Auto-stores AppCompat per-app locale on Android 12 and below (API 26–32) -->
+        <service
+            android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
+            android:enabled="false"
+            android:exported="false">
+            <meta-data
+                android:name="autoStoreLocales"
+                android:value="true" />
+        </service>
+
+        <!-- Protected by signature-level custom permission owned by com.paos.phoneagent
+             AND runtime UID + package + certificate SHA-256 verification on every call. -->
+        <service
+            android:name=".agent.CalendarAgentService"
+            android:exported="true"
+            android:permission="com.paos.permission.BIND_AGENT_APP">
+            <intent-filter>
+                <action android:name="com.paos.action.AAP_SERVICE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

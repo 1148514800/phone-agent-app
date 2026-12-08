@@ -54,13 +54,14 @@ class LocalizationResourcesIntegrityTest {
     }
 
     @Test
-    fun `all 4 Android modules have complete matching en and zh-rCN string resources and identical format placeholders`() {
+    fun `all 5 Android modules have complete matching en and zh-rCN string resources and identical format placeholders`() {
         val root = resolveRepoRoot()
         val resRoots = listOf(
             File(root, "android/app-locale/src/main/res"),
             File(root, "android/phone-agent/src/main/res"),
             File(root, "android/apps/notes/src/main/res"),
-            File(root, "android/apps/todo/src/main/res")
+            File(root, "android/apps/todo/src/main/res"),
+            File(root, "android/apps/calendar/src/main/res")
         )
 
         for (resRoot in resRoots) {
@@ -100,12 +101,13 @@ class LocalizationResourcesIntegrityTest {
     }
 
     @Test
-    fun `all 3 APPs configure locales_config xml AppLocalesMetadataHolderService and AppCompat theme`() {
+    fun `all 4 APPs configure locales_config xml AppLocalesMetadataHolderService and AppCompat theme`() {
         val root = resolveRepoRoot()
         val appDirs = listOf(
             File(root, "android/phone-agent/src/main"),
             File(root, "android/apps/notes/src/main"),
-            File(root, "android/apps/todo/src/main")
+            File(root, "android/apps/todo/src/main"),
+            File(root, "android/apps/calendar/src/main")
         )
 
         for (dir in appDirs) {
@@ -130,6 +132,7 @@ class LocalizationResourcesIntegrityTest {
         val uiFiles = listOf(
             File(root, "android/apps/notes/src/main/kotlin/com/paos/notes/ui/MainActivity.kt"),
             File(root, "android/apps/todo/src/main/kotlin/com/paos/todo/ui/MainActivity.kt"),
+            File(root, "android/apps/calendar/src/main/kotlin/com/paos/calendar/ui/MainActivity.kt"),
             File(root, "android/phone-agent/src/main/kotlin/com/paos/phoneagent/ui/MainActivity.kt"),
             File(root, "android/phone-agent/src/main/kotlin/com/paos/phoneagent/ui/DevicesScreen.kt"),
             File(root, "android/phone-agent/src/main/kotlin/com/paos/phoneagent/ui/AdvancedDebugConsole.kt")
