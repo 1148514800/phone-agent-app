@@ -1,6 +1,6 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3.4 (`v0.4.4`): Phone Agent UX Upgrade (SSE Streaming, Real-Time Events, Encrypted Session History, Safe Static Markdown, Voice Input & Generic `BUSINESS_REJECTED` Semantics), Three-APP Collaboration (`Notes + Todo + Calendar v0.1.1`), Multi-Language Support (`zh-CN` / `en`), Security-Hardened Mac <-> Android LAN Interconnect (mTLS), Unified `SecureToolExecutor`, Desktop Gateway & Mac CLI**
+**Phase 3.5 (`v0.4.5`): Scheduled Tasks & Proactive Agent (Android WorkManager, Local Rule & Read-Only AI Tasks, Unified `RunCoordinator`, Independent Task Authorization, Privacy-Safe Notifications & Phase 3.4 Security Pre-Fixes), SSE Streaming, Encrypted Local History, Voice Input, Three-APP Collaboration (`Notes + Todo + Calendar v0.1.1`), Multi-Language Support (`zh-CN` / `en`), Security-Hardened Mac <-> Android LAN Interconnect (mTLS), Unified `SecureToolExecutor`, Desktop Gateway & Mac CLI**
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -10,7 +10,8 @@ Phase 3 extends PAOS across **Mac and Android** over **Mutual TLS (mTLS) HTTPS w
 3. **Mac Desktop Gateway & Mac CLI** (`desktop-gateway/`, `desktop-cli/`, `scripts/desktop.sh`) — isolated under `$PAOS_ENV_ROOT/desktop` (`0600` keys), exposing 3 strictly `READ_ONLY` synthetic demo tools (`paos.desktop`: `desktop.status`, `desktop.demo.list`, `desktop.demo.get`) with path-traversal & symlink defenses, plus runnable Mac CLI commands.
 4. **Phone Gateway Network Service & Devices UI** (`android/phone-gateway/`, `android/phone-agent/` `v0.4.0`) — hardware-backed `AndroidKeyStore` EC P-256 device identity, default-OFF foreground mTLS HTTPS server (`PhoneNetworkServer`), new **Devices** tab (`Chat` / `Apps` / `Devices` / `Settings`), 3-layer cross-device authorization, and shared on-phone write approval modals.
 5. **Independent Offline Business APKs** — **PAOS Notes** (`com.paos.notes`), **PAOS Todo** (`com.paos.todo`), and **PAOS Calendar** (`com.paos.calendar`, `v0.1.1`), each with private Room SQLite storage, independent per-app localization (`:android:app-locale`), and **zero `INTERNET` permission** (and zero system calendar permissions for Calendar).
-6. **Phone Agent Daily Interaction Upgrade (`v0.4.4`)** — OpenAI-compatible SSE streaming (`stream=true`, multi-chunk `tool_calls`, stop/cancel), real-time `AgentRunEvent` updates, pure static Compose Markdown, AndroidKeyStore AES-256-GCM encrypted local history (`paos_sessions.db`, read-only viewing), on-device-first voice input (composer-only, never auto-sends), and generic `BUSINESS_REJECTED` (`-32009`) write-outcome semantics.
+6. **Phone Agent Daily Interaction Upgrade (`v0.4.4`)** — OpenAI-compatible SSE streaming (`stream=true`, multi-chunk `tool_calls`, stop/cancel), real-time `AgentRunEvent` updates, pure static Compose Markdown, AndroidKeyStore AES-256-GCM encrypted local history (`paos_sessions.db`, provenance-tracked revocation redaction, read-only viewing), on-device-first voice input (lifecycle-cancelled, composer-only, never auto-sends), and generic `BUSINESS_REJECTED` (`-32009`) write-outcome semantics.
+7. **Proactive Scheduled Tasks (`v0.4.5`)** — User-configured **Local Rule (Offline)** and **Read-Only AI** scheduled tasks via AndroidX `WorkManager`, deterministic IANA/DST `ScheduleCalculator`, encrypted `paos_proactive.db` with atomic `occurrenceId` claiming, unified `RunCoordinator` (manual chat priority), independent revision-bound task authorization, and privacy-safe notifications (`POST_NOTIFICATIONS`, title & generic status only).
 
 ---
 
@@ -32,7 +33,7 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.4, Streaming/History/Voice/Chat/Apps/Devices/Settings)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.5, Chat/Tasks/Apps/Devices/Settings)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, zero INTERNET)
@@ -68,7 +69,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.4.4`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.4.5`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.2`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.1`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.1`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
@@ -78,10 +79,10 @@ Built artifacts:
 ### 3. Run Automated Tests
 
 ```bash
-# Pure-JVM protocol, SecureToolExecutor, Agent Runtime, SSE streaming, real mTLS HTTPS, Desktop Gateway/CLI, Calendar time/DST, localization integrity & Android unit tests (111 tests)
+# Pure-JVM protocol, SecureToolExecutor, Agent Runtime, SSE streaming, proactive scheduler/DST/policy, real mTLS HTTPS, Desktop Gateway/CLI, Calendar time/DST, localization integrity & Android unit tests (124 tests)
 ./scripts/test.sh --jvm-only
 
-# Full automated E2E suite on dedicated Android 35 emulator + real macOS Desktop Gateway/CLI: Phase 0–3.4 (52 distinct / 54 executed passes)
+# Full automated E2E suite on dedicated Android 35 emulator + real macOS Desktop Gateway/CLI + real WorkManager auto-trigger: Phase 0–3.5 (56 distinct / 58 executed passes)
 ./scripts/e2e-verify.sh
 
 # Mac Desktop Gateway & CLI shortcuts
@@ -129,6 +130,8 @@ Interactive Phase 1 walkthrough:
 - [PAOS Calendar APP Specification (`v0.1.1`)](docs/CALENDAR_APP.md)
 - [Streaming Model & Real-Time Agent Events (`v0.4.4`)](docs/STREAMING_MODEL.md)
 - [Encrypted Local Session Management & Voice Input (`v0.4.4`)](docs/SESSION_MANAGEMENT.md)
+- [Proactive Agent & Scheduled Tasks Architecture (`v0.4.5`)](docs/PROACTIVE_AGENT.md)
+- [Android Task Scheduler & DST Semantics (`v0.4.5`)](docs/TASK_SCHEDULER.md)
 - [Phase 1 Security & Privacy Model](docs/SECURITY_AND_PRIVACY.md)
 - [Isolated macOS Environment Guide](docs/ENVIRONMENT.md)
 - [Phased Development Roadmap](docs/ROADMAP.md)
@@ -146,3 +149,4 @@ Interactive Phase 1 walkthrough:
 - [Phase 3.2 (`v0.4.2`) Multi-Language Acceptance Report](docs/PHASE3_2_REPORT.md)
 - [Phase 3.3 (`v0.4.3`) Calendar APP & Three-APP Collaboration Report](docs/PHASE3_3_REPORT.md)
 - [Phase 3.4 (`v0.4.4`) Phone Agent UX Upgrade Acceptance Report](docs/PHASE3_4_REPORT.md)
+- [Phase 3.5 (`v0.4.5`) Scheduled Tasks & Proactive Agent Acceptance Report](docs/PHASE3_5_REPORT.md)

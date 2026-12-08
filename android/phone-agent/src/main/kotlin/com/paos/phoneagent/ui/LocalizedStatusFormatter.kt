@@ -152,6 +152,16 @@ object LocalizedStatusFormatter {
             detail ?: "FAILED"
         )
         SessionNoticeCode.CANNOT_DISMISS_WHILE_RUNNING -> context.getString(R.string.session_notice_cannot_dismiss_running)
+        SessionNoticeCode.HISTORY_REDACTED_ON_REVOCATION -> context.getString(R.string.session_notice_history_redacted)
+        SessionNoticeCode.HISTORY_STORAGE_ERROR -> if (!detail.isNullOrBlank()) {
+            context.getString(R.string.session_notice_history_error_detail, detail)
+        } else {
+            context.getString(R.string.session_notice_history_error)
+        }
+        SessionNoticeCode.BACKGROUND_TASK_RUNNING -> context.getString(
+            R.string.session_notice_background_task_running,
+            detail ?: ""
+        )
     }
 
     fun formatChatMessageText(context: Context, msg: ChatUiMessage): String {

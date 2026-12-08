@@ -241,28 +241,35 @@ fun ChatHistoryDialog(
             }
         },
         text = {
-            if (conversations.isEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = stringResource(R.string.history_empty),
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = stringResource(R.string.history_privacy_retention_notice),
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("txt_history_empty")
+                    modifier = Modifier.testTag("txt_history_privacy_notice")
                 )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(conversations, key = { it.conversationId }) { conv ->
-                        val isSelected = conv.conversationId == activeConversationId
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSelectConversation(conv.conversationId)
-                                    onDismiss()
-                                }
-                                .testTag("item_conv_${conv.conversationId}"),
+                if (conversations.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.history_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("txt_history_empty")
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(conversations, key = { it.conversationId }) { conv ->
+                            val isSelected = conv.conversationId == activeConversationId
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectConversation(conv.conversationId)
+                                        onDismiss()
+                                    }
+                                    .testTag("item_conv_${conv.conversationId}"),
                             colors = CardDefaults.cardColors(
                                 containerColor = if (isSelected) Color(0xFFDBEAFE) else Color(0xFFF8FAFC)
                             )
@@ -317,6 +324,7 @@ fun ChatHistoryDialog(
                         }
                     }
                 }
+            }
             }
         },
         confirmButton = {

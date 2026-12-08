@@ -91,6 +91,16 @@ object AppLocaleManager {
         return if (!locales.isEmpty) locales[0] else Locale.getDefault()
     }
 
+    /** Creates a Context configured with the active per-app locale for notifications/background formatting. */
+    fun createLocalizedContext(base: Context): Context {
+        val appLocales = AppCompatDelegate.getApplicationLocales()
+        val targetLocale = if (!appLocales.isEmpty) appLocales[0] else activeLocale(base)
+        if (targetLocale == null) return base
+        val cfg = android.content.res.Configuration(base.resources.configuration)
+        cfg.setLocale(targetLocale)
+        return base.createConfigurationContext(cfg)
+    }
+
     /** Formats an ISO-8601 timestamp string using the active app locale (preserves raw fallback on parse error). */
     fun formatIsoTimestamp(iso: String, context: Context): String {
         val trimmed = iso.trim()

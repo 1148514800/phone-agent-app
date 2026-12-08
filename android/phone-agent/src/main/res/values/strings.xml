@@ -319,4 +319,123 @@
     <string name="voice_online_consent_title">Online Speech Recognition Notice</string>
     <string name="voice_online_consent_body">On-device speech recognition is unavailable on this device. Continuing will use the Android system online speech recognition service to convert your voice to text. Transcripts are only placed into the input box and are never sent automatically.</string>
     <string name="voice_online_consent_agree">Allow &amp; Start</string>
+    <string name="session_notice_history_redacted">This derived reply was cleared locally because the underlying cloud data authorization was revoked.</string>
+    <string name="session_notice_history_error">Local encrypted history storage operation failed.</string>
+    <string name="session_notice_history_error_detail">History storage error: %1$s</string>
+    <string name="history_privacy_retention_notice">History is encrypted on-device for local display only. Revoking cloud data authorization stops related runs and clears affected derived replies without deleting original app data.</string>
+    <string name="session_notice_background_task_running">Background task \"%1$s\" is currently running. Cancel it first to start chatting.</string>
+
+    <!-- Phase 3.5 Proactive Scheduled Tasks -->
+    <string name="nav_tasks">Tasks</string>
+    <string name="topbar_title_tasks">Scheduled Tasks</string>
+    <string name="topbar_subtitle_tasks_count">%1$d / %2$d enabled</string>
+    <string name="topbar_subtitle_tasks_paused">Global scheduling paused</string>
+    <string name="cd_new_task">New scheduled task</string>
+    <string name="chat_banner_bg_task_running">Background task running: %1$s</string>
+    <string name="chat_btn_cancel_bg_task">Cancel Task</string>
+
+    <string name="proactive_global_pause_title">Pause All Scheduled Tasks</string>
+    <string name="proactive_global_pause_desc">Blocks new background tasks and cancels active proactive runs.</string>
+    <string name="proactive_notif_perm_missing">System notifications are disabled. Task results are still saved encrypted inside PAOS.</string>
+    <string name="proactive_notif_perm_btn">Enable</string>
+    <string name="proactive_empty_title">No Scheduled Tasks Yet</string>
+    <string name="proactive_empty_body">Create a read-only local rule check or scheduled AI briefing. Background tasks require explicit authorization and never perform unattended writes.</string>
+    <string name="proactive_btn_create_task">New Task</string>
+    <string name="proactive_btn_run_now">Run Now</string>
+    <string name="proactive_btn_history">Runs</string>
+    <string name="proactive_btn_edit">Edit</string>
+    <string name="proactive_btn_delete">Delete</string>
+    <string name="proactive_type_rule">Local Rule (Offline)</string>
+    <string name="proactive_type_ai">AI Analysis</string>
+    <string name="proactive_rule_upcoming_todos">Upcoming / High-Priority Todos</string>
+    <string name="proactive_rule_overdue_todos">Overdue Todos Check</string>
+    <string name="proactive_rule_today_schedule">Today\'s Calendar Schedule</string>
+    <string name="proactive_rule_daily_stats">Daily Task Statistics</string>
+    <string name="proactive_schedule_once">Once (%1$s %2$s)</string>
+    <string name="proactive_schedule_daily">Daily at %1$s</string>
+    <string name="proactive_schedule_weekly">Weekly (%1$s) at %2$s</string>
+    <string name="proactive_next_run_label">Next: %1$s</string>
+    <string name="proactive_next_run_none">Next: Not scheduled</string>
+    <string name="proactive_last_run_label">Last: %1$s</string>
+    <string name="proactive_tz_label">Time Zone: %1$s</string>
+    <string name="proactive_needs_auth_badge">Authorization Required</string>
+
+    <!-- Task Editor & Templates -->
+    <string name="proactive_editor_title_new">Create Scheduled Task</string>
+    <string name="proactive_editor_title_edit">Edit Scheduled Task</string>
+    <string name="proactive_templates_label">Quick Templates</string>
+    <string name="proactive_tpl_morning_briefing">Morning Briefing</string>
+    <string name="proactive_tpl_todo_reminder">Todo Reminder</string>
+    <string name="proactive_tpl_daily_summary">Daily Summary</string>
+    <string name="proactive_tpl_weekly_plan">Weekly Plan</string>
+    <string name="proactive_field_title">Task Title</string>
+    <string name="proactive_field_type">Execution Type</string>
+    <string name="proactive_field_rule_kind">Local Rule Kind</string>
+    <string name="proactive_field_instruction">Task Instruction</string>
+    <string name="proactive_field_schedule_type">Schedule Frequency</string>
+    <string name="proactive_freq_once">Once</string>
+    <string name="proactive_freq_daily">Daily</string>
+    <string name="proactive_freq_weekly">Weekly</string>
+    <string name="proactive_field_date">Date (YYYY-MM-DD)</string>
+    <string name="proactive_field_time">Local Time (HH:mm)</string>
+    <string name="proactive_field_days">Days of Week</string>
+    <string name="proactive_field_timezone">IANA Time Zone</string>
+    <string name="proactive_field_tools">Authorized Local Read-Only Tools</string>
+    <string name="proactive_no_eligible_tools">No authorized local read-only tools found. Enable read permissions in the Apps tab first.</string>
+    <string name="proactive_field_cloud_scopes">Task Cloud Data Authorization (AI Only)</string>
+    <string name="proactive_scope_summary">Allow metadata / summary data to cloud</string>
+    <string name="proactive_scope_private">Allow private app content (notes/todos/calendar) to cloud</string>
+    <string name="proactive_scope_sensitive_note">SENSITIVE data is permanently prohibited from background cloud tasks.</string>
+    <string name="proactive_field_notify">Notify when finished (Title &amp; generic status only)</string>
+    <string name="proactive_btn_review_auth">Review &amp; Authorize</string>
+    <string name="proactive_btn_save_disabled">Save Disabled</string>
+    <string name="proactive_day_mon">Mon</string>
+    <string name="proactive_day_tue">Tue</string>
+    <string name="proactive_day_wed">Wed</string>
+    <string name="proactive_day_thu">Thu</string>
+    <string name="proactive_day_fri">Fri</string>
+    <string name="proactive_day_sat">Sat</string>
+    <string name="proactive_day_sun">Sun</string>
+
+    <!-- Authorization Review Dialog -->
+    <string name="proactive_auth_title">Authorize Scheduled Task</string>
+    <string name="proactive_auth_row_task">Task: %1$s</string>
+    <string name="proactive_auth_row_schedule">Schedule: %1$s (%2$s)</string>
+    <string name="proactive_auth_row_tools">Read-only tools: %1$s</string>
+    <string name="proactive_auth_row_cloud_no">Cloud Model: Not used (100% local deterministic execution)</string>
+    <string name="proactive_auth_row_cloud_yes">Cloud Model: %1$s (%2$s)</string>
+    <string name="proactive_auth_row_data">Cloud data scopes: %1$s</string>
+    <string name="proactive_auth_row_data_none">None (no private content sent to cloud)</string>
+    <string name="proactive_auth_row_notif">Notification: Title and generic status only (no private details on lock screen)</string>
+    <string name="proactive_auth_security_note">Read-only local tools only. Unattended writes, remote devices, and destructive actions are blocked by code. Data already sent to a cloud provider cannot be recalled.</string>
+    <string name="proactive_auth_btn_confirm">Authorize &amp; Enable</string>
+
+    <!-- Run History & Statuses -->
+    <string name="proactive_runs_title">Execution History: %1$s</string>
+    <string name="proactive_runs_empty">No executions recorded for this task yet.</string>
+    <string name="proactive_run_scheduled_at">Scheduled: %1$s</string>
+    <string name="proactive_run_actual_at">Executed: %1$s</string>
+    <string name="proactive_run_duration">Duration: %1$d ms</string>
+    <string name="proactive_run_error_code">Reason: %1$s</string>
+    <string name="proactive_run_notif_denied">Saved locally; system notification was not sent because permission is denied.</string>
+    <string name="proactive_run_notif_suppressed">Notification suppressed because task authorization was revoked.</string>
+    <string name="proactive_status_scheduled">Scheduled</string>
+    <string name="proactive_status_running">Running</string>
+    <string name="proactive_status_completed">Completed</string>
+    <string name="proactive_status_partial">Partial</string>
+    <string name="proactive_status_failed">Failed</string>
+    <string name="proactive_status_cancelled">Cancelled</string>
+    <string name="proactive_status_interrupted">Interrupted</string>
+    <string name="proactive_status_missed">Missed Window</string>
+    <string name="proactive_status_skipped">Skipped</string>
+    <string name="proactive_status_needs_auth">Needs Authorization</string>
+
+    <!-- Proactive System Notifications (Privacy-Safe Generic Text ONLY) -->
+    <string name="proactive_notif_channel_name">PAOS Scheduled Tasks</string>
+    <string name="proactive_notif_channel_desc">Privacy-safe completion and authorization alerts for scheduled tasks</string>
+    <string name="proactive_notif_body_completed">Task completed. Tap to view encrypted details inside PAOS.</string>
+    <string name="proactive_notif_body_todo_reminder">Todo reminder updated. Tap to inspect inside PAOS.</string>
+    <string name="proactive_notif_body_partial">Task completed with partial results. Tap to inspect.</string>
+    <string name="proactive_notif_body_needs_auth">Task needs re-authorization. Open PAOS to review permissions.</string>
+    <string name="proactive_notif_body_failed">Scheduled task encountered an error. Tap to inspect details.</string>
 </resources>

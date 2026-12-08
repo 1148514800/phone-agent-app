@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 enum class VoiceRecognitionBackend {
     ON_DEVICE,
@@ -96,10 +97,16 @@ class AndroidSpeechRecognitionEngine(
         release()
         val appCtx = context.applicationContext
         val created = try {
-            if (preferOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                SpeechRecognizer.isOnDeviceRecognitionAvailable(appCtx)
-            ) {
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(appCtx)
+            if (preferOnDevice) {
+                // Phase 3.5 Section 2.3: NEVER silently fall back to online recognition when user only authorized on-device!
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    SpeechRecognizer.isOnDeviceRecognitionAvailable(appCtx)
+                ) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(appCtx)
+                } else {
+                    onError(VoiceNoticeCode.SERVICE_UNAVAILABLE)
+                    return
+                }
             } else if (SpeechRecognizer.isRecognitionAvailable(appCtx)) {
                 SpeechRecognizer.createSpeechRecognizer(appCtx)
             } else {
@@ -196,6 +203,7 @@ class VoiceInputController(
 
     private var onlineServiceConsented: Boolean = false
     private var pendingLanguageTag: String = Locale.getDefault().toLanguageTag()
+    private val sessionGeneration = AtomicLong(0L)
 
     fun refreshAvailability() {
         _state.value = _state.value.copy(backend = engine.detectBackend())
@@ -248,6 +256,7 @@ class VoiceInputController(
     }
 
     fun onPermissionDenied() {
+        sessionGeneration.incrementAndGet()
         engine.cancel()
         _state.value = _state.value.copy(
             phase = VoiceInputPhase.IDLE,
@@ -267,7 +276,12 @@ class VoiceInputController(
         engine.stopListening()
     }
 
+    /**
+     * Immediately cancels active recording/recognition and invalidates the current session generation
+     * so any late asynchronous callbacks from the speech engine are dropped without touching the composer.
+     */
     fun cancel() {
+        sessionGeneration.incrementAndGet()
         engine.cancel()
         _state.value = _state.value.copy(
             phase = VoiceInputPhase.IDLE,
@@ -278,10 +292,20 @@ class VoiceInputController(
     }
 
     fun release() {
+        sessionGeneration.incrementAndGet()
         engine.release()
     }
 
     private fun beginRecognition(languageTag: String, preferOnDevice: Boolean, backend: VoiceRecognitionBackend) {
+        if (!preferOnDevice && !onlineServiceConsented) {
+            _state.value = VoiceInputUiState(
+                phase = VoiceInputPhase.IDLE,
+                backend = VoiceRecognitionBackend.ONLINE_SERVICE,
+                pendingOnlineConsent = true
+            )
+            return
+        }
+        val myGen = sessionGeneration.incrementAndGet()
         _state.value = VoiceInputUiState(
             phase = VoiceInputPhase.LISTENING,
             backend = backend,
@@ -293,14 +317,16 @@ class VoiceInputController(
             languageTag = languageTag,
             preferOnDevice = preferOnDevice,
             onReady = {
+                if (sessionGeneration.get() != myGen || !_state.value.isActive) return@startListening
                 _state.value = _state.value.copy(phase = VoiceInputPhase.LISTENING)
             },
             onPartial = { partial ->
-                if (_state.value.isActive) {
-                    _state.value = _state.value.copy(partialTranscript = partial)
-                }
+                if (sessionGeneration.get() != myGen || !_state.value.isActive) return@startListening
+                _state.value = _state.value.copy(partialTranscript = partial)
             },
             onFinalResult = { finalText ->
+                if (sessionGeneration.get() != myGen || !_state.value.isActive) return@startListening
+                sessionGeneration.incrementAndGet()
                 _state.value = _state.value.copy(
                     phase = VoiceInputPhase.IDLE,
                     partialTranscript = "",
@@ -310,6 +336,20 @@ class VoiceInputController(
                 onTranscriptReady(finalText)
             },
             onError = { errCode ->
+                if (sessionGeneration.get() != myGen || !_state.value.isActive) return@startListening
+                sessionGeneration.incrementAndGet()
+                if (preferOnDevice && errCode == VoiceNoticeCode.SERVICE_UNAVAILABLE) {
+                    // On-device unavailable at runtime: NEVER auto-switch to online; re-detect & report cleanly.
+                    val latestBackend = engine.detectBackend()
+                    _state.value = _state.value.copy(
+                        phase = VoiceInputPhase.IDLE,
+                        backend = latestBackend,
+                        partialTranscript = "",
+                        pendingOnlineConsent = false,
+                        noticeCode = VoiceNoticeCode.SERVICE_UNAVAILABLE
+                    )
+                    return@startListening
+                }
                 _state.value = _state.value.copy(
                     phase = VoiceInputPhase.IDLE,
                     partialTranscript = "",

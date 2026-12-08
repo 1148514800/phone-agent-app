@@ -38,8 +38,35 @@ interface SessionDao {
     @Query("SELECT * FROM chat_messages WHERE conversationId = :conversationId ORDER BY createdAtEpochMs ASC, messageId ASC")
     suspend fun getMessagesForConversation(conversationId: String): List<ChatMessageEntity>
 
+    @Query("SELECT * FROM chat_messages WHERE messageId = :messageId LIMIT 1")
+    suspend fun getMessageById(messageId: String): ChatMessageEntity?
+
+    @Query("SELECT * FROM chat_messages WHERE role = 'assistant' AND redactedByRevocation = 0")
+    suspend fun listNonRedactedAssistantMessages(): List<ChatMessageEntity>
+
+    @Query(
+        "UPDATE chat_messages SET encryptedContent = :encryptedContent, messageStatus = 'REDACTED', " +
+            "noticeCode = :noticeCode, redactedByRevocation = 1 WHERE messageId = :messageId"
+    )
+    suspend fun redactMessage(messageId: String, encryptedContent: String, noticeCode: String)
+
+    @Query(
+        "UPDATE chat_messages SET messageStatus = :newStatus, encryptedContent = :encryptedContent " +
+            "WHERE messageId = :messageId AND messageStatus = 'STREAMING'"
+    )
+    suspend fun finalizeStreamingMessage(messageId: String, newStatus: String, encryptedContent: String): Int
+
     @Query("UPDATE chat_messages SET messageStatus = 'INTERRUPTED' WHERE messageStatus = 'STREAMING'")
     suspend fun markInterruptedStreamingMessages(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDeletedTombstone(tombstone: DeletedConversationEntity)
+
+    @Query("SELECT COUNT(*) FROM deleted_conversations WHERE conversationId = :conversationId")
+    suspend fun isConversationDeleted(conversationId: String): Int
+
+    @Query("SELECT conversationId FROM conversations")
+    suspend fun listAllConversationIds(): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertToolSummaries(summaries: List<ToolExecutionSummaryEntity>)

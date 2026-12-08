@@ -22,6 +22,10 @@ import com.paos.agent.core.SecureToolExecutor
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.agent.core.TrustedCallerPrincipal
+import com.paos.phoneagent.proactive.CoordinatedActiveRun
+import com.paos.phoneagent.proactive.CoordinatedRunKind
+import com.paos.phoneagent.proactive.RunAcquireResult
+import com.paos.phoneagent.proactive.RunCoordinator
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.session.storage.ConversationSummary
 import com.paos.phoneagent.session.storage.SessionRepository
@@ -51,7 +55,10 @@ enum class SessionNoticeCode {
     SAFE_RETRY_REPLAYED,
     SAFE_RETRY_SUCCEEDED,
     SAFE_RETRY_FAILED,
-    CANNOT_DISMISS_WHILE_RUNNING
+    CANNOT_DISMISS_WHILE_RUNNING,
+    HISTORY_REDACTED_ON_REVOCATION,
+    HISTORY_STORAGE_ERROR,
+    BACKGROUND_TASK_RUNNING
 }
 
 data class SessionErrorNotice(
@@ -103,7 +110,9 @@ class AgentSessionController(
     private val interactionCoordinator: SharedUiInteractionCoordinator,
     private val modelConfigStore: ModelConfigStore,
     private val cloudEgressStore: CloudEgressStore,
-    private val sessionRepository: SessionRepository? = null
+    private val sessionRepository: SessionRepository? = null,
+    val runCoordinator: RunCoordinator = RunCoordinator(),
+    sharedRuntime: AgentRuntime? = null
 ) {
     /**
      * Backward-compatible constructor for existing instrumentation tests.
@@ -171,6 +180,11 @@ class AgentSessionController(
     private var activeStreamMessageId: String? = null
 
     @Volatile
+    private var activeStreamConversationId: String? = null
+
+    private val revocationEpoch = AtomicLong(0L)
+
+    @Volatile
     private var activeRunGeneration: Long = -1L
 
     @Volatile
@@ -196,15 +210,17 @@ class AgentSessionController(
         }
     }
 
-    private val runtime = AgentRuntime(
+    private val runtime = sharedRuntime ?: AgentRuntime(
         secureExecutor = secureToolExecutor,
         cloudEgressStore = cloudEgressStore,
         cloudEgressPrompt = egressPrompt
     )
 
+    val sharedAgentRuntime: AgentRuntime get() = runtime
     val runStatus: StateFlow<AgentRunStatusSnapshot> = runtime.status
     val runEvents: SharedFlow<AgentRunEvent> = runtime.events
     val restoredPendingWrite: StateFlow<PersistedPendingWriteSummary?> = runtime.unresolvedWriteSummary
+    val activeCoordinatedRun: StateFlow<CoordinatedActiveRun?> = runCoordinator.activeRun
 
     init {
         // Cold-startup recovery: mark any previously-streaming rows as INTERRUPTED (never auto-resume!)
@@ -254,13 +270,14 @@ class AgentSessionController(
                 val revoked = lastObservedEgressGrants - currentGrants
                 lastObservedEgressGrants = currentGrants
                 if (revoked.isNotEmpty()) {
-                    onCloudEgressRevoked(currentGrants)
+                    onCloudEgressRevoked(revoked, currentGrants)
                 }
             }
         }
     }
 
     private fun handleRuntimeEvent(event: AgentRunEvent) {
+        if (activeJob?.isActive != true) return
         val currentGen = sessionGeneration.get()
         if (currentGen != activeRunGeneration) return
 
@@ -424,8 +441,10 @@ class AgentSessionController(
 
     private fun isolateSessionForPolicyChange(noticeCode: SessionNoticeCode, notice: String) {
         sessionGeneration.incrementAndGet()
+        finalizeActiveStreamingMessageInStorage("INTERRUPTED")
         stopActiveRun()
         activeStreamMessageId = null
+        activeStreamConversationId = null
         activeEventRunId = null
         _liveToolSteps.value = emptyList()
         _activeConversationId.value = null
@@ -443,9 +462,23 @@ class AgentSessionController(
         _lastErrorNotice.value = null
     }
 
-    private fun onCloudEgressRevoked(currentGrants: Set<String>) {
+    /**
+     * Phase 3.5 Section 2.2:
+     * - Immediately stops any active run and bumps revocationEpoch/sessionGeneration so late callbacks cannot write back.
+     * - Scrubs affected in-memory reusable model context.
+     * - Redacts affected derived assistant messages in encrypted local Room history (and conservatively redacts legacy
+     *   unknown-provenance assistant rows), while keeping unrelated history and user/app data untouched.
+     */
+    private fun onCloudEgressRevoked(revokedGrants: Set<String>, currentGrants: Set<String>) {
+        revocationEpoch.incrementAndGet()
         if (activeJob?.isActive == true) {
+            sessionGeneration.incrementAndGet()
+            finalizeActiveStreamingMessageInStorage("CANCELLED")
             stopActiveRun()
+            activeStreamMessageId = null
+            activeStreamConversationId = null
+            activeEventRunId = null
+            _liveToolSteps.value = emptyList()
         }
         synchronized(sessionHistory) {
             val retained = sessionHistory.filter { msg ->
@@ -456,14 +489,90 @@ class AgentSessionController(
                 sessionHistory.addAll(retained)
             }
         }
+        val repo = sessionRepository ?: return
+        scope.launch {
+            runCatching {
+                repo.redactDerivedHistoryForRevokedGrants(revokedGrants, currentGrants)
+            }.onSuccess { cleanup ->
+                if (cleanup.redactedMessageIds.isNotEmpty()) {
+                    // Redact ONLY matching derived message IDs in place — never clobber newer post-revocation turns!
+                    _messages.value = _messages.value.map { msg ->
+                        if (msg.id in cleanup.redactedMessageIds) {
+                            msg.copy(
+                                text = "",
+                                noticeCode = SessionNoticeCode.HISTORY_REDACTED_ON_REVOCATION,
+                                isStreaming = false
+                            )
+                        } else {
+                            msg
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                reportHistoryError("Failed to clean history after cloud authorization revocation: ${err.message}")
+            }
+        }
     }
 
-    fun sendMessage(rawInput: String) {
+    private fun finalizeActiveStreamingMessageInStorage(terminalStatus: String) {
+        val repo = sessionRepository ?: return
+        val convId = activeStreamConversationId ?: return
+        val msgId = activeStreamMessageId ?: return
+        val partial = synchronized(streamBufferLock) { streamTextBuffer.toString() }
+        activeStreamMessageId = null
+        activeStreamConversationId = null
+        scope.launch {
+            runCatching {
+                repo.finalizeStreamingMessage(
+                    conversationId = convId,
+                    messageId = msgId,
+                    terminalStatus = terminalStatus,
+                    partialContent = partial
+                )
+            }.onFailure { err ->
+                reportHistoryError("Failed to update cancelled history message: ${err.message}")
+            }
+        }
+    }
+
+    private fun reportHistoryError(detail: String) {
+        _lastError.value = detail
+        _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.HISTORY_STORAGE_ERROR, detail)
+    }
+
+    private fun com.paos.phoneagent.session.storage.PersistedChatMessage.toUiMessage(): ChatUiMessage =
+        ChatUiMessage(
+            id = messageId,
+            isUser = isUser,
+            text = content,
+            toolRecords = toolRecords,
+            isError = messageStatus == "FAILED",
+            hasUncertainWrite = hasUncertainWrite,
+            timestampIso = Instant.ofEpochMilli(createdAtEpochMs).toString(),
+            noticeCode = noticeCode?.let { code -> runCatching { SessionNoticeCode.valueOf(code) }.getOrNull() },
+            isStreaming = false,
+            isCancelled = messageStatus == "CANCELLED",
+            isInterrupted = messageStatus == "INTERRUPTED"
+        )
+
+    fun cancelActiveBackgroundTaskForChat() {
+        scope.launch {
+            runCoordinator.cancelActiveBackgroundTask()
+        }
+    }
+
+    fun sendMessage(rawInput: String, cancelBackgroundIfRunning: Boolean = false) {
         val text = rawInput.trim()
         if (text.isEmpty()) return
         if (activeJob?.isActive == true) {
             _lastError.value = "A task is already running. Stop it or wait for completion."
             _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.TASK_ALREADY_RUNNING)
+            return
+        }
+        if (runCoordinator.isBackgroundTaskRunning() && !cancelBackgroundIfRunning) {
+            val activeLabel = runCoordinator.activeRun.value?.label
+            _lastError.value = "A scheduled background task (${activeLabel ?: "task"}) is running. Cancel it to start chatting."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.BACKGROUND_TASK_RUNNING, activeLabel)
             return
         }
 
@@ -526,7 +635,9 @@ class AgentSessionController(
 
         val userMsgId = UUID.randomUUID().toString()
         val assistantMsgId = UUID.randomUUID().toString()
+        val runStartRevocationEpoch = revocationEpoch.get()
         activeStreamMessageId = assistantMsgId
+        activeStreamConversationId = convId
 
         val userUiMsg = ChatUiMessage(id = userMsgId, isUser = true, text = text)
         val streamingPlaceholder = ChatUiMessage(
@@ -538,6 +649,29 @@ class AgentSessionController(
         _messages.value = _messages.value + userUiMsg + streamingPlaceholder
 
         activeJob = scope.launch {
+            if (cancelBackgroundIfRunning && runCoordinator.isBackgroundTaskRunning()) {
+                runCoordinator.cancelActiveBackgroundTask()
+            }
+            val leaseId = "chat-${UUID.randomUUID().toString().take(10)}"
+            val acquired = runCoordinator.tryAcquire(
+                leaseId = leaseId,
+                kind = CoordinatedRunKind.MANUAL_CHAT,
+                label = SessionRepository.deriveCompactTitle(text),
+                job = activeJob
+            )
+            if (acquired !is RunAcquireResult.Acquired) {
+                val busyLabel = (acquired as? RunAcquireResult.Busy)?.activeRun?.label
+                if (sessionGeneration.get() == myGen) {
+                    _messages.value = _messages.value.filterNot { it.id == assistantMsgId }
+                    _lastError.value = "Another task (${busyLabel ?: "task"}) is currently running."
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.BACKGROUND_TASK_RUNNING, busyLabel)
+                }
+                activeStreamMessageId = null
+                activeStreamConversationId = null
+                return@launch
+            }
+            val lease = acquired.lease
+            try {
             sessionRepository?.let { repo ->
                 runCatching {
                     repo.saveMessageAndTools(
@@ -546,7 +680,8 @@ class AgentSessionController(
                         isUser = true,
                         content = text,
                         messageStatus = "COMPLETED",
-                        providerFingerprint = provider.providerFingerprint
+                        providerFingerprint = provider.providerFingerprint,
+                        createConversationIfMissing = true
                     )
                     // Persist STREAMING placeholder so a crash/force-stop marks it INTERRUPTED on cold restart
                     repo.saveMessageAndTools(
@@ -555,8 +690,11 @@ class AgentSessionController(
                         isUser = false,
                         content = "",
                         messageStatus = "STREAMING",
-                        providerFingerprint = provider.providerFingerprint
+                        providerFingerprint = provider.providerFingerprint,
+                        createConversationIfMissing = false
                     )
+                }.onFailure { err ->
+                    reportHistoryError("Failed to save message to encrypted history: ${err.message}")
                 }
             }
 
@@ -568,9 +706,61 @@ class AgentSessionController(
 
             streamFlushJob?.cancel()
             activeStreamMessageId = null
+            activeStreamConversationId = null
             activeEventRunId = null
 
+            val grantsStillValid = revocationEpoch.get() == runStartRevocationEpoch &&
+                result.egressProvenanceUsed.all { it.storageKey in cloudEgressStore.grants.value }
+
             if (sessionGeneration.get() != myGen) {
+                // Ensure the previously persisted STREAMING placeholder is never left dangling
+                sessionRepository?.let { repo ->
+                    runCatching {
+                        repo.finalizeStreamingMessage(
+                            conversationId = convId,
+                            messageId = assistantMsgId,
+                            terminalStatus = if (grantsStillValid) "CANCELLED" else "REDACTED",
+                            partialContent = ""
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            if (!grantsStillValid && (result.egressProvenanceUsed.isNotEmpty() || result.usedOneTimeEgress)) {
+                val redactedMsg = ChatUiMessage(
+                    id = assistantMsgId,
+                    isUser = false,
+                    text = "",
+                    toolRecords = result.toolRecords,
+                    hasUncertainWrite = result.hasUncertainWrite,
+                    noticeCode = SessionNoticeCode.HISTORY_REDACTED_ON_REVOCATION,
+                    isStreaming = false,
+                    isCancelled = true
+                )
+                replaceMessageByIdOrAppend(assistantMsgId, redactedMsg)
+                _liveToolSteps.value = emptyList()
+                sessionRepository?.let { repo ->
+                    runCatching {
+                        repo.saveMessageAndTools(
+                            conversationId = convId,
+                            messageId = assistantMsgId,
+                            isUser = false,
+                            content = "",
+                            messageStatus = "REDACTED",
+                            hasUncertainWrite = result.hasUncertainWrite,
+                            noticeCode = SessionNoticeCode.HISTORY_REDACTED_ON_REVOCATION.name,
+                            runId = result.runId,
+                            toolRecords = result.toolRecords,
+                            providerFingerprint = provider.providerFingerprint,
+                            egressGrantKeys = result.egressProvenanceUsed.map { it.storageKey }.toSet(),
+                            usedOneTimeEgress = result.usedOneTimeEgress,
+                            createConversationIfMissing = false
+                        )
+                    }.onFailure { err ->
+                        reportHistoryError("Failed to persist redacted history state: ${err.message}")
+                    }
+                }
                 return@launch
             }
 
@@ -670,9 +860,17 @@ class AgentSessionController(
                         noticeCode = finalMsg.noticeCode?.name,
                         runId = result.runId,
                         toolRecords = finalMsg.toolRecords,
-                        providerFingerprint = provider.providerFingerprint
+                        providerFingerprint = provider.providerFingerprint,
+                        egressGrantKeys = result.egressProvenanceUsed.map { it.storageKey }.toSet(),
+                        usedOneTimeEgress = result.usedOneTimeEgress,
+                        createConversationIfMissing = false
                     )
+                }.onFailure { err ->
+                    reportHistoryError("Failed to save assistant reply to encrypted history: ${err.message}")
                 }
+            }
+            } finally {
+                lease.release()
             }
         }
     }
@@ -710,23 +908,16 @@ class AgentSessionController(
 
         val targetGen = sessionGeneration.get()
         scope.launch {
-            val loaded = runCatching { repo.loadConversationMessages(conversationId) }.getOrDefault(emptyList())
-            if (sessionGeneration.get() != targetGen) return@launch
-            _messages.value = loaded.map { p ->
-                ChatUiMessage(
-                    id = p.messageId,
-                    isUser = p.isUser,
-                    text = p.content,
-                    toolRecords = p.toolRecords,
-                    isError = p.messageStatus == "FAILED",
-                    hasUncertainWrite = p.hasUncertainWrite,
-                    timestampIso = Instant.ofEpochMilli(p.createdAtEpochMs).toString(),
-                    noticeCode = p.noticeCode?.let { code -> runCatching { SessionNoticeCode.valueOf(code) }.getOrNull() },
-                    isStreaming = false,
-                    isCancelled = p.messageStatus == "CANCELLED",
-                    isInterrupted = p.messageStatus == "INTERRUPTED"
-                )
-            }
+            runCatching { repo.loadConversationMessages(conversationId) }
+                .onSuccess { loaded ->
+                    if (sessionGeneration.get() != targetGen) return@launch
+                    _messages.value = loaded.map { it.toUiMessage() }
+                }
+                .onFailure { err ->
+                    if (sessionGeneration.get() == targetGen) {
+                        reportHistoryError("Failed to read encrypted conversation history: ${err.message}")
+                    }
+                }
         }
     }
 
@@ -736,9 +927,16 @@ class AgentSessionController(
         if (clean.isEmpty()) return
         scope.launch {
             runCatching { repo.renameConversation(conversationId, clean) }
-            if (_activeConversationId.value == conversationId) {
-                _activeConversationTitle.value = SessionRepository.deriveCompactTitle(clean)
-            }
+                .onSuccess { updated ->
+                    if (updated && _activeConversationId.value == conversationId) {
+                        _activeConversationTitle.value = SessionRepository.deriveCompactTitle(clean)
+                    } else if (!updated) {
+                        reportHistoryError("Conversation no longer exists and could not be renamed.")
+                    }
+                }
+                .onFailure { err ->
+                    reportHistoryError("Failed to rename conversation: ${err.message}")
+                }
         }
     }
 
@@ -753,6 +951,9 @@ class AgentSessionController(
         }
         scope.launch {
             runCatching { repo.deleteConversation(conversationId) }
+                .onFailure { err ->
+                    reportHistoryError("Failed to delete conversation: ${err.message}")
+                }
         }
     }
 
@@ -765,6 +966,9 @@ class AgentSessionController(
         startNewChat()
         scope.launch {
             runCatching { repo.clearAllConversations() }
+                .onFailure { err ->
+                    reportHistoryError("Failed to clear conversation history: ${err.message}")
+                }
         }
     }
 
@@ -778,6 +982,7 @@ class AgentSessionController(
             _pendingEgress.value = null
         }
         streamFlushJob?.cancel()
+        finalizeActiveStreamingMessageInStorage("CANCELLED")
         activeJob?.cancel()
     }
 
@@ -850,8 +1055,10 @@ class AgentSessionController(
 
     fun startNewChat() {
         sessionGeneration.incrementAndGet()
+        finalizeActiveStreamingMessageInStorage("CANCELLED")
         stopActiveRun()
         activeStreamMessageId = null
+        activeStreamConversationId = null
         activeEventRunId = null
         _liveToolSteps.value = emptyList()
         _activeConversationId.value = null

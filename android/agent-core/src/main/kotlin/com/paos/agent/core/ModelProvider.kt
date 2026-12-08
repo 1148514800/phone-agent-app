@@ -74,7 +74,7 @@ sealed class ModelResult {
         val assistantText: String?,
         val toolCalls: List<ToolCallSpec>,
         val usage: TokenUsage? = null,
-        val finishReason: String? = null
+        val finishReason: String? = if (toolCalls.isEmpty()) "stop" else "tool_calls"
     ) : ModelResult()
 
     data class Failure(val error: ModelError) : ModelResult()

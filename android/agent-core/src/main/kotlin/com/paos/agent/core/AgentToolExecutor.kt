@@ -1,10 +1,15 @@
 package com.paos.agent.core
 
+import com.paos.protocol.CanonicalJson
 import com.paos.protocol.AapConstants
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Minimal read-only identity reference passed through Agent Runtime.
@@ -22,6 +27,10 @@ data class AgentAppTrustRef(
     val grantScopeKey: String
         get() = "$deviceId|$transportKind|$principalId|$appId"
 
+    val isLocalBinderTransport: Boolean
+        get() = (deviceId == "local" || deviceId == "local-android") &&
+            (transportKind == "android-binder" || transportKind == "binder")
+
     fun displayOrigin(toolName: String): String = "$deviceName / $appName / $toolName"
 }
 
@@ -35,7 +44,25 @@ data class AgentCallableTool(
     val sideEffect: SideEffect,
     val idempotencyRequired: Boolean,
     val outputDataClassification: DataClassification? = null
-)
+) {
+    /**
+     * Canonical SHA-256 hash of this tool's security-relevant definition (sideEffect, permissions,
+     * data classification, idempotency, input/output schemas) used for live drift checks and
+     * proactive task authorization pinning.
+     */
+    fun toolDefinitionHash(): String {
+        val canonicalObj = buildJsonObject {
+            put("aapToolName", aapToolName)
+            put("sideEffect", sideEffect.name)
+            put("idempotencyRequired", idempotencyRequired)
+            put("outputDataClassification", outputDataClassification?.name ?: "UNDECLARED")
+            put("requiredPermissions", JsonArray(requiredPermissions.sorted().map { JsonPrimitive(it) }))
+            put("inputSchema", inputSchema)
+            put("outputSchema", outputSchema)
+        }
+        return CanonicalJson.sha256Hex(canonicalObj)
+    }
+}
 
 data class AgentToolCallRequest(
     val trustRef: AgentAppTrustRef,

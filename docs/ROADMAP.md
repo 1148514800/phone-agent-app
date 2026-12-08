@@ -77,6 +77,16 @@ Goal: Upgrade Phone Agent's daily chat UX with generic business-rejection semant
 
 ---
 
+## Phase 3.5 (`v0.4.5`) — Scheduled Tasks & Proactive Agent — COMPLETED
+
+Goal: Close Phase 3.4 security/lifecycle pre-fixes and deliver user-configured proactive scheduled tasks (deterministic Local Rule tasks + read-only AI Analysis tasks) using AndroidX WorkManager, unified `RunCoordinator`, independent task authorization, encrypted persistence, and privacy-safe notifications.
+
+- **Phase 3.4 Security Pre-Fixes**: Strict `tool_calls` completion validation (`finish_reason` + non-blank JSON object `arguments` + valid `index`/unique `id` across both streaming and non-streaming + `AgentRuntime`); `paos_sessions.db` v2 provenance tracking & automatic derived/legacy history redaction on cloud-egress revocation; `VoiceInputController` background lifecycle cancellation + generation stale-callback guard + zero silent online fallback; `STREAMING` finalization + `deleted_conversations` tombstones.
+- **Proactive Task System**: Single shared `AgentRuntime` constrained by `AgentRunExecutionPolicy` (`readOnlyOnly = true`, `allowRemoteDevices = false`, `allowInteractivePrompts = false`, pinned tool hashes, task-scoped cloud egress), unified `RunCoordinator` (manual chat priority), `LocalRuleTaskExecutor` (zero model calls), `ScheduleCalculator` (strict IANA/DST gap skip & overlap earlier-offset), WorkManager `TaskScheduler` + `ScheduledTaskWorker` + `TaskRescheduleReceiver`, encrypted `paos_proactive.db` with atomic `occurrenceId` claiming, **Tasks / 任务** bottom tab with 4 preset templates & authorization review, and `TaskNotificationManager` (title + generic status only).
+- **Gate Status**: **180 distinct / 182 total automated test executions PASS** (`124` JVM/unit/real-mTLS/integrity + `56` distinct / `58` executed Android Emulator E2E including real Android WorkManager auto-trigger, raw SQLite ciphertext audit, cold-restart persistence, bilingual screenshots, static `aapt2` audits, and Logcat zero-leak audit). Real physical-device long-term WorkManager/Doze/reboot, Real Cloud Model live runs, Physical Android Phone Wi-Fi LAN (Criterion O), and Android <= 12 persistence remain **`BLOCKED`** pending hardware/API key (see [`docs/PROACTIVE_AGENT.md`](PROACTIVE_AGENT.md), [`docs/TASK_SCHEDULER.md`](TASK_SCHEDULER.md), and [`docs/PHASE3_5_REPORT.md`](PHASE3_5_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

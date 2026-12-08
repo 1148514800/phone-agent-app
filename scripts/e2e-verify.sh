@@ -80,7 +80,7 @@ run_instrument() {
   echo "[PASS] Verified exact instrumentation summary: $expected_ok"
 }
 
-echo "=== PAOS Phase 0 + 0.1 + 1 + 1.1 + 2 + 3 + 3.2 + 3.3 End-to-End Acceptance Verification ==="
+echo "=== PAOS Phase 0 + 0.1 + 1 + 1.1 + 2 + 3 + 3.2 + 3.3 + 3.4 + 3.5 End-to-End Acceptance Verification ==="
 echo "Git HEAD : $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "Log file : $LOG_FILE"
 
@@ -119,6 +119,13 @@ if echo "$CAL_PERMS" | grep -qE "android\.permission\.INTERNET|READ_CALENDAR|WRI
   exit 1
 fi
 echo "[PASS] Calendar APK requests zero INTERNET and zero system calendar permissions."
+
+AGENT_PERMS="$("$AAPT2_BIN" dump permissions "$PHONE_AGENT_APK" 2>&1 || true)"
+if echo "$AGENT_PERMS" | grep -qE "SCHEDULE_EXACT_ALARM|USE_EXACT_ALARM|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"; then
+  echo "ERROR: Phone Agent APK must NOT request exact alarm or ignore-battery-optimization permissions!" >&2
+  exit 1
+fi
+echo "[PASS] Phone Agent APK requests zero exact-alarm and zero ignore-battery-optimization permissions."
 
 ./scripts/emulator.sh start --headless
 SERIAL="$(./scripts/emulator.sh serial)"
@@ -704,7 +711,38 @@ echo "[PASS] Captured Phase 3.4 English Chat UI screenshot (chat-en.png)."
 adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales ""
 
 echo ""
-echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat Bodies & API Keys Never Logged to Logcat ==="
+echo "=== [Phase 3.5 Proactive Scheduled Tasks, Real WorkManager Auto-Trigger, Pre-Fixes & Bilingual Screenshots] ==="
+run_instrument "$SERIAL" 3 \
+  -e class com.paos.phoneagent.Phase35ProactiveAndPreFixesE2eTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+SCREENSHOT_P35_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_5"
+mkdir -p "$SCREENSHOT_P35_DIR"
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales zh-CN
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+sleep 1
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase35ColdRestartProactiveVerifyTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+adb -s "$SERIAL" shell am start -W -a com.paos.phoneagent.action.OPEN_PROACTIVE_RUN -n com.paos.phoneagent/.ui.MainActivity --es extra_proactive_task_id "open_tasks_tab_only"
+sleep 2
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_P35_DIR/tasks-zh.png"
+echo "[PASS] Verified encrypted proactive tasks cold-restart persistence & captured Phase 3.5 Chinese Tasks UI screenshot (tasks-zh.png)."
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales en
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+adb -s "$SERIAL" shell am start -W -a com.paos.phoneagent.action.OPEN_PROACTIVE_RUN -n com.paos.phoneagent/.ui.MainActivity --es extra_proactive_task_id "open_tasks_tab_only"
+sleep 2
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_P35_DIR/tasks-en.png"
+echo "[PASS] Captured Phase 3.5 English Tasks UI screenshot (tasks-en.png)."
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales ""
+
+echo ""
+echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
 for secret in \
   "Typed_via_real_Notes_Compose_UI" \
@@ -714,6 +752,10 @@ for secret in \
   "TODO_PRIVATE_SECRET_PHASE2_8841" \
   "PROJECT_ALPHA_BODY_MILESTONE_SHIP_V044_" \
   "PRIVATE_CHAT_BODY_SECRET_TOKEN_" \
+  "PROACTIVE_RULE_URGENT_TODO_" \
+  "PROACTIVE_SECRET_INSTRUCTION_LOCAL_RULE_" \
+  "DERIVED_NOTE_SUMMARY_SECRET_" \
+  "LEGACY_UNKNOWN_ORIGIN_SECRET_" \
   "DO_NOT_SHOW_REASONING" \
   "sk-paos-keystore-verify-secret-42" \
   "sk-mock-local-e2e-key" \
@@ -726,13 +768,15 @@ for secret in \
   "sk-ram-only-draft-999" \
   "sk-p34-triapp-secret" \
   "sk-p34-enc-audit-secret-" \
+  "sk-p35-zero-http-secret-" \
+  "sk-p35-ai-secret-" \
   "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
     exit 1
   fi
 done
-echo "[PASS] Zero private note/todo/calendar/chat bodies, API keys, or private keys found in Logcat."
+echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 E2E VERIFICATION CHECKS PASSED ==="

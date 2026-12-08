@@ -1,4 +1,4 @@
-# Personal Agent OS (PAOS) — System Architecture (Phase 0 -> Phase 3.4 `v0.4.4`)
+# Personal Agent OS (PAOS) — System Architecture (Phase 0 -> Phase 3.5 `v0.4.5`)
 
 ## 1. Architectural Overview
 
@@ -8,8 +8,11 @@ PAOS replaces brittle GUI automation (screenshots, accessibility scraping, simul
 - **Cross-Device Unification (`CompositeDeviceToolExecutor`)**: Local Android Binder apps and paired remote Mac tools (`paos.desktop`) register side-by-side in `ToolRegistry` via `AgentAppTrustRef(deviceId, transportKind, principalId, appId, appName, deviceName)` without any app-specific or Mac-specific Agent Loop hardcoding.
 - **Offline Business APKs Preserved**: `PAOS Notes`, `PAOS Todo`, and `PAOS Calendar` (`v0.1.1`) remain strictly offline with **zero `INTERNET` permission** (and zero system calendar permissions for Calendar) and independent Room SQLite databases.
 - **Phase 3.4 Streaming, Live Events, Encrypted History & Voice Input**: `OpenAiCompatibleModelProvider` streams SSE deltas & multi-chunk `tool_calls` into `AgentRuntime.events: SharedFlow<AgentRunEvent>`; `BUSINESS_REJECTED` (`-32009`) separates transport success from business write failure generically across `protocol-core`, `network-core`, `SecureToolExecutor`, and `AgentRuntime`; `paos_sessions.db` persists display history using `AndroidKeyStore` AES-256-GCM; and `VoiceInputController` provides privacy-safe composer dictation.
+- **Phase 3.5 Proactive Scheduled Tasks (`v0.4.5`)**: Reuses the single shared `AgentRuntime` (constrained via `AgentRunExecutionPolicy`) and `RunCoordinator` across Manual Chat, deterministic offline Local Rule tasks (`LocalRuleTaskExecutor`), and read-only AI scheduled tasks (`ProactiveTaskEngine`), backed by AndroidX `WorkManager`, `ScheduleCalculator` (strict IANA/DST), encrypted `paos_proactive.db`, and privacy-safe `TaskNotificationManager`.
 
 See also:
+- [Proactive Agent & Scheduled Tasks (`docs/PROACTIVE_AGENT.md`)](PROACTIVE_AGENT.md)
+- [Android Task Scheduler & DST Semantics (`docs/TASK_SCHEDULER.md`)](TASK_SCHEDULER.md)
 - [Streaming Model & Real-Time Events (`docs/STREAMING_MODEL.md`)](STREAMING_MODEL.md)
 - [Encrypted Local Session Management & Voice Input (`docs/SESSION_MANAGEMENT.md`)](SESSION_MANAGEMENT.md)
 - [Cross-Device Network Protocol (`docs/DEVICE_PROTOCOL.md`)](DEVICE_PROTOCOL.md)
@@ -83,7 +86,7 @@ See also:
 | `android/transport-binder` | Android | Minimal `IAapService.aidl`, `PackageIdentityVerifier`, `BoundedIpcExecutor` (bounded daemon pool + cancel-safe `Semaphore`), generation-tokenized `BinderAapTransport` (with `bindMutex` inside call timeout budget). |
 | `android/agent-sdk` | Android | Reusable `AgentAppRegistry` builder and `AgentAapService` base `Service` enforcing per-call Binder caller verification (UID + package allowlist `com.paos.phoneagent` + pinned certificate SHA-256). |
 | `android/phone-gateway` | Android (core router is transport-agnostic) | Scoped `<queries>` discovery, `TrustedAppIdentity` (`deviceId|transportKind|principalId|appId`) permission binding, `AppIdentityRegistryStore` owner pinning & `IDENTITY_CONFLICT` quarantine, legacy v0.1.0 prefs purge, dual `inputSchema`/`outputSchema` validation, metadata-only `CallHistoryStore`, `PhoneGateway`, and restricted `GatewayAgentToolExecutor`. |
-| `android/phone-agent` | Android APK (`com.paos.phoneagent`, `v0.4.4`) | Owns `com.paos.permission.BIND_AGENT_APP`; holds `INTERNET` (cloud LLM HTTPS + opt-in LAN mTLS) and on-demand `RECORD_AUDIO` (voice composer input); `KeystoreSecretStore`, encrypted `paos_sessions.db` (`AndroidKeystoreChatCipher`), `VoiceInputController`, `SafeMarkdownText`, `AgentSessionController`, Chat-first Compose UI & isolated `AdvancedDebugConsole`. |
+| `android/phone-agent` | Android APK (`com.paos.phoneagent`, `v0.4.5`) | Owns `com.paos.permission.BIND_AGENT_APP`; holds `INTERNET`, on-demand `RECORD_AUDIO`, `POST_NOTIFICATIONS`, and `RECEIVE_BOOT_COMPLETED` (zero exact-alarm or battery-exemption perms); `KeystoreSecretStore`, encrypted `paos_sessions.db` (v2 provenance) & `paos_proactive.db`, `RunCoordinator`, `ProactiveTaskEngine`, `WorkManager` `TaskScheduler`, `TaskNotificationManager`, `VoiceInputController`, `SafeMarkdownText`, `AgentSessionController`, Chat/Tasks/Apps/Devices/Settings Compose UI & isolated `AdvancedDebugConsole`. |
 | `android/apps/notes` | Android APK (`com.paos.notes`) | Independent offline Agent-native Notes APP (zero `INTERNET`) with Room DB (`paos_notes.db`: `notes`, `idempotency_records`), Compose manual UI, and `NotesAgentService`. |
 | `android/apps/todo` | Android APK (`com.paos.todo`) | Independent offline Agent-native Todo APP (zero `INTERNET`) with Room DB (`paos_todo.db`: `todos`, `idempotency_records`), standalone Compose UI, and `TodoAgentService` (`todo.create`, `todo.list`, `todo.get`, `todo.complete`). |
 | `android/apps/calendar` | Android APK (`com.paos.calendar`) | Independent offline Agent-native Calendar APP (zero `INTERNET`, zero system calendar permissions) with Room DB (`paos_calendar.db`: `calendar_events`, `calendar_idempotency_records`), Compose Month View UI, and `CalendarAgentService` (`calendar.list`, `calendar.get`, `calendar.create`, `calendar.update`). |

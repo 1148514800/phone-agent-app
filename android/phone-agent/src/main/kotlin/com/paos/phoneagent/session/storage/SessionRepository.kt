@@ -24,7 +24,18 @@ data class PersistedChatMessage(
     val messageStatus: String,
     val hasUncertainWrite: Boolean,
     val noticeCode: String?,
-    val toolRecords: List<ToolExecutionRecord>
+    val toolRecords: List<ToolExecutionRecord>,
+    val providerFingerprint: String? = null,
+    val egressGrantKeys: Set<String> = emptySet(),
+    val usedOneTimeEgress: Boolean = false,
+    val provenanceVersion: Int = 1,
+    val redactedByRevocation: Boolean = false
+)
+
+data class RevocationHistoryCleanupResult(
+    val redactedMessageCount: Int,
+    val affectedConversationIds: Set<String>,
+    val redactedMessageIds: Set<String> = emptySet()
 )
 
 /**
@@ -87,6 +98,16 @@ class SessionRepository(
         )
     }
 
+    /**
+     * Persists a chat message and optional privacy-safe tool summaries.
+     *
+     * Phase 3.5 Section 2.2 & 2.4 guards:
+     * - Refuses to recreate a conversation that has been explicitly deleted (tombstone check).
+     * - When [createConversationIfMissing] is false (used for assistant updates / post-run writes),
+     *   silently skips if the parent conversation no longer exists.
+     * - Stores provenance metadata (`providerFingerprint`, `egressGrantKeys`, `usedOneTimeEgress`, `provenanceVersion`)
+     *   so future cloud-egress revocations can accurately clean derived content.
+     */
     suspend fun saveMessageAndTools(
         conversationId: String,
         messageId: String,
@@ -98,12 +119,27 @@ class SessionRepository(
         runId: String = "",
         toolRecords: List<ToolExecutionRecord> = emptyList(),
         providerFingerprint: String? = null,
+        egressGrantKeys: Set<String> = emptySet(),
+        usedOneTimeEgress: Boolean = false,
+        provenanceVersion: Int = CURRENT_PROVENANCE_VERSION,
+        createConversationIfMissing: Boolean = true,
         nowEpochMs: Long = System.currentTimeMillis()
-    ) {
+    ): Boolean {
         val encContent = cipher.encrypt(content, messageAad(conversationId, messageId))
-        database.withTransaction {
+        val encodedGrantKeys = egressGrantKeys
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sorted()
+            .joinToString(PROVENANCE_DELIMITER)
+        return database.withTransaction {
+            if (dao.isConversationDeleted(conversationId) > 0) {
+                return@withTransaction false
+            }
             val existing = dao.getConversation(conversationId)
             if (existing == null) {
+                if (!createConversationIfMissing) {
+                    return@withTransaction false
+                }
                 val title = deriveCompactTitle(content)
                 dao.upsertConversation(
                     ConversationEntity(
@@ -127,7 +163,12 @@ class SessionRepository(
                     createdAtEpochMs = nowEpochMs,
                     messageStatus = messageStatus,
                     hasUncertainWrite = hasUncertainWrite,
-                    noticeCode = noticeCode
+                    noticeCode = noticeCode,
+                    providerFingerprint = providerFingerprint,
+                    egressGrantKeysCsv = encodedGrantKeys,
+                    usedOneTimeEgress = usedOneTimeEgress,
+                    provenanceVersion = provenanceVersion,
+                    redactedByRevocation = false
                 )
             )
 
@@ -153,7 +194,73 @@ class SessionRepository(
                     }
                 )
             }
+            true
         }
+    }
+
+    /**
+     * Transitions an in-flight STREAMING message to a terminal status (CANCELLED / INTERRUPTED)
+     * without ever recreating a deleted conversation (Phase 3.5 Section 2.4).
+     */
+    suspend fun finalizeStreamingMessage(
+        conversationId: String,
+        messageId: String,
+        terminalStatus: String,
+        partialContent: String
+    ): Boolean = database.withTransaction {
+        if (dao.isConversationDeleted(conversationId) > 0) return@withTransaction false
+        if (dao.getConversation(conversationId) == null) return@withTransaction false
+        val enc = cipher.encrypt(partialContent, messageAad(conversationId, messageId))
+        dao.finalizeStreamingMessage(messageId, terminalStatus, enc) > 0
+    }
+
+    /**
+     * Phase 3.5 Section 2.2: Redacts persisted derived assistant content affected by revoked cloud egress grants.
+     * - Affects assistant messages whose recorded egress provenance intersects [revokedGrantKeys] or is no longer in [currentGrants],
+     *   OR that relied on one-time cloud egress (`usedOneTimeEgress == true`).
+     * - Applies conservative cleanup to legacy Phase 3.4 assistant rows with unknown provenance (`provenanceVersion == 0`).
+     * - Preserves unrelated conversations/messages (e.g., general chat with `provenanceVersion >= 1` and empty grant keys)
+     *   and preserves ALL user messages & business APP data.
+     */
+    suspend fun redactDerivedHistoryForRevokedGrants(
+        revokedGrantKeys: Set<String>,
+        currentGrants: Set<String>
+    ): RevocationHistoryCleanupResult = database.withTransaction {
+        val candidates = dao.listNonRedactedAssistantMessages()
+        var redactedCount = 0
+        val affectedConvIds = mutableSetOf<String>()
+        val redactedMsgIds = mutableSetOf<String>()
+
+        for (msg in candidates) {
+            val recordedKeys = msg.egressGrantKeysCsv
+                .split(PROVENANCE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+
+            val shouldRedact = when {
+                msg.provenanceVersion <= 0 -> true // Conservative cleanup for unknown-provenance legacy rows
+                msg.usedOneTimeEgress -> true
+                recordedKeys.any { it in revokedGrantKeys || it !in currentGrants } -> true
+                else -> false
+            }
+            if (shouldRedact) {
+                val emptyCiphertext = cipher.encrypt("", messageAad(msg.conversationId, msg.messageId))
+                dao.redactMessage(
+                    messageId = msg.messageId,
+                    encryptedContent = emptyCiphertext,
+                    noticeCode = NOTICE_REDACTED_ON_REVOCATION
+                )
+                redactedCount += 1
+                affectedConvIds.add(msg.conversationId)
+                redactedMsgIds.add(msg.messageId)
+            }
+        }
+        RevocationHistoryCleanupResult(
+            redactedMessageCount = redactedCount,
+            affectedConversationIds = affectedConvIds,
+            redactedMessageIds = redactedMsgIds
+        )
     }
 
     suspend fun loadConversationMessages(conversationId: String): List<PersistedChatMessage> {
@@ -187,23 +294,49 @@ class SessionRepository(
                 messageStatus = row.messageStatus,
                 hasUncertainWrite = row.hasUncertainWrite,
                 noticeCode = row.noticeCode,
-                toolRecords = tools
+                toolRecords = tools,
+                providerFingerprint = row.providerFingerprint,
+                egressGrantKeys = row.egressGrantKeysCsv
+                    .split(PROVENANCE_DELIMITER)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toSet(),
+                usedOneTimeEgress = row.usedOneTimeEgress,
+                provenanceVersion = row.provenanceVersion,
+                redactedByRevocation = row.redactedByRevocation
             )
         }
     }
 
-    suspend fun renameConversation(conversationId: String, newTitle: String) {
+    suspend fun renameConversation(conversationId: String, newTitle: String): Boolean {
         val clean = deriveCompactTitle(newTitle)
         val enc = cipher.encrypt(clean, titleAad(conversationId))
-        dao.updateConversationTitle(conversationId, enc, System.currentTimeMillis())
+        return database.withTransaction {
+            if (dao.isConversationDeleted(conversationId) > 0 || dao.getConversation(conversationId) == null) {
+                return@withTransaction false
+            }
+            dao.updateConversationTitle(conversationId, enc, System.currentTimeMillis())
+            true
+        }
     }
 
     suspend fun deleteConversation(conversationId: String) {
-        dao.deleteConversation(conversationId)
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            dao.insertDeletedTombstone(DeletedConversationEntity(conversationId, now))
+            dao.deleteConversation(conversationId)
+        }
     }
 
     suspend fun clearAllConversations() {
-        dao.deleteAllConversations()
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            val allIds = dao.listAllConversationIds()
+            for (id in allIds) {
+                dao.insertDeletedTombstone(DeletedConversationEntity(id, now))
+            }
+            dao.deleteAllConversations()
+        }
     }
 
     private fun titleAad(conversationId: String): String = "conv:$conversationId:title"
@@ -212,6 +345,9 @@ class SessionRepository(
     companion object {
         const val MAX_TITLE_CHARS = 36
         const val DEFAULT_FALLBACK_TITLE = "Chat"
+        const val CURRENT_PROVENANCE_VERSION = 1
+        const val NOTICE_REDACTED_ON_REVOCATION = "HISTORY_REDACTED_ON_REVOCATION"
+        private const val PROVENANCE_DELIMITER = ","
 
         fun deriveCompactTitle(raw: String): String {
             val singleLine = raw.replace(Regex("\\s+"), " ").trim()

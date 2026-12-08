@@ -1,6 +1,10 @@
 package com.paos.phoneagent
 
 import android.app.Application
+import com.paos.agent.core.AgentRuntime
+import com.paos.agent.core.CloudEgressPrompt
+import com.paos.agent.core.CloudEgressPromptDecision
+import com.paos.agent.core.CloudEgressPromptRequest
 import com.paos.agent.core.SecureToolExecutor
 import com.paos.gateway.AndroidDeviceIdentityStore
 import com.paos.gateway.AndroidPackageEndpointDiscovery
@@ -13,6 +17,14 @@ import com.paos.gateway.SharedPrefsDevicePermissionStore
 import com.paos.gateway.SharedPrefsDeviceTrustStore
 import com.paos.gateway.SharedPrefsPermissionStore
 import com.paos.gateway.SharedPrefsRemoteOperationLedger
+import com.paos.phoneagent.proactive.ProactiveDatabase
+import com.paos.phoneagent.proactive.ProactiveSettingsStore
+import com.paos.phoneagent.proactive.ProactiveTaskEngine
+import com.paos.phoneagent.proactive.RunCoordinator
+import com.paos.phoneagent.proactive.ScheduleRepository
+import com.paos.phoneagent.proactive.ScheduledTaskPolicy
+import com.paos.phoneagent.proactive.TaskNotificationManager
+import com.paos.phoneagent.proactive.TaskScheduler
 import com.paos.phoneagent.security.KeystoreSecretStore
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.security.SharedPrefsCloudEgressStore
@@ -101,15 +113,22 @@ class PhoneAgentApplication : Application() {
     val chatContentCipher: AndroidKeystoreChatCipher by lazy { AndroidKeystoreChatCipher() }
     val sessionRepository: SessionRepository by lazy { SessionRepository(sessionDatabase, chatContentCipher) }
 
-    /** Optional test-only hooks for deterministic voice input UI instrumentation tests (null in production). */
+    /** Single unified RunCoordinator governing Manual Chat, Proactive AI Tasks, and Local Rule Tasks. */
+    val runCoordinator: RunCoordinator by lazy { RunCoordinator() }
+
+    /** Optional test-only hooks for deterministic voice & notification instrumentation tests (null in production). */
     @Volatile
     var testSpeechEngineOverride: SpeechRecognitionEngine? = null
 
     @Volatile
     var testVoicePermissionOverride: Boolean? = null
 
+    @Volatile
+    var testNotificationPermissionOverride: Boolean? = null
+
     /**
-     * AgentSessionController holds ONLY [secureToolExecutor] (never PhoneGateway or PermissionStore).
+     * Single shared AgentSessionController (holds ONLY [secureToolExecutor], never PhoneGateway/PermissionStore).
+     * Its [AgentRuntime] instance is shared with [proactiveTaskEngine] — never creating a second Agent Loop!
      */
     val sessionController: AgentSessionController by lazy {
         AgentSessionController(
@@ -117,7 +136,33 @@ class PhoneAgentApplication : Application() {
             interactionCoordinator = interactionCoordinator,
             modelConfigStore = modelConfigStore,
             cloudEgressStore = cloudEgressStore,
-            sessionRepository = sessionRepository
+            sessionRepository = sessionRepository,
+            runCoordinator = runCoordinator
+        )
+    }
+
+    val proactiveDatabase: ProactiveDatabase by lazy { ProactiveDatabase.create(this) }
+    val scheduleRepository: ScheduleRepository by lazy { ScheduleRepository(proactiveDatabase, chatContentCipher) }
+    val proactiveSettingsStore: ProactiveSettingsStore by lazy { ProactiveSettingsStore(this) }
+    val scheduledTaskPolicy: ScheduledTaskPolicy by lazy { ScheduledTaskPolicy(secureToolExecutor, modelConfigStore) }
+    val taskScheduler: TaskScheduler by lazy { TaskScheduler(this) }
+    val taskNotificationManager: TaskNotificationManager by lazy {
+        TaskNotificationManager(this) { testNotificationPermissionOverride }
+    }
+
+    val proactiveTaskEngine: ProactiveTaskEngine by lazy {
+        ProactiveTaskEngine(
+            context = this,
+            repository = scheduleRepository,
+            settingsStore = proactiveSettingsStore,
+            policy = scheduledTaskPolicy,
+            scheduler = taskScheduler,
+            runCoordinator = runCoordinator,
+            notificationManager = taskNotificationManager,
+            agentRuntime = sessionController.sharedAgentRuntime,
+            secureToolExecutor = secureToolExecutor,
+            gateway = gateway,
+            modelConfigStore = modelConfigStore
         )
     }
 }

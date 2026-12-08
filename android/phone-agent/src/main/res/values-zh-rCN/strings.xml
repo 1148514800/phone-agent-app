@@ -316,4 +316,123 @@
     <string name="voice_online_consent_title">联网语音识别提示</string>
     <string name="voice_online_consent_body">当前设备不支持离线端侧语音识别，继续使用将调用 Android 系统联网语音识别服务。识别结果仅填入输入框，不会自动发送任务。</string>
     <string name="voice_online_consent_agree">同意并开始</string>
+    <string name="session_notice_history_redacted">由于对应的云端数据授权已撤销，此条受影响的本地派生回复已清理。</string>
+    <string name="session_notice_history_error">本地加密历史存储操作失败。</string>
+    <string name="session_notice_history_error_detail">历史记录存储错误：%1$s</string>
+    <string name="history_privacy_retention_notice">历史记录仅加密保存在本机用于展示。撤销云端数据授权后会立即停止相关任务并清理受影响的派生回复，且保留原始应用数据。</string>
+    <string name="session_notice_background_task_running">后台任务“%1$s”正在执行中，请先取消后再开始聊天。</string>
+
+    <!-- Phase 3.5 Proactive Scheduled Tasks -->
+    <string name="nav_tasks">任务</string>
+    <string name="topbar_title_tasks">定时任务</string>
+    <string name="topbar_subtitle_tasks_count">已启用 %1$d / %2$d 项</string>
+    <string name="topbar_subtitle_tasks_paused">已全局暂停调度</string>
+    <string name="cd_new_task">新建定时任务</string>
+    <string name="chat_banner_bg_task_running">后台任务正在执行：%1$s</string>
+    <string name="chat_btn_cancel_bg_task">取消后台任务</string>
+
+    <string name="proactive_global_pause_title">全局暂停所有定时任务</string>
+    <string name="proactive_global_pause_desc">开启后阻止新主动任务启动，并立即取消正在执行的后台任务。</string>
+    <string name="proactive_notif_perm_missing">系统通知权限未开启。任务结果仍会加密保存在应用内。</string>
+    <string name="proactive_notif_perm_btn">去开启</string>
+    <string name="proactive_empty_title">暂无定时任务</string>
+    <string name="proactive_empty_body">可创建本地离线规则提醒或定时 AI 信息整理任务。所有后台任务必须先经过明确授权，且严格只读、禁止无人值守写入。</string>
+    <string name="proactive_btn_create_task">新建任务</string>
+    <string name="proactive_btn_run_now">立即运行</string>
+    <string name="proactive_btn_history">执行记录</string>
+    <string name="proactive_btn_edit">编辑</string>
+    <string name="proactive_btn_delete">删除</string>
+    <string name="proactive_type_rule">本地规则（离线）</string>
+    <string name="proactive_type_ai">AI 分析</string>
+    <string name="proactive_rule_upcoming_todos">即将到期 / 高优待办检查</string>
+    <string name="proactive_rule_overdue_todos">逾期待办检查</string>
+    <string name="proactive_rule_today_schedule">当日日程查询</string>
+    <string name="proactive_rule_daily_stats">当日任务数量统计</string>
+    <string name="proactive_schedule_once">单次（%1$s %2$s）</string>
+    <string name="proactive_schedule_daily">每天 %1$s</string>
+    <string name="proactive_schedule_weekly">每周（%1$s）%2$s</string>
+    <string name="proactive_next_run_label">下次预计：%1$s</string>
+    <string name="proactive_next_run_none">下次预计：未调度</string>
+    <string name="proactive_last_run_label">上次结果：%1$s</string>
+    <string name="proactive_tz_label">时区：%1$s</string>
+    <string name="proactive_needs_auth_badge">需要重新授权</string>
+
+    <!-- Task Editor & Templates -->
+    <string name="proactive_editor_title_new">新建定时任务</string>
+    <string name="proactive_editor_title_edit">编辑定时任务</string>
+    <string name="proactive_templates_label">预设模板</string>
+    <string name="proactive_tpl_morning_briefing">每日早报</string>
+    <string name="proactive_tpl_todo_reminder">待办到期提醒</string>
+    <string name="proactive_tpl_daily_summary">每日总结</string>
+    <string name="proactive_tpl_weekly_plan">每周计划</string>
+    <string name="proactive_field_title">任务名称</string>
+    <string name="proactive_field_type">执行类型</string>
+    <string name="proactive_field_rule_kind">本地规则类型</string>
+    <string name="proactive_field_instruction">任务指令</string>
+    <string name="proactive_field_schedule_type">执行频率</string>
+    <string name="proactive_freq_once">单次</string>
+    <string name="proactive_freq_daily">每天</string>
+    <string name="proactive_freq_weekly">每周</string>
+    <string name="proactive_field_date">执行日期（YYYY-MM-DD）</string>
+    <string name="proactive_field_time">本地时间（HH:mm）</string>
+    <string name="proactive_field_days">重复星期</string>
+    <string name="proactive_field_timezone">IANA 时区</string>
+    <string name="proactive_field_tools">允许调用的本机只读工具</string>
+    <string name="proactive_no_eligible_tools">暂无已授权的本机只读工具，请先在“应用”页开启相应应用的读取权限。</string>
+    <string name="proactive_field_cloud_scopes">任务独立云端数据授权（仅 AI 任务）</string>
+    <string name="proactive_scope_summary">允许向云端发送元数据/摘要信息</string>
+    <string name="proactive_scope_private">允许向云端发送私人应用正文（笔记/待办/日程）</string>
+    <string name="proactive_scope_sensitive_note">敏感数据（SENSITIVE）永久禁止持久授权给后台云端任务。</string>
+    <string name="proactive_field_notify">完成后发送隐私安全通知（仅显示任务名与通用状态）</string>
+    <string name="proactive_btn_review_auth">审查并授权</string>
+    <string name="proactive_btn_save_disabled">保存（暂不启用）</string>
+    <string name="proactive_day_mon">周一</string>
+    <string name="proactive_day_tue">周二</string>
+    <string name="proactive_day_wed">周三</string>
+    <string name="proactive_day_thu">周四</string>
+    <string name="proactive_day_fri">周五</string>
+    <string name="proactive_day_sat">周六</string>
+    <string name="proactive_day_sun">周日</string>
+
+    <!-- Authorization Review Dialog -->
+    <string name="proactive_auth_title">确认定时任务授权</string>
+    <string name="proactive_auth_row_task">任务名称：%1$s</string>
+    <string name="proactive_auth_row_schedule">执行频率：%1$s（%2$s）</string>
+    <string name="proactive_auth_row_tools">允许的只读工具：%1$s</string>
+    <string name="proactive_auth_row_cloud_no">云端模型：不使用（完全本地确定性执行）</string>
+    <string name="proactive_auth_row_cloud_yes">云端模型：%1$s（%2$s）</string>
+    <string name="proactive_auth_row_data">允许上传至云端的数据范围：%1$s</string>
+    <string name="proactive_auth_row_data_none">无（不向云端发送私人数据）</string>
+    <string name="proactive_auth_row_notif">通知隐私：仅展示任务名称与通用完成状态，不在锁屏显示私人正文</string>
+    <string name="proactive_auth_security_note">后台任务严格限制为本机只读工具，禁止写入、远程设备或破坏性操作。已发送至云端的数据无法撤回。</string>
+    <string name="proactive_auth_btn_confirm">确认授权并启用</string>
+
+    <!-- Run History & Statuses -->
+    <string name="proactive_runs_title">执行记录：%1$s</string>
+    <string name="proactive_runs_empty">该任务暂无执行记录。</string>
+    <string name="proactive_run_scheduled_at">计划时间：%1$s</string>
+    <string name="proactive_run_actual_at">实际执行：%1$s</string>
+    <string name="proactive_run_duration">耗时：%1$d ms</string>
+    <string name="proactive_run_error_code">原因：%1$s</string>
+    <string name="proactive_run_notif_denied">执行结果已加密保存在应用内；因通知权限未开启，未发送系统通知。</string>
+    <string name="proactive_run_notif_suppressed">由于任务授权已撤销，通知已拦截。</string>
+    <string name="proactive_status_scheduled">已调度</string>
+    <string name="proactive_status_running">执行中</string>
+    <string name="proactive_status_completed">已完成</string>
+    <string name="proactive_status_partial">部分完成</string>
+    <string name="proactive_status_failed">执行失败</string>
+    <string name="proactive_status_cancelled">已取消</string>
+    <string name="proactive_status_interrupted">已中断</string>
+    <string name="proactive_status_missed">错过窗口</string>
+    <string name="proactive_status_skipped">已跳过</string>
+    <string name="proactive_status_needs_auth">需要授权</string>
+
+    <!-- Proactive System Notifications (Privacy-Safe Generic Text ONLY) -->
+    <string name="proactive_notif_channel_name">PAOS 定时任务通知</string>
+    <string name="proactive_notif_channel_desc">定时任务完成与重新授权的隐私安全提醒</string>
+    <string name="proactive_notif_body_completed">任务已完成，点击进入 PAOS 查看加密详情。</string>
+    <string name="proactive_notif_body_todo_reminder">待办到期提醒已更新，点击进入 PAOS 查看。</string>
+    <string name="proactive_notif_body_partial">任务部分完成，点击查看详情。</string>
+    <string name="proactive_notif_body_needs_auth">任务需要重新确认授权，请打开 PAOS 检查。</string>
+    <string name="proactive_notif_body_failed">定时任务执行异常，点击查看原因。</string>
 </resources>

@@ -426,7 +426,8 @@ class OpenAiCompatibleModelProvider(
     private data class StreamingToolCallAccumulator(
         var id: String = "",
         val nameBuilder: StringBuilder = StringBuilder(),
-        val argsBuilder: StringBuilder = StringBuilder()
+        val argsBuilder: StringBuilder = StringBuilder(),
+        var sawArgumentsField: Boolean = false
     )
 
     private suspend fun executeStreamingHttpPost(
@@ -626,25 +627,118 @@ class OpenAiCompatibleModelProvider(
                         val deltaToolCalls = delta["tool_calls"] as? JsonArray
                         if (deltaToolCalls != null) {
                             for (tcElem in deltaToolCalls) {
-                                val tcObj = tcElem as? JsonObject ?: continue
-                                val idx = (tcObj["index"] as? JsonPrimitive)?.intOrNull ?: toolAccumulators.size
+                                val tcObj = tcElem as? JsonObject
+                                if (tcObj == null) {
+                                    if (cont.isActive) {
+                                        cont.resume(
+                                            StreamHttpOutcome.Completed(
+                                                ModelResult.Failure(
+                                                    ModelError(ModelErrorType.INVALID_RESPONSE, "Malformed non-object tool_call delta in SSE stream.")
+                                                )
+                                            )
+                                        )
+                                    }
+                                    return@suspendCancellableCoroutine
+                                }
+                                val idx = (tcObj["index"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                                if (idx == null || idx < 0 || idx > MAX_TOOL_CALL_INDEX) {
+                                    if (cont.isActive) {
+                                        cont.resume(
+                                            StreamHttpOutcome.Completed(
+                                                ModelResult.Failure(
+                                                    ModelError(ModelErrorType.INVALID_RESPONSE, "Missing or invalid tool_call index '$idx' in SSE stream.")
+                                                )
+                                            )
+                                        )
+                                    }
+                                    return@suspendCancellableCoroutine
+                                }
+                                val typeElem = tcObj["type"]
+                                if (typeElem != null && typeElem !is JsonNull) {
+                                    val typeVal = (typeElem as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                    if (typeVal != "function") {
+                                        if (cont.isActive) {
+                                            cont.resume(
+                                                StreamHttpOutcome.Completed(
+                                                    ModelResult.Failure(
+                                                        ModelError(ModelErrorType.INVALID_RESPONSE, "Unsupported tool_call type '$typeVal' at index $idx.")
+                                                    )
+                                                )
+                                            )
+                                        }
+                                        return@suspendCancellableCoroutine
+                                    }
+                                }
                                 val acc = toolAccumulators.getOrPut(idx) { StreamingToolCallAccumulator() }
-                                val idPart = (tcObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                                if (!idPart.isNullOrBlank()) {
+                                val idPart = (tcObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+                                if (!idPart.isNullOrEmpty()) {
+                                    if (acc.id.isNotBlank() && acc.id != idPart) {
+                                        if (cont.isActive) {
+                                            cont.resume(
+                                                StreamHttpOutcome.Completed(
+                                                    ModelResult.Failure(
+                                                        ModelError(ModelErrorType.INVALID_RESPONSE, "Conflicting tool_call id for index $idx in SSE stream.")
+                                                    )
+                                                )
+                                            )
+                                        }
+                                        return@suspendCancellableCoroutine
+                                    }
                                     acc.id = idPart
                                     emittedAnyOutput = true
                                 }
-                                val fnObj = tcObj["function"] as? JsonObject
-                                if (fnObj != null) {
+                                val fnElem = tcObj["function"]
+                                if (fnElem != null && fnElem !is JsonNull) {
+                                    val fnObj = fnElem as? JsonObject
+                                    if (fnObj == null) {
+                                        if (cont.isActive) {
+                                            cont.resume(
+                                                StreamHttpOutcome.Completed(
+                                                    ModelResult.Failure(
+                                                        ModelError(ModelErrorType.INVALID_RESPONSE, "Invalid non-object function delta at index $idx.")
+                                                    )
+                                                )
+                                            )
+                                        }
+                                        return@suspendCancellableCoroutine
+                                    }
                                     val namePart = (fnObj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                                     if (!namePart.isNullOrEmpty()) {
+                                        if (acc.argsBuilder.isNotEmpty()) {
+                                            if (cont.isActive) {
+                                                cont.resume(
+                                                    StreamHttpOutcome.Completed(
+                                                        ModelResult.Failure(
+                                                            ModelError(ModelErrorType.INVALID_RESPONSE, "Conflicting late function name delta after arguments at index $idx.")
+                                                        )
+                                                    )
+                                                )
+                                            }
+                                            return@suspendCancellableCoroutine
+                                        }
                                         acc.nameBuilder.append(namePart)
                                         emittedAnyOutput = true
                                     }
-                                    val argsPart = (fnObj["arguments"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                                    if (!argsPart.isNullOrEmpty()) {
-                                        acc.argsBuilder.append(argsPart)
-                                        emittedAnyOutput = true
+                                    if (fnObj.containsKey("arguments") && fnObj["arguments"] !is JsonNull) {
+                                        val argsElem = fnObj["arguments"]
+                                        val argsPart = (argsElem as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                        if (argsPart == null) {
+                                            if (cont.isActive) {
+                                                cont.resume(
+                                                    StreamHttpOutcome.Completed(
+                                                        ModelResult.Failure(
+                                                            ModelError(ModelErrorType.INVALID_RESPONSE, "Streamed tool_call arguments delta must be a string at index $idx.")
+                                                        )
+                                                    )
+                                                )
+                                            }
+                                            return@suspendCancellableCoroutine
+                                        }
+                                        acc.sawArgumentsField = true
+                                        if (argsPart.isNotEmpty()) {
+                                            acc.argsBuilder.append(argsPart)
+                                            emittedAnyOutput = true
+                                        }
                                     }
                                 }
                             }
@@ -670,13 +764,13 @@ class OpenAiCompatibleModelProvider(
                     return@suspendCancellableCoroutine
                 }
 
-                // Assemble complete tool calls only AFTER stream finished!
+                // Assemble and strictly validate complete tool calls only AFTER stream finished (Phase 3.5 Section 2.1)!
                 val assembledToolCalls = mutableListOf<ToolCallSpec>()
                 val seenIds = mutableSetOf<String>()
                 for ((idx, acc) in toolAccumulators) {
                     val tcId = acc.id.trim()
                     val tcName = acc.nameBuilder.toString().trim()
-                    val tcArgs = acc.argsBuilder.toString().ifBlank { "{}" }
+                    val tcArgs = acc.argsBuilder.toString()
                     if (tcId.isBlank() || !seenIds.add(tcId)) {
                         cont.resume(
                             StreamHttpOutcome.Completed(
@@ -703,23 +797,29 @@ class OpenAiCompatibleModelProvider(
                         )
                         return@suspendCancellableCoroutine
                     }
-                    if (finishReason == "length") {
-                        val validObj = runCatching { json.parseToJsonElement(tcArgs) is JsonObject }.getOrDefault(false)
-                        if (!validObj) {
-                            cont.resume(
-                                StreamHttpOutcome.Completed(
-                                    ModelResult.Failure(
-                                        ModelError(
-                                            ModelErrorType.INVALID_RESPONSE,
-                                            "Streamed tool_call arguments were truncated (finish_reason=length)."
-                                        )
+                    if (!acc.sawArgumentsField || tcArgs.isBlank()) {
+                        cont.resume(
+                            StreamHttpOutcome.Completed(
+                                ModelResult.Failure(
+                                    ModelError(
+                                        ModelErrorType.INVALID_RESPONSE,
+                                        "Streamed tool_call '$tcName' is missing required JSON arguments at index $idx."
                                     )
                                 )
                             )
-                            return@suspendCancellableCoroutine
-                        }
+                        )
+                        return@suspendCancellableCoroutine
                     }
                     assembledToolCalls.add(ToolCallSpec(id = tcId, name = tcName, argumentsJson = tcArgs))
+                }
+
+                val completionValidationError = validateToolCallCompletionState(
+                    finishReason = finishReason,
+                    toolCalls = assembledToolCalls
+                )
+                if (completionValidationError != null) {
+                    cont.resume(StreamHttpOutcome.Completed(ModelResult.Failure(completionValidationError)))
+                    return@suspendCancellableCoroutine
                 }
 
                 cont.resume(
@@ -1017,7 +1117,16 @@ class OpenAiCompatibleModelProvider(
                 val tcObj = item as? JsonObject ?: return ModelResult.Failure(
                     ModelError(ModelErrorType.INVALID_RESPONSE, "Invalid tool_call object in response.")
                 )
-                val id = (tcObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val typeElem = tcObj["type"]
+                if (typeElem != null && typeElem !is JsonNull) {
+                    val typeVal = (typeElem as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    if (typeVal != "function") {
+                        return ModelResult.Failure(
+                            ModelError(ModelErrorType.INVALID_RESPONSE, "Unsupported tool_call type '$typeVal' in response.")
+                        )
+                    }
+                }
+                val id = (tcObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
                     ?: return ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call missing string 'id'."))
                 if (id.isBlank() || !seenIdsInTurn.add(id)) {
                     return ModelResult.Failure(
@@ -1026,29 +1135,35 @@ class OpenAiCompatibleModelProvider(
                 }
                 val fnObj = tcObj["function"] as? JsonObject
                     ?: return ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call missing object 'function'."))
-                val name = (fnObj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val name = (fnObj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
                     ?: return ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call missing string 'function.name'."))
+                if (name.isBlank()) {
+                    return ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call has blank 'function.name'."))
+                }
                 val argsElem = fnObj["arguments"]
                 val argsJson = when (argsElem) {
-                    is JsonPrimitive -> if (argsElem.isString) argsElem.content else return ModelResult.Failure(
-                        ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call 'function.arguments' must be JSON string.")
-                    )
-                    is JsonObject -> json.encodeToString(JsonObject.serializer(), argsElem)
-                    else -> "{}"
-                }
-                if (finishReason == "length") {
-                    val parsedComplete = runCatching { json.parseToJsonElement(argsJson) is JsonObject }.getOrDefault(false)
-                    if (!parsedComplete) {
+                    is JsonPrimitive -> if (argsElem.isString && argsElem.content.isNotBlank()) {
+                        argsElem.content
+                    } else {
                         return ModelResult.Failure(
-                            ModelError(
-                                ModelErrorType.INVALID_RESPONSE,
-                                "Model output was truncated (finish_reason=length) mid tool_call arguments."
-                            )
+                            ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call 'function.arguments' must be a non-empty JSON object string.")
                         )
                     }
+                    is JsonObject -> json.encodeToString(JsonObject.serializer(), argsElem)
+                    else -> return ModelResult.Failure(
+                        ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call '$name' is missing required 'function.arguments'.")
+                    )
                 }
                 toolCalls.add(ToolCallSpec(id = id, name = name, argumentsJson = argsJson))
             }
+        }
+
+        val completionValidationError = validateToolCallCompletionState(
+            finishReason = finishReason,
+            toolCalls = toolCalls
+        )
+        if (completionValidationError != null) {
+            return ModelResult.Failure(completionValidationError)
         }
 
         val usageObj = root["usage"] as? JsonObject
@@ -1087,7 +1202,51 @@ class OpenAiCompatibleModelProvider(
             .ifBlank { "Unknown provider error" }
     }
 
+    /**
+     * Strict Phase 3.5 Section 2.1 validation shared across BOTH streaming and non-streaming completions:
+     * - Tool calls are ONLY permitted under explicit supported tool-call finish reasons (`tool_calls`, `function_call`).
+     * - Rejects `length`, `content_filter`, null/blank, `stop`, unknown, or contradictory finish reasons.
+     * - Rejects missing/blank/non-object JSON arguments on every tool call.
+     */
+    private fun validateToolCallCompletionState(
+        finishReason: String?,
+        toolCalls: List<ToolCallSpec>
+    ): ModelError? {
+        val normalizedFinish = finishReason?.trim()?.lowercase()
+        if (toolCalls.isNotEmpty()) {
+            if (normalizedFinish == null || normalizedFinish !in ALLOWED_TOOL_CALL_FINISH_REASONS) {
+                return ModelError(
+                    type = ModelErrorType.INVALID_RESPONSE,
+                    message = "Refused to dispatch tool_calls under unsupported or abnormal finish_reason='${finishReason ?: "null"}'."
+                )
+            }
+            for (tc in toolCalls) {
+                if (tc.argumentsJson.isBlank()) {
+                    return ModelError(
+                        type = ModelErrorType.INVALID_RESPONSE,
+                        message = "Tool call '${tc.name}' has blank arguments."
+                    )
+                }
+                val parsed = runCatching { json.parseToJsonElement(tc.argumentsJson) }.getOrNull()
+                if (parsed !is JsonObject) {
+                    return ModelError(
+                        type = ModelErrorType.INVALID_RESPONSE,
+                        message = "Tool call '${tc.name}' arguments must be a complete JSON object."
+                    )
+                }
+            }
+        } else if (normalizedFinish in ALLOWED_TOOL_CALL_FINISH_REASONS) {
+            return ModelError(
+                type = ModelErrorType.INVALID_RESPONSE,
+                message = "Contradictory provider response: finish_reason='$finishReason' with zero tool_calls."
+            )
+        }
+        return null
+    }
+
     companion object {
         private const val MAX_HTTP_RESPONSE_CHARS = 512_000
+        private const val MAX_TOOL_CALL_INDEX = 64
+        private val ALLOWED_TOOL_CALL_FINISH_REASONS = setOf("tool_calls", "function_call")
     }
 }

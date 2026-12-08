@@ -39,9 +39,29 @@ data class ChatMessageEntity(
     /** AES-256-GCM encrypted message body (AAD = "msg:<conversationId>:<messageId>"). Never plaintext! */
     val encryptedContent: String,
     val createdAtEpochMs: Long,
-    val messageStatus: String, // COMPLETED, STREAMING, CANCELLED, FAILED, INTERRUPTED
+    val messageStatus: String, // COMPLETED, STREAMING, CANCELLED, FAILED, INTERRUPTED, REDACTED
     val hasUncertainWrite: Boolean = false,
-    val noticeCode: String? = null
+    val noticeCode: String? = null,
+    // Phase 3.5 Section 2.2 Provenance metadata for cloud-egress revocation cleanup:
+    val providerFingerprint: String? = null,
+    /** Comma-separated CloudEgressGrantKey.storageKey values relied upon to produce this message. */
+    val egressGrantKeysCsv: String = "",
+    /** True if this assistant output relied on a one-time cloud egress consent. */
+    val usedOneTimeEgress: Boolean = false,
+    /** 0 = legacy Phase 3.4 row with unknown provenance (conservatively redacted on revocation); >= 1 = tracked. */
+    val provenanceVersion: Int = 1,
+    val redactedByRevocation: Boolean = false
+)
+
+/**
+ * Tombstone table preventing late async writes from recreating a deleted conversation
+ * (Phase 3.5 Section 2.4).
+ */
+@Entity(tableName = "deleted_conversations")
+data class DeletedConversationEntity(
+    @PrimaryKey
+    val conversationId: String,
+    val deletedAtEpochMs: Long
 )
 
 /**

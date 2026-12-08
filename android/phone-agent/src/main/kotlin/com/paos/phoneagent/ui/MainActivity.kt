@@ -1,6 +1,7 @@
 package com.paos.phoneagent.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Build
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -85,6 +88,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -115,6 +121,10 @@ import com.paos.network.DeviceTrustStore
 import com.paos.phoneagent.BuildConfig
 import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
+import com.paos.phoneagent.proactive.CoordinatedRunKind
+import com.paos.phoneagent.proactive.ProactiveTaskEngine
+import com.paos.phoneagent.proactive.TaskAuthorizationConfig
+import com.paos.phoneagent.proactive.TaskNotificationManager
 import com.paos.phoneagent.security.ModelConfigState
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.security.TransientApiKeyDraftStore
@@ -146,8 +156,11 @@ private val AgentColorScheme = lightColorScheme(
 private val approvalPrettyJson = Json { prettyPrint = true }
 
 class MainActivity : AppCompatActivity() {
+    private val deepLinkTaskState = mutableStateOf<Pair<String, String?>?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleNotificationDeepLink(intent)
         val app = application as PhoneAgentApplication
         if (app.phoneNetworkServer.isRunning.value) {
             PhoneNetworkForegroundService.refreshNotificationIfRunning(this)
@@ -161,13 +174,31 @@ class MainActivity : AppCompatActivity() {
                         transientApiKeyDraftStore = app.transientApiKeyDraftStore,
                         cloudEgressStore = app.cloudEgressStore,
                         sessionController = app.sessionController,
+                        proactiveTaskEngine = app.proactiveTaskEngine,
                         identityStore = app.deviceIdentityStore,
                         trustStore = app.deviceTrustStore,
                         devicePermissionStore = app.devicePermissionStore,
                         networkServer = app.phoneNetworkServer,
-                        compositeToolExecutor = app.compositeToolExecutor
+                        compositeToolExecutor = app.compositeToolExecutor,
+                        deepLinkTarget = deepLinkTaskState.value,
+                        onDeepLinkConsumed = { deepLinkTaskState.value = null }
                     )
                 }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleNotificationDeepLink(intent)
+    }
+
+    private fun handleNotificationDeepLink(intent: Intent?) {
+        if (intent?.action == TaskNotificationManager.ACTION_OPEN_PROACTIVE_RUN) {
+            val taskId = intent.getStringExtra(TaskNotificationManager.EXTRA_TASK_ID)
+            val occId = intent.getStringExtra(TaskNotificationManager.EXTRA_OCCURRENCE_ID)
+            if (!taskId.isNullOrBlank()) {
+                deepLinkTaskState.value = taskId to occId
             }
         }
     }
@@ -188,11 +219,14 @@ private fun PhoneAgentAppRoot(
     transientApiKeyDraftStore: TransientApiKeyDraftStore,
     cloudEgressStore: CloudEgressStore,
     sessionController: AgentSessionController,
+    proactiveTaskEngine: ProactiveTaskEngine,
     identityStore: AndroidDeviceIdentityStore,
     trustStore: DeviceTrustStore,
     devicePermissionStore: DevicePermissionStore,
     networkServer: PhoneNetworkServer,
-    compositeToolExecutor: CompositeDeviceToolExecutor
+    compositeToolExecutor: CompositeDeviceToolExecutor,
+    deepLinkTarget: Pair<String, String?>?,
+    onDeepLinkConsumed: () -> Unit
 ) {
     val apps by gateway.apps.collectAsState()
     val rejected by gateway.rejectedEndpoints.collectAsState()
@@ -206,12 +240,22 @@ private fun PhoneAgentAppRoot(
     val conversations by sessionController.conversations.collectAsState()
     val activeConversationId by sessionController.activeConversationId.collectAsState()
     val activeConversationTitle by sessionController.activeConversationTitle.collectAsState()
+    val proactiveTasks by proactiveTaskEngine.tasks.collectAsState(initial = emptyList())
+    val proactiveGlobalPaused by proactiveTaskEngine.globalPaused.collectAsState()
     val scope = rememberCoroutineScope()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var isScanning by remember { mutableStateOf(false) }
     var showDebugConsole by rememberSaveable { mutableStateOf(false) }
     var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
+    var openTaskEditorTrigger by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(deepLinkTarget) {
+        if (deepLinkTarget != null) {
+            showDebugConsole = false
+            selectedTab = 1
+        }
+    }
 
     fun triggerRescan() {
         if (isScanning) return
@@ -261,8 +305,9 @@ private fun PhoneAgentAppRoot(
                                 text = when (selectedTab) {
                                     0 -> activeConversationTitle?.takeIf { it.isNotBlank() }
                                         ?: stringResource(R.string.topbar_title_chat)
-                                    1 -> stringResource(R.string.topbar_title_apps)
-                                    2 -> stringResource(R.string.topbar_title_devices)
+                                    1 -> stringResource(R.string.topbar_title_tasks)
+                                    2 -> stringResource(R.string.topbar_title_apps)
+                                    3 -> stringResource(R.string.topbar_title_devices)
                                     else -> stringResource(R.string.topbar_title_settings)
                                 },
                                 fontWeight = FontWeight.SemiBold,
@@ -274,11 +319,21 @@ private fun PhoneAgentAppRoot(
                                 0 -> modelState.config?.let {
                                     stringResource(R.string.topbar_subtitle_model_active, it.providerName, it.modelId)
                                 } ?: stringResource(R.string.topbar_subtitle_model_unconfigured)
-                                1 -> {
+                                1 -> if (proactiveGlobalPaused) {
+                                    stringResource(R.string.topbar_subtitle_tasks_paused)
+                                } else {
+                                    val enabledCount = proactiveTasks.count { it.enabled }
+                                    stringResource(
+                                        R.string.topbar_subtitle_tasks_count,
+                                        enabledCount,
+                                        TaskAuthorizationConfig.MAX_ENABLED_TASKS
+                                    )
+                                }
+                                2 -> {
                                     val count = apps.count { it.status == AppConnectionStatus.CONNECTED }
                                     pluralStringResource(R.plurals.topbar_subtitle_connected_apps, count, count)
                                 }
-                                2 -> {
+                                3 -> {
                                     val pairedText = pluralStringResource(
                                         R.plurals.topbar_subtitle_paired_devices,
                                         peers.size,
@@ -311,6 +366,17 @@ private fun PhoneAgentAppRoot(
                                 }
                             }
                             1 -> {
+                                IconButton(
+                                    onClick = { openTaskEditorTrigger += 1 },
+                                    modifier = Modifier.testTag("btn_new_task")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = stringResource(R.string.cd_new_task)
+                                    )
+                                }
+                            }
+                            2 -> {
                                 if (isScanning) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.padding(end = 14.dp).size(20.dp),
@@ -345,20 +411,27 @@ private fun PhoneAgentAppRoot(
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
+                        modifier = Modifier.testTag("tab_tasks"),
+                        icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                        label = { Text(stringResource(R.string.nav_tasks)) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
                         modifier = Modifier.testTag("tab_apps"),
                         icon = { Icon(Icons.Default.Apps, contentDescription = null) },
                         label = { Text(stringResource(R.string.nav_apps)) }
                     )
                     NavigationBarItem(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
                         modifier = Modifier.testTag("tab_devices"),
                         icon = { Icon(Icons.Default.Devices, contentDescription = null) },
                         label = { Text(stringResource(R.string.nav_devices)) }
                     )
                     NavigationBarItem(
-                        selected = selectedTab == 3,
-                        onClick = { selectedTab = 3 },
+                        selected = selectedTab == 4,
+                        onClick = { selectedTab = 4 },
                         modifier = Modifier.testTag("tab_settings"),
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text(stringResource(R.string.nav_settings)) }
@@ -371,9 +444,17 @@ private fun PhoneAgentAppRoot(
                     0 -> ChatHomeTab(
                         sessionController = sessionController,
                         modelState = modelState,
-                        onOpenSettings = { selectedTab = 3 }
+                        onOpenSettings = { selectedTab = 4 }
                     )
-                    1 -> AppsManagementTab(
+                    1 -> TasksTabScreen(
+                        engine = proactiveTaskEngine,
+                        modelState = modelState,
+                        openEditorTrigger = openTaskEditorTrigger,
+                        deepLinkTaskId = deepLinkTarget?.first,
+                        deepLinkOccurrenceId = deepLinkTarget?.second,
+                        onDeepLinkConsumed = onDeepLinkConsumed
+                    )
+                    2 -> AppsManagementTab(
                         apps = apps,
                         rejected = rejected,
                         grants = grants,
@@ -387,7 +468,7 @@ private fun PhoneAgentAppRoot(
                         },
                         onRevokeAllLocalPerms = { identity -> gateway.permissionStore.revokeAll(identity) }
                     )
-                    2 -> DevicesTabScreen(
+                    3 -> DevicesTabScreen(
                         identityStore = identityStore,
                         trustStore = trustStore,
                         permissionStore = devicePermissionStore,
@@ -397,7 +478,7 @@ private fun PhoneAgentAppRoot(
                         cloudEgressStore = cloudEgressStore,
                         modelState = modelState
                     )
-                    3 -> SettingsTab(
+                    4 -> SettingsTab(
                         modelConfigStore = modelConfigStore,
                         transientApiKeyDraftStore = transientApiKeyDraftStore,
                         modelState = modelState,
@@ -613,6 +694,7 @@ private fun ChatHomeTab(
     val restoredPendingWrite by sessionController.restoredPendingWrite.collectAsState()
     val lastError by sessionController.lastError.collectAsState()
     val lastErrorNotice by sessionController.lastErrorNotice.collectAsState()
+    val activeCoordinatedRun by sessionController.activeCoordinatedRun.collectAsState()
 
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -650,8 +732,19 @@ private fun ChatHomeTab(
             }
         )
     }
-    DisposableEffect(voiceController) {
-        onDispose { voiceController.release() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, voiceController) {
+        val observer = LifecycleEventObserver { _, event ->
+            // Phase 3.5 Section 2.3: immediately cancel recording & speech recognition when Activity leaves foreground
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                voiceController.cancel()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            voiceController.release()
+        }
     }
     val voiceState by voiceController.state.collectAsState()
     val audioPermLauncher = rememberLauncherForActivityResult(
@@ -699,6 +792,32 @@ private fun ChatHomeTab(
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF1E40AF)
                 )
+            }
+        }
+
+        val activeBg = activeCoordinatedRun
+        if (activeBg != null && activeBg.kind != CoordinatedRunKind.MANUAL_CHAT) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFDBEAFE))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("banner_chat_bg_task"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.chat_banner_bg_task_running, activeBg.label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF1E3A8A),
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { sessionController.cancelActiveBackgroundTaskForChat() },
+                    modifier = Modifier.testTag("btn_chat_cancel_bg_task")
+                ) {
+                    Text(stringResource(R.string.chat_btn_cancel_bg_task))
+                }
             }
         }
 

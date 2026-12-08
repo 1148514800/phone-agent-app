@@ -136,7 +136,17 @@ Every `SideEffect.WRITE` tool call requested by the model requires explicit huma
 - **Voice Input Privacy (`VoiceInputController`)**:
   - Requests `RECORD_AUDIO` only on explicit microphone tap; prefers on-device `SpeechRecognizer` (`API 31+`) and requires an explicit **Online Speech Consent** confirmation before invoking network-based speech recognition.
   - Populates the composer input box only (never auto-sends or auto-approves tools), writes zero audio files to disk, and performs zero background listening or wake-word monitoring.
-- **Carry-Forward Phase 3.1 Audit P1 Gates**: Three Phase 3.1 audit items remain explicitly open as Phase 4 remote Harness entry gates (not closed by Phase 3.4):
+- **Carry-Forward Phase 3.1 Audit P1 Gates**: Three Phase 3.1 audit items remain explicitly open as Phase 4 remote Harness entry gates (not closed by Phase 3.4 or Phase 3.5):
   1. Legacy grants may bypass full identity binding (旧版授权可能绕过完整身份绑定).
   2. Unsafe replay after clearing target APP data within the same Gateway session (Gateway 同一会话中清除目标 APP 数据后的不安全重放).
   3. Certain remote failure responses may be erroneously mapped to success (部分远程失败响应可能被错误映射为成功).
+
+## 10. Phase 3.5 (`v0.4.5`) Strict Tool-Call Guards, History Provenance & Proactive Task Security
+
+- **Strict Model Tool-Call Completion Validation**: Both streaming SSE and non-streaming completion paths (`OpenAiCompatibleModelProvider`) plus `AgentRuntime` refuse to dispatch tool calls under `length`, `content_filter`, `stop`, `null`, unknown, or contradictory `finish_reason`, reject missing/blank/non-object `arguments` (never auto-filling `{}`), and reject invalid/negative `index`, duplicate/conflicting `id`, or late `function.name` deltas.
+- **History Provenance & Cloud-Egress Revocation Cleanup (`paos_sessions.db` v2)**: Persisted assistant replies track `providerFingerprint`, `egressGrantKeysCsv`, `usedOneTimeEgress`, and `provenanceVersion`. Revoking cloud egress immediately cancels active runs, scrubs in-memory context, redacts affected derived replies (and conservatively redacts legacy `provenanceVersion = 0` rows) without deleting unrelated conversations or business app records, and blocks late writes via `revocationEpoch` and `deleted_conversations` tombstones.
+- **Voice Lifecycle & Generation Hardening**: `MainActivity` cancels voice recognition on `ON_PAUSE`/`ON_STOP`, `AndroidSpeechRecognitionEngine` never silently falls back from on-device to online recognition, and `VoiceInputController` invalidates stale callbacks via `AtomicLong` session generations.
+- **Proactive Task Least Privilege & Independent Authorization**:
+  - Background tasks NEVER inherit foreground chat permissions or cloud egress grants; each task requires explicit revision-bound authorization (`ScheduledTaskPolicy`) pinned to full `TrustedAppIdentity`, live `toolDefinitionHash`, and `providerFingerprint`.
+  - Code-enforced `AgentRunExecutionPolicy` blocks ALL `WRITE`, `DESTRUCTIVE`, remote device, and out-of-scope tools and disables interactive popups; `SENSITIVE` data is permanently prohibited from background cloud egress.
+  - WorkManager `Data` holds only non-sensitive IDs; task titles, instructions, and summaries are encrypted in `paos_proactive.db` with `AndroidKeyStore` AES-256-GCM; notifications (`VISIBILITY_PRIVATE`) show only the task title and generic completion status; Phone Agent requests zero exact-alarm and zero ignore-battery-optimization permissions.
