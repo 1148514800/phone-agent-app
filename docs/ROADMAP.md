@@ -65,10 +65,27 @@ Goal: Deliver an independent, offline **PAOS Calendar** APP (`com.paos.calendar`
 
 ---
 
+## Phase 3.4 (`v0.4.4`) — Phone Agent Interaction Experience Upgrade — COMPLETED
+
+Goal: Upgrade Phone Agent's daily chat UX with generic business-rejection semantics, OpenAI-compatible SSE streaming, real-time execution events, encrypted local session history, safe static Markdown, lightweight voice input, and Phase 3.3 legacy fixes.
+
+- **Generic Tool Business Result Semantics (`BUSINESS_REJECTED`, `-32009`)**: Added across `protocol-core`, `network-core`, `phone-gateway`, `transport-https`, `SecureToolExecutor`, and `AgentRuntime` with zero Calendar hardcoding. Calendar (`v0.1.1`) rejects time conflicts (`allowOverlap=false`) and stale `expectedRevision` with zero DB mutation; `SecureToolExecutor` never records `CONFIRMED_SUCCESS`; denied cloud egress on conflict metadata remains `BUSINESS_REJECTED` (never `SUCCESS_EGRESS_DENIED`).
+- **SSE Streaming & Real-Time Events**: `OpenAiCompatibleModelProvider.completeStream(...)` (`stream=true`, incremental text, `reasoning_content` suppression, multi-chunk `tool_calls` aggregation, safe pre-output fallback, immediate HTTP cancel) and `AgentRuntime.events: SharedFlow<AgentRunEvent>`.
+- **Chat UI, Encrypted History & Voice Input**: Upgraded Chat top bar, smart auto-scroll, pure static `SafeMarkdownText`, `CollapsibleToolStepsCard`, AndroidKeyStore AES-256-GCM encrypted `paos_sessions.db` (read-only history, cold-restart `INTERRUPTED`, `PendingWriteJournal` isolation), and on-device-first `VoiceInputController` (explicit online consent, composer-only, never auto-sends).
+- **Phase 3.3 Legacy Fixes**: Strict 3-APP joint planning SSE E2E, Calendar `v0.1.1` explicit 1-second precision & title-only edit timestamp preservation, and accurate Phase 3.1 audit P1 tracking.
+- **Gate Status**: **163 distinct / 165 total automated test executions PASS** (`111` JVM/unit/real-mTLS/integrity + `52` distinct / `54` executed Android Emulator E2E + raw SQLite ciphertext audit + cold-restart history check + bilingual screenshots + Logcat zero-leak audit). Real Cloud Model SSE & 3-APP live check, Physical Android Phone Wi-Fi LAN (Criterion O), and Android <= 12 persistence remain **`BLOCKED`** pending live API key / hardware (see [`docs/STREAMING_MODEL.md`](STREAMING_MODEL.md), [`docs/SESSION_MANAGEMENT.md`](SESSION_MANAGEMENT.md), and [`docs/PHASE3_4_REPORT.md`](PHASE3_4_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
-Entry Criteria: Phase 3 user validation of Criteria **O** and **P** completed.
+Entry Criteria:
+- Phase 3 user validation of Criteria **O** and **P** completed.
+- Closure of the three carried-forward Phase 3.1 audit P1 remote security items prior to remote Harness integration:
+  1. Legacy grants may bypass full identity binding (旧版授权可能绕过完整身份绑定).
+  2. Unsafe replay after clearing target APP data within the same Gateway session (Gateway 同一会话中清除目标 APP 数据后的不安全重放).
+  3. Certain remote failure responses may be erroneously mapped to success (部分远程失败响应可能被错误映射为成功).
 
 - Stateless **MCP Adapter** exposing permitted tools to desktop MCP clients while preserving Gateway permissions, approval rules, and idempotency keys.
 - Mac Keychain / Secure Enclave private key backing, optional QR/mDNS assisted pairing UX, and additional Desktop/Phone capability providers.
-- Streaming model responses, optional local on-device `ModelProvider` / hybrid routing, and additional offline first-party APPs (Calendar, Finance, Fitness).
+- Optional local on-device `ModelProvider` / hybrid routing and additional offline first-party APPs (Finance, Fitness).

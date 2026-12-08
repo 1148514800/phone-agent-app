@@ -124,6 +124,7 @@ class GatewayAgentToolExecutor(
                 // MUST NEVER be treated as "definitely not executed"!
                 isWriteOp && (detailsOutcomeUnknown || (detailsDispatched && errType == AapErrorType.APP_UNAVAILABLE) || errType == AapErrorType.EXECUTION_FAILED) ->
                     ToolExecutionStatus.OUTCOME_UNKNOWN
+                errType == AapErrorType.BUSINESS_REJECTED -> ToolExecutionStatus.BUSINESS_REJECTED
                 errType == AapErrorType.PERMISSION_DENIED -> ToolExecutionStatus.DENIED_PERMISSION
                 errType == AapErrorType.APP_UNAVAILABLE -> ToolExecutionStatus.DENIED_UNAVAILABLE
                 errType == AapErrorType.INVALID_ARGUMENTS -> ToolExecutionStatus.INVALID_ARGUMENTS
@@ -134,7 +135,11 @@ class GatewayAgentToolExecutor(
                 status = mappedStatus,
                 errorCode = err?.code,
                 errorType = err?.data?.errorType,
+                errorDetails = if (mappedStatus == ToolExecutionStatus.BUSINESS_REJECTED) err?.data?.details else null,
                 safeErrorMessage = when (mappedStatus) {
+                    ToolExecutionStatus.BUSINESS_REJECTED ->
+                        err?.message?.take(300)?.ifBlank { null }
+                            ?: "Business constraint rejected '${toolDescriptor.name}'; no changes were written."
                     ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN ->
                         "Execution timed out; remote write outcome is unknown. Retry only with the same idempotencyKey."
                     ToolExecutionStatus.OUTCOME_UNKNOWN ->

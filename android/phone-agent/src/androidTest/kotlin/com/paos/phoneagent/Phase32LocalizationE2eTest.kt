@@ -137,7 +137,7 @@ class Phase32LocalizationE2eTest {
             AppLocaleManager.applyOption(AppLanguageOption.SIMPLIFIED_CHINESE)
         }
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("聊天").fetchSemanticsNodes().isNotEmpty()
+            runCatching { composeRule.onAllNodesWithText("聊天").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false)
         }
 
         val uniqueTaskTitle = "Phase32_Chinese_Single_Write_${System.currentTimeMillis()}"
@@ -187,7 +187,7 @@ class Phase32LocalizationE2eTest {
                 AppLocaleManager.applyOption(AppLanguageOption.ENGLISH)
             }
             composeRule.waitUntil(timeoutMillis = 5_000L) {
-                composeRule.onAllNodesWithText("Confirm Write Action").fetchSemanticsNodes().isNotEmpty()
+                runCatching { composeRule.onAllNodesWithText("Confirm Write Action").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false)
             }
             composeRule.onNodeWithTag("dialog_approval").assertIsDisplayed()
 
@@ -196,7 +196,7 @@ class Phase32LocalizationE2eTest {
                 AppLocaleManager.applyOption(AppLanguageOption.SIMPLIFIED_CHINESE)
             }
             composeRule.waitUntil(timeoutMillis = 5_000L) {
-                composeRule.onAllNodesWithText("确认写入操作").fetchSemanticsNodes().isNotEmpty()
+                runCatching { composeRule.onAllNodesWithText("确认写入操作").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false)
             }
             composeRule.onNodeWithTag("btn_approve_action").performClick()
 

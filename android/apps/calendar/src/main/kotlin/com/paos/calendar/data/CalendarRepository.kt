@@ -94,8 +94,10 @@ class CalendarRepository(private val database: CalendarDatabase) {
         val cleanDesc = validateDescription(description)
         CalendarTimeUtils.validateEventInterval(startInstant, endInstant)
 
-        val startMs = startInstant.toEpochMilli()
-        val endMs = endInstant.toEpochMilli()
+        val normStart = CalendarTimeUtils.normalizeToSecondPrecision(startInstant)
+        val normEnd = CalendarTimeUtils.normalizeToSecondPrecision(endInstant)
+        val startMs = normStart.toEpochMilli()
+        val endMs = normEnd.toEpochMilli()
 
         return writeMutex.withLock {
             database.withTransaction {
@@ -112,8 +114,8 @@ class CalendarRepository(private val database: CalendarDatabase) {
                     description = cleanDesc,
                     startEpochMs = startMs,
                     endEpochMs = endMs,
-                    startAtIso = CalendarTimeUtils.formatIsoWithOffset(startInstant, zoneId),
-                    endAtIso = CalendarTimeUtils.formatIsoWithOffset(endInstant, zoneId),
+                    startAtIso = CalendarTimeUtils.formatIsoWithOffset(normStart, zoneId),
+                    endAtIso = CalendarTimeUtils.formatIsoWithOffset(normEnd, zoneId),
                     timeZone = zoneId.id,
                     createdAtEpochMs = nowMs,
                     createdAtIso = nowIso,
@@ -230,10 +232,12 @@ class CalendarRepository(private val database: CalendarDatabase) {
         val endInstant = CalendarTimeUtils.parseEventInstantForZone(endAtIso, zoneId, "endAt")
         CalendarTimeUtils.validateEventInterval(startInstant, endInstant)
 
-        val startMs = startInstant.toEpochMilli()
-        val endMs = endInstant.toEpochMilli()
-        val normalizedStartIso = CalendarTimeUtils.formatIsoWithOffset(startInstant, zoneId)
-        val normalizedEndIso = CalendarTimeUtils.formatIsoWithOffset(endInstant, zoneId)
+        val normStart = CalendarTimeUtils.normalizeToSecondPrecision(startInstant)
+        val normEnd = CalendarTimeUtils.normalizeToSecondPrecision(endInstant)
+        val startMs = normStart.toEpochMilli()
+        val endMs = normEnd.toEpochMilli()
+        val normalizedStartIso = CalendarTimeUtils.formatIsoWithOffset(normStart, zoneId)
+        val normalizedEndIso = CalendarTimeUtils.formatIsoWithOffset(normEnd, zoneId)
 
         return writeMutex.withLock {
             database.withTransaction {
@@ -258,17 +262,21 @@ class CalendarRepository(private val database: CalendarDatabase) {
                 val conflictsJson = buildConflictsMetadataArray(conflicts)
 
                 if (conflicts.isNotEmpty() && !allowOverlap) {
-                    val conflictOutput = buildJsonObject {
-                        put("created", false)
-                        put("eventId", JsonNull)
-                        put("revision", JsonNull)
-                        put("startAt", normalizedStartIso)
-                        put("endAt", normalizedEndIso)
-                        put("timeZone", zoneId.id)
-                        put("conflict", true)
-                        put("conflicts", conflictsJson)
-                    }
-                    return@withTransaction IdempotentWriteResult(output = conflictOutput, replayed = false)
+                    // Phase 3.4 Section 2: Express time conflict as explicit BUSINESS_REJECTED
+                    // (confirmed zero DB write) with privacy-safe METADATA conflict details only.
+                    throw AapException(
+                        errorType = AapErrorType.BUSINESS_REJECTED,
+                        message = "Time conflict detected with ${conflicts.size} existing event(s); calendar event was NOT created.",
+                        details = buildJsonObject {
+                            put("reason", "TIME_CONFLICT")
+                            put("writeCommitted", false)
+                            put("conflict", true)
+                            put("startAt", normalizedStartIso)
+                            put("endAt", normalizedEndIso)
+                            put("timeZone", zoneId.id)
+                            put("conflicts", conflictsJson)
+                        }
+                    )
                 }
 
                 // 3. Atomic insert of event + idempotency receipt
@@ -373,29 +381,32 @@ class CalendarRepository(private val database: CalendarDatabase) {
                     ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Calendar event not found for eventId='$cleanId'")
 
                 if (existing.revision != expectedRevision) {
-                    val mismatchOutput = buildJsonObject {
-                        put("updated", false)
-                        put("eventId", existing.eventId)
-                        put("revision", existing.revision)
-                        put("revisionMismatch", true)
-                        put("startAt", existing.startAtIso)
-                        put("endAt", existing.endAtIso)
-                        put("timeZone", existing.timeZone)
-                        put("conflict", false)
-                        put("conflicts", JsonArray(emptyList()))
-                    }
-                    return@withTransaction IdempotentWriteResult(output = mismatchOutput, replayed = false)
+                    throw AapException(
+                        errorType = AapErrorType.BUSINESS_REJECTED,
+                        message = "Revision mismatch (expected $expectedRevision, current ${existing.revision}); calendar event was NOT updated.",
+                        details = buildJsonObject {
+                            put("reason", "REVISION_MISMATCH")
+                            put("writeCommitted", false)
+                            put("eventId", existing.eventId)
+                            put("expectedRevision", expectedRevision)
+                            put("currentRevision", existing.revision)
+                        }
+                    )
                 }
 
-                // 3. Resolve patched interval & validate
+                // 3. Resolve patched interval & validate (preserving exact existing timestamps when unchanged!)
                 val targetZone = validatedZoneOverride ?: CalendarTimeUtils.parseIanaTimeZone(existing.timeZone, "timeZone")
                 val targetStartInstant = if (startAtIso != null) {
-                    CalendarTimeUtils.parseEventInstantForZone(startAtIso, targetZone, "startAt")
+                    CalendarTimeUtils.normalizeToSecondPrecision(
+                        CalendarTimeUtils.parseEventInstantForZone(startAtIso, targetZone, "startAt")
+                    )
                 } else {
                     Instant.ofEpochMilli(existing.startEpochMs)
                 }
                 val targetEndInstant = if (endAtIso != null) {
-                    CalendarTimeUtils.parseEventInstantForZone(endAtIso, targetZone, "endAt")
+                    CalendarTimeUtils.normalizeToSecondPrecision(
+                        CalendarTimeUtils.parseEventInstantForZone(endAtIso, targetZone, "endAt")
+                    )
                 } else {
                     Instant.ofEpochMilli(existing.endEpochMs)
                 }
@@ -413,18 +424,21 @@ class CalendarRepository(private val database: CalendarDatabase) {
                 val conflictsJson = buildConflictsMetadataArray(conflicts)
 
                 if (conflicts.isNotEmpty() && !allowOverlap) {
-                    val conflictOutput = buildJsonObject {
-                        put("updated", false)
-                        put("eventId", existing.eventId)
-                        put("revision", existing.revision)
-                        put("revisionMismatch", false)
-                        put("startAt", normalizedStartIso)
-                        put("endAt", normalizedEndIso)
-                        put("timeZone", targetZone.id)
-                        put("conflict", true)
-                        put("conflicts", conflictsJson)
-                    }
-                    return@withTransaction IdempotentWriteResult(output = conflictOutput, replayed = false)
+                    throw AapException(
+                        errorType = AapErrorType.BUSINESS_REJECTED,
+                        message = "Time conflict detected with ${conflicts.size} existing event(s); calendar event was NOT updated.",
+                        details = buildJsonObject {
+                            put("reason", "TIME_CONFLICT")
+                            put("writeCommitted", false)
+                            put("conflict", true)
+                            put("eventId", existing.eventId)
+                            put("currentRevision", existing.revision)
+                            put("startAt", normalizedStartIso)
+                            put("endAt", normalizedEndIso)
+                            put("timeZone", targetZone.id)
+                            put("conflicts", conflictsJson)
+                        }
+                    )
                 }
 
                 // 5. Conditional revision update + atomic idempotency record
@@ -448,18 +462,17 @@ class CalendarRepository(private val database: CalendarDatabase) {
                 )
                 if (rows != 1) {
                     val latest = eventDao.getById(existing.eventId)
-                    val mismatchOutput = buildJsonObject {
-                        put("updated", false)
-                        put("eventId", existing.eventId)
-                        put("revision", latest?.revision ?: existing.revision)
-                        put("revisionMismatch", true)
-                        put("startAt", latest?.startAtIso ?: existing.startAtIso)
-                        put("endAt", latest?.endAtIso ?: existing.endAtIso)
-                        put("timeZone", latest?.timeZone ?: existing.timeZone)
-                        put("conflict", false)
-                        put("conflicts", JsonArray(emptyList()))
-                    }
-                    return@withTransaction IdempotentWriteResult(output = mismatchOutput, replayed = false)
+                    throw AapException(
+                        errorType = AapErrorType.BUSINESS_REJECTED,
+                        message = "Concurrent revision mismatch; calendar event was NOT updated.",
+                        details = buildJsonObject {
+                            put("reason", "REVISION_MISMATCH")
+                            put("writeCommitted", false)
+                            put("eventId", existing.eventId)
+                            put("expectedRevision", expectedRevision)
+                            put("currentRevision", latest?.revision ?: existing.revision)
+                        }
+                    )
                 }
 
                 val output = buildJsonObject {

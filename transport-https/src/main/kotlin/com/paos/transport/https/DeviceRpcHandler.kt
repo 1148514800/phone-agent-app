@@ -315,6 +315,7 @@ class SecureDeviceRpcBackend(
         val res = outcome.toolResult
         if (!res.isSuccess) {
             val errType = when (res.status) {
+                ToolExecutionStatus.BUSINESS_REJECTED -> DeviceErrorType.BUSINESS_REJECTED
                 ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN, ToolExecutionStatus.OUTCOME_UNKNOWN -> DeviceErrorType.OUTCOME_UNKNOWN
                 ToolExecutionStatus.IDEMPOTENCY_CONFLICT -> DeviceErrorType.IDEMPOTENCY_CONFLICT
                 ToolExecutionStatus.INVALID_ARGUMENTS -> DeviceErrorType.INVALID_ARGUMENTS

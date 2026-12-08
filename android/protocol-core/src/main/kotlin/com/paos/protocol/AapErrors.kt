@@ -27,7 +27,8 @@ enum class AapErrorType(val code: Int, val defaultRetryable: Boolean) {
     IDEMPOTENCY_CONFLICT(-32005, false),
     EXECUTION_TIMEOUT(-32006, true),
     EXECUTION_FAILED(-32007, false),
-    PAYLOAD_TOO_LARGE(-32008, false);
+    PAYLOAD_TOO_LARGE(-32008, false),
+    BUSINESS_REJECTED(-32009, false);
 
     companion object {
         fun fromNameOrNull(name: String): AapErrorType? = entries.firstOrNull { it.name == name }

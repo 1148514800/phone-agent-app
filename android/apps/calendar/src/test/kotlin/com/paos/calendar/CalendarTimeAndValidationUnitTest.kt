@@ -174,6 +174,17 @@ class CalendarTimeAndValidationUnitTest {
             assertEquals(AapErrorType.INVALID_ARGUMENTS, e.errorType)
         }
 
+        // Phase 3.4 Section 8.2: Sub-second-only interval rejected so second-precision truncation never produces start == end
+        try {
+            CalendarTimeUtils.validateEventInterval(
+                Instant.parse("2026-12-09T01:00:00.100Z"),
+                Instant.parse("2026-12-09T01:00:00.900Z")
+            )
+            fail("Expected sub-second-only interval rejection")
+        } catch (e: AapException) {
+            assertEquals(AapErrorType.INVALID_ARGUMENTS, e.errorType)
+        }
+
         // event duration > 31 days rejected
         try {
             CalendarTimeUtils.validateEventInterval(base, base.plusSeconds(32L * 86_400L))

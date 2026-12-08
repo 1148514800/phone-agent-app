@@ -1,6 +1,7 @@
 package com.paos.phoneagent.session
 
 import com.paos.agent.core.AgentAppTrustRef
+import com.paos.agent.core.AgentRunEvent
 import com.paos.agent.core.AgentRunStatusSnapshot
 import com.paos.agent.core.AgentRuntime
 import com.paos.agent.core.AgentToolExecutor
@@ -22,13 +23,17 @@ import com.paos.agent.core.ToolExecutionRecord
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.agent.core.TrustedCallerPrincipal
 import com.paos.phoneagent.security.ModelConfigStore
+import com.paos.phoneagent.session.storage.ConversationSummary
+import com.paos.phoneagent.session.storage.SessionRepository
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -63,7 +68,23 @@ data class ChatUiMessage(
     val hasUncertainWrite: Boolean = false,
     val timestampIso: String = Instant.now().toString(),
     val noticeCode: SessionNoticeCode? = null,
-    val noticeDetail: String? = null
+    val noticeDetail: String? = null,
+    val isStreaming: Boolean = false,
+    val isCancelled: Boolean = false,
+    val isInterrupted: Boolean = false
+)
+
+data class LiveToolStepUi(
+    val toolCallId: String,
+    val appId: String,
+    val appName: String,
+    val aapToolName: String,
+    val sideEffect: SideEffect,
+    val status: String, // PREPARED, WAITING_APPROVAL, EXECUTING, WAITING_EGRESS, SUCCESS, BUSINESS_REJECTED, ...
+    val durationMs: Long = 0L,
+    val outcomeUncertain: Boolean = false,
+    val cloudEgressBlocked: Boolean = false,
+    val reasonCode: String? = null
 )
 
 data class PendingEgressUi(
@@ -72,7 +93,8 @@ data class PendingEgressUi(
 )
 
 /**
- * Coordinates interactive chat sessions, shared approval modals, one-time cloud egress prompts,
+ * Coordinates interactive chat sessions, real-time streaming replies, live execution events,
+ * encrypted local history persistence, shared approval modals, one-time cloud egress prompts,
  * manual debug invocations through unified [SecureToolExecutor], cancellation, cross-provider/revocation
  * session isolation, and safe same-key write retries.
  */
@@ -80,7 +102,8 @@ class AgentSessionController(
     val secureToolExecutor: SecureToolExecutor,
     private val interactionCoordinator: SharedUiInteractionCoordinator,
     private val modelConfigStore: ModelConfigStore,
-    private val cloudEgressStore: CloudEgressStore
+    private val cloudEgressStore: CloudEgressStore,
+    private val sessionRepository: SessionRepository? = null
 ) {
     /**
      * Backward-compatible constructor for existing instrumentation tests.
@@ -94,13 +117,29 @@ class AgentSessionController(
         secureToolExecutor = createCompatExecutor(toolExecutor, pendingWriteJournal),
         interactionCoordinator = compatCoordinatorHolder.get()!!,
         modelConfigStore = modelConfigStore,
-        cloudEgressStore = cloudEgressStore
+        cloudEgressStore = cloudEgressStore,
+        sessionRepository = null
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _messages = MutableStateFlow<List<ChatUiMessage>>(emptyList())
     val messages: StateFlow<List<ChatUiMessage>> = _messages.asStateFlow()
+
+    private val _conversations = MutableStateFlow<List<ConversationSummary>>(emptyList())
+    val conversations: StateFlow<List<ConversationSummary>> = _conversations.asStateFlow()
+
+    private val _activeConversationId = MutableStateFlow<String?>(null)
+    val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
+
+    private val _activeConversationTitle = MutableStateFlow<String?>(null)
+    val activeConversationTitle: StateFlow<String?> = _activeConversationTitle.asStateFlow()
+
+    private val _viewingReadOnlyHistory = MutableStateFlow(false)
+    val viewingReadOnlyHistory: StateFlow<Boolean> = _viewingReadOnlyHistory.asStateFlow()
+
+    private val _liveToolSteps = MutableStateFlow<List<LiveToolStepUi>>(emptyList())
+    val liveToolSteps: StateFlow<List<LiveToolStepUi>> = _liveToolSteps.asStateFlow()
 
     val pendingApproval: StateFlow<PendingApprovalUi?> = interactionCoordinator.pendingApproval
     val pendingCrossDeviceEgress: StateFlow<PendingCrossDeviceEgressUi?> = interactionCoordinator.pendingCrossDeviceEgress
@@ -128,6 +167,21 @@ class AgentSessionController(
     @Volatile
     private var activeJob: Job? = null
 
+    @Volatile
+    private var activeStreamMessageId: String? = null
+
+    @Volatile
+    private var activeRunGeneration: Long = -1L
+
+    @Volatile
+    private var activeEventRunId: String? = null
+
+    private val streamBufferLock = Any()
+    private val streamTextBuffer = StringBuilder()
+
+    @Volatile
+    private var streamFlushJob: Job? = null
+
     private val egressPrompt = object : CloudEgressPrompt {
         override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
             val deferred = CompletableDeferred<CloudEgressPromptDecision>()
@@ -149,9 +203,36 @@ class AgentSessionController(
     )
 
     val runStatus: StateFlow<AgentRunStatusSnapshot> = runtime.status
+    val runEvents: SharedFlow<AgentRunEvent> = runtime.events
     val restoredPendingWrite: StateFlow<PersistedPendingWriteSummary?> = runtime.unresolvedWriteSummary
 
     init {
+        // Cold-startup recovery: mark any previously-streaming rows as INTERRUPTED (never auto-resume!)
+        sessionRepository?.let { repo ->
+            scope.launch {
+                runCatching { repo.markInterruptedOnStartup() }
+            }
+            scope.launch {
+                repo.observeConversations().collect { list ->
+                    _conversations.value = list
+                    val currentId = _activeConversationId.value
+                    if (currentId != null) {
+                        val match = list.firstOrNull { it.conversationId == currentId }
+                        if (match != null) {
+                            _activeConversationTitle.value = match.title
+                        }
+                    }
+                }
+            }
+        }
+
+        // Subscribe to real-time AgentRuntime execution events (strictly filtered by active runId & generation!)
+        scope.launch {
+            runtime.events.collect { event ->
+                handleRuntimeEvent(event)
+            }
+        }
+
         scope.launch {
             modelConfigStore.state.collect { state ->
                 val nextFp = state.config?.computeFingerprint()
@@ -176,6 +257,146 @@ class AgentSessionController(
                     onCloudEgressRevoked(currentGrants)
                 }
             }
+        }
+    }
+
+    private fun handleRuntimeEvent(event: AgentRunEvent) {
+        val currentGen = sessionGeneration.get()
+        if (currentGen != activeRunGeneration) return
+
+        // Bind to first RunStarted for this launch; reject late events from any older runId!
+        if (event is AgentRunEvent.RunStarted) {
+            if (activeEventRunId == null) {
+                activeEventRunId = event.runId
+            } else if (activeEventRunId != event.runId) {
+                return
+            }
+        } else {
+            val expectedRun = activeEventRunId
+            if (expectedRun != null && event.runId != expectedRun) return
+        }
+
+        when (event) {
+            is AgentRunEvent.RunStarted -> {
+                _liveToolSteps.value = emptyList()
+            }
+            is AgentRunEvent.ModelStarted -> {
+                synchronized(streamBufferLock) {
+                    streamTextBuffer.setLength(0)
+                }
+            }
+            is AgentRunEvent.ModelTextDelta -> {
+                synchronized(streamBufferLock) {
+                    streamTextBuffer.append(event.delta)
+                }
+                scheduleStreamingUiFlush(currentGen)
+            }
+            is AgentRunEvent.ModelCompleted -> {
+                flushStreamingUiNow(currentGen)
+            }
+            is AgentRunEvent.ToolCallPrepared -> {
+                upsertLiveToolStep(
+                    LiveToolStepUi(
+                        toolCallId = event.toolCallId,
+                        appId = event.appId,
+                        appName = event.appName,
+                        aapToolName = event.aapToolName,
+                        sideEffect = event.sideEffect,
+                        status = "PREPARED"
+                    )
+                )
+            }
+            is AgentRunEvent.ToolApprovalRequired -> {
+                upsertLiveToolStep(
+                    LiveToolStepUi(
+                        toolCallId = event.toolCallId,
+                        appId = event.appId,
+                        appName = event.appName,
+                        aapToolName = event.aapToolName,
+                        sideEffect = event.sideEffect,
+                        status = "WAITING_APPROVAL"
+                    )
+                )
+            }
+            is AgentRunEvent.ToolExecutionStarted -> {
+                updateLiveToolStep(event.toolCallId) { it.copy(status = "EXECUTING") }
+            }
+            is AgentRunEvent.DataEgressRequired -> {
+                updateLiveToolStep(event.toolCallId) { it.copy(status = "WAITING_EGRESS") }
+            }
+            is AgentRunEvent.ToolBusinessRejected -> {
+                updateLiveToolStep(event.toolCallId) {
+                    it.copy(
+                        status = "BUSINESS_REJECTED",
+                        durationMs = event.durationMs,
+                        cloudEgressBlocked = event.detailsEgressBlocked,
+                        reasonCode = event.reasonCode
+                    )
+                }
+            }
+            is AgentRunEvent.ToolExecutionCompleted -> {
+                updateLiveToolStep(event.toolCallId) {
+                    it.copy(
+                        status = event.status,
+                        durationMs = event.durationMs,
+                        outcomeUncertain = event.outcomeUncertain,
+                        cloudEgressBlocked = event.cloudEgressBlocked
+                    )
+                }
+            }
+            is AgentRunEvent.RunCompleted,
+            is AgentRunEvent.RunFailed,
+            is AgentRunEvent.RunCancelled -> {
+                flushStreamingUiNow(currentGen)
+            }
+        }
+    }
+
+    private fun upsertLiveToolStep(step: LiveToolStepUi) {
+        val current = _liveToolSteps.value.toMutableList()
+        val idx = current.indexOfFirst { it.toolCallId == step.toolCallId }
+        if (idx >= 0) {
+            current[idx] = step
+        } else {
+            current.add(step)
+        }
+        _liveToolSteps.value = current
+    }
+
+    private fun updateLiveToolStep(toolCallId: String, transform: (LiveToolStepUi) -> LiveToolStepUi) {
+        val current = _liveToolSteps.value
+        val idx = current.indexOfFirst { it.toolCallId == toolCallId }
+        if (idx >= 0) {
+            val updated = current.toMutableList()
+            updated[idx] = transform(updated[idx])
+            _liveToolSteps.value = updated
+        }
+    }
+
+    /**
+     * Coalesces rapid SSE token deltas into ~50ms UI updates on the single active streaming bubble,
+     * preventing per-token recomposition storms and layout jitter (Phase 3.4 Section 3.1).
+     */
+    private fun scheduleStreamingUiFlush(expectedGen: Long) {
+        if (streamFlushJob?.isActive == true) return
+        streamFlushJob = scope.launch {
+            delay(STREAM_UI_THROTTLE_MS)
+            flushStreamingUiNow(expectedGen)
+        }
+    }
+
+    private fun flushStreamingUiNow(expectedGen: Long) {
+        if (sessionGeneration.get() != expectedGen) return
+        val msgId = activeStreamMessageId ?: return
+        val snapshotText = synchronized(streamBufferLock) { streamTextBuffer.toString() }
+        if (snapshotText.isEmpty()) return
+
+        val list = _messages.value
+        val idx = list.indexOfLast { it.id == msgId }
+        if (idx >= 0 && list[idx].text != snapshotText) {
+            val updated = list.toMutableList()
+            updated[idx] = updated[idx].copy(text = snapshotText, isStreaming = true)
+            _messages.value = updated
         }
     }
 
@@ -204,6 +425,12 @@ class AgentSessionController(
     private fun isolateSessionForPolicyChange(noticeCode: SessionNoticeCode, notice: String) {
         sessionGeneration.incrementAndGet()
         stopActiveRun()
+        activeStreamMessageId = null
+        activeEventRunId = null
+        _liveToolSteps.value = emptyList()
+        _activeConversationId.value = null
+        _activeConversationTitle.value = null
+        _viewingReadOnlyHistory.value = false
         synchronized(sessionHistory) { sessionHistory.clear() }
         _messages.value = listOf(
             ChatUiMessage(
@@ -247,11 +474,24 @@ class AgentSessionController(
             return
         }
 
+        // If user was viewing read-only history, start a clean new conversation so old persisted history
+        // NEVER leaks into model context automatically (Phase 3.4 Section 6.1).
+        if (_viewingReadOnlyHistory.value) {
+            sessionGeneration.incrementAndGet()
+            synchronized(sessionHistory) { sessionHistory.clear() }
+            _messages.value = emptyList()
+            _activeConversationId.value = null
+            _activeConversationTitle.value = null
+            _viewingReadOnlyHistory.value = false
+        }
+
         if (boundProviderFingerprint != null && boundProviderFingerprint != provider.providerFingerprint) {
             boundProviderFingerprint = provider.providerFingerprint
             sessionGeneration.incrementAndGet()
             synchronized(sessionHistory) { sessionHistory.clear() }
             _messages.value = emptyList()
+            _activeConversationId.value = null
+            _activeConversationTitle.value = null
         } else {
             boundProviderFingerprint = provider.providerFingerprint
         }
@@ -270,23 +510,71 @@ class AgentSessionController(
             valid.toList()
         }
 
+        // Ensure active conversation exists for local encrypted persistence
+        val convId = _activeConversationId.value ?: UUID.randomUUID().toString().also { newId ->
+            _activeConversationId.value = newId
+            _activeConversationTitle.value = SessionRepository.deriveCompactTitle(text)
+        }
+
         _lastError.value = null
         _lastErrorNotice.value = null
         val myGen = sessionGeneration.get()
-        _messages.value = _messages.value + ChatUiMessage(isUser = true, text = text)
+        activeRunGeneration = myGen
+        activeEventRunId = null
+        _liveToolSteps.value = emptyList()
+        synchronized(streamBufferLock) { streamTextBuffer.setLength(0) }
+
+        val userMsgId = UUID.randomUUID().toString()
+        val assistantMsgId = UUID.randomUUID().toString()
+        activeStreamMessageId = assistantMsgId
+
+        val userUiMsg = ChatUiMessage(id = userMsgId, isUser = true, text = text)
+        val streamingPlaceholder = ChatUiMessage(
+            id = assistantMsgId,
+            isUser = false,
+            text = "",
+            isStreaming = true
+        )
+        _messages.value = _messages.value + userUiMsg + streamingPlaceholder
 
         activeJob = scope.launch {
+            sessionRepository?.let { repo ->
+                runCatching {
+                    repo.saveMessageAndTools(
+                        conversationId = convId,
+                        messageId = userMsgId,
+                        isUser = true,
+                        content = text,
+                        messageStatus = "COMPLETED",
+                        providerFingerprint = provider.providerFingerprint
+                    )
+                    // Persist STREAMING placeholder so a crash/force-stop marks it INTERRUPTED on cold restart
+                    repo.saveMessageAndTools(
+                        conversationId = convId,
+                        messageId = assistantMsgId,
+                        isUser = false,
+                        content = "",
+                        messageStatus = "STREAMING",
+                        providerFingerprint = provider.providerFingerprint
+                    )
+                }
+            }
+
             val result = runtime.executeRun(
                 userMessage = text,
                 priorMessages = priorSnapshot,
                 modelProvider = provider
             )
 
+            streamFlushJob?.cancel()
+            activeStreamMessageId = null
+            activeEventRunId = null
+
             if (sessionGeneration.get() != myGen) {
                 return@launch
             }
 
-            when (result.finalState) {
+            val finalMsg: ChatUiMessage = when (result.finalState) {
                 RunState.COMPLETED -> {
                     val reply = result.assistantMessage.orEmpty()
                     synchronized(sessionHistory) {
@@ -311,45 +599,172 @@ class AgentSessionController(
                             )
                         }
                     }
-                    if (sessionGeneration.get() == myGen) {
-                        _messages.value = _messages.value + ChatUiMessage(
-                            isUser = false,
-                            text = reply,
-                            toolRecords = result.toolRecords,
-                            hasUncertainWrite = result.hasUncertainWrite
-                        )
-                    }
+                    ChatUiMessage(
+                        id = assistantMsgId,
+                        isUser = false,
+                        text = reply,
+                        toolRecords = result.toolRecords,
+                        hasUncertainWrite = result.hasUncertainWrite,
+                        isStreaming = false
+                    )
                 }
                 RunState.CANCELLED -> {
-                    val msg = result.errorMessage ?: "Task stopped by user."
-                    if (sessionGeneration.get() == myGen) {
-                        _messages.value = _messages.value + ChatUiMessage(
-                            isUser = false,
-                            text = msg,
-                            toolRecords = result.toolRecords,
-                            isError = true,
-                            hasUncertainWrite = result.hasUncertainWrite,
-                            noticeCode = if (result.errorMessage == null) SessionNoticeCode.TASK_STOPPED else null
-                        )
+                    val partial = result.partialAssistantText?.trim().orEmpty()
+                    val fallbackMsg = result.errorMessage ?: "Task stopped by user."
+                    val displayText = if (partial.isNotEmpty() && !result.hasUncertainWrite) {
+                        partial
+                    } else if (partial.isNotEmpty()) {
+                        "$partial\n\n[$fallbackMsg]"
+                    } else {
+                        fallbackMsg
                     }
+                    ChatUiMessage(
+                        id = assistantMsgId,
+                        isUser = false,
+                        text = displayText,
+                        toolRecords = result.toolRecords,
+                        isError = partial.isEmpty() || result.hasUncertainWrite,
+                        hasUncertainWrite = result.hasUncertainWrite,
+                        noticeCode = if (partial.isEmpty() && result.errorMessage == null) SessionNoticeCode.TASK_STOPPED else null,
+                        isStreaming = false,
+                        isCancelled = true
+                    )
                 }
                 else -> {
                     val msg = result.errorMessage ?: "Agent run failed."
-                    if (sessionGeneration.get() == myGen) {
-                        _lastError.value = msg
-                        _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.RUN_FAILED, result.errorMessage)
-                        _messages.value = _messages.value + ChatUiMessage(
-                            isUser = false,
-                            text = msg,
-                            toolRecords = result.toolRecords,
-                            isError = true,
-                            hasUncertainWrite = result.hasUncertainWrite,
-                            noticeCode = SessionNoticeCode.RUN_FAILED,
-                            noticeDetail = result.errorMessage
-                        )
-                    }
+                    _lastError.value = msg
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.RUN_FAILED, result.errorMessage)
+                    ChatUiMessage(
+                        id = assistantMsgId,
+                        isUser = false,
+                        text = msg,
+                        toolRecords = result.toolRecords,
+                        isError = true,
+                        hasUncertainWrite = result.hasUncertainWrite,
+                        noticeCode = SessionNoticeCode.RUN_FAILED,
+                        noticeDetail = result.errorMessage,
+                        isStreaming = false
+                    )
                 }
             }
+
+            if (sessionGeneration.get() == myGen) {
+                replaceMessageByIdOrAppend(assistantMsgId, finalMsg)
+                _liveToolSteps.value = emptyList()
+            }
+
+            sessionRepository?.let { repo ->
+                runCatching {
+                    val statusTag = when (result.finalState) {
+                        RunState.COMPLETED -> "COMPLETED"
+                        RunState.CANCELLED -> "CANCELLED"
+                        else -> "FAILED"
+                    }
+                    repo.saveMessageAndTools(
+                        conversationId = convId,
+                        messageId = assistantMsgId,
+                        isUser = false,
+                        content = finalMsg.text,
+                        messageStatus = statusTag,
+                        hasUncertainWrite = finalMsg.hasUncertainWrite,
+                        noticeCode = finalMsg.noticeCode?.name,
+                        runId = result.runId,
+                        toolRecords = finalMsg.toolRecords,
+                        providerFingerprint = provider.providerFingerprint
+                    )
+                }
+            }
+        }
+    }
+
+    private fun replaceMessageByIdOrAppend(id: String, replacement: ChatUiMessage) {
+        val list = _messages.value
+        val idx = list.indexOfLast { it.id == id }
+        _messages.value = if (idx >= 0) {
+            list.toMutableList().apply { this[idx] = replacement }
+        } else {
+            list + replacement
+        }
+    }
+
+    /**
+     * Opens a persisted historical conversation strictly in READ-ONLY display mode:
+     * - Never triggers a model call automatically.
+     * - Never restores old tool-output messages into live model `sessionHistory`.
+     */
+    fun openConversation(conversationId: String) {
+        if (activeJob?.isActive == true) {
+            _lastError.value = "A task is already running. Stop it before switching conversations."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.TASK_ALREADY_RUNNING)
+            return
+        }
+        val repo = sessionRepository ?: return
+        sessionGeneration.incrementAndGet()
+        synchronized(sessionHistory) { sessionHistory.clear() }
+        _liveToolSteps.value = emptyList()
+        _lastError.value = null
+        _lastErrorNotice.value = null
+        _activeConversationId.value = conversationId
+        _activeConversationTitle.value = _conversations.value.firstOrNull { it.conversationId == conversationId }?.title
+        _viewingReadOnlyHistory.value = true
+
+        val targetGen = sessionGeneration.get()
+        scope.launch {
+            val loaded = runCatching { repo.loadConversationMessages(conversationId) }.getOrDefault(emptyList())
+            if (sessionGeneration.get() != targetGen) return@launch
+            _messages.value = loaded.map { p ->
+                ChatUiMessage(
+                    id = p.messageId,
+                    isUser = p.isUser,
+                    text = p.content,
+                    toolRecords = p.toolRecords,
+                    isError = p.messageStatus == "FAILED",
+                    hasUncertainWrite = p.hasUncertainWrite,
+                    timestampIso = Instant.ofEpochMilli(p.createdAtEpochMs).toString(),
+                    noticeCode = p.noticeCode?.let { code -> runCatching { SessionNoticeCode.valueOf(code) }.getOrNull() },
+                    isStreaming = false,
+                    isCancelled = p.messageStatus == "CANCELLED",
+                    isInterrupted = p.messageStatus == "INTERRUPTED"
+                )
+            }
+        }
+    }
+
+    fun renameConversation(conversationId: String, newTitle: String) {
+        val repo = sessionRepository ?: return
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        scope.launch {
+            runCatching { repo.renameConversation(conversationId, clean) }
+            if (_activeConversationId.value == conversationId) {
+                _activeConversationTitle.value = SessionRepository.deriveCompactTitle(clean)
+            }
+        }
+    }
+
+    /**
+     * Deletes a single conversation from local history.
+     * CRITICAL SECURITY INVARIANT: NEVER touches or clears global [PendingWriteJournal]!
+     */
+    fun deleteConversation(conversationId: String) {
+        val repo = sessionRepository ?: return
+        if (_activeConversationId.value == conversationId) {
+            startNewChat()
+        }
+        scope.launch {
+            runCatching { repo.deleteConversation(conversationId) }
+        }
+    }
+
+    /**
+     * Clears all local conversation history.
+     * CRITICAL SECURITY INVARIANT: NEVER touches or clears global [PendingWriteJournal]!
+     */
+    fun clearAllConversations() {
+        val repo = sessionRepository ?: return
+        startNewChat()
+        scope.launch {
+            runCatching { repo.clearAllConversations() }
         }
     }
 
@@ -362,6 +777,7 @@ class AgentSessionController(
             pending.deferred.complete(CloudEgressPromptDecision.DENY)
             _pendingEgress.value = null
         }
+        streamFlushJob?.cancel()
         activeJob?.cancel()
     }
 
@@ -435,6 +851,12 @@ class AgentSessionController(
     fun startNewChat() {
         sessionGeneration.incrementAndGet()
         stopActiveRun()
+        activeStreamMessageId = null
+        activeEventRunId = null
+        _liveToolSteps.value = emptyList()
+        _activeConversationId.value = null
+        _activeConversationTitle.value = null
+        _viewingReadOnlyHistory.value = false
         synchronized(sessionHistory) { sessionHistory.clear() }
         _messages.value = emptyList()
         _lastError.value = null
@@ -442,6 +864,7 @@ class AgentSessionController(
     }
 
     companion object {
+        private const val STREAM_UI_THROTTLE_MS = 50L
         private val compatCoordinatorHolder = ThreadLocal<SharedUiInteractionCoordinator>()
 
         private fun createCompatExecutor(

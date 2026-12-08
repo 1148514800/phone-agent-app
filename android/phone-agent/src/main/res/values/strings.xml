@@ -267,4 +267,56 @@
     <string name="fgs_notification_starting">Starting PAOS LAN mTLS service on %1$s:%2$d…</string>
     <string name="fgs_notification_listening">Listening via mTLS on %1$s</string>
     <string name="fgs_action_stop_server">Stop Server</string>
+
+    <!-- Phase 3.4: Business Rejection, Streaming, Collapsible Tools, History & Voice -->
+    <string name="tool_status_business_rejected">Rejected (Not Written)</string>
+    <string name="tool_status_prepared">Prepared</string>
+    <string name="tool_status_waiting_approval">Waiting Approval</string>
+    <string name="tool_status_executing">Running…</string>
+    <string name="tool_status_waiting_egress">Waiting Data Consent</string>
+    <string name="chat_streaming_badge">Streaming…</string>
+    <string name="chat_cancelled_badge">Stopped</string>
+    <string name="chat_interrupted_badge">Interrupted</string>
+    <string name="chat_btn_copy">Copy</string>
+    <string name="chat_copied_feedback">Copied</string>
+    <string name="chat_tools_live_header">Processing • %1$d tool(s) completed</string>
+    <string name="chat_tools_done_header">Tool Steps • %1$d call(s)</string>
+    <string name="chat_tools_expand">Show details</string>
+    <string name="chat_tools_collapse">Hide details</string>
+    <string name="cd_chat_history">Conversation history</string>
+    <string name="cd_voice_input">Voice input</string>
+    <string name="cd_copy_message">Copy message</string>
+    <string name="cd_rename_conversation">Rename conversation</string>
+    <string name="cd_delete_conversation">Delete conversation</string>
+
+    <!-- Conversation History -->
+    <string name="history_title">Conversation History</string>
+    <string name="history_empty">No saved conversations yet. Conversations are encrypted locally on this device.</string>
+    <string name="history_btn_new_chat">New Chat</string>
+    <string name="history_btn_clear_all">Clear All</string>
+    <string name="history_clear_confirm_title">Clear All History?</string>
+    <string name="history_clear_confirm_body">All saved chat messages on this device will be permanently deleted. Unresolved write safety records are preserved.</string>
+    <string name="history_rename_title">Rename Conversation</string>
+    <string name="history_rename_field">Conversation Title</string>
+    <string name="history_btn_save">Save</string>
+    <string name="history_btn_delete">Delete</string>
+    <string name="history_readonly_banner">Viewing saved history (read-only). Old tool context is not re-sent to the model.</string>
+    <string name="history_readonly_btn_new">Start New Chat</string>
+
+    <!-- Settings Streaming Toggle -->
+    <string name="settings_streaming_label">Enable Streaming Replies (SSE)</string>
+    <string name="settings_streaming_hint">Stream model text incrementally. Falls back safely if a provider explicitly rejects streaming before output.</string>
+
+    <!-- Voice Input -->
+    <string name="voice_status_listening">Listening… Speak now</string>
+    <string name="voice_status_processing">Recognizing speech…</string>
+    <string name="voice_btn_done">Done</string>
+    <string name="voice_btn_cancel">Cancel</string>
+    <string name="voice_notice_permission_denied">Microphone permission was denied. You can continue typing or enable microphone permission in system settings.</string>
+    <string name="voice_notice_unavailable">System speech recognition is unavailable on this device. Please use keyboard typing or keyboard dictation.</string>
+    <string name="voice_notice_no_match">No speech detected. Try again or type your message.</string>
+    <string name="voice_notice_error">Voice recognition failed. Please try again or type your message.</string>
+    <string name="voice_online_consent_title">Online Speech Recognition Notice</string>
+    <string name="voice_online_consent_body">On-device speech recognition is unavailable on this device. Continuing will use the Android system online speech recognition service to convert your voice to text. Transcripts are only placed into the input box and are never sent automatically.</string>
+    <string name="voice_online_consent_agree">Allow &amp; Start</string>
 </resources>

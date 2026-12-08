@@ -62,6 +62,8 @@ object LocalizedStatusFormatter {
     fun resolveToolStatusResId(rec: ToolExecutionRecord): Int = when {
         rec.outcomeUncertain || rec.status == "OUTCOME_UNKNOWN" || rec.status == "TIMEOUT_OUTCOME_UNKNOWN" ->
             R.string.tool_status_outcome_unknown
+        rec.status == "BUSINESS_REJECTED" ->
+            R.string.tool_status_business_rejected
         rec.status == "SUCCESS_EGRESS_DENIED" ->
             R.string.tool_status_success_egress_denied
         rec.cloudEgressBlocked || rec.status == "CLOUD_EGRESS_DENIED" ->
@@ -73,6 +75,36 @@ object LocalizedStatusFormatter {
         rec.status == "USER_REJECTED" || rec.status.startsWith("DENIED") ->
             R.string.tool_status_denied
         rec.status == "CANCELLED" ->
+            R.string.tool_status_cancelled
+        else ->
+            R.string.tool_status_failed
+    }
+
+    @androidx.annotation.StringRes
+    fun resolveLiveStepStatusResId(status: String, outcomeUncertain: Boolean, cloudEgressBlocked: Boolean): Int = when {
+        outcomeUncertain || status == "OUTCOME_UNKNOWN" || status == "TIMEOUT_OUTCOME_UNKNOWN" ->
+            R.string.tool_status_outcome_unknown
+        status == "BUSINESS_REJECTED" ->
+            R.string.tool_status_business_rejected
+        status == "SUCCESS_EGRESS_DENIED" ->
+            R.string.tool_status_success_egress_denied
+        status == "PREPARED" ->
+            R.string.tool_status_prepared
+        status == "WAITING_APPROVAL" ->
+            R.string.tool_status_waiting_approval
+        status == "EXECUTING" ->
+            R.string.tool_status_executing
+        status == "WAITING_EGRESS" ->
+            R.string.tool_status_waiting_egress
+        cloudEgressBlocked || status == "CLOUD_EGRESS_DENIED" ->
+            R.string.tool_status_egress_blocked
+        status == "REPLAYED" ->
+            R.string.tool_status_replayed
+        status == "SUCCESS" ->
+            R.string.tool_status_success
+        status == "USER_REJECTED" || status.startsWith("DENIED") ->
+            R.string.tool_status_denied
+        status == "CANCELLED" ->
             R.string.tool_status_cancelled
         else ->
             R.string.tool_status_failed

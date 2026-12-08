@@ -91,6 +91,7 @@ interface RemoteOperationLedger {
     fun find(callerNamespace: String, targetGrantScopeKey: String, aapToolName: String, idempotencyKey: String): PersistedRemoteOpRecord?
     /** Returns true ONLY if durably saved; false aborts dispatch (default-deny). */
     fun save(record: PersistedRemoteOpRecord): Boolean
+    fun remove(callerNamespace: String, targetGrantScopeKey: String, aapToolName: String, idempotencyKey: String) {}
     fun revokeForDevice(peerDeviceId: String)
 }
 
@@ -119,6 +120,16 @@ class InMemoryRemoteOperationLedger(
             map.remove(eldest)
         }
         return true
+    }
+
+    @Synchronized
+    override fun remove(
+        callerNamespace: String,
+        targetGrantScopeKey: String,
+        aapToolName: String,
+        idempotencyKey: String
+    ) {
+        map.remove(ledgerKey(callerNamespace, targetGrantScopeKey, aapToolName, idempotencyKey))
     }
 
     @Synchronized
@@ -1227,6 +1238,16 @@ class SecureToolExecutor(
             }
             else -> {
                 clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
+                // Definite non-write (e.g., BUSINESS_REJECTED, INVALID_ARGUMENTS, DENIED_PERMISSION):
+                // MUST NEVER be recorded as CONFIRMED_SUCCESS and must clear any pre-dispatch APPROVED_IN_FLIGHT entry.
+                if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
+                    remoteOperationLedger.remove(
+                        callerNamespace = request.caller.callerNamespace,
+                        targetGrantScopeKey = liveTool.trustRef.grantScopeKey,
+                        aapToolName = liveTool.aapToolName,
+                        idempotencyKey = serverIdempotencyKey
+                    )
+                }
                 SecureToolExecutionOutcome(
                     toolResult = sanitizeToolResult(execResult),
                     effectiveTool = liveTool,

@@ -264,4 +264,56 @@
     <string name="fgs_notification_starting">正在 %1$s:%2$d 上启动 PAOS 局域网 mTLS 服务…</string>
     <string name="fgs_notification_listening">正在通过 mTLS 监听：%1$s</string>
     <string name="fgs_action_stop_server">停止服务</string>
+
+    <!-- Phase 3.4: Business Rejection, Streaming, Collapsible Tools, History & Voice -->
+    <string name="tool_status_business_rejected">业务拒绝（未写入）</string>
+    <string name="tool_status_prepared">已准备</string>
+    <string name="tool_status_waiting_approval">等待审批</string>
+    <string name="tool_status_executing">执行中…</string>
+    <string name="tool_status_waiting_egress">等待数据授权</string>
+    <string name="chat_streaming_badge">正在生成…</string>
+    <string name="chat_cancelled_badge">已停止</string>
+    <string name="chat_interrupted_badge">已中断</string>
+    <string name="chat_btn_copy">复制</string>
+    <string name="chat_copied_feedback">已复制</string>
+    <string name="chat_tools_live_header">正在处理 · 已完成 %1$d 项工具调用</string>
+    <string name="chat_tools_done_header">工具执行过程 · 共 %1$d 项</string>
+    <string name="chat_tools_expand">展开详情</string>
+    <string name="chat_tools_collapse">收起详情</string>
+    <string name="cd_chat_history">历史会话</string>
+    <string name="cd_voice_input">语音输入</string>
+    <string name="cd_copy_message">复制消息</string>
+    <string name="cd_rename_conversation">重命名会话</string>
+    <string name="cd_delete_conversation">删除会话</string>
+
+    <!-- Conversation History -->
+    <string name="history_title">历史会话</string>
+    <string name="history_empty">暂无本地历史会话。聊天记录仅在本机加密保存。</string>
+    <string name="history_btn_new_chat">新建聊天</string>
+    <string name="history_btn_clear_all">清空历史</string>
+    <string name="history_clear_confirm_title">确认清空全部历史记录？</string>
+    <string name="history_clear_confirm_body">本机保存的历史会话将被永久删除，但未决写入安全记录会继续保留。</string>
+    <string name="history_rename_title">修改会话名称</string>
+    <string name="history_rename_field">会话名称</string>
+    <string name="history_btn_save">保存</string>
+    <string name="history_btn_delete">删除</string>
+    <string name="history_readonly_banner">正在查看历史会话（只读），旧工具上下文不会自动重传给模型。</string>
+    <string name="history_readonly_btn_new">新建对话</string>
+
+    <!-- Settings Streaming Toggle -->
+    <string name="settings_streaming_label">启用模型流式回复（SSE）</string>
+    <string name="settings_streaming_hint">实时增量显示回复内容；若供应商在输出前明确拒绝流式参数，将安全回退至非流式模式。</string>
+
+    <!-- Voice Input -->
+    <string name="voice_status_listening">正在聆听，请说话…</string>
+    <string name="voice_status_processing">正在识别语音…</string>
+    <string name="voice_btn_done">完成</string>
+    <string name="voice_btn_cancel">取消</string>
+    <string name="voice_notice_permission_denied">麦克风权限被拒绝，你可以继续文字输入或在系统设置中开启录音权限。</string>
+    <string name="voice_notice_unavailable">当前设备不支持系统语音识别服务，请使用文字输入或系统键盘听写。</string>
+    <string name="voice_notice_no_match">未识别到有效语音，请重试或改为文字输入。</string>
+    <string name="voice_notice_error">语音识别失败，请重试或改为文字输入。</string>
+    <string name="voice_online_consent_title">联网语音识别提示</string>
+    <string name="voice_online_consent_body">当前设备不支持离线端侧语音识别，继续使用将调用 Android 系统联网语音识别服务。识别结果仅填入输入框，不会自动发送任务。</string>
+    <string name="voice_online_consent_agree">同意并开始</string>
 </resources>

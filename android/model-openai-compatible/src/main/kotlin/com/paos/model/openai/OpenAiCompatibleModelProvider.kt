@@ -67,7 +67,8 @@ data class ModelProviderConfig(
     val modelId: String,
     val timeoutMs: Long = 30_000L,
     val maxOutputTokens: Int = 1024,
-    val allowInsecureHttpForTests: Boolean = false
+    val allowInsecureHttpForTests: Boolean = false,
+    val streamingEnabled: Boolean = true
 ) {
     /** Canonical Base URL preserving path case sensitivity. */
     fun normalizedBaseUrl(): String = EndpointUrlNormalizer.normalize(baseUrl)
@@ -138,6 +139,7 @@ class OpenAiCompatibleModelProvider(
     override val modelId: String = config.modelId.trim()
     override val providerFingerprint: String = config.computeFingerprint()
     override val endpointHost: String = config.hostLabel()
+    override val streamingEnabled: Boolean = config.streamingEnabled
 
     override suspend fun complete(request: ModelRequest): ModelResult {
         val secError = config.validateEndpointSecurity()
@@ -156,7 +158,7 @@ class OpenAiCompatibleModelProvider(
             )
         }
 
-        val payloadJson = buildChatCompletionsPayload(request)
+        val payloadJson = buildChatCompletionsPayload(request, stream = false)
         val effectiveTimeoutMs = request.timeoutMs.coerceAtMost(config.timeoutMs).coerceAtLeast(500L)
 
         val httpOutcome = executeHttpPost(
@@ -173,6 +175,58 @@ class OpenAiCompatibleModelProvider(
                 responseBody = httpOutcome.body,
                 toolsWereRequested = request.tools.isNotEmpty()
             )
+        }
+    }
+
+    /**
+     * OpenAI-compatible SSE streaming completion (Phase 3.4 Section 3):
+     * - Streams incremental `delta.content` chunks via [onTextDelta] (never exposing `reasoning_content`).
+     * - Aggregates multi-chunk `delta.tool_calls` by index & id, waiting until full completion before returning.
+     * - If the endpoint returns a regular JSON completion body, parses it cleanly.
+     * - If the provider explicitly rejects `stream=true` BEFORE producing any output, falls back once to [complete].
+     * - Never silently retries once any text or tool chunk has been emitted.
+     */
+    override suspend fun completeStream(
+        request: ModelRequest,
+        onTextDelta: (String) -> Unit
+    ): ModelResult {
+        if (!config.streamingEnabled) {
+            return complete(request)
+        }
+        val secError = config.validateEndpointSecurity()
+        if (secError != null) {
+            return ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, secError))
+        }
+        val apiKey = apiKeyProvider().trim()
+        if (apiKey.isBlank()) {
+            return ModelResult.Failure(
+                ModelError(ModelErrorType.AUTH_ERROR, "API Key is not configured for '$providerName'.")
+            )
+        }
+        if (modelId.isBlank()) {
+            return ModelResult.Failure(
+                ModelError(ModelErrorType.INVALID_RESPONSE, "Model ID is not configured.")
+            )
+        }
+
+        val payloadJson = buildChatCompletionsPayload(request, stream = true)
+        val effectiveTimeoutMs = request.timeoutMs.coerceAtMost(config.timeoutMs).coerceAtLeast(500L)
+
+        val streamOutcome = executeStreamingHttpPost(
+            url = buildCompletionsUrl(),
+            apiKey = apiKey,
+            bodyJson = payloadJson,
+            timeoutMs = effectiveTimeoutMs,
+            toolsWereRequested = request.tools.isNotEmpty(),
+            onTextDelta = onTextDelta
+        )
+
+        return when (streamOutcome) {
+            is StreamHttpOutcome.Completed -> streamOutcome.result
+            is StreamHttpOutcome.FallbackToNonStreaming -> {
+                // Safe fallback ONLY allowed when zero output & zero tool chunks were emitted!
+                complete(request)
+            }
         }
     }
 
@@ -300,7 +354,7 @@ class OpenAiCompatibleModelProvider(
         }
     }
 
-    internal fun buildChatCompletionsPayload(request: ModelRequest): String {
+    internal fun buildChatCompletionsPayload(request: ModelRequest, stream: Boolean = false): String {
         val messagesArr = JsonArray(request.messages.map { msg ->
             buildJsonObject {
                 put("role", msg.role.name.lowercase())
@@ -334,6 +388,9 @@ class OpenAiCompatibleModelProvider(
             put("model", modelId)
             put("messages", messagesArr)
             put("max_tokens", request.maxOutputTokens.coerceAtMost(config.maxOutputTokens).coerceAtLeast(1))
+            if (stream) {
+                put("stream", true)
+            }
             if (request.tools.isNotEmpty()) {
                 put("tools", JsonArray(request.tools.map { tool ->
                     buildJsonObject {
@@ -359,6 +416,404 @@ class OpenAiCompatibleModelProvider(
     private sealed class HttpOutcome {
         data class HttpResponse(val statusCode: Int, val body: String) : HttpOutcome()
         data class TransportError(val error: ModelError) : HttpOutcome()
+    }
+
+    private sealed class StreamHttpOutcome {
+        data class Completed(val result: ModelResult) : StreamHttpOutcome()
+        data object FallbackToNonStreaming : StreamHttpOutcome()
+    }
+
+    private data class StreamingToolCallAccumulator(
+        var id: String = "",
+        val nameBuilder: StringBuilder = StringBuilder(),
+        val argsBuilder: StringBuilder = StringBuilder()
+    )
+
+    private suspend fun executeStreamingHttpPost(
+        url: String,
+        apiKey: String,
+        bodyJson: String,
+        timeoutMs: Long,
+        toolsWereRequested: Boolean,
+        onTextDelta: (String) -> Unit
+    ): StreamHttpOutcome = withContext(Dispatchers.IO) {
+        val conn = (URL(url).openConnection() as HttpURLConnection)
+        if (url.startsWith("https://") && conn !is HttpsURLConnection) {
+            return@withContext StreamHttpOutcome.Completed(
+                ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, "Expected HttpsURLConnection for HTTPS endpoint."))
+            )
+        }
+
+        suspendCancellableCoroutine<StreamHttpOutcome> { cont ->
+            cont.invokeOnCancellation {
+                runCatching { conn.disconnect() }
+            }
+
+            var emittedAnyOutput = false
+            try {
+                conn.instanceFollowRedirects = false
+                conn.requestMethod = "POST"
+                conn.connectTimeout = timeoutMs.toInt()
+                conn.readTimeout = timeoutMs.toInt()
+                conn.doOutput = true
+                conn.useCaches = false
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.setRequestProperty("Accept", "text/event-stream, application/json")
+                conn.setRequestProperty("Authorization", "Bearer $apiKey")
+
+                conn.outputStream.use { out ->
+                    out.write(bodyJson.toByteArray(Charsets.UTF_8))
+                }
+
+                val status = conn.responseCode
+                if (status in 300..399) {
+                    if (cont.isActive) {
+                        cont.resume(
+                            StreamHttpOutcome.Completed(
+                                ModelResult.Failure(
+                                    ModelError(
+                                        type = ModelErrorType.NETWORK_ERROR,
+                                        message = "HTTP redirect (HTTP $status) rejected to prevent forwarding credentials or private requests to an unverified endpoint.",
+                                        httpStatus = status,
+                                        retryable = false
+                                    )
+                                )
+                            )
+                        )
+                    }
+                    return@suspendCancellableCoroutine
+                }
+
+                if (status !in 200..299) {
+                    val errBody = readBoundedBody(conn.errorStream)
+                    if (status in listOf(400, 404, 422) && !emittedAnyOutput && isStreamUnsupportedError(errBody)) {
+                        if (cont.isActive) {
+                            cont.resume(StreamHttpOutcome.FallbackToNonStreaming)
+                        }
+                        return@suspendCancellableCoroutine
+                    }
+                    val parsedErr = parseCompletionResponse(status, errBody, toolsWereRequested)
+                    if (cont.isActive) {
+                        cont.resume(StreamHttpOutcome.Completed(parsedErr))
+                    }
+                    return@suspendCancellableCoroutine
+                }
+
+                val contentType = conn.contentType?.lowercase().orEmpty()
+                if (contentType.contains("application/json") && !contentType.contains("text/event-stream")) {
+                    // Provider returned standard JSON completion instead of SSE
+                    val body = readBoundedBody(conn.inputStream)
+                    val parsed = parseCompletionResponse(status, body, toolsWereRequested)
+                    if (parsed is ModelResult.Success && parsed.toolCalls.isEmpty()) {
+                        parsed.assistantText?.takeIf { it.isNotEmpty() }?.let { onTextDelta(it) }
+                    }
+                    if (cont.isActive) {
+                        cont.resume(StreamHttpOutcome.Completed(parsed))
+                    }
+                    return@suspendCancellableCoroutine
+                }
+
+                // Parse SSE stream line-by-line
+                val textBuilder = StringBuilder()
+                val toolAccumulators = sortedMapOf<Int, StreamingToolCallAccumulator>()
+                var finishReason: String? = null
+                var usage: TokenUsage? = null
+                var receivedDone = false
+                var totalChars = 0
+
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        if (!cont.isActive) {
+                            return@suspendCancellableCoroutine
+                        }
+                        val line = reader.readLine() ?: break
+                        totalChars += line.length + 1
+                        if (totalChars > MAX_HTTP_RESPONSE_CHARS) {
+                            throw IOException("SSE stream exceeded maximum allowed size ($MAX_HTTP_RESPONSE_CHARS chars)")
+                        }
+
+                        val trimmed = line.trim()
+                        if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
+
+                        // Handle rare provider returning raw JSON without SSE prefix despite ambiguous content-type
+                        if (!trimmed.startsWith("data:") && !emittedAnyOutput && trimmed.startsWith("{")) {
+                            val rest = buildString {
+                                append(trimmed)
+                                while (true) {
+                                    val next = reader.readLine() ?: break
+                                    totalChars += next.length + 1
+                                    if (totalChars > MAX_HTTP_RESPONSE_CHARS) {
+                                        throw IOException("HTTP response exceeded maximum allowed size")
+                                    }
+                                    append('\n').append(next)
+                                }
+                            }
+                            val parsed = parseCompletionResponse(status, rest, toolsWereRequested)
+                            if (parsed is ModelResult.Success && parsed.toolCalls.isEmpty()) {
+                                parsed.assistantText?.takeIf { it.isNotEmpty() }?.let { onTextDelta(it) }
+                            }
+                            if (cont.isActive) {
+                                cont.resume(StreamHttpOutcome.Completed(parsed))
+                            }
+                            return@suspendCancellableCoroutine
+                        }
+
+                        if (!trimmed.startsWith("data:")) continue
+                        val dataPayload = trimmed.removePrefix("data:").trim()
+                        if (dataPayload.isEmpty()) continue
+                        if (dataPayload == "[DONE]") {
+                            receivedDone = true
+                            break
+                        }
+
+                        val chunkObj = try {
+                            json.parseToJsonElement(dataPayload).jsonObject
+                        } catch (_: Exception) {
+                            if (cont.isActive) {
+                                cont.resume(
+                                    StreamHttpOutcome.Completed(
+                                        ModelResult.Failure(
+                                            ModelError(ModelErrorType.INVALID_RESPONSE, "Malformed JSON chunk in SSE stream.")
+                                        )
+                                    )
+                                )
+                            }
+                            return@suspendCancellableCoroutine
+                        }
+
+                        // Inline SSE error object from provider
+                        val inlineError = chunkObj["error"] as? JsonObject
+                        if (inlineError != null) {
+                            val errMsg = sanitizeErrorMessage((inlineError["message"] as? JsonPrimitive)?.content)
+                            if (cont.isActive) {
+                                cont.resume(
+                                    StreamHttpOutcome.Completed(
+                                        ModelResult.Failure(
+                                            ModelError(ModelErrorType.PROVIDER_ERROR, "Streaming provider error: $errMsg")
+                                        )
+                                    )
+                                )
+                            }
+                            return@suspendCancellableCoroutine
+                        }
+
+                        (chunkObj["usage"] as? JsonObject)?.let { u ->
+                            usage = TokenUsage(
+                                promptTokens = (u["prompt_tokens"] as? JsonPrimitive)?.intOrNull,
+                                completionTokens = (u["completion_tokens"] as? JsonPrimitive)?.intOrNull,
+                                totalTokens = (u["total_tokens"] as? JsonPrimitive)?.intOrNull
+                            )
+                        }
+
+                        val choices = chunkObj["choices"] as? JsonArray ?: continue
+                        val firstChoice = choices.firstOrNull() as? JsonObject ?: continue
+
+                        val chunkFinish = (firstChoice["finish_reason"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        if (!chunkFinish.isNullOrBlank()) {
+                            finishReason = chunkFinish
+                        }
+
+                        val delta = firstChoice["delta"] as? JsonObject ?: continue
+
+                        // Explicitly ignore hidden reasoning/thinking fields (e.g. reasoning_content, reasoning)
+                        val deltaContent = (delta["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        if (!deltaContent.isNullOrEmpty()) {
+                            emittedAnyOutput = true
+                            textBuilder.append(deltaContent)
+                            onTextDelta(deltaContent)
+                        }
+
+                        val deltaToolCalls = delta["tool_calls"] as? JsonArray
+                        if (deltaToolCalls != null) {
+                            for (tcElem in deltaToolCalls) {
+                                val tcObj = tcElem as? JsonObject ?: continue
+                                val idx = (tcObj["index"] as? JsonPrimitive)?.intOrNull ?: toolAccumulators.size
+                                val acc = toolAccumulators.getOrPut(idx) { StreamingToolCallAccumulator() }
+                                val idPart = (tcObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                if (!idPart.isNullOrBlank()) {
+                                    acc.id = idPart
+                                    emittedAnyOutput = true
+                                }
+                                val fnObj = tcObj["function"] as? JsonObject
+                                if (fnObj != null) {
+                                    val namePart = (fnObj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                    if (!namePart.isNullOrEmpty()) {
+                                        acc.nameBuilder.append(namePart)
+                                        emittedAnyOutput = true
+                                    }
+                                    val argsPart = (fnObj["arguments"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                    if (!argsPart.isNullOrEmpty()) {
+                                        acc.argsBuilder.append(argsPart)
+                                        emittedAnyOutput = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!cont.isActive) return@suspendCancellableCoroutine
+
+                // Detect truncated / dropped SSE stream (EOF without [DONE] AND without finish_reason)
+                if (!receivedDone && finishReason == null) {
+                    cont.resume(
+                        StreamHttpOutcome.Completed(
+                            ModelResult.Failure(
+                                ModelError(
+                                    type = ModelErrorType.NETWORK_ERROR,
+                                    message = "SSE stream ended unexpectedly before completion.",
+                                    retryable = !emittedAnyOutput
+                                )
+                            )
+                        )
+                    )
+                    return@suspendCancellableCoroutine
+                }
+
+                // Assemble complete tool calls only AFTER stream finished!
+                val assembledToolCalls = mutableListOf<ToolCallSpec>()
+                val seenIds = mutableSetOf<String>()
+                for ((idx, acc) in toolAccumulators) {
+                    val tcId = acc.id.trim()
+                    val tcName = acc.nameBuilder.toString().trim()
+                    val tcArgs = acc.argsBuilder.toString().ifBlank { "{}" }
+                    if (tcId.isBlank() || !seenIds.add(tcId)) {
+                        cont.resume(
+                            StreamHttpOutcome.Completed(
+                                ModelResult.Failure(
+                                    ModelError(
+                                        ModelErrorType.INVALID_RESPONSE,
+                                        "Incomplete or duplicate streamed tool_call id at index $idx."
+                                    )
+                                )
+                            )
+                        )
+                        return@suspendCancellableCoroutine
+                    }
+                    if (tcName.isBlank()) {
+                        cont.resume(
+                            StreamHttpOutcome.Completed(
+                                ModelResult.Failure(
+                                    ModelError(
+                                        ModelErrorType.INVALID_RESPONSE,
+                                        "Incomplete streamed tool_call missing function name at index $idx."
+                                    )
+                                )
+                            )
+                        )
+                        return@suspendCancellableCoroutine
+                    }
+                    if (finishReason == "length") {
+                        val validObj = runCatching { json.parseToJsonElement(tcArgs) is JsonObject }.getOrDefault(false)
+                        if (!validObj) {
+                            cont.resume(
+                                StreamHttpOutcome.Completed(
+                                    ModelResult.Failure(
+                                        ModelError(
+                                            ModelErrorType.INVALID_RESPONSE,
+                                            "Streamed tool_call arguments were truncated (finish_reason=length)."
+                                        )
+                                    )
+                                )
+                            )
+                            return@suspendCancellableCoroutine
+                        }
+                    }
+                    assembledToolCalls.add(ToolCallSpec(id = tcId, name = tcName, argumentsJson = tcArgs))
+                }
+
+                cont.resume(
+                    StreamHttpOutcome.Completed(
+                        ModelResult.Success(
+                            assistantText = textBuilder.toString().ifEmpty { null },
+                            toolCalls = assembledToolCalls,
+                            usage = usage,
+                            finishReason = finishReason
+                        )
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: SocketTimeoutException) {
+                if (cont.isActive) {
+                    cont.resume(
+                        StreamHttpOutcome.Completed(
+                            ModelResult.Failure(
+                                ModelError(
+                                    ModelErrorType.TIMEOUT,
+                                    "Streaming HTTP request timed out after ${timeoutMs}ms.",
+                                    retryable = !emittedAnyOutput
+                                )
+                            )
+                        )
+                    )
+                }
+            } catch (_: SSLException) {
+                if (cont.isActive) {
+                    cont.resume(
+                        StreamHttpOutcome.Completed(
+                            ModelResult.Failure(
+                                ModelError(ModelErrorType.NETWORK_ERROR, "TLS handshake or certificate verification failed.")
+                            )
+                        )
+                    )
+                }
+            } catch (e: IOException) {
+                if (cont.isActive) {
+                    cont.resume(
+                        StreamHttpOutcome.Completed(
+                            ModelResult.Failure(
+                                ModelError(
+                                    ModelErrorType.NETWORK_ERROR,
+                                    "Streaming network I/O error: ${sanitizeErrorMessage(e.message)}",
+                                    retryable = !emittedAnyOutput
+                                )
+                            )
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                if (cont.isActive) {
+                    cont.resume(
+                        StreamHttpOutcome.Completed(
+                            ModelResult.Failure(
+                                ModelError(ModelErrorType.PROVIDER_ERROR, "Unexpected streaming client failure: ${e::class.simpleName}")
+                            )
+                        )
+                    )
+                }
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+        }
+    }
+
+    private fun readBoundedBody(stream: java.io.InputStream?): String =
+        stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+            val buf = CharArray(8192)
+            val sb = StringBuilder()
+            var total = 0
+            while (true) {
+                val read = reader.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_HTTP_RESPONSE_CHARS) {
+                    throw IOException("HTTP response exceeded maximum allowed size ($MAX_HTTP_RESPONSE_CHARS chars)")
+                }
+                sb.append(buf, 0, read)
+            }
+            sb.toString()
+        }.orEmpty()
+
+    private fun isStreamUnsupportedError(responseBody: String): Boolean {
+        val lower = extractProviderErrorMessage(responseBody).lowercase()
+        return lower.contains("stream") && (
+            lower.contains("unsupported") ||
+                lower.contains("not support") ||
+                lower.contains("does not support") ||
+                lower.contains("disabled") ||
+                lower.contains("invalid")
+            )
     }
 
     private suspend fun executeHttpPost(

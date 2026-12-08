@@ -122,3 +122,21 @@ Every `SideEffect.WRITE` tool call requested by the model requires explicit huma
 - **Execution vs. Return-Egress Separation**: Committed writes whose return payload is denied cross-device egress return `executionSucceeded = true`, `egressStatus = DENIED`, and `output = null` (surfaced cleanly in Mac CLI and `AgentRuntime` as `SUCCESS_EGRESS_DENIED` to prevent duplicate writes).
 - **Atomic Cross-Process Trust Storage & Privacy-Safe Replay Ledger**: `AtomicLockedFile` + memory-only `DeviceConnectionTelemetry` eliminate Mac CLI vs. Desktop Gateway file races; collision-free 192-bit SHA-256 `r2-<48 hex>` keys + privacy-safe `RemoteOperationLedger` + `IdempotencyRecordPresence` checks prevent truncation collisions and unsafe automatic replay after restart, tool drift, or app-data clear.
 - **Explicit Foreground Network Service & Bounded Discovery**: `PhoneNetworkForegroundService` (`START_NOT_STICKY`, `dataSync`, `exported="false"`) manages Phone LAN mTLS lifecycle; concurrent peer discovery is bounded (`2.5 s` total budget) so offline peers never stall local tools.
+
+## 9. Phase 3.4 (`v0.4.4`) Business Rejection, Encrypted Local History & Voice Privacy
+
+- **Generic Business Rejection (`BUSINESS_REJECTED`, `-32009`)**:
+  - Business rejections (e.g., Calendar time conflicts or stale `expectedRevision`) never record `CONFIRMED_SUCCESS`, clear `PendingWriteJournal` and pre-dispatch `APPROVED_IN_FLIGHT` ledger entries, and remain clearly distinguished from `SUCCESS_EGRESS_DENIED` even when the user denies cloud upload of structured conflict metadata.
+  - Structured conflict details (`METADATA` classification) still pass through the existing `CloudEgressPolicy` gate and never leak private titles/descriptions or bypass cloud upload authorization.
+- **Encrypted Local Session History (`paos_sessions.db`)**:
+  - Conversation titles and message bodies are encrypted at rest with `AndroidKeyStore` AES-256-GCM (`AndroidKeystoreChatCipher`, AAD-bound `enc:v1:...`); tool summaries persist metadata only; zero API keys or plaintext chat bodies appear in SQLite.
+  - **Display vs. Model Context Isolation**: Historical sessions open strictly **read-only** and are never silently re-injected into `AgentRuntime` or uploaded to a cloud model.
+  - Deleting one or all conversations never clears `PendingWriteJournal`, permissions, or device trust records.
+- **Safe Static Markdown (`SafeMarkdownText`)**: Pure Jetpack Compose text rendering with zero `WebView`, HTML evaluation, JavaScript execution, or remote resource fetching.
+- **Voice Input Privacy (`VoiceInputController`)**:
+  - Requests `RECORD_AUDIO` only on explicit microphone tap; prefers on-device `SpeechRecognizer` (`API 31+`) and requires an explicit **Online Speech Consent** confirmation before invoking network-based speech recognition.
+  - Populates the composer input box only (never auto-sends or auto-approves tools), writes zero audio files to disk, and performs zero background listening or wake-word monitoring.
+- **Carry-Forward Phase 3.1 Audit P1 Gates**: Three Phase 3.1 audit items remain explicitly open as Phase 4 remote Harness entry gates (not closed by Phase 3.4):
+  1. Legacy grants may bypass full identity binding (旧版授权可能绕过完整身份绑定).
+  2. Unsafe replay after clearing target APP data within the same Gateway session (Gateway 同一会话中清除目标 APP 数据后的不安全重放).
+  3. Certain remote failure responses may be erroneously mapped to success (部分远程失败响应可能被错误映射为成功).

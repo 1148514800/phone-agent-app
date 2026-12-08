@@ -23,7 +23,7 @@ import kotlinx.serialization.json.put
 object CalendarToolsFactory {
     const val APP_ID = "paos.calendar"
     const val APP_NAME = "PAOS Calendar"
-    const val APP_VERSION = "0.1.0"
+    const val APP_VERSION = "0.1.1"
 
     const val PERM_READ = "calendar.read"
     const val PERM_WRITE = "calendar.write"

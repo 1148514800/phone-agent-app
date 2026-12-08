@@ -20,6 +20,10 @@ import com.paos.phoneagent.security.SharedPrefsPendingWriteJournal
 import com.paos.phoneagent.security.TransientApiKeyDraftStore
 import com.paos.phoneagent.session.AgentSessionController
 import com.paos.phoneagent.session.SharedUiInteractionCoordinator
+import com.paos.phoneagent.session.storage.AndroidKeystoreChatCipher
+import com.paos.phoneagent.session.storage.SessionDatabase
+import com.paos.phoneagent.session.storage.SessionRepository
+import com.paos.phoneagent.voice.SpeechRecognitionEngine
 import com.paos.transport.https.CompositeDeviceToolExecutor
 import com.paos.transport.https.HttpsDeviceClient
 
@@ -93,6 +97,17 @@ class PhoneAgentApplication : Application() {
         )
     }
 
+    val sessionDatabase: SessionDatabase by lazy { SessionDatabase.create(this) }
+    val chatContentCipher: AndroidKeystoreChatCipher by lazy { AndroidKeystoreChatCipher() }
+    val sessionRepository: SessionRepository by lazy { SessionRepository(sessionDatabase, chatContentCipher) }
+
+    /** Optional test-only hooks for deterministic voice input UI instrumentation tests (null in production). */
+    @Volatile
+    var testSpeechEngineOverride: SpeechRecognitionEngine? = null
+
+    @Volatile
+    var testVoicePermissionOverride: Boolean? = null
+
     /**
      * AgentSessionController holds ONLY [secureToolExecutor] (never PhoneGateway or PermissionStore).
      */
@@ -101,7 +116,8 @@ class PhoneAgentApplication : Application() {
             secureToolExecutor = secureToolExecutor,
             interactionCoordinator = interactionCoordinator,
             modelConfigStore = modelConfigStore,
-            cloudEgressStore = cloudEgressStore
+            cloudEgressStore = cloudEgressStore,
+            sessionRepository = sessionRepository
         )
     }
 }

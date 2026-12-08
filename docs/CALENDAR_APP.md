@@ -1,4 +1,4 @@
-# PAOS Calendar APP Specification (`v0.1.0`)
+# PAOS Calendar APP Specification (`v0.1.1`)
 
 ## 1. Overview & Security Boundary
 
@@ -10,7 +10,7 @@
 | **App Name** | `PAOS Calendar` (`en`) / `PAOS 日历` (`zh-CN`) |
 | **Package / `applicationId`** | `com.paos.calendar` |
 | **AAP `appId`** | `paos.calendar` |
-| **Initial Version** | `v0.1.0` (`versionCode = 1`) |
+| **Current Version** | `v0.1.1` (`versionCode = 2`; initial `v0.1.0`) |
 | **Database** | Private Room SQLite (`paos_calendar.db`) |
 | **Network / System Calendar Permissions** | **NONE** (Zero `INTERNET`, zero `READ_CALENDAR` / `WRITE_CALENDAR`, zero dangerous permissions — verified statically via `aapt2 dump permissions`) |
 | **Binder Service** | `com.paos.calendar.agent.CalendarAgentService` (`com.paos.permission.BIND_AGENT_APP` + per-call UID/package/cert SHA-256 verification) |
@@ -56,8 +56,13 @@ Permissions (default-DENY, isolated per `TrustedAppIdentity`): `calendar.read`, 
 | --- | --- | --- | --- | --- | --- |
 | `calendar.list` | `calendar.read` | `READ_ONLY` | None | `PRIVATE_CONTENT` | Queries overlapping events in `[rangeStart, rangeEnd)` (max 93 days) with deterministic sort & pagination (`items`, `totalCount`, `hasMore`, `nextOffset`). |
 | `calendar.get` | `calendar.read` | `READ_ONLY` | None | `PRIVATE_CONTENT` | Returns full event fields (`eventId`, `title`, `description`, `startAt`, `endAt`, `timeZone`, `createdAt`, `updatedAt`, `revision`). |
-| `calendar.create` | `calendar.write` | `WRITE` | Persistent (`caller_and_tool`) | `METADATA` | Creates single event. Checks conflicts transactionally; if `allowOverlap=false` (default) and conflicts exist, creates **zero** rows and returns `created=false, conflict=true, conflicts=[{eventId, startAt, endAt, timeZone}]` (zero private titles in receipt). |
-| `calendar.update` | `calendar.write` | `WRITE` | Persistent (`caller_and_tool`) | `METADATA` | Optimistic lock via `expectedRevision`. Excludes self from overlap check. On stale revision, returns `updated=false, revisionMismatch=true` without mutating DB. |
+| `calendar.create` | `calendar.write` | `WRITE` | Persistent (`caller_and_tool`) | `METADATA` | Creates single event (explicit 1-second precision). Checks conflicts transactionally; if `allowOverlap=false` (default) and conflicts exist, creates **zero** rows and returns AAP structured error `BUSINESS_REJECTED` (`-32009`) with privacy-safe conflict metadata (`reason="TIME_CONFLICT"`, `conflicts=[{eventId, startAt, endAt, timeZone}]`, zero private titles). |
+| `calendar.update` | `calendar.write` | `WRITE` | Persistent (`caller_and_tool`) | `METADATA` | Optimistic lock via `expectedRevision`. Excludes self from overlap check and preserves exact stored timestamps when only `title`/`description` are edited. On stale revision or overlap (`allowOverlap=false`), mutates **zero** rows and returns AAP structured error `BUSINESS_REJECTED` (`-32009`) with `reason="REVISION_MISMATCH"` or `reason="TIME_CONFLICT"`. |
+
+### 2.3 Timestamp Precision & Edit Preservation (`v0.1.1`)
+
+- Calendar enforces **1-second precision** on newly created and time-modified events (`CalendarTimeUtils.normalizeToSecondPrecision`), explicitly rejecting sub-second-only intervals that would truncate to `startAt == endAt`.
+- When updating only `title` or `description` (via UI or `calendar.update` without changing `startAt`/`endAt`), existing `startEpochMs` / `endEpochMs` values are preserved verbatim without unintended truncation.
 
 ### Transactional Conflict & Idempotency-First Guarantee
 

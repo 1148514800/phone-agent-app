@@ -235,6 +235,7 @@ class CompositeDeviceToolExecutor(
                 }
                 val mappedStatus = when {
                     rpcResult.outcomeUncertain -> ToolExecutionStatus.OUTCOME_UNKNOWN
+                    rpcResult.errorType == DeviceErrorType.BUSINESS_REJECTED -> ToolExecutionStatus.BUSINESS_REJECTED
                     rpcResult.errorType == DeviceErrorType.DEVICE_PERMISSION_DENIED ||
                         rpcResult.errorType == DeviceErrorType.CROSS_DEVICE_EGRESS_DENIED ||
                         rpcResult.errorType == DeviceErrorType.DEVICE_NOT_PAIRED ||

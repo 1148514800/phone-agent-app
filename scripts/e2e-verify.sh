@@ -619,7 +619,7 @@ adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.todo --locales ""
 
 echo ""
 echo "=== [Phase 3.3 Calendar APP, Three-APP Collaboration, UX Fixes & Bilingual Calendar Screenshots] ==="
-run_instrument "$SERIAL" 3 \
+run_instrument "$SERIAL" 4 \
   -e class com.paos.calendar.CalendarRoomAndToolsTest \
   com.paos.calendar.test/androidx.test.runner.AndroidJUnitRunner
 
@@ -672,7 +672,39 @@ echo "[PASS] Calendar persisted English after cold force-stop restart (screensho
 adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.calendar --locales ""
 
 echo ""
-echo "=== [Privacy Check] Verify Private Note/Todo/Calendar Bodies & API Keys Never Logged to Logcat ==="
+echo "=== [Phase 3.4 Streaming, Real-Time Events, Encrypted Session History, Voice Input & Bilingual Screenshots] ==="
+run_instrument "$SERIAL" 3 \
+  -e class com.paos.phoneagent.Phase34SessionHistoryStreamingAndVoiceE2eTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+# Cold-restart history persistence check & Phase 3.4 Chinese/English Chat & History screenshots
+SCREENSHOT_P34_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_4"
+mkdir -p "$SCREENSHOT_P34_DIR"
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales zh-CN
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+sleep 1
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase34ColdRestartHistoryVerifyTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+adb -s "$SERIAL" shell am start -W -n com.paos.phoneagent/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_P34_DIR/chat-zh.png"
+echo "[PASS] Verified encrypted history cold-restart persistence & captured Phase 3.4 Chinese Chat UI screenshot (chat-zh.png)."
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales en
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+adb -s "$SERIAL" shell am start -W -n com.paos.phoneagent/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_P34_DIR/chat-en.png"
+echo "[PASS] Captured Phase 3.4 English Chat UI screenshot (chat-en.png)."
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales ""
+
+echo ""
+echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
 for secret in \
   "Typed_via_real_Notes_Compose_UI" \
@@ -680,6 +712,9 @@ for secret in \
   "Created_by_Agent_via_real_Binder_after_UI_approval" \
   "PRIVATE_PHASE1_1_ISOLATION_TOKEN_6021" \
   "TODO_PRIVATE_SECRET_PHASE2_8841" \
+  "PROJECT_ALPHA_BODY_MILESTONE_SHIP_V044_" \
+  "PRIVATE_CHAT_BODY_SECRET_TOKEN_" \
+  "DO_NOT_SHOW_REASONING" \
   "sk-paos-keystore-verify-secret-42" \
   "sk-mock-local-e2e-key" \
   "sk-phase2-mock-key" \
@@ -689,13 +724,15 @@ for secret in \
   "sk-tri-app" \
   "sk-scen-d" \
   "sk-ram-only-draft-999" \
+  "sk-p34-triapp-secret" \
+  "sk-p34-enc-audit-secret-" \
   "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
     exit 1
   fi
 done
-echo "[PASS] Zero private note/todo/calendar bodies, API keys, or private keys found in Logcat."
+echo "[PASS] Zero private note/todo/calendar/chat bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 E2E VERIFICATION CHECKS PASSED ==="

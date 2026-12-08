@@ -99,7 +99,18 @@ interface ModelProvider {
     val modelId: String
     val providerFingerprint: String
     val endpointHost: String
+    val streamingEnabled: Boolean get() = false
 
     suspend fun complete(request: ModelRequest): ModelResult
+
+    /**
+     * Optional streaming completion interface (Phase 3.4 Section 3).
+     * Defaults to non-streaming [complete] for full backward compatibility.
+     */
+    suspend fun completeStream(
+        request: ModelRequest,
+        onTextDelta: (String) -> Unit
+    ): ModelResult = complete(request)
+
     suspend fun testConnection(): ConnectionTestReport
 }

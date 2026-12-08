@@ -74,8 +74,13 @@ class LoopbackMockHttpServer(
                                 else -> "Error"
                             }
                             val out = socket.getOutputStream()
+                            val contentType = if (respBody.trimStart().startsWith("data:")) {
+                                "text/event-stream; charset=utf-8"
+                            } else {
+                                "application/json"
+                            }
                             val respHeaders = "HTTP/1.1 $status $statusText\r\n" +
-                                "Content-Type: application/json\r\n" +
+                                "Content-Type: $contentType\r\n" +
                                 "Content-Length: ${respBytes.size}\r\n" +
                                 "Connection: close\r\n\r\n"
                             out.write(respHeaders.toByteArray(Charsets.UTF_8))

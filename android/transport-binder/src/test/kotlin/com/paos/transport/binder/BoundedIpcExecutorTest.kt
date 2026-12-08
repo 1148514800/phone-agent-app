@@ -114,6 +114,10 @@ class BoundedIpcExecutorTest {
             // Release slow task and verify late response does not leak into next call & permit count recovers
             releaseFirst.countDown()
             slowJob.join()
+            val deadline = System.currentTimeMillis() + 500L
+            while (executor.availablePermits() != 1 && System.currentTimeMillis() < deadline) {
+                delay(10L)
+            }
             assertEquals(1, executor.availablePermits())
 
             val fresh = executor.executeWithTimeout(timeoutMs = 1_000L) { "fresh-result" }

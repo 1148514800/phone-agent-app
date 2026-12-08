@@ -12,6 +12,7 @@ import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.time.temporal.ChronoUnit
 
 enum class DstErrorKind {
     GAP,
@@ -125,19 +126,37 @@ object CalendarTimeUtils {
     }
 
     /**
-     * Formats an [Instant] as ISO-8601 with explicit UTC offset in [zoneId].
+     * Explicit supported calendar precision: 1-second resolution (`ChronoUnit.SECONDS`).
+     * Normalizes instants to second precision so ISO-8601 strings and epoch storage never diverge.
      */
-    fun formatIsoWithOffset(instant: Instant, zoneId: ZoneId): String =
-        instant.atZone(zoneId).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+    fun normalizeToSecondPrecision(instant: Instant): Instant =
+        instant.truncatedTo(ChronoUnit.SECONDS)
 
     /**
-     * Validates event bounds: strictly `start < end` and duration within [MAX_EVENT_DURATION_DAYS].
+     * Formats an [Instant] as ISO-8601 with explicit UTC offset in [zoneId] at second precision.
+     */
+    fun formatIsoWithOffset(instant: Instant, zoneId: ZoneId): String =
+        normalizeToSecondPrecision(instant).atZone(zoneId).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+
+    /**
+     * Validates event bounds:
+     * - Strictly `start < end` AND `normalizeToSecondPrecision(start) < normalizeToSecondPrecision(end)`
+     *   so precision normalization can NEVER collapse a valid event into `start == end`.
+     * - Duration within [MAX_EVENT_DURATION_DAYS].
      */
     fun validateEventInterval(start: Instant, end: Instant) {
         if (!start.isBefore(end)) {
             throw AapException(
                 AapErrorType.INVALID_ARGUMENTS,
                 "Event startAt must be strictly earlier than endAt"
+            )
+        }
+        val normStart = normalizeToSecondPrecision(start)
+        val normEnd = normalizeToSecondPrecision(end)
+        if (!normStart.isBefore(normEnd)) {
+            throw AapException(
+                AapErrorType.INVALID_ARGUMENTS,
+                "Event duration must be at least 1 second (calendar precision is 1 second; sub-second truncation cannot produce start == end)"
             )
         }
         val maxDuration = Duration.ofDays(MAX_EVENT_DURATION_DAYS)

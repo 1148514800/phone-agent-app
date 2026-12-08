@@ -273,7 +273,7 @@ class Phase33CalendarAndTriAppE2eTest {
             AppLocaleManager.applyOption(AppLanguageOption.SIMPLIFIED_CHINESE)
         }
         composeRule.waitUntil(5_000L) {
-            composeRule.onAllNodesWithText("聊天").fetchSemanticsNodes().isNotEmpty()
+            runCatching { composeRule.onAllNodesWithText("聊天").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false)
         }
 
         val turn = AtomicInteger(0)
@@ -475,10 +475,9 @@ class Phase33CalendarAndTriAppE2eTest {
                     },
                     idempotencyKey = "scenD-upd-stale-$suffix"
                 )
-                assertTrue(updStale.envelope.isSuccess)
-                val staleOut = updStale.envelope.result!!["output"]!!.jsonObject
-                assertFalse(staleOut["updated"]!!.jsonPrimitive.boolean)
-                assertTrue(staleOut["revisionMismatch"]!!.jsonPrimitive.boolean)
+                assertFalse("Stale expectedRevision must return BUSINESS_REJECTED", updStale.envelope.isSuccess)
+                assertEquals(AapErrorType.BUSINESS_REJECTED.name, updStale.envelope.error?.data?.errorType)
+                assertEquals("REVISION_MISMATCH", updStale.envelope.error?.data?.details?.get("reason")?.jsonPrimitive?.content)
             }
         } finally {
             mockServer.close()

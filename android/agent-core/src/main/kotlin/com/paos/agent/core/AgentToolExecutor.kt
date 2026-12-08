@@ -56,6 +56,7 @@ enum class WriteOperationState {
 enum class ToolExecutionStatus {
     SUCCESS,
     REPLAYED,
+    BUSINESS_REJECTED,
     DENIED_PERMISSION,
     DENIED_UNAVAILABLE,
     INVALID_ARGUMENTS,
@@ -71,12 +72,14 @@ data class AgentToolCallResult(
     val errorCode: Int? = null,
     val errorType: String? = null,
     val safeErrorMessage: String? = null,
+    val errorDetails: JsonObject? = null,
     val durationMs: Long = 0L,
     /** True when the remote tool executed and succeeded, but return data was withheld by cross-device egress policy. */
     val remoteEgressDenied: Boolean = false,
     val remoteEgressMessage: String? = null
 ) {
     val isSuccess: Boolean get() = status == ToolExecutionStatus.SUCCESS || status == ToolExecutionStatus.REPLAYED
+    val isBusinessRejected: Boolean get() = status == ToolExecutionStatus.BUSINESS_REJECTED
     val isOutcomeUncertain: Boolean
         get() = status == ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN || status == ToolExecutionStatus.OUTCOME_UNKNOWN
 }

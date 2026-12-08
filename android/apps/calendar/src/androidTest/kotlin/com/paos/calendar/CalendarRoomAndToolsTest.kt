@@ -130,7 +130,7 @@ class CalendarRoomAndToolsTest {
         assertTrue("Adjacent [10:00,11:00) must succeed without conflict", outAdj["created"]!!.jsonPrimitive.boolean)
         assertFalse(outAdj["conflict"]!!.jsonPrimitive.boolean)
 
-        // 5. Overlapping event [09:30, 10:30) with allowOverlap=false -> blocked with structured metadata conflicts!
+        // 5. Overlapping event [09:30, 10:30) with allowOverlap=false -> explicit BUSINESS_REJECTED (confirmed zero write)!
         val createConflict = client.callTool(
             fullCaller,
             "calendar.create",
@@ -142,11 +142,12 @@ class CalendarRoomAndToolsTest {
             },
             idempotencyKey = "cal-create-conflict"
         )
-        assertTrue(createConflict.isSuccess)
-        val outConf = createConflict.result!!["output"]!!.jsonObject
-        assertFalse(outConf["created"]!!.jsonPrimitive.boolean)
-        assertTrue(outConf["conflict"]!!.jsonPrimitive.boolean)
-        val conflictsArr = outConf["conflicts"]!!.jsonArray
+        assertFalse("Conflict with allowOverlap=false must return BUSINESS_REJECTED error", createConflict.isSuccess)
+        assertEquals(AapErrorType.BUSINESS_REJECTED.name, createConflict.error?.data?.errorType)
+        val confDetails = createConflict.error?.data?.details!!
+        assertEquals("TIME_CONFLICT", confDetails["reason"]!!.jsonPrimitive.content)
+        assertFalse(confDetails["writeCommitted"]!!.jsonPrimitive.boolean)
+        val conflictsArr = confDetails["conflicts"]!!.jsonArray
         assertEquals(2, conflictsArr.size)
         // Verify conflict entries contain ZERO private titles
         assertFalse(conflictsArr[0].jsonObject.containsKey("title"))
@@ -279,7 +280,7 @@ class CalendarRoomAndToolsTest {
         assertTrue(upd1Replay.result!!["replayed"]!!.jsonPrimitive.boolean)
         assertEquals(2L, upd1Replay.result!!["output"]!!.jsonObject["revision"]!!.jsonPrimitive.long)
 
-        // NEW update with stale expectedRevision=1 -> MUST reject with revisionMismatch=true!
+        // NEW update with stale expectedRevision=1 -> MUST reject with BUSINESS_REJECTED (REVISION_MISMATCH)!
         val staleUpd = client.callTool(
             caller,
             "calendar.update",
@@ -290,14 +291,62 @@ class CalendarRoomAndToolsTest {
             },
             idempotencyKey = "cal-upd-stale"
         )
-        assertTrue(staleUpd.isSuccess)
-        val staleOut = staleUpd.result!!["output"]!!.jsonObject
-        assertFalse(staleOut["updated"]!!.jsonPrimitive.boolean)
-        assertTrue(staleOut["revisionMismatch"]!!.jsonPrimitive.boolean)
-        assertEquals(2L, staleOut["revision"]!!.jsonPrimitive.long)
+        assertFalse("Stale expectedRevision must return BUSINESS_REJECTED error", staleUpd.isSuccess)
+        assertEquals(AapErrorType.BUSINESS_REJECTED.name, staleUpd.error?.data?.errorType)
+        val staleDetails = staleUpd.error?.data?.details!!
+        assertEquals("REVISION_MISMATCH", staleDetails["reason"]!!.jsonPrimitive.content)
+        assertFalse(staleDetails["writeCommitted"]!!.jsonPrimitive.boolean)
+        assertEquals(2L, staleDetails["currentRevision"]!!.jsonPrimitive.long)
 
         // Verify stored title was NOT overwritten
         assertEquals("New Year Release Watch (Extended)", repo.getEvent(eventId)!!.title)
+    }
+
+    @Test
+    fun titleOnlyEditPreservesExactOriginalStartAndEndTimestampsIncludingLegacyPrecision() = runBlocking {
+        // Insert a legacy row with non-zero seconds & milliseconds directly into Room to verify Section 8.2 compatibility
+        val legacyStartMs = Instant.parse("2026-12-18T01:05:37.450Z").toEpochMilli()
+        val legacyEndMs = Instant.parse("2026-12-18T02:05:37.450Z").toEpochMilli()
+        db.eventDao().insert(
+            com.paos.calendar.data.CalendarEventEntity(
+                eventId = "legacy-prec-1",
+                title = "Legacy Precision Event",
+                description = "Old desc",
+                startEpochMs = legacyStartMs,
+                endEpochMs = legacyEndMs,
+                startAtIso = "2026-12-18T09:05:37+08:00",
+                endAtIso = "2026-12-18T10:05:37+08:00",
+                timeZone = "Asia/Shanghai",
+                createdAtEpochMs = legacyStartMs,
+                createdAtIso = "2026-12-18T01:05:37Z",
+                updatedAtEpochMs = legacyStartMs,
+                updatedAtIso = "2026-12-18T01:05:37Z",
+                revision = 1L
+            )
+        )
+
+        val dispatcher = CalendarToolsFactory.createDispatcher(repo)
+        val client = AapClient(InMemoryAapTransport(dispatcher))
+        val caller = CallerContext("android:pkg=com.paos.phoneagent", setOf("calendar.read", "calendar.write"))
+
+        // Update ONLY title & description via AAP tool -> startEpochMs & endEpochMs MUST NOT drift!
+        val upd = client.callTool(
+            caller,
+            "calendar.update",
+            buildJsonObject {
+                put("eventId", "legacy-prec-1")
+                put("expectedRevision", 1)
+                put("title", "Legacy Precision Event (Renamed)")
+                put("description", "Updated desc only")
+            },
+            idempotencyKey = "cal-prec-upd-1"
+        )
+        assertTrue(upd.isSuccess)
+        val after = repo.getEvent("legacy-prec-1")!!
+        assertEquals("Legacy Precision Event (Renamed)", after.title)
+        assertEquals(legacyStartMs, after.startEpochMs)
+        assertEquals(legacyEndMs, after.endEpochMs)
+        assertEquals(2L, after.revision)
     }
 
     @Test

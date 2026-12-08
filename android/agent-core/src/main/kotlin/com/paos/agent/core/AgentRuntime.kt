@@ -7,16 +7,22 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 enum class RunState {
     IDLE,
@@ -118,7 +124,8 @@ data class AgentRunResult(
     val totalToolCalls: Int = 0,
     val usage: TokenUsage? = null,
     val egressProvenanceUsed: Set<CloudEgressGrantKey> = emptySet(),
-    val usedOneTimeEgress: Boolean = false
+    val usedOneTimeEgress: Boolean = false,
+    val partialAssistantText: String? = null
 )
 
 /**
@@ -164,9 +171,17 @@ class AgentRuntime(
     )
 
     private val runMutex = Mutex()
+    private val eventSequence = AtomicLong(0L)
 
     private val _status = MutableStateFlow(AgentRunStatusSnapshot())
     val status: StateFlow<AgentRunStatusSnapshot> = _status.asStateFlow()
+
+    private val _events = MutableSharedFlow<AgentRunEvent>(replay = 0, extraBufferCapacity = 512)
+    val events: SharedFlow<AgentRunEvent> = _events.asSharedFlow()
+
+    private fun emitEvent(factory: (ts: Long, seq: Long) -> AgentRunEvent) {
+        _events.tryEmit(factory(System.currentTimeMillis(), eventSequence.incrementAndGet()))
+    }
 
     val unresolvedWrite: StateFlow<PendingWriteRetry?> = secureExecutor.unresolvedWrite
     val unresolvedWriteSummary: StateFlow<PersistedPendingWriteSummary?> = secureExecutor.unresolvedWriteSummary
@@ -222,9 +237,11 @@ class AgentRuntime(
         var committedLocalWritePendingEgress: ToolExecutionRecord? = null
         val runPersistentGrantsUsed = mutableSetOf<CloudEgressGrantKey>()
         var runUsedOneTimeEgress = false
+        val partialTurnText = StringBuilder()
 
         try {
             currentCoroutineContext().ensureActive()
+            emitEvent { ts, seq -> AgentRunEvent.RunStarted(runId, ts, seq) }
             _status.value = AgentRunStatusSnapshot(
                 runId = runId,
                 state = RunState.THINKING,
@@ -291,6 +308,9 @@ class AgentRuntime(
                 }
 
                 modelTurns += 1
+                partialTurnText.setLength(0)
+                val useStreaming = modelProvider.streamingEnabled
+                emitEvent { ts, seq -> AgentRunEvent.ModelStarted(runId, ts, seq, modelTurns, useStreaming) }
                 _status.value = AgentRunStatusSnapshot(
                     runId = runId,
                     state = RunState.THINKING,
@@ -300,16 +320,26 @@ class AgentRuntime(
 
                 val modelTurnTimeout = limits.modelTimeoutMs.coerceAtMost(remainingRunMs)
                 val modelStartNs = System.nanoTime()
+                val modelRequest = ModelRequest(
+                    messages = trimWorkingMessages(workingMessages),
+                    tools = registry.toModelDefinitions(),
+                    maxOutputTokens = limits.maxOutputTokens,
+                    timeoutMs = modelTurnTimeout
+                )
                 val modelResult = try {
                     withTimeout(modelTurnTimeout) {
-                        modelProvider.complete(
-                            ModelRequest(
-                                messages = trimWorkingMessages(workingMessages),
-                                tools = registry.toModelDefinitions(),
-                                maxOutputTokens = limits.maxOutputTokens,
-                                timeoutMs = modelTurnTimeout
-                            )
-                        )
+                        if (useStreaming) {
+                            modelProvider.completeStream(modelRequest) { delta ->
+                                if (delta.isNotEmpty()) {
+                                    partialTurnText.append(delta)
+                                    emitEvent { ts, seq ->
+                                        AgentRunEvent.ModelTextDelta(runId, ts, seq, modelTurns, delta)
+                                    }
+                                }
+                            }
+                        } else {
+                            modelProvider.complete(modelRequest)
+                        }
                     }
                 } catch (_: TimeoutCancellationException) {
                     ModelResult.Failure(
@@ -331,6 +361,7 @@ class AgentRuntime(
                             throw CancellationException(modelResult.error.message)
                         }
                         val safeErr = SafeErrorSanitizer.sanitize(modelResult.error.message, "Model request failed.")
+                        emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, modelResult.error.type.name, hasUncertainWrite) }
                         _status.value = AgentRunStatusSnapshot(
                             runId = runId,
                             state = RunState.FAILED,
@@ -349,10 +380,21 @@ class AgentRuntime(
                             totalToolCalls = toolCallsExecuted,
                             usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
                             egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                            usedOneTimeEgress = runUsedOneTimeEgress
+                            usedOneTimeEgress = runUsedOneTimeEgress,
+                            partialAssistantText = partialTurnText.toString().ifBlank { null }
                         )
                     }
                     is ModelResult.Success -> {
+                        emitEvent { ts, seq ->
+                            AgentRunEvent.ModelCompleted(
+                                runId = runId,
+                                timestampMs = ts,
+                                sequence = seq,
+                                turn = modelTurns,
+                                toolCallCount = modelResult.toolCalls.size,
+                                finishReason = modelResult.finishReason
+                            )
+                        }
                         modelResult.usage?.let { u ->
                             hasUsage = true
                             promptTokensSum += (u.promptTokens ?: 0)
@@ -377,6 +419,9 @@ class AgentRuntime(
                                     baseAnswer + truncatedSuffix
                             }
 
+                            emitEvent { ts, seq ->
+                                AgentRunEvent.RunCompleted(runId, ts, seq, modelTurns, toolCallsExecuted, hasUncertainWrite)
+                            }
                             _status.value = AgentRunStatusSnapshot(
                                 runId = runId,
                                 state = RunState.COMPLETED,
@@ -548,6 +593,18 @@ class AgentRuntime(
 
                             activeToolCallId = toolCall.id
                             activeToolAlias = reg.modelAlias
+                            emitEvent { ts, seq ->
+                                AgentRunEvent.ToolCallPrepared(
+                                    runId = runId,
+                                    timestampMs = ts,
+                                    sequence = seq,
+                                    toolCallId = toolCall.id,
+                                    appId = tool.trustRef.appId,
+                                    appName = tool.trustRef.appName,
+                                    aapToolName = tool.aapToolName,
+                                    sideEffect = tool.sideEffect
+                                )
+                            }
 
                             // 3. Execute strictly through unified SecureToolExecutor!
                             val outcome = secureExecutor.execute(
@@ -564,6 +621,31 @@ class AgentRuntime(
                                     approvalTimeoutMs = limits.approvalTimeoutMs,
                                     allowDestructive = limits.allowDestructiveTools,
                                     onStateChanged = { phase, msg ->
+                                        when (phase) {
+                                            SecureExecutionPhase.WAITING_APPROVAL -> emitEvent { ts, seq ->
+                                                AgentRunEvent.ToolApprovalRequired(
+                                                    runId = runId,
+                                                    timestampMs = ts,
+                                                    sequence = seq,
+                                                    toolCallId = toolCall.id,
+                                                    appId = tool.trustRef.appId,
+                                                    appName = tool.trustRef.appName,
+                                                    aapToolName = tool.aapToolName,
+                                                    sideEffect = tool.sideEffect
+                                                )
+                                            }
+                                            SecureExecutionPhase.EXECUTING_TOOL -> emitEvent { ts, seq ->
+                                                AgentRunEvent.ToolExecutionStarted(
+                                                    runId = runId,
+                                                    timestampMs = ts,
+                                                    sequence = seq,
+                                                    toolCallId = toolCall.id,
+                                                    appId = tool.trustRef.appId,
+                                                    appName = tool.trustRef.appName,
+                                                    aapToolName = tool.aapToolName
+                                                )
+                                            }
+                                        }
                                         _status.value = AgentRunStatusSnapshot(
                                             runId = runId,
                                             state = when (phase) {
@@ -591,6 +673,21 @@ class AgentRuntime(
 
                             // Handle pre-execution blocks (policy, schema, approval rejected/expired, unresolved write, etc.)
                             if (outcome.blockedStatus != null) {
+                                emitEvent { ts, seq ->
+                                    AgentRunEvent.ToolExecutionCompleted(
+                                        runId = runId,
+                                        timestampMs = ts,
+                                        sequence = seq,
+                                        toolCallId = toolCall.id,
+                                        appId = tool.trustRef.appId,
+                                        appName = tool.trustRef.appName,
+                                        aapToolName = tool.aapToolName,
+                                        status = outcome.blockedStatus,
+                                        durationMs = outcome.executionDurationMs,
+                                        outcomeUncertain = outcome.outcomeUncertain,
+                                        cloudEgressBlocked = false
+                                    )
+                                }
                                 toolRecords.add(
                                     ToolExecutionRecord(
                                         toolCallId = toolCall.id,
@@ -644,9 +741,96 @@ class AgentRuntime(
                                 )
                             }
 
-                            // 4. Enforce UNIFIED DataClassification Cloud Egress Policy on BOTH local & remote tool outputs!
+                            // 4. Enforce UNIFIED DataClassification Cloud Egress Policy on BOTH local & remote tool outputs
+                            //    AND on structured BUSINESS_REJECTED details (Phase 3.4 Section 2 — zero Calendar hardcoding)!
                             var cloudEgressBlocked = false
-                            val toolMessageContent: String = if (execResult.isSuccess && execResult.remoteEgressDenied) {
+                            val toolMessageContent: String = if (execResult.isBusinessRejected) {
+                                val rawDetails = execResult.errorDetails
+                                val effectiveClassification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
+                                val requiredScope = CloudEgressClassifier.requiredScopeForClassification(effectiveClassification)
+                                val detailsAllowedToSend = if (rawDetails == null || rawDetails.isEmpty() || requiredScope == null) {
+                                    true
+                                } else {
+                                    val persistentlyAllowed = cloudEgressStore.isAllowed(
+                                        appGrantScopeKey = tool.trustRef.grantScopeKey,
+                                        providerFingerprint = modelProvider.providerFingerprint,
+                                        scope = requiredScope
+                                    )
+                                    if (persistentlyAllowed) {
+                                        runPersistentGrantsUsed.add(
+                                            CloudEgressGrantKey(
+                                                appGrantScopeKey = tool.trustRef.grantScopeKey,
+                                                providerFingerprint = modelProvider.providerFingerprint,
+                                                dataScope = requiredScope
+                                            )
+                                        )
+                                        true
+                                    } else {
+                                        emitEvent { ts, seq ->
+                                            AgentRunEvent.DataEgressRequired(
+                                                runId = runId,
+                                                timestampMs = ts,
+                                                sequence = seq,
+                                                toolCallId = toolCall.id,
+                                                appId = tool.trustRef.appId,
+                                                appName = tool.trustRef.appName,
+                                                aapToolName = tool.aapToolName,
+                                                dataScope = requiredScope
+                                            )
+                                        }
+                                        _status.value = AgentRunStatusSnapshot(
+                                            runId = runId,
+                                            state = RunState.WAITING_APPROVAL,
+                                            activeToolName = tool.aapToolName,
+                                            hasUncertainWrite = hasUncertainWrite,
+                                            statusMessage = "Waiting for cloud data egress confirmation..."
+                                        )
+                                        val egressDecision = cloudEgressPrompt.requestOneTimeEgress(
+                                            CloudEgressPromptRequest(
+                                                runId = runId,
+                                                trustRef = tool.trustRef,
+                                                aapToolName = tool.aapToolName,
+                                                providerName = modelProvider.providerName,
+                                                endpointHost = modelProvider.endpointHost,
+                                                dataScope = requiredScope,
+                                                classification = effectiveClassification,
+                                                outputPreviewSummary = "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Business rejection metadata | Fields: ${rawDetails.keys.sorted().joinToString()}"
+                                            )
+                                        )
+                                        currentCoroutineContext().ensureActive()
+                                        if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE) {
+                                            runUsedOneTimeEgress = true
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                }
+                                if (rawDetails != null && rawDetails.isNotEmpty() && !detailsAllowedToSend) {
+                                    cloudEgressBlocked = true
+                                }
+                                val rejectionPayload = buildJsonObject {
+                                    put("status", "BUSINESS_REJECTED")
+                                    put("writeCommitted", false)
+                                    put("sourceAppId", tool.trustRef.appId)
+                                    put("toolName", tool.aapToolName)
+                                    put(
+                                        "message",
+                                        if (cloudEgressBlocked) {
+                                            "Business constraint rejected '${tool.aapToolName}' and NO changes were written. Structured details were withheld by cloud egress policy."
+                                        } else {
+                                            execResult.safeErrorMessage
+                                                ?: "Business constraint rejected '${tool.aapToolName}' and NO changes were written."
+                                        }
+                                    )
+                                    if (cloudEgressBlocked) {
+                                        put("detailsWithheldByEgressPolicy", true)
+                                    } else if (rawDetails != null && rawDetails.isNotEmpty()) {
+                                        put("details", rawDetails)
+                                    }
+                                }
+                                AapCodec.json.encodeToString(JsonObject.serializer(), rejectionPayload)
+                            } else if (execResult.isSuccess && execResult.remoteEgressDenied) {
                                 // Phase 3.1 Section 2: Remote operation SUCCEEDED, but remote cross-device egress withheld payload!
                                 // Never treat this as execution failure and explicitly warn model NOT to repeat the write.
                                 cloudEgressBlocked = true
@@ -685,6 +869,18 @@ class AgentRuntime(
                                         )
                                         true
                                     } else {
+                                        emitEvent { ts, seq ->
+                                            AgentRunEvent.DataEgressRequired(
+                                                runId = runId,
+                                                timestampMs = ts,
+                                                sequence = seq,
+                                                toolCallId = toolCall.id,
+                                                appId = tool.trustRef.appId,
+                                                appName = tool.trustRef.appName,
+                                                aapToolName = tool.aapToolName,
+                                                dataScope = requiredScope
+                                            )
+                                        }
                                         _status.value = AgentRunStatusSnapshot(
                                             runId = runId,
                                             state = RunState.WAITING_APPROVAL,
@@ -739,6 +935,45 @@ class AgentRuntime(
                             }
 
                             committedLocalWritePendingEgress = null
+                            val resolvedStatus = when {
+                                execResult.isBusinessRejected -> "BUSINESS_REJECTED"
+                                cloudEgressBlocked && isWriteOp -> "SUCCESS_EGRESS_DENIED"
+                                cloudEgressBlocked -> "CLOUD_EGRESS_DENIED"
+                                execResult.isOutcomeUncertain -> "OUTCOME_UNKNOWN"
+                                else -> execResult.status.name
+                            }
+                            if (execResult.isBusinessRejected) {
+                                emitEvent { ts, seq ->
+                                    AgentRunEvent.ToolBusinessRejected(
+                                        runId = runId,
+                                        timestampMs = ts,
+                                        sequence = seq,
+                                        toolCallId = toolCall.id,
+                                        appId = tool.trustRef.appId,
+                                        appName = tool.trustRef.appName,
+                                        aapToolName = tool.aapToolName,
+                                        reasonCode = execResult.errorDetails?.get("reason")?.jsonPrimitive?.contentOrNull,
+                                        durationMs = execResult.durationMs,
+                                        detailsEgressBlocked = cloudEgressBlocked
+                                    )
+                                }
+                            } else {
+                                emitEvent { ts, seq ->
+                                    AgentRunEvent.ToolExecutionCompleted(
+                                        runId = runId,
+                                        timestampMs = ts,
+                                        sequence = seq,
+                                        toolCallId = toolCall.id,
+                                        appId = tool.trustRef.appId,
+                                        appName = tool.trustRef.appName,
+                                        aapToolName = tool.aapToolName,
+                                        status = resolvedStatus,
+                                        durationMs = execResult.durationMs,
+                                        outcomeUncertain = execResult.isOutcomeUncertain,
+                                        cloudEgressBlocked = cloudEgressBlocked
+                                    )
+                                }
+                            }
                             toolRecords.add(
                                 ToolExecutionRecord(
                                     toolCallId = toolCall.id,
@@ -748,12 +983,7 @@ class AgentRuntime(
                                     modelAlias = reg.modelAlias,
                                     sideEffect = tool.sideEffect,
                                     argumentKeys = parsedArgs.keys.sorted(),
-                                    status = when {
-                                        cloudEgressBlocked && isWriteOp -> "SUCCESS_EGRESS_DENIED"
-                                        cloudEgressBlocked -> "CLOUD_EGRESS_DENIED"
-                                        execResult.isOutcomeUncertain -> "OUTCOME_UNKNOWN"
-                                        else -> execResult.status.name
-                                    },
+                                    status = resolvedStatus,
                                     outcomeUncertain = execResult.isOutcomeUncertain,
                                     cloudEgressBlocked = cloudEgressBlocked,
                                     idempotencyKey = outcome.idempotencyKey,
@@ -839,6 +1069,7 @@ class AgentRuntime(
                 else ->
                     "Cancelled by user."
             }
+            emitEvent { ts, seq -> AgentRunEvent.RunCancelled(runId, ts, seq, uncertain) }
             _status.value = AgentRunStatusSnapshot(
                 runId = runId,
                 state = RunState.CANCELLED,
@@ -857,7 +1088,8 @@ class AgentRuntime(
                 totalToolCalls = toolCallsExecuted,
                 usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
                 egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                usedOneTimeEgress = runUsedOneTimeEgress
+                usedOneTimeEgress = runUsedOneTimeEgress,
+                partialAssistantText = partialTurnText.toString().ifBlank { null }
             )
         } finally {
             runMutex.unlock()

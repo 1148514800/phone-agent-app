@@ -1,4 +1,4 @@
-# Personal Agent OS (PAOS) — System Architecture (Phase 0 -> Phase 3.3 `v0.4.3`)
+# Personal Agent OS (PAOS) — System Architecture (Phase 0 -> Phase 3.4 `v0.4.4`)
 
 ## 1. Architectural Overview
 
@@ -6,9 +6,12 @@ PAOS replaces brittle GUI automation (screenshots, accessibility scraping, simul
 
 - **Unified Tool Execution Layer (`SecureToolExecutor`)**: Phone Agent LLM (`AgentRuntime`), Manual Debug Console (`AdvancedDebugConsoleScreen`), Paired Mac remote requests (`PhoneNetworkServer`), and Safe Retries all pass through ONE `SecureToolExecutor` instance enforcing write serialization (`writeMutex`), durable `PendingWriteJournal`, live tool consistency checks, user write approval with timeout/cancellation, and server-namespaced idempotency keys.
 - **Cross-Device Unification (`CompositeDeviceToolExecutor`)**: Local Android Binder apps and paired remote Mac tools (`paos.desktop`) register side-by-side in `ToolRegistry` via `AgentAppTrustRef(deviceId, transportKind, principalId, appId, appName, deviceName)` without any app-specific or Mac-specific Agent Loop hardcoding.
-- **Offline Business APKs Preserved**: `PAOS Notes`, `PAOS Todo`, and `PAOS Calendar` (`v0.1.0`) remain strictly offline with **zero `INTERNET` permission** (and zero system calendar permissions for Calendar) and independent Room SQLite databases.
+- **Offline Business APKs Preserved**: `PAOS Notes`, `PAOS Todo`, and `PAOS Calendar` (`v0.1.1`) remain strictly offline with **zero `INTERNET` permission** (and zero system calendar permissions for Calendar) and independent Room SQLite databases.
+- **Phase 3.4 Streaming, Live Events, Encrypted History & Voice Input**: `OpenAiCompatibleModelProvider` streams SSE deltas & multi-chunk `tool_calls` into `AgentRuntime.events: SharedFlow<AgentRunEvent>`; `BUSINESS_REJECTED` (`-32009`) separates transport success from business write failure generically across `protocol-core`, `network-core`, `SecureToolExecutor`, and `AgentRuntime`; `paos_sessions.db` persists display history using `AndroidKeyStore` AES-256-GCM; and `VoiceInputController` provides privacy-safe composer dictation.
 
 See also:
+- [Streaming Model & Real-Time Events (`docs/STREAMING_MODEL.md`)](STREAMING_MODEL.md)
+- [Encrypted Local Session Management & Voice Input (`docs/SESSION_MANAGEMENT.md`)](SESSION_MANAGEMENT.md)
 - [Cross-Device Network Protocol (`docs/DEVICE_PROTOCOL.md`)](DEVICE_PROTOCOL.md)
 - [Mac Desktop Gateway & CLI (`docs/DESKTOP_GATEWAY.md`)](DESKTOP_GATEWAY.md)
 - [Secure Device Pairing & Trust Model (`docs/DEVICE_PAIRING.md`)](DEVICE_PAIRING.md)
@@ -75,12 +78,12 @@ See also:
 |---|---|---|
 | `protocol/` | None | AAP v0.1 normative specification (`SPEC.md`), JSON Schema definitions, example exchanges. |
 | `android/protocol-core` | Pure Kotlin / JVM | JSON-RPC 2.0 codec (incl. `error.code` <-> `error.data.errorType` consistency), 64 KiB payload limits, AAP v0.1 JSON Schema validator, canonical JSON SHA-256 hashing, `AapDispatcher`, `AapTransport`, `InMemoryAapTransport`, `AapConformanceRunner`. |
-| `android/agent-core` | Pure Kotlin / JVM | `AgentRuntime` multi-turn sequential loop & state machine, `ModelProvider` interface, narrow `AgentToolExecutor` interface, collision-free `ToolRegistry`, bound `ApprovalGate`, default-deny `CloudEgressStore`/`CloudEgressClassifier`, versioned `AgentSystemPrompt` (`v1.0.0`). |
-| `android/model-openai-compatible` | Pure Kotlin / JVM | `OpenAiCompatibleModelProvider` (`HttpURLConnection`/`HttpsURLConnection`), strict HTTPS validation, Native Tool Calling serialization/parsing, 3-stage `testConnection()`, Bearer redaction. |
+| `android/agent-core` | Pure Kotlin / JVM | `SecureToolExecutor`, `AgentRuntime` multi-turn sequential loop with real-time `AgentRunEvent` `SharedFlow`, `BUSINESS_REJECTED` semantics, `ModelProvider` (streaming + non-streaming), narrow `AgentToolExecutor`, collision-free `ToolRegistry`, bound `ApprovalGate`, default-deny `CloudEgressStore`/`CloudEgressClassifier`, versioned `AgentSystemPrompt` (`v1.2.1`). |
+| `android/model-openai-compatible` | Pure Kotlin / JVM | `OpenAiCompatibleModelProvider` (`HttpURLConnection`/`HttpsURLConnection`), strict HTTPS validation, SSE `stream=true` incremental text & multi-chunk `tool_calls` aggregation with safe pre-output fallback, 3-stage `testConnection()`, Bearer redaction. |
 | `android/transport-binder` | Android | Minimal `IAapService.aidl`, `PackageIdentityVerifier`, `BoundedIpcExecutor` (bounded daemon pool + cancel-safe `Semaphore`), generation-tokenized `BinderAapTransport` (with `bindMutex` inside call timeout budget). |
 | `android/agent-sdk` | Android | Reusable `AgentAppRegistry` builder and `AgentAapService` base `Service` enforcing per-call Binder caller verification (UID + package allowlist `com.paos.phoneagent` + pinned certificate SHA-256). |
 | `android/phone-gateway` | Android (core router is transport-agnostic) | Scoped `<queries>` discovery, `TrustedAppIdentity` (`deviceId|transportKind|principalId|appId`) permission binding, `AppIdentityRegistryStore` owner pinning & `IDENTITY_CONFLICT` quarantine, legacy v0.1.0 prefs purge, dual `inputSchema`/`outputSchema` validation, metadata-only `CallHistoryStore`, `PhoneGateway`, and restricted `GatewayAgentToolExecutor`. |
-| `android/phone-agent` | Android APK (`com.paos.phoneagent`) | Owns `com.paos.permission.BIND_AGENT_APP`; holds `INTERNET` strictly for cloud LLM HTTPS calls; `KeystoreSecretStore` (AES-256-GCM), `ModelConfigStore`, `SharedPrefsCloudEgressStore`, `AgentSessionController`, Chat-first Compose UI & isolated `AdvancedDebugConsole`. |
+| `android/phone-agent` | Android APK (`com.paos.phoneagent`, `v0.4.4`) | Owns `com.paos.permission.BIND_AGENT_APP`; holds `INTERNET` (cloud LLM HTTPS + opt-in LAN mTLS) and on-demand `RECORD_AUDIO` (voice composer input); `KeystoreSecretStore`, encrypted `paos_sessions.db` (`AndroidKeystoreChatCipher`), `VoiceInputController`, `SafeMarkdownText`, `AgentSessionController`, Chat-first Compose UI & isolated `AdvancedDebugConsole`. |
 | `android/apps/notes` | Android APK (`com.paos.notes`) | Independent offline Agent-native Notes APP (zero `INTERNET`) with Room DB (`paos_notes.db`: `notes`, `idempotency_records`), Compose manual UI, and `NotesAgentService`. |
 | `android/apps/todo` | Android APK (`com.paos.todo`) | Independent offline Agent-native Todo APP (zero `INTERNET`) with Room DB (`paos_todo.db`: `todos`, `idempotency_records`), standalone Compose UI, and `TodoAgentService` (`todo.create`, `todo.list`, `todo.get`, `todo.complete`). |
 | `android/apps/calendar` | Android APK (`com.paos.calendar`) | Independent offline Agent-native Calendar APP (zero `INTERNET`, zero system calendar permissions) with Room DB (`paos_calendar.db`: `calendar_events`, `calendar_idempotency_records`), Compose Month View UI, and `CalendarAgentService` (`calendar.list`, `calendar.get`, `calendar.create`, `calendar.update`). |

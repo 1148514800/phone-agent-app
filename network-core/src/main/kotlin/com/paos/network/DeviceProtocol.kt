@@ -74,6 +74,7 @@ object ToolDefinitionDigest {
 }
 
 enum class DeviceErrorType(val code: Int) {
+    BUSINESS_REJECTED(-32009),
     DEVICE_NOT_PAIRED(-32010),
     DEVICE_IDENTITY_MISMATCH(-32011),
     DEVICE_PERMISSION_DENIED(-32012),

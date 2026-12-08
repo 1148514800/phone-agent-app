@@ -712,7 +712,12 @@ private data class EventEditorState(
     val startTime: LocalTime,
     val endDate: LocalDate,
     val endTime: LocalTime,
-    val zoneId: ZoneId
+    val zoneId: ZoneId,
+    // Phase 3.4 Section 8.2: Preserve exact original start/end instants when user only edits title/description
+    val originalStartEpochMs: Long? = null,
+    val originalEndEpochMs: Long? = null,
+    val startModified: Boolean = false,
+    val endModified: Boolean = false
 ) {
     companion object {
         fun forNewEvent(selectedDate: LocalDate, zoneId: ZoneId): EventEditorState =
@@ -725,7 +730,9 @@ private data class EventEditorState(
                 startTime = LocalTime.of(9, 0),
                 endDate = selectedDate,
                 endTime = LocalTime.of(10, 0),
-                zoneId = zoneId
+                zoneId = zoneId,
+                startModified = true,
+                endModified = true
             )
 
         fun forEditEvent(event: CalendarEventEntity, fallbackZone: ZoneId): EventEditorState {
@@ -741,7 +748,11 @@ private data class EventEditorState(
                 startTime = start.toLocalTime().withSecond(0).withNano(0),
                 endDate = end.toLocalDate(),
                 endTime = end.toLocalTime().withSecond(0).withNano(0),
-                zoneId = zone
+                zoneId = zone,
+                originalStartEpochMs = event.startEpochMs,
+                originalEndEpochMs = event.endEpochMs,
+                startModified = false,
+                endModified = false
             )
         }
     }
@@ -761,29 +772,37 @@ private suspend fun saveEventDraft(
     if (draft.title.isBlank()) {
         return EditorSaveResult.Error(R.string.calendar_error_title_blank)
     }
-    val startZoned = try {
-        CalendarTimeUtils.resolveLocalDateTimeStrict(
-            LocalDateTime.of(draft.startDate, draft.startTime),
-            draft.zoneId,
-            "startAt"
-        )
-    } catch (e: CalendarDstException) {
-        return EditorSaveResult.Error(
-            if (e.kind == DstErrorKind.GAP) R.string.calendar_error_dst_gap else R.string.calendar_error_dst_overlap
-        )
+    val startInstant: Instant = if (!draft.startModified && draft.originalStartEpochMs != null) {
+        Instant.ofEpochMilli(draft.originalStartEpochMs)
+    } else {
+        try {
+            CalendarTimeUtils.resolveLocalDateTimeStrict(
+                LocalDateTime.of(draft.startDate, draft.startTime),
+                draft.zoneId,
+                "startAt"
+            ).toInstant()
+        } catch (e: CalendarDstException) {
+            return EditorSaveResult.Error(
+                if (e.kind == DstErrorKind.GAP) R.string.calendar_error_dst_gap else R.string.calendar_error_dst_overlap
+            )
+        }
     }
-    val endZoned = try {
-        CalendarTimeUtils.resolveLocalDateTimeStrict(
-            LocalDateTime.of(draft.endDate, draft.endTime),
-            draft.zoneId,
-            "endAt"
-        )
-    } catch (e: CalendarDstException) {
-        return EditorSaveResult.Error(
-            if (e.kind == DstErrorKind.GAP) R.string.calendar_error_dst_gap else R.string.calendar_error_dst_overlap
-        )
+    val endInstant: Instant = if (!draft.endModified && draft.originalEndEpochMs != null) {
+        Instant.ofEpochMilli(draft.originalEndEpochMs)
+    } else {
+        try {
+            CalendarTimeUtils.resolveLocalDateTimeStrict(
+                LocalDateTime.of(draft.endDate, draft.endTime),
+                draft.zoneId,
+                "endAt"
+            ).toInstant()
+        } catch (e: CalendarDstException) {
+            return EditorSaveResult.Error(
+                if (e.kind == DstErrorKind.GAP) R.string.calendar_error_dst_gap else R.string.calendar_error_dst_overlap
+            )
+        }
     }
-    if (!startZoned.toInstant().isBefore(endZoned.toInstant())) {
+    if (!startInstant.isBefore(endInstant)) {
         return EditorSaveResult.Error(R.string.calendar_error_end_before_start)
     }
 
@@ -792,8 +811,8 @@ private suspend fun saveEventDraft(
             repository.createEventManual(
                 title = draft.title,
                 description = draft.description,
-                startInstant = startZoned.toInstant(),
-                endInstant = endZoned.toInstant(),
+                startInstant = startInstant,
+                endInstant = endInstant,
                 zoneId = draft.zoneId,
                 allowOverlap = allowOverlap
             )
@@ -803,8 +822,8 @@ private suspend fun saveEventDraft(
                 expectedRevision = draft.expectedRevision ?: 1L,
                 title = draft.title,
                 description = draft.description,
-                startInstant = startZoned.toInstant(),
-                endInstant = endZoned.toInstant(),
+                startInstant = startInstant,
+                endInstant = endInstant,
                 zoneId = draft.zoneId,
                 allowOverlap = allowOverlap
             )
@@ -833,6 +852,8 @@ private fun EventEditorDialog(
     var startTime by remember(initialState) { mutableStateOf(initialState.startTime) }
     var endDate by remember(initialState) { mutableStateOf(initialState.endDate) }
     var endTime by remember(initialState) { mutableStateOf(initialState.endTime) }
+    var startModified by remember(initialState) { mutableStateOf(initialState.startModified) }
+    var endModified by remember(initialState) { mutableStateOf(initialState.endModified) }
 
     var errorText by remember { mutableStateOf<String?>(null) }
     var detectedConflicts by remember { mutableStateOf<List<CalendarEventEntity>>(emptyList()) }
@@ -849,7 +870,9 @@ private fun EventEditorDialog(
         startDate = startDate,
         startTime = startTime,
         endDate = endDate,
-        endTime = endTime
+        endTime = endTime,
+        startModified = startModified,
+        endModified = endModified
     )
 
     fun submit(allowOverlap: Boolean) {
@@ -922,8 +945,10 @@ private fun EventEditorDialog(
                             { _, y, m, d ->
                                 val picked = LocalDate.of(y, m + 1, d)
                                 startDate = picked
+                                startModified = true
                                 if (endDate.isBefore(picked)) {
                                     endDate = picked
+                                    endModified = true
                                 }
                                 clearFeedback()
                             },
@@ -937,6 +962,7 @@ private fun EventEditorDialog(
                             context,
                             { _, hour, minute ->
                                 startTime = LocalTime.of(hour, minute)
+                                startModified = true
                                 clearFeedback()
                             },
                             startTime.hour,
@@ -958,6 +984,7 @@ private fun EventEditorDialog(
                             context,
                             { _, y, m, d ->
                                 endDate = LocalDate.of(y, m + 1, d)
+                                endModified = true
                                 clearFeedback()
                             },
                             endDate.year,
@@ -970,6 +997,7 @@ private fun EventEditorDialog(
                             context,
                             { _, hour, minute ->
                                 endTime = LocalTime.of(hour, minute)
+                                endModified = true
                                 clearFeedback()
                             },
                             endTime.hour,

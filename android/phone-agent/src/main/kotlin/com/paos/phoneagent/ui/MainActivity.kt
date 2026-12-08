@@ -1,8 +1,13 @@
 package com.paos.phoneagent.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,8 +34,11 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -45,6 +53,7 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -59,8 +68,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,13 +82,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressStore
@@ -106,6 +121,9 @@ import com.paos.phoneagent.security.TransientApiKeyDraftStore
 import com.paos.phoneagent.service.PhoneNetworkForegroundService
 import com.paos.phoneagent.session.AgentSessionController
 import com.paos.phoneagent.session.ChatUiMessage
+import com.paos.phoneagent.session.LiveToolStepUi
+import com.paos.phoneagent.voice.AndroidSpeechRecognitionEngine
+import com.paos.phoneagent.voice.VoiceInputController
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import com.paos.transport.https.CompositeDeviceToolExecutor
@@ -185,11 +203,15 @@ private fun PhoneAgentAppRoot(
     val serverRunning by networkServer.isRunning.collectAsState()
     val pendingApproval by sessionController.pendingApproval.collectAsState()
     val pendingCrossDeviceEgress by sessionController.pendingCrossDeviceEgress.collectAsState()
+    val conversations by sessionController.conversations.collectAsState()
+    val activeConversationId by sessionController.activeConversationId.collectAsState()
+    val activeConversationTitle by sessionController.activeConversationTitle.collectAsState()
     val scope = rememberCoroutineScope()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var isScanning by remember { mutableStateOf(false) }
     var showDebugConsole by rememberSaveable { mutableStateOf(false) }
+    var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
 
     fun triggerRescan() {
         if (isScanning) return
@@ -220,16 +242,32 @@ private fun PhoneAgentAppRoot(
         Scaffold(
             topBar = {
                 TopAppBar(
+                    navigationIcon = {
+                        if (selectedTab == 0) {
+                            IconButton(
+                                onClick = { showHistoryDialog = true },
+                                modifier = Modifier.testTag("btn_chat_history")
+                            ) {
+                                Icon(
+                                    Icons.Default.History,
+                                    contentDescription = stringResource(R.string.cd_chat_history)
+                                )
+                            }
+                        }
+                    },
                     title = {
                         Column {
                             Text(
                                 text = when (selectedTab) {
-                                    0 -> stringResource(R.string.topbar_title_chat)
+                                    0 -> activeConversationTitle?.takeIf { it.isNotBlank() }
+                                        ?: stringResource(R.string.topbar_title_chat)
                                     1 -> stringResource(R.string.topbar_title_apps)
                                     2 -> stringResource(R.string.topbar_title_devices)
                                     else -> stringResource(R.string.topbar_title_settings)
                                 },
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.testTag("txt_topbar_title")
                             )
                             val subtitle = when (selectedTab) {
@@ -369,6 +407,19 @@ private fun PhoneAgentAppRoot(
                 }
             }
         }
+    }
+
+    if (showHistoryDialog) {
+        ChatHistoryDialog(
+            conversations = conversations,
+            activeConversationId = activeConversationId,
+            onSelectConversation = { id -> sessionController.openConversation(id) },
+            onNewChat = { sessionController.startNewChat() },
+            onRenameConversation = { id, newTitle -> sessionController.renameConversation(id, newTitle) },
+            onDeleteConversation = { id -> sessionController.deleteConversation(id) },
+            onClearAll = { sessionController.clearAllConversations() },
+            onDismiss = { showHistoryDialog = false }
+        )
     }
 
     // Shared Write Approval Modal (survives Activity recreation via Application-scoped SharedUiInteractionCoordinator!)
@@ -546,8 +597,17 @@ private fun ChatHomeTab(
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val app = context.applicationContext as PhoneAgentApplication
+    val configuration = LocalConfiguration.current
+    val activeLocaleTag = remember(configuration) {
+        val loc = configuration.locales[0]
+        if (loc?.language == "zh") "zh-CN" else "en-US"
+    }
+
     val messages by sessionController.messages.collectAsState()
     val runStatus by sessionController.runStatus.collectAsState()
+    val liveToolSteps by sessionController.liveToolSteps.collectAsState()
+    val viewingReadOnlyHistory by sessionController.viewingReadOnlyHistory.collectAsState()
     val pendingEgress by sessionController.pendingEgress.collectAsState()
     val pendingWriteRetry by sessionController.pendingWriteRetry.collectAsState()
     val restoredPendingWrite by sessionController.restoredPendingWrite.collectAsState()
@@ -556,14 +616,53 @@ private fun ChatHomeTab(
 
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size)
+
+    // Smart scroll (Phase 3.4 Section 3.1): follows new messages & streaming deltas automatically
+    // ONLY while the user hasn't manually scrolled upward to read earlier messages.
+    var autoScrollEnabled by remember { mutableStateOf(true) }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress) {
+            autoScrollEnabled = !listState.canScrollForward
         }
     }
+    val lastMessageTextLength = messages.lastOrNull()?.text?.length ?: 0
+    LaunchedEffect(messages.size, lastMessageTextLength, liveToolSteps.size) {
+        if (messages.isNotEmpty() && autoScrollEnabled) {
+            val targetIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+            listState.scrollToItem(targetIdx)
+        }
+    }
+
     val isRunning = runStatus.state == RunState.THINKING ||
         runStatus.state == RunState.WAITING_APPROVAL ||
         runStatus.state == RunState.EXECUTING_TOOL
+
+    // Lightweight Voice Input Controller (strictly on user tap; never auto-sends; never listens in background)
+    val voiceController = remember(app.testSpeechEngineOverride) {
+        val engine = app.testSpeechEngineOverride ?: AndroidSpeechRecognitionEngine(context)
+        VoiceInputController(
+            engine = engine,
+            onTranscriptReady = { transcript ->
+                val clean = transcript.trim()
+                if (clean.isNotEmpty()) {
+                    inputText = if (inputText.isBlank()) clean else "${inputText.trimEnd()} $clean"
+                }
+            }
+        )
+    }
+    DisposableEffect(voiceController) {
+        onDispose { voiceController.release() }
+    }
+    val voiceState by voiceController.state.collectAsState()
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            voiceController.onMicrophoneClickedWithPermission(activeLocaleTag)
+        } else {
+            voiceController.onPermissionDenied()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().testTag("screen_chat")) {
         if (!modelState.isReady) {
@@ -603,6 +702,31 @@ private fun ChatHomeTab(
             }
         }
 
+        if (viewingReadOnlyHistory) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFF1F5F9))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("banner_readonly_history"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.history_readonly_banner),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF334155),
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { sessionController.startNewChat() },
+                    modifier = Modifier.testTag("btn_readonly_new_chat")
+                ) {
+                    Text(stringResource(R.string.history_readonly_btn_new))
+                }
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
@@ -633,7 +757,10 @@ private fun ChatHomeTab(
             }
 
             items(messages, key = { it.id }) { msg ->
-                ChatBubbleItem(msg)
+                ChatBubbleItem(
+                    msg = msg,
+                    liveToolSteps = if (msg.isStreaming) liveToolSteps else emptyList()
+                )
             }
 
             item { Spacer(Modifier.height(8.dp)) }
@@ -742,13 +869,44 @@ private fun ChatHomeTab(
             )
         }
 
+        VoiceInputStatusBar(
+            voiceState = voiceState,
+            onDone = { voiceController.stopAndFinish() },
+            onCancel = { voiceController.cancel() },
+            onDismissNotice = { voiceController.clearNotice() }
+        )
+
         // Chat composer bar
         Surface(tonalElevation = 2.dp, color = Color.White) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                IconButton(
+                    onClick = {
+                        val permOverride = app.testVoicePermissionOverride
+                        val hasAudioPerm = permOverride ?: (
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                PackageManager.PERMISSION_GRANTED
+                            )
+                        if (hasAudioPerm) {
+                            voiceController.onMicrophoneClickedWithPermission(activeLocaleTag)
+                        } else if (permOverride == false) {
+                            voiceController.onPermissionDenied()
+                        } else {
+                            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    enabled = !isRunning,
+                    modifier = Modifier.testTag("btn_voice_input")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = stringResource(R.string.cd_voice_input),
+                        tint = if (voiceState.isActive) Color(0xFFB45309) else MaterialTheme.colorScheme.primary
+                    )
+                }
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
@@ -757,22 +915,47 @@ private fun ChatHomeTab(
                     enabled = !isRunning,
                     modifier = Modifier.weight(1f).testTag("input_chat_message")
                 )
-                FilledIconButton(
-                    onClick = {
-                        val toSend = inputText
-                        inputText = ""
-                        sessionController.sendMessage(toSend)
-                    },
-                    enabled = !isRunning && inputText.isNotBlank(),
-                    modifier = Modifier.testTag("btn_send_chat")
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = stringResource(R.string.cd_send)
-                    )
+                if (isRunning) {
+                    FilledIconButton(
+                        onClick = { sessionController.stopActiveRun() },
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = Color(0xFFDC2626),
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("btn_stop_composer")
+                    ) {
+                        Icon(
+                            Icons.Default.Stop,
+                            contentDescription = stringResource(R.string.chat_btn_stop_generation)
+                        )
+                    }
+                } else {
+                    FilledIconButton(
+                        onClick = {
+                            if (voiceState.isActive) voiceController.cancel()
+                            autoScrollEnabled = true
+                            val toSend = inputText
+                            inputText = ""
+                            sessionController.sendMessage(toSend)
+                        },
+                        enabled = inputText.isNotBlank(),
+                        modifier = Modifier.testTag("btn_send_chat")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = stringResource(R.string.cd_send)
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (voiceState.pendingOnlineConsent) {
+        VoiceOnlineConsentDialog(
+            onAgree = { voiceController.resolveOnlineConsent(true) },
+            onDecline = { voiceController.resolveOnlineConsent(false) }
+        )
     }
 
     // One-Time Cloud Egress Approval Modal
@@ -831,35 +1014,47 @@ private fun ChatHomeTab(
 }
 
 @Composable
-private fun ChatBubbleItem(msg: ChatUiMessage) {
+private fun ChatBubbleItem(
+    msg: ChatUiMessage,
+    liveToolSteps: List<LiveToolStepUi> = emptyList()
+) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val renderedText = LocalizedStatusFormatter.formatChatMessageText(context, msg)
+    var copied by remember(msg.id) { mutableStateOf(false) }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (msg.isUser) Alignment.End else Alignment.Start
     ) {
-        if (!msg.isUser && msg.toolRecords.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth(0.92f)
-                    .padding(bottom = 4.dp)
-                    .background(Color(0xFFEEF2FF), RoundedCornerShape(10.dp))
-                    .padding(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.chat_tool_section_header),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E3A8A)
-                )
-                msg.toolRecords.forEach { rec ->
-                    ToolRecordPill(rec)
-                }
-            }
+        if (!msg.isUser && msg.isStreaming && liveToolSteps.isNotEmpty()) {
+            CollapsibleToolStepsCard(
+                toolRecords = emptyList(),
+                liveSteps = liveToolSteps,
+                isLive = true
+            )
+        } else if (!msg.isUser && msg.toolRecords.isNotEmpty()) {
+            CollapsibleToolStepsCard(
+                toolRecords = msg.toolRecords,
+                isLive = false
+            )
         }
+
+        // Hide empty streaming placeholder bubble while waiting for first text chunk if live tools are already shown
+        if (msg.isStreaming && renderedText.isBlank() && liveToolSteps.isNotEmpty()) {
+            return
+        }
+
+        val textColor = when {
+            msg.isUser -> Color.White
+            msg.isError -> Color(0xFF991B1B)
+            else -> Color(0xFF0F172A)
+        }
+
         Card(
-            modifier = Modifier.fillMaxWidth(if (msg.isUser) 0.82f else 0.92f),
+            modifier = Modifier
+                .fillMaxWidth(if (msg.isUser) 0.82f else 0.92f)
+                .then(if (msg.isStreaming) Modifier.testTag("bubble_streaming_assistant") else Modifier),
             colors = CardDefaults.cardColors(
                 containerColor = when {
                     msg.isUser -> MaterialTheme.colorScheme.primary
@@ -870,51 +1065,76 @@ private fun ChatBubbleItem(msg: ChatUiMessage) {
             ),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
-            Text(
-                text = renderedText,
-                color = when {
-                    msg.isUser -> Color.White
-                    msg.isError -> Color(0xFF991B1B)
-                    else -> Color(0xFF0F172A)
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(12.dp)
-            )
-        }
-    }
-}
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (msg.isUser) {
+                    Text(
+                        text = renderedText,
+                        color = textColor,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                } else if (renderedText.isBlank() && msg.isStreaming) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = stringResource(R.string.chat_streaming_badge),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    SafeMarkdownText(
+                        markdown = renderedText,
+                        textColor = textColor
+                    )
+                }
 
-@Composable
-private fun ToolRecordPill(rec: ToolExecutionRecord) {
-    val badgeColor = when {
-        rec.outcomeUncertain -> Color(0xFFC2410C)
-        rec.status == "SUCCESS_EGRESS_DENIED" -> Color(0xFF15803D)
-        rec.cloudEgressBlocked -> Color(0xFFB45309)
-        rec.status == "SUCCESS" || rec.status == "REPLAYED" -> Color(0xFF15803D)
-        else -> Color(0xFFB91C1C)
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFFF1F5F9), RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = rec.displayOrigin(),
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = "${LocalizedStatusFormatter.toolRecordStatusLabel(rec)} • ${rec.durationMs}ms",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = badgeColor
-        )
+                if (!msg.isUser && (msg.isStreaming || msg.isCancelled || msg.isInterrupted || renderedText.isNotBlank())) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val badgeRes = when {
+                            msg.isStreaming -> R.string.chat_streaming_badge
+                            msg.isCancelled -> R.string.chat_cancelled_badge
+                            msg.isInterrupted -> R.string.chat_interrupted_badge
+                            else -> null
+                        }
+                        if (badgeRes != null) {
+                            Text(
+                                text = stringResource(badgeRes),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (msg.isCancelled || msg.isInterrupted) Color(0xFFB45309) else MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
+
+                        if (!msg.isStreaming && renderedText.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(renderedText))
+                                    copied = true
+                                },
+                                modifier = Modifier.testTag("btn_copy_message")
+                            ) {
+                                Icon(
+                                    Icons.Default.ContentCopy,
+                                    contentDescription = stringResource(R.string.cd_copy_message),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(if (copied) R.string.chat_copied_feedback else R.string.chat_btn_copy),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1162,7 +1382,7 @@ private fun SettingsTab(
     val context = LocalContext.current
     val existing = modelState.config
     val savedConfigKey = existing?.let {
-        "${it.providerName}|${it.baseUrl}|${it.modelId}|${it.timeoutMs}|${it.maxOutputTokens}"
+        "${it.providerName}|${it.baseUrl}|${it.modelId}|${it.timeoutMs}|${it.maxOutputTokens}|${it.streamingEnabled}"
     }
 
     var currentLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
@@ -1173,6 +1393,7 @@ private fun SettingsTab(
     var modelId by rememberSaveable(savedConfigKey) { mutableStateOf(existing?.modelId ?: "") }
     var timeoutSec by rememberSaveable(savedConfigKey) { mutableStateOf(((existing?.timeoutMs ?: 30_000L) / 1000L).toString()) }
     var maxTokens by rememberSaveable(savedConfigKey) { mutableStateOf((existing?.maxOutputTokens ?: 1024).toString()) }
+    var streamingEnabled by rememberSaveable(savedConfigKey) { mutableStateOf(existing?.streamingEnabled ?: true) }
 
     var saveFeedback by remember { mutableStateOf<String?>(null) }
     var saveIsError by remember { mutableStateOf(false) }
@@ -1313,6 +1534,30 @@ private fun SettingsTab(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_streaming_label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_streaming_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = streamingEnabled,
+                        onCheckedChange = { streamingEnabled = it; saveFeedback = null },
+                        modifier = Modifier.testTag("switch_streaming_enabled")
+                    )
+                }
+
                 if (saveFeedback != null) {
                     Text(
                         text = saveFeedback!!,
@@ -1336,7 +1581,8 @@ private fun SettingsTab(
                                 allowInsecureHttpForTests = BuildConfig.DEBUG && (
                                     baseUrl.trim().startsWith("http://127.0.0.1") ||
                                         baseUrl.trim().startsWith("http://localhost")
-                                    )
+                                    ),
+                                streamingEnabled = streamingEnabled
                             )
                             val saved = modelConfigStore.saveConfig(cfg, apiKeyInput.takeIf { it.isNotBlank() })
                             if (saved.isSuccess) {

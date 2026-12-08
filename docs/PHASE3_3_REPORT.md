@@ -99,8 +99,8 @@ Captured automatically during `./scripts/e2e-verify.sh` after real cold `am forc
 ## 6. Carry-Forward Security & Hardware Gates (Explicitly Tracked)
 
 1. **Phase 3.1 Audit Legacy P1 Security Items (Not Closed by Phase 3.3)**:
-   The three P1 items identified in Phase 3.1 audit remain tracked as mandatory entry gates prior to Phase 4 remote Harness integration (Agent-Ailoop / Codex / MCP):
-   - Unbounded/uncoordinated cross-device approval queueing and remote rate/budget hardening under automated multi-agent Harness load.
-   - Mac Keychain / Secure Enclave private key backing for Desktop Gateway identity keys (currently `0600` isolated PKCS#12 under `$PAOS_ENV_ROOT/desktop`).
-   - Physical-network LAN mTLS resilience, certificate rotation UX, and strict Harness-scoped remote policy enforcement.
+   The three P1 items identified in the Phase 3.1 audit remain tracked as mandatory entry gates prior to Phase 4 remote Harness integration (Agent-Ailoop / Codex / MCP):
+   - **Legacy grants may bypass full identity binding** (旧版授权可能绕过完整身份绑定).
+   - **Unsafe replay after clearing target APP data within the same Gateway session** (Gateway 同一会话中清除目标 APP 数据后的不安全重放).
+   - **Certain remote failure responses may be erroneously mapped to success** (部分远程失败响应可能被错误映射为成功).
 2. **Pending Live Verifications**: Real Cloud Model Scenario C (`BLOCKED`), Physical Android Phone Wi-Fi LAN (`BLOCKED`), and Android <= 12 per-app locale runtime persistence (`BLOCKED`).
