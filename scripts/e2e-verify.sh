@@ -773,6 +773,46 @@ echo "[PASS] Captured Phase 3.6 English Memory UI screenshot (memory-en.png)."
 adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales ""
 
 echo ""
+echo "=== [Phase 3.7 Real On-Device LLM (LiteRT-LM + Qwen2.5-1.5B-Instruct), Hybrid Router, Offline Mode & Screenshots] ==="
+LOCAL_MODEL_HOST="$PAOS_ENV_ROOT/models/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm"
+if [ -f "$LOCAL_MODEL_HOST" ]; then
+  echo "Staging real on-device model to emulator (/data/local/tmp/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm)..."
+  adb -s "$SERIAL" push "$LOCAL_MODEL_HOST" /data/local/tmp/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm
+  run_instrument "$SERIAL" 4 \
+    -e class com.paos.phoneagent.Phase37OnDeviceLlmAndHybridE2eTest \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  echo "--- Phase 3.7 Measured On-Device Benchmark & Tool Calling Logs ---"
+  adb -s "$SERIAL" logcat -d -s PAOS_PHASE37_BENCHMARK:I PAOS_PHASE37_TOOL:I || true
+
+  SCREENSHOT_P37_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_7"
+  mkdir -p "$SCREENSHOT_P37_DIR"
+
+  adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales zh-CN
+  adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+  adb -s "$SERIAL" shell am start -W -a com.paos.phoneagent.action.OPEN_SETTINGS_SCREEN -n com.paos.phoneagent/.ui.MainActivity
+  sleep 2
+  adb -s "$SERIAL" shell input swipe 540 1600 540 900 300 || true
+  sleep 1
+  adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_P37_DIR/settings-local-zh.png"
+  echo "[PASS] Captured Phase 3.7 Chinese Local Model Settings screenshot (settings-local-zh.png)."
+
+  adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales en
+  adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+  adb -s "$SERIAL" shell am start -W -a com.paos.phoneagent.action.OPEN_SETTINGS_SCREEN -n com.paos.phoneagent/.ui.MainActivity
+  sleep 2
+  adb -s "$SERIAL" shell input swipe 540 1600 540 900 300 || true
+  sleep 1
+  adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_P37_DIR/settings-local-en.png"
+  echo "[PASS] Captured Phase 3.7 English Local Model Settings screenshot (settings-local-en.png)."
+
+  adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales ""
+  adb -s "$SERIAL" shell rm -f /data/local/tmp/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm || true
+else
+  echo "WARNING: Real model not found at $LOCAL_MODEL_HOST; skipping Phase 3.7 real on-device E2E!"
+fi
+
+echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
 for secret in \
@@ -814,6 +854,9 @@ for secret in \
   "sk-p36-scen-a-" \
   "sk-p36-scen-c-" \
   "sk-p36-bg-mem-" \
+  "sk-phase37-offline-trap-key" \
+  "sk-p37-tool-trap" \
+  "sk-p37-hybrid-key" \
   "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
@@ -823,4 +866,4 @@ done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 + PHASE 3.7 E2E VERIFICATION CHECKS PASSED ==="

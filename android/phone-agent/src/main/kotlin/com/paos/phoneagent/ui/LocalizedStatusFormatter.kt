@@ -4,11 +4,14 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.paos.agent.core.CloudEgressDataScope
+import com.paos.agent.core.ExecutionRouteTarget
+import com.paos.agent.core.ModelRoutingMode
 import com.paos.agent.core.RunState
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.gateway.AppConnectionStatus
 import com.paos.network.DeviceType
 import com.paos.phoneagent.R
+import com.paos.phoneagent.localmodel.LocalModelState
 import com.paos.phoneagent.session.ChatUiMessage
 import com.paos.phoneagent.session.SessionNoticeCode
 import com.paos.protocol.DataClassification
@@ -169,6 +172,42 @@ object LocalizedStatusFormatter {
         SessionNoticeCode.MEMORY_CANDIDATE_PROMPT -> context.getString(
             R.string.session_notice_memory_candidate_prompt
         )
+        SessionNoticeCode.LOCAL_MODEL_UNAVAILABLE -> context.getString(
+            R.string.session_notice_local_model_unavailable,
+            detail ?: "NOT_READY"
+        )
+        SessionNoticeCode.LOCAL_FALLBACK_BLOCKED -> context.getString(
+            R.string.session_notice_local_fallback_blocked,
+            detail ?: "POLICY"
+        )
+    }
+
+    @Composable
+    fun routingModeLabel(mode: ModelRoutingMode): String = when (mode) {
+        ModelRoutingMode.CLOUD -> stringResource(R.string.routing_mode_cloud)
+        ModelRoutingMode.LOCAL -> stringResource(R.string.routing_mode_local)
+        ModelRoutingMode.AUTO -> stringResource(R.string.routing_mode_auto)
+        ModelRoutingMode.LOCAL_FIRST -> stringResource(R.string.routing_mode_local_first)
+    }
+
+    @Composable
+    fun localModelStateLabel(state: LocalModelState): String = when (state) {
+        LocalModelState.NOT_INSTALLED -> stringResource(R.string.local_model_state_not_installed)
+        LocalModelState.IMPORTING -> stringResource(R.string.local_model_state_importing)
+        LocalModelState.INSTALLED -> stringResource(R.string.local_model_state_installed)
+        LocalModelState.LOADING -> stringResource(R.string.local_model_state_loading)
+        LocalModelState.READY -> stringResource(R.string.local_model_state_ready)
+        LocalModelState.GENERATING -> stringResource(R.string.local_model_state_generating)
+        LocalModelState.INCOMPATIBLE -> stringResource(R.string.local_model_state_incompatible)
+        LocalModelState.FAILED -> stringResource(R.string.local_model_state_failed)
+    }
+
+    @Composable
+    fun routingTargetLabel(target: ExecutionRouteTarget): String = when (target) {
+        ExecutionRouteTarget.LOCAL_RULE -> stringResource(R.string.chat_source_local_rule)
+        ExecutionRouteTarget.LOCAL_LLM -> stringResource(R.string.chat_source_local_ai)
+        ExecutionRouteTarget.CLOUD_LLM -> stringResource(R.string.chat_source_cloud_ai)
+        ExecutionRouteTarget.BLOCKED -> stringResource(R.string.local_model_state_failed)
     }
 
     fun formatChatMessageText(context: Context, msg: ChatUiMessage): String {

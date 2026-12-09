@@ -97,6 +97,17 @@ Goal: Close all Phase 3.5 scheduling/revocation pre-fixes and build an independe
 
 ---
 
+## Phase 3.7 (`v0.4.7`) — On-Device LLM & Hybrid Intelligence — CONDITIONAL PASS (Automated Emulator & Real Model Suite 100% PASS)
+
+Goal: Integrate a real on-device LLM inference backend (**Google LiteRT-LM `0.8.0`** + **`Qwen2.5-1.5B-Instruct`**) and a deterministic 3-tier **`HybridModelRouter`** (`Rule-based` -> `On-device LLM` -> `Cloud LLM`) into PAOS's existing `AgentRuntime` and `SecureToolExecutor` without bundling weights in the APK or weakening security boundaries.
+
+- **Real On-Device Runtime**: Pluggable `LocalInferenceEngine` + `LiteRtLmInferenceEngine` (`Session.generateContentStream` + `cancelProcess`), `LocalModelManager` (Android SAF import into `filesDir/local_models/`, disk/extension/magic/SHA-256 validation, single-queue serialization, `onTrimMemory` unloading, corrupt-file resilience), and `LiteRtLocalModelProvider` (`ModelProviderKind.LOCAL`, `ToolCallingSupport.STRUCTURED_JSON`, `supportsWriteTools = false`).
+- **Hybrid Model Router & Safety**: Pure-JVM `HybridModelRouter` supporting `CLOUD` (default), `LOCAL` (strictly offline, zero cloud fallback), `AUTO`, and `LOCAL_FIRST` (explicitly authorized cloud fallback); `evaluateFallbackAfterLocalFailure` blocking cloud replay after any side effect, uncertain write, or visible output; strict `LOCAL` mode respected by `ProactiveTaskEngine` (`STRICT_LOCAL_BACKGROUND_DEFERRED`).
+- **UI & i18n**: Bilingual (`zh-CN`/`en`) Settings Model Running Mode selector, On-Device Local Model management card (`Import / Load / Unload / Test / Delete` + Advanced Settings), and Chat offline/hybrid banners + per-message source badges (`Local Rule` / `Local AI` / `Cloud AI`).
+- **Gate Status**: **`CONDITIONAL PASS`** — **210 distinct / 212 total automated test executions PASS** (`144` JVM/unit/real-mTLS/integrity + `66` distinct / `68` executed Android Emulator E2E including real `Qwen2.5-1.5B-Instruct` load `3.55 s`, TTFT `2.07 s`, `29.7 tok/s`, PSS release `3,015 -> 231 MB`, strict offline `cloudHits == 0`, real on-device `notes.list` & `calendar.list` Binder tool calls, bilingual screenshots, and Logcat zero-leak audit). Physical Android Phone hardware testing (Criterion O / mobile GPU / thermal), live Cloud API runs, and Android <= 12 persistence remain **`BLOCKED`**; the three Phase 3.1 audit P1 remote security items remain explicitly open for Phase 4 (see [`docs/ON_DEVICE_LLM.md`](ON_DEVICE_LLM.md), [`docs/HYBRID_ROUTER.md`](HYBRID_ROUTER.md), and [`docs/PHASE3_7_REPORT.md`](PHASE3_7_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

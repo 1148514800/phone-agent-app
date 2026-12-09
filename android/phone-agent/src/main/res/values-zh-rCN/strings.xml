@@ -507,4 +507,65 @@
     <string name="proactive_field_memories">授权使用的个人记忆（可选，默认关闭）</string>
     <string name="proactive_memories_empty_hint">暂无可用记忆。后台主动任务不会继承前台聊天的记忆授权。</string>
     <string name="proactive_review_memories">已授权个人记忆：%1$d 条</string>
+
+    <!-- Phase 3.7: On-Device LLM & Hybrid Routing -->
+    <string name="session_notice_local_model_unavailable">端侧本地模型暂不可用（%1$s）。请前往「设置」导入或加载本地模型。</string>
+    <string name="session_notice_local_fallback_blocked">安全或隐私策略已阻止云端降级（%1$s）。</string>
+
+    <string name="routing_mode_title">模型运行模式</string>
+    <string name="routing_mode_hint">选择 PAOS 在本地规则、端侧大模型与云端大模型之间的协同方式。</string>
+    <string name="routing_mode_cloud">云端模式</string>
+    <string name="routing_mode_cloud_desc">使用已配置的云端大模型（老用户默认模式，保持原有体验）。</string>
+    <string name="routing_mode_local">本地模式（完全离线）</string>
+    <string name="routing_mode_local_desc">仅使用端侧模型与本地规则，绝不上传云端，也不允许静默降级到云端。</string>
+    <string name="routing_mode_auto">自动模式</string>
+    <string name="routing_mode_auto_desc">简单任务优先由端侧模型处理；复杂规划和写操作在授权前提下交给云端。</string>
+    <string name="routing_mode_local_first">本地优先模式</string>
+    <string name="routing_mode_local_first_desc">优先尝试端侧模型，仅在明确授权后允许降级至云端模型。</string>
+
+    <string name="local_model_card_title">端侧本地模型</string>
+    <string name="local_model_card_hint">从系统文件选择器导入量化后的 LiteRT-LM（.litertlm / .task）模型到应用私有目录，模型权重不会打包进 APK。</string>
+    <string name="local_model_label_name">当前模型：%1$s</string>
+    <string name="local_model_label_none">尚未导入本地模型</string>
+    <string name="local_model_label_size">文件大小：%1$s</string>
+    <string name="local_model_label_backend">推理后端：%1$s（%2$s）</string>
+    <string name="local_model_label_state">运行状态：%1$s</string>
+    <string name="local_model_importing_progress">正在导入模型：%1$d%%</string>
+    <string name="local_model_metrics_summary">加载：%1$s · 首字：%2$s · 速度：%3$s · 内存：%4$s</string>
+
+    <string name="local_model_state_not_installed">未安装</string>
+    <string name="local_model_state_importing">导入中…</string>
+    <string name="local_model_state_installed">已安装（未加载）</string>
+    <string name="local_model_state_loading">加载中…</string>
+    <string name="local_model_state_ready">已就绪</string>
+    <string name="local_model_state_generating">推理中…</string>
+    <string name="local_model_state_incompatible">不兼容</string>
+    <string name="local_model_state_failed">加载或推理失败</string>
+
+    <string name="local_model_btn_import">导入模型</string>
+    <string name="local_model_btn_load">加载模型</string>
+    <string name="local_model_btn_unload">卸载模型</string>
+    <string name="local_model_btn_test">测试模型</string>
+    <string name="local_model_btn_delete">删除模型</string>
+
+    <string name="local_model_advanced_title">端侧高级配置</string>
+    <string name="local_model_backend_label">推理加速器</string>
+    <string name="local_model_backend_cpu">CPU</string>
+    <string name="local_model_backend_gpu">GPU</string>
+    <string name="local_model_field_max_output">最大输出 Token</string>
+    <string name="local_model_field_max_context">上下文长度</string>
+    <string name="local_model_fallback_label">本地优先允许云端降级</string>
+    <string name="local_model_fallback_hint">仅在「本地优先」模式且未触发写操作副作用前生效；严格「本地模式」永不调用云端。</string>
+    <string name="local_model_btn_apply_advanced">应用端侧配置</string>
+    <string name="local_model_advanced_saved">端侧高级配置已保存（切换后端或上下文长度后请重新加载模型）。</string>
+
+    <string name="chat_source_local_rule">本地规则</string>
+    <string name="chat_source_local_ai">本地 AI</string>
+    <string name="chat_source_cloud_ai">云端 AI</string>
+    <string name="chat_source_fallback_tag">已降级</string>
+    <string name="chat_banner_local_ready">本地模式（完全离线）· 端侧模型：%1$s · 不上传云端</string>
+    <string name="chat_banner_local_missing">本地模式需要先导入端侧模型文件，请前往「设置」导入。</string>
+    <string name="chat_banner_hybrid_mode">%1$s · 端侧：%2$s · 云端：%3$s</string>
+    <string name="chat_banner_status_ready">已就绪</string>
+    <string name="chat_banner_status_not_set">未配置</string>
 </resources>

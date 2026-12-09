@@ -52,7 +52,8 @@ class Phase36PreFixesUnitTest {
     fun proactiveDaoUpsertUsesRoomUpsertNotInsertReplace() {
         val implClass = Class.forName("com.paos.phoneagent.proactive.ProactiveDao_Impl")
         val hasUpsertionAdapter = implClass.declaredFields.any { field ->
-            field.type.simpleName.contains("EntityUpsertionAdapter")
+            field.type.simpleName.contains("EntityUpsertionAdapter") ||
+                field.type.simpleName.contains("EntityUpsertAdapter")
         }
         assertTrue(
             "ProactiveDao_Impl MUST generate an EntityUpsertionAdapter (@Upsert) rather than @Insert(REPLACE) so editing tasks never CASCADE-deletes run history",

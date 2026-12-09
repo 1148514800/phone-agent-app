@@ -82,7 +82,7 @@ cmd_create() {
   local cfg="$PAOS_AVD_PATH/config.ini"
   if [ -f "$cfg" ]; then
     grep -q '^hw.keyboard=' "$cfg" || echo "hw.keyboard=yes" >> "$cfg"
-    grep -q '^hw.ramSize=' "$cfg" || echo "hw.ramSize=3072" >> "$cfg"
+    grep -q '^hw.ramSize=' "$cfg" || echo "hw.ramSize=4096" >> "$cfg"
   fi
   echo "AVD '$PAOS_AVD_NAME' created successfully at $PAOS_AVD_PATH."
 }
@@ -118,6 +118,11 @@ cmd_start() {
   )
   if [ "$headless" = "1" ]; then
     emu_args+=(-no-window)
+  fi
+  # Work around macOS HVF Apple Silicon M4/M5 exposing ARMv9 SME flags in /proc/cpuinfo
+  # while trapping `rdsvl` (SIGILL) inside guest Linux (XNNPACK / LiteRT-LM CPU init).
+  if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
+    emu_args+=(-qemu -append "arm64.nosme")
   fi
 
   echo "Starting PAOS emulator '$PAOS_AVD_NAME' on port $port (log: $EMU_LOG)..."

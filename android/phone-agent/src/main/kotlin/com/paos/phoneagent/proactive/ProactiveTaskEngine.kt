@@ -3,6 +3,7 @@ package com.paos.phoneagent.proactive
 import android.content.Context
 import com.paos.agent.core.AgentRunExecutionPolicy
 import com.paos.agent.core.AgentRuntime
+import com.paos.agent.core.ModelRoutingMode
 import com.paos.agent.core.RunState
 import com.paos.agent.core.SecureToolExecutor
 import com.paos.agent.core.ToolExecutionRecord
@@ -13,6 +14,7 @@ import com.paos.memory.MemoryEntry
 import com.paos.memory.MemoryLifecycleManager
 import com.paos.memory.MemoryMutationEvent
 import com.paos.memory.MemoryMutationKind
+import com.paos.phoneagent.localmodel.LocalModelManager
 import com.paos.phoneagent.memory.MemorySettingsStore
 import com.paos.phoneagent.security.ModelConfigStore
 import kotlinx.coroutines.CancellationException
@@ -54,7 +56,8 @@ class ProactiveTaskEngine(
     private val modelConfigStore: ModelConfigStore,
     calculator: ScheduleCalculator = ScheduleCalculator(),
     private val memoryManager: MemoryLifecycleManager? = null,
-    private val memorySettingsStore: MemorySettingsStore? = null
+    private val memorySettingsStore: MemorySettingsStore? = null,
+    private val localModelManager: LocalModelManager? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val localRuleExecutor = LocalRuleTaskExecutor(secureToolExecutor)
@@ -619,6 +622,17 @@ class ProactiveTaskEngine(
                                 finalError = ruleOutcome.errorCode
                                 finalTools = ruleOutcome.toolRecords
                             } else {
+                                // Phase 3.7 Section 10: Strict LOCAL mode must NEVER be bypassed by background AI tasks!
+                                val activeRoutingMode = localModelManager?.currentConfig()?.routingMode ?: ModelRoutingMode.CLOUD
+                                if (activeRoutingMode == ModelRoutingMode.LOCAL) {
+                                    finalStatus = TaskRunStatus.SKIPPED
+                                    finalError = "STRICT_LOCAL_BACKGROUND_DEFERRED"
+                                    finalSummary = if (isZh) {
+                                        "当前处于严格本地模式，禁止后台调用云端模型；由于 Android 后台资源限制，端侧模型不在后台常驻运行，本次 AI 定时任务已延期执行（本地规则任务不受影响）。"
+                                    } else {
+                                        "Strict Local Mode blocks background cloud LLM calls, and on-device LLMs are not kept resident in Android background workers. This AI task was deferred; deterministic local rule tasks remain available offline."
+                                    }
+                                } else {
                                 val provider = modelConfigStore.buildProvider()
                                 if (provider == null) {
                                     finalStatus = TaskRunStatus.NEEDS_AUTHORIZATION
@@ -709,6 +723,7 @@ class ProactiveTaskEngine(
                                             finalSummary = ""
                                         }
                                     }
+                                }
                                 }
                             }
                         }

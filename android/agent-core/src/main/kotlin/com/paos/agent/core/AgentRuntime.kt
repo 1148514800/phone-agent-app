@@ -178,7 +178,10 @@ data class AgentRunResult(
     val usedOneTimeEgress: Boolean = false,
     val partialAssistantText: String? = null,
     val memoryProvenanceUsed: Set<String> = emptySet(),
-    val usedOneTimeMemory: Boolean = false
+    val usedOneTimeMemory: Boolean = false,
+    /** Phase 3.7 Section 9.1: True if ANY WRITE/DESTRUCTIVE tool was dispatched/committed/uncertain during this run. */
+    val hadSideEffects: Boolean = false,
+    val producedVisibleOutput: Boolean = false
 )
 
 /**
@@ -298,7 +301,11 @@ class AgentRuntime(
         var committedLocalWritePendingEgress: ToolExecutionRecord? = null
         val runPersistentGrantsUsed = mutableSetOf<CloudEgressGrantKey>()
         var runUsedOneTimeEgress = false
+        var hadSideEffects = false
+        var producedVisibleOutput = false
         val partialTurnText = StringBuilder()
+        val isLocalOnDeviceModel = modelProvider.capabilities.kind == ModelProviderKind.LOCAL
+        val localSupportsWriteTools = modelProvider.capabilities.supportsWriteTools
 
         try {
             currentCoroutineContext().ensureActive()
@@ -311,7 +318,10 @@ class AgentRuntime(
             )
 
             val discoveredTools = secureExecutor.listAuthorizedTools()
-            val authorizedTools = discoveredTools.filter { executionPolicy.isToolAllowed(it) }
+            val authorizedTools = discoveredTools.filter { tool ->
+                executionPolicy.isToolAllowed(tool) &&
+                    (!isLocalOnDeviceModel || localSupportsWriteTools || tool.sideEffect == SideEffect.READ_ONLY)
+            }
             val registry = ToolRegistry.fromAuthorizedTools(authorizedTools)
             val baseSystemPrompt = AgentSystemPrompt.build(
                 providerName = modelProvider.providerName,
@@ -372,8 +382,9 @@ class AgentRuntime(
                     )
                 }
 
-                // Re-verify ALL persistent cloud egress grants relied upon in workingMessages BEFORE every model HTTP request!
-                if (executionPolicy.taskCloudEgressEvaluator == null) {
+                // Re-verify ALL persistent cloud egress grants relied upon in workingMessages BEFORE every CLOUD model HTTP request!
+                // On-device local models never transmit data off-device, so cloud egress checks apply strictly to CLOUD providers.
+                if (!isLocalOnDeviceModel && executionPolicy.taskCloudEgressEvaluator == null) {
                     val revokedGrant = runPersistentGrantsUsed.firstOrNull { grant ->
                         !cloudEgressStore.isAllowed(grant.appGrantScopeKey, modelProvider.providerFingerprint, grant.dataScope)
                     }
@@ -426,6 +437,7 @@ class AgentRuntime(
                         if (useStreaming) {
                             modelProvider.completeStream(modelRequest) { delta ->
                                 if (delta.isNotEmpty()) {
+                                    producedVisibleOutput = true
                                     partialTurnText.append(delta)
                                     emitEvent { ts, seq ->
                                         AgentRunEvent.ModelTextDelta(runId, ts, seq, modelTurns, delta)
@@ -437,6 +449,7 @@ class AgentRuntime(
                         }
                     }
                 } catch (_: TimeoutCancellationException) {
+                    runCatching { modelProvider.cancelActiveRequest() }
                     ModelResult.Failure(
                         ModelError(
                             type = ModelErrorType.TIMEOUT,
@@ -476,7 +489,9 @@ class AgentRuntime(
                             usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
                             egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
                             usedOneTimeEgress = runUsedOneTimeEgress,
-                            partialAssistantText = partialTurnText.toString().ifBlank { null }
+                            partialAssistantText = partialTurnText.toString().ifBlank { null },
+                            hadSideEffects = hadSideEffects,
+                            producedVisibleOutput = producedVisibleOutput
                         )
                     }
                     is ModelResult.Success -> {
@@ -562,7 +577,9 @@ class AgentRuntime(
                                 egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
                                 usedOneTimeEgress = runUsedOneTimeEgress,
                                 memoryProvenanceUsed = executionPolicy.memoryProvenanceTokens,
-                                usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant
+                                usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
+                                hadSideEffects = hadSideEffects,
+                                producedVisibleOutput = producedVisibleOutput || baseAnswer.isNotBlank()
                             )
                         }
 
@@ -757,9 +774,11 @@ class AgentRuntime(
                             val tool = reg.tool
                             val isWriteOp = tool.sideEffect != SideEffect.READ_ONLY
 
-                            // Code-enforced proactive/background policy check (NEVER relies on system prompt!)
-                            if (!executionPolicy.isToolAllowed(tool)) {
+                            // Code-enforced proactive/background & local-model capability policy check (NEVER relies on system prompt!)
+                            val disallowedLocalWrite = isLocalOnDeviceModel && !localSupportsWriteTools && isWriteOp
+                            if (!executionPolicy.isToolAllowed(tool) || disallowedLocalWrite) {
                                 val denyStatus = when {
+                                    disallowedLocalWrite -> "DENIED_LOCAL_WRITE_UNSUPPORTED"
                                     executionPolicy.readOnlyOnly && isWriteOp -> "DENIED_BACKGROUND_WRITE"
                                     !executionPolicy.allowRemoteDevices && !tool.trustRef.isLocalBinderTransport -> "DENIED_BACKGROUND_REMOTE"
                                     else -> "DENIED_TASK_SCOPE"
@@ -995,7 +1014,7 @@ class AgentRuntime(
                                 val rawDetails = execResult.errorDetails
                                 val effectiveClassification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
                                 val requiredScope = CloudEgressClassifier.requiredScopeForClassification(effectiveClassification)
-                                val detailsAllowedToSend = if (rawDetails == null || rawDetails.isEmpty() || requiredScope == null) {
+                                val detailsAllowedToSend = if (isLocalOnDeviceModel || rawDetails == null || rawDetails.isEmpty() || requiredScope == null) {
                                     true
                                 } else {
                                     val persistentlyAllowed = cloudEgressStore.isAllowed(
@@ -1095,10 +1114,13 @@ class AgentRuntime(
                                 }
                                 AapCodec.json.encodeToString(JsonObject.serializer(), obj)
                             } else if (execResult.isSuccess && execResult.output != null) {
+                                if (isWriteOp) {
+                                    hadSideEffects = true
+                                }
                                 val effectiveClassification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
                                 val requiredScope = CloudEgressClassifier.requiredScopeForClassification(effectiveClassification)
 
-                                val allowedToSend = if (requiredScope == null) {
+                                val allowedToSend = if (isLocalOnDeviceModel || requiredScope == null) {
                                     true
                                 } else if (executionPolicy.taskCloudEgressEvaluator != null) {
                                     // Background AI task uses its own independent task-scoped cloud authorization
@@ -1285,6 +1307,7 @@ class AgentRuntime(
                 usedOneTimeEgress = runUsedOneTimeEgress
             )
         } catch (_: CancellationException) {
+            runCatching { modelProvider.cancelActiveRequest() }
             val committedBeforeCancel = committedLocalWritePendingEgress
             if (committedBeforeCancel != null) {
                 toolRecords.add(committedBeforeCancel.copy(cloudEgressBlocked = true))
@@ -1346,7 +1369,9 @@ class AgentRuntime(
                 usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
                 egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
                 usedOneTimeEgress = runUsedOneTimeEgress,
-                partialAssistantText = partialTurnText.toString().ifBlank { null }
+                partialAssistantText = partialTurnText.toString().ifBlank { null },
+                hadSideEffects = hadSideEffects || uncertain || committedBeforeCancel != null,
+                producedVisibleOutput = producedVisibleOutput
             )
         } finally {
             runMutex.unlock()

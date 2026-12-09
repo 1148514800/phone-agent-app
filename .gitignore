@@ -25,6 +25,11 @@ signing.properties
 *.img
 *.qcow2
 
+# On-device LLM model weights (never commit to Git)
+*.litertlm
+*.task
+*.gguf
+
 # IDE & OS metadata
 .idea/
 *.iml

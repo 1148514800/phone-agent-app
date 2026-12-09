@@ -510,4 +510,65 @@
     <string name="proactive_field_memories">Authorized Personal Memories (Optional, Default Off)</string>
     <string name="proactive_memories_empty_hint">No active memories available. Background tasks never inherit foreground memory permissions.</string>
     <string name="proactive_review_memories">Authorized Memories: %1$d</string>
+
+    <!-- Phase 3.7: On-Device LLM & Hybrid Routing -->
+    <string name="session_notice_local_model_unavailable">On-device local model is unavailable (%1$s). Open Settings to import or load a local model.</string>
+    <string name="session_notice_local_fallback_blocked">Cloud fallback blocked by safety or privacy policy (%1$s).</string>
+
+    <string name="routing_mode_title">Model Running Mode</string>
+    <string name="routing_mode_hint">Choose how PAOS selects between deterministic rules, on-device LLM, and cloud LLM.</string>
+    <string name="routing_mode_cloud">Cloud Mode</string>
+    <string name="routing_mode_cloud_desc">Use your configured cloud model (default for existing setups).</string>
+    <string name="routing_mode_local">Local Mode (Offline)</string>
+    <string name="routing_mode_local_desc">Strictly on-device model &amp; rules only. Never sends data to cloud and never falls back to cloud.</string>
+    <string name="routing_mode_auto">Auto Hybrid</string>
+    <string name="routing_mode_auto_desc">Simple tasks run locally; complex planning and write tasks route to cloud when authorized.</string>
+    <string name="routing_mode_local_first">Local First</string>
+    <string name="routing_mode_local_first_desc">Prefer on-device model first; optionally fall back to cloud only when explicitly authorized.</string>
+
+    <string name="local_model_card_title">On-Device Local Model</string>
+    <string name="local_model_card_hint">Import a quantized LiteRT-LM (.litertlm / .task) model file into private app storage. Model weights are never bundled in the APK.</string>
+    <string name="local_model_label_name">Model: %1$s</string>
+    <string name="local_model_label_none">No local model imported</string>
+    <string name="local_model_label_size">Size: %1$s</string>
+    <string name="local_model_label_backend">Backend: %1$s (%2$s)</string>
+    <string name="local_model_label_state">Status: %1$s</string>
+    <string name="local_model_importing_progress">Importing model: %1$d%%</string>
+    <string name="local_model_metrics_summary">Load: %1$s · TTFT: %2$s · Speed: %3$s · PSS: %4$s</string>
+
+    <string name="local_model_state_not_installed">Not Installed</string>
+    <string name="local_model_state_importing">Importing…</string>
+    <string name="local_model_state_installed">Installed (Not Loaded)</string>
+    <string name="local_model_state_loading">Loading…</string>
+    <string name="local_model_state_ready">Ready</string>
+    <string name="local_model_state_generating">Generating…</string>
+    <string name="local_model_state_incompatible">Incompatible</string>
+    <string name="local_model_state_failed">Failed</string>
+
+    <string name="local_model_btn_import">Import Model</string>
+    <string name="local_model_btn_load">Load</string>
+    <string name="local_model_btn_unload">Unload</string>
+    <string name="local_model_btn_test">Test Model</string>
+    <string name="local_model_btn_delete">Delete</string>
+
+    <string name="local_model_advanced_title">Advanced Local Settings</string>
+    <string name="local_model_backend_label">Inference Accelerator</string>
+    <string name="local_model_backend_cpu">CPU</string>
+    <string name="local_model_backend_gpu">GPU</string>
+    <string name="local_model_field_max_output">Max Output Tokens</string>
+    <string name="local_model_field_max_context">Max Context Length</string>
+    <string name="local_model_fallback_label">Allow Cloud Fallback in Local-First</string>
+    <string name="local_model_fallback_hint">Only applies in Local-First mode before any side effect occurs. Strict Local Mode never uses cloud.</string>
+    <string name="local_model_btn_apply_advanced">Apply Local Settings</string>
+    <string name="local_model_advanced_saved">Local model settings updated (reload model to apply backend/context changes).</string>
+
+    <string name="chat_source_local_rule">Local Rule</string>
+    <string name="chat_source_local_ai">Local AI</string>
+    <string name="chat_source_cloud_ai">Cloud AI</string>
+    <string name="chat_source_fallback_tag">Fallback</string>
+    <string name="chat_banner_local_ready">Local Mode (Offline) · On-device: %1$s · Zero cloud upload</string>
+    <string name="chat_banner_local_missing">Local Mode requires an imported on-device model. Open Settings to import one.</string>
+    <string name="chat_banner_hybrid_mode">%1$s · Local: %2$s · Cloud: %3$s</string>
+    <string name="chat_banner_status_ready">Ready</string>
+    <string name="chat_banner_status_not_set">Not Set</string>
 </resources>

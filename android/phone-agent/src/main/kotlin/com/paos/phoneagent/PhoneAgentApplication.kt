@@ -5,7 +5,16 @@ import com.paos.agent.core.AgentRuntime
 import com.paos.agent.core.CloudEgressPrompt
 import com.paos.agent.core.CloudEgressPromptDecision
 import com.paos.agent.core.CloudEgressPromptRequest
+import com.paos.agent.core.HybridModelRouter
 import com.paos.agent.core.SecureToolExecutor
+import com.paos.phoneagent.localmodel.LiteRtLocalModelProvider
+import com.paos.phoneagent.localmodel.LocalModelManager
+import com.paos.phoneagent.localmodel.LocalModelSettingsStore
+import com.paos.phoneagent.localmodel.NetworkConnectivityChecker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import com.paos.gateway.AndroidDeviceIdentityStore
 import com.paos.gateway.AndroidPackageEndpointDiscovery
 import com.paos.gateway.GatewayAgentToolExecutor
@@ -125,6 +134,19 @@ class PhoneAgentApplication : Application() {
     val memorySettingsStore: MemorySettingsStore by lazy { MemorySettingsStore(this) }
     val memoryLifecycleManager: MemoryLifecycleManager by lazy { MemoryLifecycleManager(memoryRepository) }
 
+    // Phase 3.7 On-Device LLM (LiteRT-LM) & Hybrid Model Router
+    private val appLifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var localModelManagerInitialized = false
+    val localModelSettingsStore: LocalModelSettingsStore by lazy { LocalModelSettingsStore(this) }
+    val localModelManager: LocalModelManager by lazy {
+        localModelManagerInitialized = true
+        LocalModelManager(this, localModelSettingsStore)
+    }
+    val localModelProvider: LiteRtLocalModelProvider by lazy { LiteRtLocalModelProvider(localModelManager) }
+    val networkConnectivityChecker: NetworkConnectivityChecker by lazy { NetworkConnectivityChecker(this) }
+    val hybridModelRouter: HybridModelRouter by lazy { HybridModelRouter() }
+
     /** Single unified RunCoordinator governing Manual Chat, Proactive AI Tasks, and Local Rule Tasks. */
     val runCoordinator: RunCoordinator by lazy { RunCoordinator() }
 
@@ -152,6 +174,10 @@ class PhoneAgentApplication : Application() {
             runCoordinator = runCoordinator,
             memoryManager = memoryLifecycleManager,
             memorySettingsStore = memorySettingsStore,
+            localModelManager = localModelManager,
+            localModelProvider = localModelProvider,
+            networkConnectivityChecker = networkConnectivityChecker,
+            hybridModelRouter = hybridModelRouter,
             isZhLocaleProvider = {
                 AppLocaleManager.createLocalizedContext(this).resources.configuration.locales[0]?.language == "zh"
             }
@@ -181,7 +207,17 @@ class PhoneAgentApplication : Application() {
             gateway = gateway,
             modelConfigStore = modelConfigStore,
             memoryManager = memoryLifecycleManager,
-            memorySettingsStore = memorySettingsStore
+            memorySettingsStore = memorySettingsStore,
+            localModelManager = localModelManager
         )
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (localModelManagerInitialized) {
+            appLifecycleScope.launch {
+                runCatching { localModelManager.onTrimMemory(level) }
+            }
+        }
     }
 }

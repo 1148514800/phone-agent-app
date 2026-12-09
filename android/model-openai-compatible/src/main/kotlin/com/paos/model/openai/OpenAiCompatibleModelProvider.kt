@@ -2,13 +2,17 @@ package com.paos.model.openai
 
 import com.paos.agent.core.ChatRole
 import com.paos.agent.core.ConnectionTestReport
+import com.paos.agent.core.ModelAvailabilityState
+import com.paos.agent.core.ModelCapabilities
 import com.paos.agent.core.ModelError
 import com.paos.agent.core.ModelErrorType
 import com.paos.agent.core.ModelProvider
+import com.paos.agent.core.ModelProviderKind
 import com.paos.agent.core.ModelRequest
 import com.paos.agent.core.ModelResult
 import com.paos.agent.core.TokenUsage
 import com.paos.agent.core.ToolCallSpec
+import com.paos.agent.core.ToolCallingSupport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -140,6 +144,23 @@ class OpenAiCompatibleModelProvider(
     override val providerFingerprint: String = config.computeFingerprint()
     override val endpointHost: String = config.hostLabel()
     override val streamingEnabled: Boolean = config.streamingEnabled
+    override val capabilities: ModelCapabilities = ModelCapabilities(
+        kind = ModelProviderKind.CLOUD,
+        toolCallingSupport = ToolCallingSupport.NATIVE,
+        supportsStreaming = config.streamingEnabled,
+        supportsWriteTools = true,
+        maxContextTokens = 32_768,
+        maxOutputTokens = config.maxOutputTokens,
+        backendName = "OpenAI-Compatible HTTPS"
+    )
+
+    override fun availabilityState(): ModelAvailabilityState {
+        return if (modelId.isNotBlank() && config.validateEndpointSecurity() == null && apiKeyProvider().isNotBlank()) {
+            ModelAvailabilityState.READY
+        } else {
+            ModelAvailabilityState.NOT_INSTALLED
+        }
+    }
 
     override suspend fun complete(request: ModelRequest): ModelResult {
         val secError = config.validateEndpointSecurity()

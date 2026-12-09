@@ -104,6 +104,8 @@ import androidx.compose.ui.unit.dp
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressStore
 import com.paos.agent.core.ConnectionTestReport
+import com.paos.agent.core.ExecutionRouteTarget
+import com.paos.agent.core.ModelRoutingMode
 import com.paos.agent.core.RunState
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.gateway.AndroidDeviceIdentityStore
@@ -123,6 +125,8 @@ import com.paos.network.DeviceTrustStore
 import com.paos.phoneagent.BuildConfig
 import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
+import com.paos.phoneagent.localmodel.LocalModelManager
+import com.paos.phoneagent.localmodel.LocalModelStatusSnapshot
 import com.paos.phoneagent.memory.MemorySettingsStore
 import com.paos.phoneagent.memory.RoomMemoryRepository
 import com.paos.phoneagent.proactive.CoordinatedRunKind
@@ -187,6 +191,7 @@ class MainActivity : AppCompatActivity() {
                         memoryRepository = app.memoryRepository,
                         memoryManager = app.memoryLifecycleManager,
                         memorySettingsStore = app.memorySettingsStore,
+                        localModelManager = app.localModelManager,
                         deepLinkTarget = deepLinkTaskState.value,
                         onDeepLinkConsumed = { deepLinkTaskState.value = null }
                     )
@@ -209,6 +214,8 @@ class MainActivity : AppCompatActivity() {
             }
         } else if (intent?.action == ACTION_OPEN_MEMORY_SCREEN) {
             deepLinkTaskState.value = MEMORY_DEEP_LINK_SENTINEL to null
+        } else if (intent?.action == ACTION_OPEN_SETTINGS_SCREEN) {
+            deepLinkTaskState.value = SETTINGS_DEEP_LINK_SENTINEL to null
         }
     }
 
@@ -222,6 +229,8 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val ACTION_OPEN_MEMORY_SCREEN = "com.paos.phoneagent.action.OPEN_MEMORY_SCREEN"
         const val MEMORY_DEEP_LINK_SENTINEL = "__open_memory_screen__"
+        const val ACTION_OPEN_SETTINGS_SCREEN = "com.paos.phoneagent.action.OPEN_SETTINGS_SCREEN"
+        const val SETTINGS_DEEP_LINK_SENTINEL = "__open_settings_screen__"
     }
 }
 
@@ -242,6 +251,7 @@ private fun PhoneAgentAppRoot(
     memoryRepository: RoomMemoryRepository,
     memoryManager: MemoryLifecycleManager,
     memorySettingsStore: MemorySettingsStore,
+    localModelManager: LocalModelManager,
     deepLinkTarget: Pair<String, String?>?,
     onDeepLinkConsumed: () -> Unit
 ) {
@@ -250,6 +260,7 @@ private fun PhoneAgentAppRoot(
     val grants by gateway.permissionStore.grants.collectAsState()
     val egressGrants by cloudEgressStore.grants.collectAsState()
     val modelState by modelConfigStore.state.collectAsState()
+    val localModelStatus by localModelManager.status.collectAsState()
     val peers by trustStore.peers.collectAsState()
     val serverRunning by networkServer.isRunning.collectAsState()
     val pendingApproval by sessionController.pendingApproval.collectAsState()
@@ -276,6 +287,10 @@ private fun PhoneAgentAppRoot(
             showDebugConsole = false
             if (deepLinkTarget.first == MainActivity.MEMORY_DEEP_LINK_SENTINEL) {
                 showMemoryScreen = true
+                onDeepLinkConsumed()
+            } else if (deepLinkTarget.first == MainActivity.SETTINGS_DEEP_LINK_SENTINEL) {
+                showMemoryScreen = false
+                selectedTab = 4
                 onDeepLinkConsumed()
             } else {
                 showMemoryScreen = false
@@ -479,6 +494,7 @@ private fun PhoneAgentAppRoot(
                     0 -> ChatHomeTab(
                         sessionController = sessionController,
                         modelState = modelState,
+                        localModelStatus = localModelStatus,
                         onOpenSettings = { selectedTab = 4 }
                     )
                     1 -> TasksTabScreen(
@@ -518,6 +534,8 @@ private fun PhoneAgentAppRoot(
                         modelConfigStore = modelConfigStore,
                         transientApiKeyDraftStore = transientApiKeyDraftStore,
                         modelState = modelState,
+                        localModelManager = localModelManager,
+                        localModelStatus = localModelStatus,
                         cloudEgressStore = cloudEgressStore,
                         activeMemoryCount = memoryEntries.count { it.isActiveAt(System.currentTimeMillis()) },
                         onOpenMemoryManager = { showMemoryScreen = true },
@@ -739,6 +757,7 @@ private fun PhoneAgentAppRoot(
 private fun ChatHomeTab(
     sessionController: AgentSessionController,
     modelState: ModelConfigState,
+    localModelStatus: LocalModelStatusSnapshot,
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -822,40 +841,115 @@ private fun ChatHomeTab(
     }
 
     Column(modifier = Modifier.fillMaxSize().testTag("screen_chat")) {
-        if (!modelState.isReady) {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.chat_banner_configure_model),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF92400E),
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = onOpenSettings, modifier = Modifier.testTag("btn_chat_go_settings")) {
-                        Text(stringResource(R.string.nav_settings))
+        val activeMode = localModelStatus.config.routingMode
+        when {
+            activeMode == ModelRoutingMode.LOCAL -> {
+                if (localModelStatus.isInstalled) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFECFDF5))
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .testTag("banner_chat_local_mode")
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.chat_banner_local_ready,
+                                localModelStatus.metadata?.displayName ?: "Local"
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF065F46)
+                        )
+                    }
+                } else {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.chat_banner_local_missing),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF92400E),
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onOpenSettings, modifier = Modifier.testTag("btn_chat_go_settings")) {
+                                Text(stringResource(R.string.nav_settings))
+                            }
+                        }
                     }
                 }
             }
-        } else {
-            val cfg = modelState.config!!
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFFEFF6FF))
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.chat_banner_cloud_notice, cfg.providerName, cfg.hostLabel()),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF1E40AF)
-                )
+            activeMode == ModelRoutingMode.AUTO || activeMode == ModelRoutingMode.LOCAL_FIRST -> {
+                val localLabel = if (localModelStatus.isInstalled) {
+                    localModelStatus.metadata?.displayName ?: stringResource(R.string.chat_banner_status_ready)
+                } else {
+                    stringResource(R.string.chat_banner_status_not_set)
+                }
+                val cloudLabel = if (modelState.isReady) {
+                    modelState.config?.modelId ?: stringResource(R.string.chat_banner_status_ready)
+                } else {
+                    stringResource(R.string.chat_banner_status_not_set)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFF0F9FF))
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .testTag("banner_chat_hybrid_mode")
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.chat_banner_hybrid_mode,
+                            LocalizedStatusFormatter.routingModeLabel(activeMode),
+                            localLabel,
+                            cloudLabel
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF0C4A6E)
+                    )
+                }
+            }
+            !modelState.isReady -> {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.chat_banner_configure_model),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF92400E),
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onOpenSettings, modifier = Modifier.testTag("btn_chat_go_settings")) {
+                            Text(stringResource(R.string.nav_settings))
+                        }
+                    }
+                }
+            }
+            else -> {
+                val cfg = modelState.config!!
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFEFF6FF))
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.chat_banner_cloud_notice, cfg.providerName, cfg.hostLabel()),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF1E40AF)
+                    )
+                }
             }
         }
 
@@ -1259,6 +1353,45 @@ private fun ChatBubbleItem(
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!msg.isUser && msg.modelSourceTarget != null) {
+                    val srcTarget = msg.modelSourceTarget
+                    val srcBg = when (srcTarget) {
+                        ExecutionRouteTarget.LOCAL_RULE -> Color(0xFFF1F5F9)
+                        ExecutionRouteTarget.LOCAL_LLM -> Color(0xFFECFDF5)
+                        ExecutionRouteTarget.CLOUD_LLM -> Color(0xFFEFF6FF)
+                        ExecutionRouteTarget.BLOCKED -> Color(0xFFFEF2F2)
+                    }
+                    val srcFg = when (srcTarget) {
+                        ExecutionRouteTarget.LOCAL_RULE -> Color(0xFF334155)
+                        ExecutionRouteTarget.LOCAL_LLM -> Color(0xFF047857)
+                        ExecutionRouteTarget.CLOUD_LLM -> Color(0xFF1D4ED8)
+                        ExecutionRouteTarget.BLOCKED -> Color(0xFFB91C1C)
+                    }
+                    val srcLabel = buildString {
+                        append(LocalizedStatusFormatter.routingTargetLabel(srcTarget))
+                        if (!msg.modelSourceName.isNullOrBlank() && srcTarget != ExecutionRouteTarget.LOCAL_RULE) {
+                            append(" · ")
+                            append(msg.modelSourceName.take(28))
+                        }
+                        if (!msg.routingFallbackReason.isNullOrBlank()) {
+                            append(" · ")
+                            append(stringResource(R.string.chat_source_fallback_tag))
+                        }
+                    }
+                    Surface(
+                        color = srcBg,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.testTag("badge_model_source")
+                    ) {
+                        Text(
+                            text = srcLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = srcFg,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 if (msg.isUser) {
                     Text(
                         text = renderedText,
@@ -1587,6 +1720,8 @@ private fun SettingsTab(
     modelConfigStore: ModelConfigStore,
     transientApiKeyDraftStore: TransientApiKeyDraftStore,
     modelState: ModelConfigState,
+    localModelManager: LocalModelManager,
+    localModelStatus: LocalModelStatusSnapshot,
     cloudEgressStore: CloudEgressStore,
     activeMemoryCount: Int,
     onOpenMemoryManager: () -> Unit,
@@ -1668,6 +1803,18 @@ private fun SettingsTab(
                 )
             }
         }
+
+        // Phase 3.7: Hybrid Model Running Mode Card
+        HybridRoutingModeCard(
+            currentMode = localModelStatus.config.routingMode,
+            onSelectMode = { mode -> localModelManager.updateRoutingMode(mode) }
+        )
+
+        // Phase 3.7: On-Device Local Model Management Card
+        LocalModelSettingsCard(
+            localModelManager = localModelManager,
+            status = localModelStatus
+        )
 
         // Model API Configuration Card
         Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {

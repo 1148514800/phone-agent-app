@@ -11,15 +11,25 @@ import com.paos.agent.core.CloudEgressPrompt
 import com.paos.agent.core.CloudEgressPromptDecision
 import com.paos.agent.core.CloudEgressPromptRequest
 import com.paos.agent.core.CloudEgressStore
+import com.paos.agent.core.ExecutionRouteTarget
+import com.paos.agent.core.HybridModelRouter
 import com.paos.agent.core.InMemoryPendingWriteJournal
+import com.paos.agent.core.ModelAvailabilityState
 import com.paos.agent.core.ModelMessage
+import com.paos.agent.core.ModelProvider
+import com.paos.agent.core.ModelProviderKind
+import com.paos.agent.core.ModelRoutingMode
 import com.paos.agent.core.PendingWriteJournal
 import com.paos.agent.core.PendingWriteRetry
 import com.paos.agent.core.PersistedPendingWriteSummary
+import com.paos.agent.core.RoutingContext
+import com.paos.agent.core.RoutingDecision
 import com.paos.agent.core.RunState
 import com.paos.agent.core.SecureToolExecutionOutcome
 import com.paos.agent.core.SecureToolExecutionRequest
 import com.paos.agent.core.SecureToolExecutor
+import com.paos.agent.core.TaskComplexity
+import com.paos.agent.core.ToolCallingSupport
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.agent.core.TrustedCallerPrincipal
@@ -36,6 +46,8 @@ import com.paos.memory.MemoryMutationKind
 import com.paos.memory.MemoryPolicy
 import com.paos.memory.MemorySecretGuard
 import com.paos.memory.MemoryStatus
+import com.paos.phoneagent.localmodel.LocalModelManager
+import com.paos.phoneagent.localmodel.NetworkConnectivityChecker
 import com.paos.phoneagent.memory.MemorySettingsStore
 import com.paos.phoneagent.proactive.CoordinatedActiveRun
 import com.paos.phoneagent.proactive.CoordinatedRunKind
@@ -78,7 +90,9 @@ enum class SessionNoticeCode {
     HISTORY_STORAGE_ERROR,
     BACKGROUND_TASK_RUNNING,
     MEMORY_SECRET_REJECTED,
-    MEMORY_CANDIDATE_PROMPT
+    MEMORY_CANDIDATE_PROMPT,
+    LOCAL_MODEL_UNAVAILABLE,
+    LOCAL_FALLBACK_BLOCKED
 }
 
 data class UsedMemoryUiRef(
@@ -124,7 +138,10 @@ data class ChatUiMessage(
     val noticeDetail: String? = null,
     val isStreaming: Boolean = false,
     val isCancelled: Boolean = false,
-    val isInterrupted: Boolean = false
+    val isInterrupted: Boolean = false,
+    val modelSourceTarget: ExecutionRouteTarget? = null,
+    val modelSourceName: String? = null,
+    val routingFallbackReason: String? = null
 )
 
 data class LiveToolStepUi(
@@ -161,6 +178,10 @@ class AgentSessionController(
     sharedRuntime: AgentRuntime? = null,
     private val memoryManager: MemoryLifecycleManager? = null,
     private val memorySettingsStore: MemorySettingsStore? = null,
+    private val localModelManager: LocalModelManager? = null,
+    private val localModelProvider: ModelProvider? = null,
+    private val networkConnectivityChecker: NetworkConnectivityChecker? = null,
+    private val hybridModelRouter: HybridModelRouter = HybridModelRouter(),
     private val isZhLocaleProvider: () -> Boolean = { false }
 ) {
     /**
@@ -221,6 +242,9 @@ class AgentSessionController(
 
     private val _lastErrorNotice = MutableStateFlow<SessionErrorNotice?>(null)
     val lastErrorNotice: StateFlow<SessionErrorNotice?> = _lastErrorNotice.asStateFlow()
+
+    private val _lastRoutingDecision = MutableStateFlow<RoutingDecision?>(null)
+    val lastRoutingDecision: StateFlow<RoutingDecision?> = _lastRoutingDecision.asStateFlow()
 
     private val sessionHistory = mutableListOf<ModelMessage>()
     private val sessionGeneration = AtomicLong(0L)
@@ -483,7 +507,7 @@ class AgentSessionController(
 
         val list = _messages.value
         val idx = list.indexOfLast { it.id == msgId }
-        if (idx >= 0 && list[idx].text != snapshotText) {
+        if (idx >= 0 && list[idx].isStreaming && list[idx].text != snapshotText) {
             val updated = list.toMutableList()
             updated[idx] = updated[idx].copy(text = snapshotText, isStreaming = true)
             _messages.value = updated
@@ -844,12 +868,93 @@ class AgentSessionController(
             }
         }
 
-        val provider = modelConfigStore.buildProvider()
-        if (provider == null) {
-            _lastError.value = "Model API is not configured. Open Settings to configure Base URL, Model ID, and API Key."
-            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.MODEL_NOT_CONFIGURED)
-            return
+        // Phase 3.7: Route through unified HybridModelRouter (Cloud / Local / Auto / Local First)
+        val cloudProviderCandidate = modelConfigStore.buildProvider()
+        val localSnap = localModelManager?.status?.value
+        val activeRoutingMode = localSnap?.config?.routingMode ?: ModelRoutingMode.CLOUD
+        val networkAvailable = networkConnectivityChecker?.isNetworkAvailable() ?: true
+        val estimatedCtxChars = text.length + synchronized(sessionHistory) {
+            sessionHistory.sumOf { it.content?.length ?: 0 }
         }
+        val effectiveLocalAvailState = when (localSnap?.state) {
+            com.paos.phoneagent.localmodel.LocalModelState.READY,
+            com.paos.phoneagent.localmodel.LocalModelState.GENERATING,
+            com.paos.phoneagent.localmodel.LocalModelState.INSTALLED -> ModelAvailabilityState.READY
+            com.paos.phoneagent.localmodel.LocalModelState.LOADING,
+            com.paos.phoneagent.localmodel.LocalModelState.IMPORTING -> ModelAvailabilityState.LOADING
+            com.paos.phoneagent.localmodel.LocalModelState.INCOMPATIBLE -> ModelAvailabilityState.INCOMPATIBLE
+            com.paos.phoneagent.localmodel.LocalModelState.FAILED -> ModelAvailabilityState.FAILED
+            com.paos.phoneagent.localmodel.LocalModelState.NOT_INSTALLED, null -> ModelAvailabilityState.NOT_INSTALLED
+        }
+        val routingCtx = RoutingContext(
+            userMessage = text,
+            mode = activeRoutingMode,
+            allowCloudFallbackInLocalFirst = localSnap?.config?.allowCloudFallbackInLocalFirst == true,
+            hasDeterministicRule = false,
+            localModelInstalled = localModelProvider != null && localSnap?.isInstalled == true,
+            localModelState = effectiveLocalAvailState,
+            localModelName = localSnap?.metadata?.displayName,
+            localModelSupportsTools = localModelProvider?.capabilities?.toolCallingSupport != ToolCallingSupport.NONE,
+            localModelMaxContextChars = ((localSnap?.config?.maxContextTokens ?: 2048) * 3).coerceIn(2000, 12000),
+            cloudConfigured = cloudProviderCandidate != null,
+            cloudModelName = cloudProviderCandidate?.modelId,
+            networkAvailable = networkAvailable,
+            estimatedContextChars = estimatedCtxChars,
+            privacyRequiresLocalOnly = activeRoutingMode == ModelRoutingMode.LOCAL,
+            lowMemoryWarning = localModelManager?.isLowMemoryDeviceOrState() == true
+        )
+        val initialDecision = hybridModelRouter.route(routingCtx)
+        _lastRoutingDecision.value = initialDecision
+
+        val selectedProvider: ModelProvider = when (initialDecision.target) {
+            ExecutionRouteTarget.LOCAL_LLM -> {
+                localModelProvider ?: run {
+                    _lastError.value = "Local model provider is unavailable."
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.LOCAL_MODEL_UNAVAILABLE, initialDecision.reasonCode)
+                    return
+                }
+            }
+            ExecutionRouteTarget.CLOUD_LLM -> {
+                cloudProviderCandidate ?: run {
+                    _lastError.value = "Model API is not configured. Open Settings to configure Base URL, Model ID, and API Key."
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.MODEL_NOT_CONFIGURED)
+                    return
+                }
+            }
+            ExecutionRouteTarget.LOCAL_RULE -> {
+                return
+            }
+            ExecutionRouteTarget.BLOCKED -> {
+                val isZh = isZhLocaleProvider()
+                val isLocalIssue = activeRoutingMode == ModelRoutingMode.LOCAL ||
+                    initialDecision.reasonCode.startsWith("LOCAL_") ||
+                    initialDecision.reasonCode.contains("FALLBACK")
+                if (isLocalIssue) {
+                    val detail = when {
+                        initialDecision.reasonCode == "LOCAL_MODEL_NOT_INSTALLED" ->
+                            if (isZh) "当前模式需要已安装的本地模型，请先在「设置 -> 本地模型」导入 .litertlm 模型文件。"
+                            else "An installed on-device model is required for this mode. Import a .litertlm model in Settings -> Local Model."
+                        initialDecision.reasonCode.startsWith("LOCAL_MODEL_NOT_READY") ->
+                            if (isZh) "本地模型当前不可用（${initialDecision.reasonCode}），严格本地模式不会自动切到云端模型。"
+                            else "On-device model is unavailable (${initialDecision.reasonCode}). Strict Local Mode will not fall back to Cloud."
+                        initialDecision.reasonCode == "CLOUD_FALLBACK_NOT_AUTHORIZED" ->
+                            if (isZh) "端侧模型暂不支持该复杂任务，且未授权「本地优先」云端降级。可在设置中开启或切换模式。"
+                            else "On-device model cannot handle this task and Cloud Fallback is disabled in Local-First mode."
+                        else ->
+                            if (isZh) "当前模式无法执行该请求（${initialDecision.reasonCode}）。"
+                            else "Cannot execute request under current routing mode (${initialDecision.reasonCode})."
+                    }
+                    _lastError.value = detail
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.LOCAL_MODEL_UNAVAILABLE, initialDecision.reasonCode)
+                } else {
+                    _lastError.value = "Model API is not configured. Open Settings to configure Base URL, Model ID, and API Key."
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.MODEL_NOT_CONFIGURED)
+                }
+                return
+            }
+        }
+        var provider: ModelProvider = selectedProvider
+        var effectiveDecision: RoutingDecision = initialDecision
 
         // If user was viewing read-only history, start a clean new conversation so old persisted history
         // NEVER leaks into model context automatically (Phase 3.4 Section 6.1).
@@ -913,7 +1018,10 @@ class AgentSessionController(
             id = assistantMsgId,
             isUser = false,
             text = "",
-            isStreaming = true
+            isStreaming = true,
+            modelSourceTarget = effectiveDecision.target,
+            modelSourceName = provider.modelId,
+            routingFallbackReason = effectiveDecision.fallbackReasonCode
         )
         _messages.value = _messages.value + userUiMsg + streamingPlaceholder
 
@@ -967,12 +1075,16 @@ class AgentSessionController(
                 }
             }
 
-            // Phase 3.6 Sections 9, 10 & 11: Local retrieval + independent foreground cloud memory authorization
-            val memoryPayload = resolveAuthorizedMemoryContextForTurn(
-                query = text,
-                providerName = provider.providerName,
-                providerFingerprint = provider.providerFingerprint
-            )
+            // Phase 3.6 & 3.7: Local retrieval + memory authorization (on-device skips cloud egress prompts!)
+            var memoryPayload = if (provider.capabilities.kind == ModelProviderKind.LOCAL) {
+                resolveLocalOnDeviceMemoryContextForTurn(query = text)
+            } else {
+                resolveAuthorizedMemoryContextForTurn(
+                    query = text,
+                    providerName = provider.providerName,
+                    providerFingerprint = provider.providerFingerprint
+                )
+            }
             activeRunMemoryIds = memoryPayload.usedMemories.map { it.memoryId }.toSet()
             val runOneTimeMemoryIds = if (memoryPayload.usedOneTimeGrant) activeRunMemoryIds else emptySet()
             val liveMemoryPolicyRecheck: (() -> String?)? = if (memoryPayload.usedMemories.isEmpty()) {
@@ -983,24 +1095,97 @@ class AgentSessionController(
                         usedMemories = memoryPayload.usedMemories,
                         oneTimeApprovedIds = runOneTimeMemoryIds,
                         providerFingerprint = provider.providerFingerprint,
-                        expectedRevocationEpoch = runStartRevocationEpoch
+                        expectedRevocationEpoch = runStartRevocationEpoch,
+                        isLocalProvider = provider.capabilities.kind == ModelProviderKind.LOCAL
                     )
                 }
             }
 
             val runExecutionPolicy = AgentRunExecutionPolicy(
+                readOnlyOnly = !provider.capabilities.supportsWriteTools,
                 memoryContextBlock = memoryPayload.contextBlock.ifBlank { null },
                 memoryProvenanceTokens = memoryPayload.provenanceTokens,
                 usedOneTimeMemoryGrant = memoryPayload.usedOneTimeGrant,
                 livePolicyRecheck = liveMemoryPolicyRecheck
             )
 
-            val result = runtime.executeRun(
+            var result = runtime.executeRun(
                 userMessage = text,
                 priorMessages = priorSnapshot,
                 modelProvider = provider,
                 executionPolicy = runExecutionPolicy
             )
+
+            // Phase 3.7 Section 9.1: Safe On-Device -> Cloud fallback ONLY before any side effect or visible output!
+            if (provider.capabilities.kind == ModelProviderKind.LOCAL &&
+                result.finalState == RunState.FAILED &&
+                sessionGeneration.get() == myGen
+            ) {
+                val fallbackEval = hybridModelRouter.evaluateFallbackAfterLocalFailure(
+                    mode = activeRoutingMode,
+                    allowCloudFallbackInLocalFirst = routingCtx.allowCloudFallbackInLocalFirst,
+                    hadSideEffects = result.hadSideEffects,
+                    hasUncertainWrite = result.hasUncertainWrite,
+                    producedVisibleOutput = result.producedVisibleOutput,
+                    privacyRequiresLocalOnly = routingCtx.privacyRequiresLocalOnly,
+                    cloudConfigured = cloudProviderCandidate != null,
+                    networkAvailable = networkAvailable
+                )
+                if (fallbackEval.allowCloudFallback && cloudProviderCandidate != null) {
+                    val fallbackDecision = effectiveDecision.copy(
+                        target = ExecutionRouteTarget.CLOUD_LLM,
+                        selectedProviderLabel = "CLOUD_LLM",
+                        actualModelName = cloudProviderCandidate.modelId,
+                        didFallback = true,
+                        fallbackReasonCode = fallbackEval.reasonCode
+                    )
+                    effectiveDecision = fallbackDecision
+                    _lastRoutingDecision.value = fallbackDecision
+                    provider = cloudProviderCandidate
+                    synchronized(streamBufferLock) { streamTextBuffer.setLength(0) }
+                    _liveToolSteps.value = emptyList()
+                    activeEventRunId = null
+
+                    // Re-evaluate memory authorization strictly for Cloud (never reuse local-only memories unapproved!)
+                    memoryPayload = resolveAuthorizedMemoryContextForTurn(
+                        query = text,
+                        providerName = provider.providerName,
+                        providerFingerprint = provider.providerFingerprint
+                    )
+                    activeRunMemoryIds = memoryPayload.usedMemories.map { it.memoryId }.toSet()
+                    val cloudOneTimeIds = if (memoryPayload.usedOneTimeGrant) activeRunMemoryIds else emptySet()
+                    val cloudMemoryRecheck: (() -> String?)? = if (memoryPayload.usedMemories.isEmpty()) {
+                        null
+                    } else {
+                        {
+                            checkLiveForegroundMemoryValiditySync(
+                                usedMemories = memoryPayload.usedMemories,
+                                oneTimeApprovedIds = cloudOneTimeIds,
+                                providerFingerprint = provider.providerFingerprint,
+                                expectedRevocationEpoch = runStartRevocationEpoch,
+                                isLocalProvider = false
+                            )
+                        }
+                    }
+                    val cloudPrior = priorSnapshot.filter {
+                        it.providerFingerprint == null || it.providerFingerprint == provider.providerFingerprint
+                    }
+                    result = runtime.executeRun(
+                        userMessage = text,
+                        priorMessages = cloudPrior,
+                        modelProvider = provider,
+                        executionPolicy = AgentRunExecutionPolicy(
+                            memoryContextBlock = memoryPayload.contextBlock.ifBlank { null },
+                            memoryProvenanceTokens = memoryPayload.provenanceTokens,
+                            usedOneTimeMemoryGrant = memoryPayload.usedOneTimeGrant,
+                            livePolicyRecheck = cloudMemoryRecheck
+                        )
+                    )
+                } else {
+                    effectiveDecision = effectiveDecision.copy(fallbackReasonCode = fallbackEval.reasonCode)
+                    _lastRoutingDecision.value = effectiveDecision
+                }
+            }
 
             streamFlushJob?.cancel()
             activeStreamMessageId = null
@@ -1117,7 +1302,10 @@ class AgentSessionController(
                             )
                         },
                         hasUncertainWrite = result.hasUncertainWrite,
-                        isStreaming = false
+                        isStreaming = false,
+                        modelSourceTarget = effectiveDecision.target,
+                        modelSourceName = provider.modelId,
+                        routingFallbackReason = effectiveDecision.fallbackReasonCode
                     )
                 }
                 RunState.CANCELLED -> {
@@ -1139,7 +1327,10 @@ class AgentSessionController(
                         hasUncertainWrite = result.hasUncertainWrite,
                         noticeCode = if (partial.isEmpty() && result.errorMessage == null) SessionNoticeCode.TASK_STOPPED else null,
                         isStreaming = false,
-                        isCancelled = true
+                        isCancelled = true,
+                        modelSourceTarget = effectiveDecision.target,
+                        modelSourceName = provider.modelId,
+                        routingFallbackReason = effectiveDecision.fallbackReasonCode
                     )
                 }
                 else -> {
@@ -1155,7 +1346,10 @@ class AgentSessionController(
                         hasUncertainWrite = result.hasUncertainWrite,
                         noticeCode = SessionNoticeCode.RUN_FAILED,
                         noticeDetail = result.errorMessage,
-                        isStreaming = false
+                        isStreaming = false,
+                        modelSourceTarget = effectiveDecision.target,
+                        modelSourceName = provider.modelId,
+                        routingFallbackReason = effectiveDecision.fallbackReasonCode
                     )
                 }
             }
@@ -1233,7 +1427,23 @@ class AgentSessionController(
                     "Found ${active.size} active local encrypted memory entry/entries (no cloud model called):\n${lines.joinToString("\n")}"
                 }
             }
-            _messages.value = _messages.value + ChatUiMessage(isUser = false, text = reply)
+            _lastRoutingDecision.value = RoutingDecision(
+                requestedMode = localModelManager?.currentConfig()?.routingMode ?: ModelRoutingMode.CLOUD,
+                target = ExecutionRouteTarget.LOCAL_RULE,
+                selectedProviderLabel = "LOCAL_RULE",
+                actualModelName = "LocalRule",
+                complexity = TaskComplexity.SIMPLE_READ_TOOL,
+                reasonCode = "LOCAL_MEMORY_QUERY_RULE",
+                networkAvailable = networkConnectivityChecker?.isNetworkAvailable() ?: true,
+                localModelState = localModelManager?.status?.value?.toModelAvailabilityState() ?: ModelAvailabilityState.NOT_INSTALLED,
+                cloudConfigured = modelConfigStore.state.value.isReady
+            )
+            _messages.value = _messages.value + ChatUiMessage(
+                isUser = false,
+                text = reply,
+                modelSourceTarget = ExecutionRouteTarget.LOCAL_RULE,
+                modelSourceName = "LocalRule"
+            )
         }
     }
 
@@ -1270,6 +1480,25 @@ class AgentSessionController(
             val conflicts = MemoryExtractor.detectConflicts(candidate, existing)
             _pendingMemoryCandidate.value = PendingMemoryCandidateUi(candidate, conflicts)
         }
+    }
+
+    /**
+     * Resolves relevant local long-term memories strictly for ON-DEVICE inference.
+     * Respects global memoryEnabled toggle and active memory status, with ZERO cloud transmission
+     * and NO cloud egress confirmation prompt because nothing leaves the device.
+     */
+    private suspend fun resolveLocalOnDeviceMemoryContextForTurn(query: String): MemoryContextPayload {
+        val mgr = memoryManager ?: return MemoryContextPayload.EMPTY
+        if (memorySettingsStore?.memoryEnabled?.value == false) return MemoryContextPayload.EMPTY
+        val activeEntries = runCatching { mgr.repository.listActive() }.getOrElse { return MemoryContextPayload.EMPTY }
+        if (activeEntries.isEmpty()) return MemoryContextPayload.EMPTY
+        val retrieved = mgr.retriever.retrieve(query = query, candidates = activeEntries)
+        if (retrieved.isEmpty()) return MemoryContextPayload.EMPTY
+        return mgr.contextBuilder.build(
+            authorizedMemories = retrieved.map { it.entry },
+            usedGrantIds = emptySet(),
+            usedOneTimeGrant = false
+        )
     }
 
     private suspend fun resolveAuthorizedMemoryContextForTurn(
@@ -1346,19 +1575,20 @@ class AgentSessionController(
         usedMemories: List<MemoryEntry>,
         oneTimeApprovedIds: Set<String>,
         providerFingerprint: String,
-        expectedRevocationEpoch: Long
+        expectedRevocationEpoch: Long,
+        isLocalProvider: Boolean = false
     ): String? {
         if (revocationEpoch.get() != expectedRevocationEpoch) return "MEMORY_REVOKED_OR_MODIFIED"
         if (memorySettingsStore?.memoryEnabled?.value == false) return "MEMORY_GLOBALLY_DISABLED"
         val mgr = memoryManager ?: return "MEMORY_MANAGER_UNAVAILABLE"
         return runBlocking {
-            val grants = mgr.repository.listAllGrants()
+            val grants = if (isLocalProvider) emptyList() else mgr.repository.listAllGrants()
             val now = System.currentTimeMillis()
             for (mem in usedMemories) {
                 val live = mgr.repository.getById(mem.memoryId) ?: return@runBlocking "MEMORY_DELETED:${mem.memoryId}"
                 if (!live.isActiveAt(now)) return@runBlocking "MEMORY_DISABLED:${mem.memoryId}"
                 if (live.revision != mem.revision) return@runBlocking "MEMORY_REVISION_CHANGED:${mem.memoryId}"
-                if (mem.memoryId in oneTimeApprovedIds) continue
+                if (isLocalProvider || mem.memoryId in oneTimeApprovedIds) continue
                 val stillGranted = grants.any { g ->
                     g.enabled &&
                         g.scope == com.paos.memory.MemoryGrantScope.FOREGROUND_CLOUD &&
@@ -1485,6 +1715,7 @@ class AgentSessionController(
             _pendingMemoryEgress.value = null
         }
         streamFlushJob?.cancel()
+        localModelProvider?.cancelActiveRequest()
         if (!redactedByRevocation) {
             finalizeActiveStreamingMessageInStorage("CANCELLED")
         }

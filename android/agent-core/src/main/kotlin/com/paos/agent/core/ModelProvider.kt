@@ -53,6 +53,41 @@ data class TokenUsage(
     val totalTokens: Int? = null
 )
 
+enum class ModelProviderKind {
+    CLOUD,
+    LOCAL
+}
+
+enum class ToolCallingSupport {
+    NATIVE,
+    STRUCTURED_JSON,
+    NONE
+}
+
+enum class ModelAvailabilityState {
+    READY,
+    NOT_CONFIGURED,
+    NOT_INSTALLED,
+    LOADING,
+    INCOMPATIBLE,
+    FAILED,
+    OFFLINE
+}
+
+/**
+ * Declares factual runtime capabilities of a [ModelProvider] so [HybridModelRouter] and
+ * [AgentRuntime] never assume unsupported features (Phase 3.7 Section 6).
+ */
+data class ModelCapabilities(
+    val kind: ModelProviderKind,
+    val supportsStreaming: Boolean,
+    val toolCallingSupport: ToolCallingSupport,
+    val maxContextTokens: Int,
+    val maxOutputTokens: Int,
+    val supportsWriteTools: Boolean = (kind == ModelProviderKind.CLOUD),
+    val backendName: String = if (kind == ModelProviderKind.CLOUD) "HTTPS/OpenAI" else "On-Device"
+)
+
 enum class ModelErrorType {
     NETWORK_ERROR,
     AUTH_ERROR,
@@ -61,7 +96,11 @@ enum class ModelErrorType {
     CANCELLED,
     INVALID_RESPONSE,
     TOOL_CALLING_UNSUPPORTED,
-    PROVIDER_ERROR
+    PROVIDER_ERROR,
+    LOCAL_MODEL_ERROR,
+    MODEL_NOT_READY,
+    OUT_OF_MEMORY,
+    UNSUPPORTED_CAPABILITY
 }
 
 data class ModelError(
@@ -103,6 +142,19 @@ interface ModelProvider {
     val endpointHost: String
     val streamingEnabled: Boolean get() = false
 
+    val capabilities: ModelCapabilities
+        get() = ModelCapabilities(
+            kind = ModelProviderKind.CLOUD,
+            supportsStreaming = streamingEnabled,
+            toolCallingSupport = ToolCallingSupport.NATIVE,
+            maxContextTokens = 32_768,
+            maxOutputTokens = 1024,
+            supportsWriteTools = true,
+            backendName = "HTTPS/OpenAI"
+        )
+
+    fun availabilityState(): ModelAvailabilityState = ModelAvailabilityState.READY
+
     suspend fun complete(request: ModelRequest): ModelResult
 
     /**
@@ -113,6 +165,12 @@ interface ModelProvider {
         request: ModelRequest,
         onTextDelta: (String) -> Unit
     ): ModelResult = complete(request)
+
+    /** Best-effort immediate cancellation of an in-flight inference/request (Phase 3.7 Section 6). */
+    fun cancelActiveRequest() {}
+
+    /** Releases native/network resources when unloaded or lifecycle ends (Phase 3.7 Section 6). */
+    fun releaseResources() {}
 
     suspend fun testConnection(): ConnectionTestReport
 }
