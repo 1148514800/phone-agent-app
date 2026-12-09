@@ -138,7 +138,14 @@ data class AgentRunExecutionPolicy(
      * NEVER implicitly authorize unattended background cloud uploads, and SENSITIVE data is always blocked).
      * Returns true ONLY if the task itself explicitly authorized uploading this (tool, classification, scope).
      */
-    val taskCloudEgressEvaluator: ((AgentCallableTool, DataClassification, CloudEgressDataScope) -> Boolean)? = null
+    val taskCloudEgressEvaluator: ((AgentCallableTool, DataClassification, CloudEgressDataScope) -> Boolean)? = null,
+    /**
+     * Optional pre-authorized, bounded untrusted reference memory context block (Phase 3.6 Section 10).
+     * AgentRuntime remains completely domain-agnostic and enforces live recheck before every model turn.
+     */
+    val memoryContextBlock: String? = null,
+    val memoryProvenanceTokens: Set<String> = emptySet(),
+    val usedOneTimeMemoryGrant: Boolean = false
 ) {
     fun bindingKeyFor(tool: AgentCallableTool): String =
         "${tool.trustRef.grantScopeKey}|${tool.aapToolName}|${tool.toolDefinitionHash()}"
@@ -169,7 +176,9 @@ data class AgentRunResult(
     val usage: TokenUsage? = null,
     val egressProvenanceUsed: Set<CloudEgressGrantKey> = emptySet(),
     val usedOneTimeEgress: Boolean = false,
-    val partialAssistantText: String? = null
+    val partialAssistantText: String? = null,
+    val memoryProvenanceUsed: Set<String> = emptySet(),
+    val usedOneTimeMemory: Boolean = false
 )
 
 /**
@@ -304,11 +313,17 @@ class AgentRuntime(
             val discoveredTools = secureExecutor.listAuthorizedTools()
             val authorizedTools = discoveredTools.filter { executionPolicy.isToolAllowed(it) }
             val registry = ToolRegistry.fromAuthorizedTools(authorizedTools)
-            val systemPrompt = AgentSystemPrompt.build(
+            val baseSystemPrompt = AgentSystemPrompt.build(
                 providerName = modelProvider.providerName,
                 modelId = modelProvider.modelId,
                 availableTools = registry.registeredTools
             )
+            val memBlock = executionPolicy.memoryContextBlock?.trim().orEmpty()
+            val systemPrompt = if (memBlock.isNotEmpty()) {
+                "$baseSystemPrompt\n\n$memBlock"
+            } else {
+                baseSystemPrompt
+            }
 
             val safePrior = filterValidPriorMessages(priorMessages, modelProvider.providerFingerprint)
             safePrior.forEach { msg -> runPersistentGrantsUsed.addAll(msg.egressProvenance) }
@@ -545,7 +560,9 @@ class AgentRuntime(
                                 totalToolCalls = toolCallsExecuted,
                                 usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
                                 egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                                usedOneTimeEgress = runUsedOneTimeEgress
+                                usedOneTimeEgress = runUsedOneTimeEgress,
+                                memoryProvenanceUsed = executionPolicy.memoryProvenanceTokens,
+                                usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant
                             )
                         }
 

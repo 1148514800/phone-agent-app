@@ -2,6 +2,7 @@ package com.paos.phoneagent.session
 
 import com.paos.agent.core.AgentAppTrustRef
 import com.paos.agent.core.AgentRunEvent
+import com.paos.agent.core.AgentRunExecutionPolicy
 import com.paos.agent.core.AgentRunStatusSnapshot
 import com.paos.agent.core.AgentRuntime
 import com.paos.agent.core.AgentToolExecutor
@@ -22,6 +23,20 @@ import com.paos.agent.core.SecureToolExecutor
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.agent.core.TrustedCallerPrincipal
+import com.paos.memory.MemoryCandidate
+import com.paos.memory.MemoryCategory
+import com.paos.memory.MemoryConflict
+import com.paos.memory.MemoryConflictResolution
+import com.paos.memory.MemoryContextPayload
+import com.paos.memory.MemoryEntry
+import com.paos.memory.MemoryExtractor
+import com.paos.memory.MemoryLifecycleManager
+import com.paos.memory.MemoryMutationEvent
+import com.paos.memory.MemoryMutationKind
+import com.paos.memory.MemoryPolicy
+import com.paos.memory.MemorySecretGuard
+import com.paos.memory.MemoryStatus
+import com.paos.phoneagent.memory.MemorySettingsStore
 import com.paos.phoneagent.proactive.CoordinatedActiveRun
 import com.paos.phoneagent.proactive.CoordinatedRunKind
 import com.paos.phoneagent.proactive.RunAcquireResult
@@ -34,6 +49,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +57,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
 import java.util.UUID
@@ -58,8 +76,35 @@ enum class SessionNoticeCode {
     CANNOT_DISMISS_WHILE_RUNNING,
     HISTORY_REDACTED_ON_REVOCATION,
     HISTORY_STORAGE_ERROR,
-    BACKGROUND_TASK_RUNNING
+    BACKGROUND_TASK_RUNNING,
+    MEMORY_SECRET_REJECTED,
+    MEMORY_CANDIDATE_PROMPT
 }
+
+data class UsedMemoryUiRef(
+    val memoryId: String,
+    val subject: String,
+    val category: String,
+    val revision: Int
+)
+
+enum class MemoryCloudEgressDecision {
+    ALLOW_ONCE,
+    ALLOW_PERSISTENT,
+    DENY
+}
+
+data class PendingMemoryCandidateUi(
+    val candidate: MemoryCandidate,
+    val conflicts: List<MemoryConflict>
+)
+
+data class PendingMemoryEgressUi(
+    val providerName: String,
+    val providerFingerprint: String,
+    val memories: List<MemoryEntry>,
+    val deferred: CompletableDeferred<MemoryCloudEgressDecision>
+)
 
 data class SessionErrorNotice(
     val code: SessionNoticeCode,
@@ -71,6 +116,7 @@ data class ChatUiMessage(
     val isUser: Boolean,
     val text: String,
     val toolRecords: List<ToolExecutionRecord> = emptyList(),
+    val usedMemories: List<UsedMemoryUiRef> = emptyList(),
     val isError: Boolean = false,
     val hasUncertainWrite: Boolean = false,
     val timestampIso: String = Instant.now().toString(),
@@ -112,7 +158,10 @@ class AgentSessionController(
     private val cloudEgressStore: CloudEgressStore,
     private val sessionRepository: SessionRepository? = null,
     val runCoordinator: RunCoordinator = RunCoordinator(),
-    sharedRuntime: AgentRuntime? = null
+    sharedRuntime: AgentRuntime? = null,
+    private val memoryManager: MemoryLifecycleManager? = null,
+    private val memorySettingsStore: MemorySettingsStore? = null,
+    private val isZhLocaleProvider: () -> Boolean = { false }
 ) {
     /**
      * Backward-compatible constructor for existing instrumentation tests.
@@ -155,6 +204,15 @@ class AgentSessionController(
 
     private val _pendingEgress = MutableStateFlow<PendingEgressUi?>(null)
     val pendingEgress: StateFlow<PendingEgressUi?> = _pendingEgress.asStateFlow()
+
+    private val _pendingMemoryCandidate = MutableStateFlow<PendingMemoryCandidateUi?>(null)
+    val pendingMemoryCandidate: StateFlow<PendingMemoryCandidateUi?> = _pendingMemoryCandidate.asStateFlow()
+
+    private val _pendingMemoryEgress = MutableStateFlow<PendingMemoryEgressUi?>(null)
+    val pendingMemoryEgress: StateFlow<PendingMemoryEgressUi?> = _pendingMemoryEgress.asStateFlow()
+
+    @Volatile
+    private var activeRunMemoryIds: Set<String> = emptySet()
 
     val pendingWriteRetry: StateFlow<PendingWriteRetry?> = secureToolExecutor.unresolvedWrite
 
@@ -271,6 +329,21 @@ class AgentSessionController(
                 lastObservedEgressGrants = currentGrants
                 if (revoked.isNotEmpty()) {
                     onCloudEgressRevoked(revoked, currentGrants)
+                }
+            }
+        }
+
+        // Phase 3.6 Section 11.4: Observe memory deletion/disable/update/grant-revocation for immediate cleanup
+        memoryManager?.let { mgr ->
+            scope.launch {
+                mgr.mutations.collect { event ->
+                    when (event.kind) {
+                        MemoryMutationKind.UPDATED,
+                        MemoryMutationKind.DISABLED,
+                        MemoryMutationKind.DELETED,
+                        MemoryMutationKind.GRANT_REVOKED -> onMemoryRevokedOrMutated(event)
+                        else -> Unit
+                    }
                 }
             }
         }
@@ -463,22 +536,42 @@ class AgentSessionController(
     }
 
     /**
-     * Phase 3.5 Section 2.2:
-     * - Immediately stops any active run and bumps revocationEpoch/sessionGeneration so late callbacks cannot write back.
+     * Phase 3.5 Section 2.2 & Phase 3.6 Section 2.4:
+     * Distinguishes privacy authorization revocation from normal user stop:
+     * - Bumps `revocationEpoch` and `sessionGeneration` immediately so late streaming/run callbacks cannot write back.
+     * - Clears `streamTextBuffer` in-memory and IMMEDIATELY redacts any in-flight streaming message (`""` + `REDACTED`)
+     *   instead of saving partial streaming text as `CANCELLED`.
      * - Scrubs affected in-memory reusable model context.
-     * - Redacts affected derived assistant messages in encrypted local Room history (and conservatively redacts legacy
-     *   unknown-provenance assistant rows), while keeping unrelated history and user/app data untouched.
+     * - Redacts affected derived assistant messages (including in-flight `STREAMING` placeholders and legacy unknown-provenance rows)
+     *   in encrypted local Room history while keeping unrelated history and user/app data untouched.
      */
     private fun onCloudEgressRevoked(revokedGrants: Set<String>, currentGrants: Set<String>) {
         revocationEpoch.incrementAndGet()
-        if (activeJob?.isActive == true) {
+        val inFlightConvId = activeStreamConversationId
+        val inFlightMsgId = activeStreamMessageId
+        if (activeJob?.isActive == true || inFlightMsgId != null) {
             sessionGeneration.incrementAndGet()
-            finalizeActiveStreamingMessageInStorage("CANCELLED")
-            stopActiveRun()
+            synchronized(streamBufferLock) { streamTextBuffer.setLength(0) }
+            streamFlushJob?.cancel()
             activeStreamMessageId = null
             activeStreamConversationId = null
             activeEventRunId = null
             _liveToolSteps.value = emptyList()
+            if (inFlightMsgId != null) {
+                _messages.value = _messages.value.map { msg ->
+                    if (msg.id == inFlightMsgId) {
+                        msg.copy(
+                            text = "",
+                            noticeCode = SessionNoticeCode.HISTORY_REDACTED_ON_REVOCATION,
+                            isStreaming = false,
+                            isCancelled = true
+                        )
+                    } else {
+                        msg
+                    }
+                }
+            }
+            stopActiveRunInternal(redactedByRevocation = true)
         }
         synchronized(sessionHistory) {
             val retained = sessionHistory.filter { msg ->
@@ -492,12 +585,16 @@ class AgentSessionController(
         val repo = sessionRepository ?: return
         scope.launch {
             runCatching {
+                if (inFlightConvId != null && inFlightMsgId != null) {
+                    repo.forceRedactMessage(inFlightConvId, inFlightMsgId)
+                }
                 repo.redactDerivedHistoryForRevokedGrants(revokedGrants, currentGrants)
             }.onSuccess { cleanup ->
-                if (cleanup.redactedMessageIds.isNotEmpty()) {
+                val allRedactedIds = cleanup.redactedMessageIds + listOfNotNull(inFlightMsgId)
+                if (allRedactedIds.isNotEmpty()) {
                     // Redact ONLY matching derived message IDs in place — never clobber newer post-revocation turns!
                     _messages.value = _messages.value.map { msg ->
-                        if (msg.id in cleanup.redactedMessageIds) {
+                        if (msg.id in allRedactedIds) {
                             msg.copy(
                                 text = "",
                                 noticeCode = SessionNoticeCode.HISTORY_REDACTED_ON_REVOCATION,
@@ -512,6 +609,159 @@ class AgentSessionController(
                 reportHistoryError("Failed to clean history after cloud authorization revocation: ${err.message}")
             }
         }
+    }
+
+    /**
+     * Phase 3.6 Section 11.4:
+     * Immediately stops affected active runs, clears reusable model context, redacts derived
+     * assistant messages referencing the revoked/deleted/updated memory, and prevents late writes.
+     */
+    private fun onMemoryRevokedOrMutated(event: MemoryMutationEvent) {
+        revocationEpoch.incrementAndGet()
+        val inFlightConvId = activeStreamConversationId
+        val inFlightMsgId = activeStreamMessageId
+        val activeUsedMemory = event.memoryId in activeRunMemoryIds
+        if (activeUsedMemory && (activeJob?.isActive == true || inFlightMsgId != null)) {
+            sessionGeneration.incrementAndGet()
+            synchronized(streamBufferLock) { streamTextBuffer.setLength(0) }
+            streamFlushJob?.cancel()
+            activeStreamMessageId = null
+            activeStreamConversationId = null
+            activeEventRunId = null
+            activeRunMemoryIds = emptySet()
+            _liveToolSteps.value = emptyList()
+            if (inFlightMsgId != null) {
+                _messages.value = _messages.value.map { msg ->
+                    if (msg.id == inFlightMsgId) {
+                        msg.copy(
+                            text = "",
+                            usedMemories = emptyList(),
+                            noticeCode = SessionNoticeCode.HISTORY_REDACTED_ON_REVOCATION,
+                            isStreaming = false,
+                            isCancelled = true
+                        )
+                    } else {
+                        msg
+                    }
+                }
+            }
+            stopActiveRunInternal(redactedByRevocation = true)
+        }
+        val prefix = "${event.memoryId}:"
+        val exactRev = event.previousRevision?.let { "${event.memoryId}:r$it" }
+        synchronized(sessionHistory) {
+            val retained = sessionHistory.filterNot { msg ->
+                msg.oneTimeMemoryScoped || msg.memoryProvenance.any { tok ->
+                    if (exactRev != null && event.kind == MemoryMutationKind.UPDATED) {
+                        tok == exactRev || tok == event.memoryId
+                    } else {
+                        tok == event.memoryId || tok.startsWith(prefix)
+                    }
+                }
+            }
+            if (retained.size != sessionHistory.size) {
+                sessionHistory.clear()
+                sessionHistory.addAll(retained)
+            }
+        }
+        val repo = sessionRepository ?: return
+        scope.launch {
+            runCatching {
+                if (activeUsedMemory && inFlightConvId != null && inFlightMsgId != null) {
+                    repo.forceRedactMessage(inFlightConvId, inFlightMsgId)
+                }
+                repo.redactDerivedHistoryForRevokedMemory(
+                    memoryId = event.memoryId,
+                    revokedRevision = if (event.kind == MemoryMutationKind.UPDATED) event.previousRevision else null
+                )
+            }.onSuccess { cleanup ->
+                val allRedactedIds = cleanup.redactedMessageIds +
+                    if (activeUsedMemory && inFlightMsgId != null) setOf(inFlightMsgId) else emptySet()
+                if (allRedactedIds.isNotEmpty()) {
+                    _messages.value = _messages.value.map { msg ->
+                        if (msg.id in allRedactedIds) {
+                            msg.copy(
+                                text = "",
+                                usedMemories = emptyList(),
+                                noticeCode = SessionNoticeCode.HISTORY_REDACTED_ON_REVOCATION,
+                                isStreaming = false
+                            )
+                        } else {
+                            msg
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                reportHistoryError("Failed to clean history after memory revocation: ${err.message}")
+            }
+        }
+    }
+
+    /**
+     * Opens a user-editable memory draft from an existing chat message ("Save as Memory" — Phase 3.6 Section 7.3).
+     */
+    fun proposeMemoryFromMessage(messageText: String, sourceReference: String) {
+        val mgr = memoryManager ?: return
+        val candidate = MemoryExtractor.buildCandidateFromChatMessage(messageText, sourceReference)
+        val secretCheck = MemorySecretGuard.checkCandidate(candidate)
+        if (!secretCheck.allowed) {
+            _lastError.value = "Credentials, API keys, OTPs, and passwords cannot be saved to long-term memory (${secretCheck.reasonCode})."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.MEMORY_SECRET_REJECTED, secretCheck.reasonCode)
+            return
+        }
+        scope.launch {
+            val existing = runCatching { mgr.repository.listActive() }.getOrDefault(emptyList())
+            val conflicts = MemoryExtractor.detectConflicts(candidate, existing)
+            _pendingMemoryCandidate.value = PendingMemoryCandidateUi(candidate, conflicts)
+        }
+    }
+
+    fun confirmPendingMemoryCandidate(
+        editedCategory: MemoryCategory,
+        editedSubject: String,
+        editedContent: String,
+        editedTags: List<String>,
+        resolution: MemoryConflictResolution,
+        conflictingMemory: MemoryEntry? = null,
+        onCompleted: ((Result<MemoryEntry?>) -> Unit)? = null
+    ) {
+        val pending = _pendingMemoryCandidate.value ?: return
+        val mgr = memoryManager ?: return
+        val editedCandidate = pending.candidate.copy(
+            category = editedCategory,
+            subject = editedSubject.trim(),
+            content = editedContent.trim(),
+            tags = editedTags.map { it.trim() }.filter { it.isNotEmpty() }
+        )
+        scope.launch {
+            val res = mgr.confirmCandidate(
+                candidate = editedCandidate,
+                resolution = resolution,
+                conflictingMemory = conflictingMemory
+            )
+            if (res.isSuccess) {
+                _pendingMemoryCandidate.value = null
+                _lastError.value = null
+                _lastErrorNotice.value = null
+            } else {
+                val errMsg = res.exceptionOrNull()?.message ?: "Failed to save memory"
+                _lastError.value = errMsg
+                if (errMsg.contains("MEMORY_SECRET_REJECTED")) {
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.MEMORY_SECRET_REJECTED, errMsg)
+                }
+            }
+            onCompleted?.invoke(res)
+        }
+    }
+
+    fun dismissPendingMemoryCandidate() {
+        _pendingMemoryCandidate.value = null
+    }
+
+    fun resolveMemoryEgress(decision: MemoryCloudEgressDecision) {
+        val pending = _pendingMemoryEgress.value ?: return
+        _pendingMemoryEgress.value = null
+        pending.deferred.complete(decision)
     }
 
     private fun finalizeActiveStreamingMessageInStorage(terminalStatus: String) {
@@ -576,6 +826,24 @@ class AgentSessionController(
             return
         }
 
+        // Phase 3.6 Section 10: Deterministic local query when user explicitly asks to view their memories (ZERO cloud HTTP calls!)
+        if (memoryManager != null && MemoryExtractor.isLocalMemoryListQuery(text)) {
+            handleLocalMemoryListQuery(text)
+            return
+        }
+
+        // Phase 3.6 Section 7.2 & 8: Explicit natural-language memory instruction -> structured candidate confirmation (NEVER silent DB write!)
+        if (memoryManager != null && memorySettingsStore?.memoryEnabled?.value != false) {
+            val extracted = MemoryExtractor.extractCandidateFromUserInstruction(
+                rawInput = text,
+                sourceReference = _activeConversationId.value?.let { "chat:$it" } ?: "chat"
+            )
+            if (extracted != null) {
+                handleExplicitMemoryInstruction(text, extracted)
+                return
+            }
+        }
+
         val provider = modelConfigStore.buildProvider()
         if (provider == null) {
             _lastError.value = "Model API is not configured. Open Settings to configure Base URL, Model ID, and API Key."
@@ -610,6 +878,7 @@ class AgentSessionController(
             val valid = sessionHistory.filter { msg ->
                 (msg.providerFingerprint == null || msg.providerFingerprint == provider.providerFingerprint) &&
                     !msg.oneTimeEgressScoped &&
+                    !msg.oneTimeMemoryScoped &&
                     msg.egressProvenance.all { it.storageKey in liveGrants }
             }
             if (valid.size != sessionHistory.size) {
@@ -698,36 +967,72 @@ class AgentSessionController(
                 }
             }
 
+            // Phase 3.6 Sections 9, 10 & 11: Local retrieval + independent foreground cloud memory authorization
+            val memoryPayload = resolveAuthorizedMemoryContextForTurn(
+                query = text,
+                providerName = provider.providerName,
+                providerFingerprint = provider.providerFingerprint
+            )
+            activeRunMemoryIds = memoryPayload.usedMemories.map { it.memoryId }.toSet()
+            val runOneTimeMemoryIds = if (memoryPayload.usedOneTimeGrant) activeRunMemoryIds else emptySet()
+            val liveMemoryPolicyRecheck: (() -> String?)? = if (memoryPayload.usedMemories.isEmpty()) {
+                null
+            } else {
+                {
+                    checkLiveForegroundMemoryValiditySync(
+                        usedMemories = memoryPayload.usedMemories,
+                        oneTimeApprovedIds = runOneTimeMemoryIds,
+                        providerFingerprint = provider.providerFingerprint,
+                        expectedRevocationEpoch = runStartRevocationEpoch
+                    )
+                }
+            }
+
+            val runExecutionPolicy = AgentRunExecutionPolicy(
+                memoryContextBlock = memoryPayload.contextBlock.ifBlank { null },
+                memoryProvenanceTokens = memoryPayload.provenanceTokens,
+                usedOneTimeMemoryGrant = memoryPayload.usedOneTimeGrant,
+                livePolicyRecheck = liveMemoryPolicyRecheck
+            )
+
             val result = runtime.executeRun(
                 userMessage = text,
                 priorMessages = priorSnapshot,
-                modelProvider = provider
+                modelProvider = provider,
+                executionPolicy = runExecutionPolicy
             )
 
             streamFlushJob?.cancel()
             activeStreamMessageId = null
             activeStreamConversationId = null
             activeEventRunId = null
+            activeRunMemoryIds = emptySet()
 
             val grantsStillValid = revocationEpoch.get() == runStartRevocationEpoch &&
                 result.egressProvenanceUsed.all { it.storageKey in cloudEgressStore.grants.value }
 
             if (sessionGeneration.get() != myGen) {
-                // Ensure the previously persisted STREAMING placeholder is never left dangling
+                // Phase 3.6 Section 2.4: If revocation occurred, force-redact the placeholder with "" (zero partial residue!)
                 sessionRepository?.let { repo ->
                     runCatching {
-                        repo.finalizeStreamingMessage(
-                            conversationId = convId,
-                            messageId = assistantMsgId,
-                            terminalStatus = if (grantsStillValid) "CANCELLED" else "REDACTED",
-                            partialContent = ""
-                        )
+                        if (!grantsStillValid) {
+                            repo.forceRedactMessage(convId, assistantMsgId)
+                        } else {
+                            repo.finalizeStreamingMessage(
+                                conversationId = convId,
+                                messageId = assistantMsgId,
+                                terminalStatus = "CANCELLED",
+                                partialContent = ""
+                            )
+                        }
                     }
                 }
                 return@launch
             }
 
-            if (!grantsStillValid && (result.egressProvenanceUsed.isNotEmpty() || result.usedOneTimeEgress)) {
+            if (!grantsStillValid) {
+                // Phase 3.6 Section 2.4: Any revocation during this run conservatively redacts derived or
+                // unknown-provenance partial/final content instead of persisting it!
                 val redactedMsg = ChatUiMessage(
                     id = assistantMsgId,
                     isUser = false,
@@ -767,6 +1072,11 @@ class AgentSessionController(
             val finalMsg: ChatUiMessage = when (result.finalState) {
                 RunState.COMPLETED -> {
                     val reply = result.assistantMessage.orEmpty()
+                    if (memoryPayload.usedMemories.isNotEmpty()) {
+                        runCatching {
+                            memoryManager?.repository?.touchLastUsed(memoryPayload.usedMemories.map { it.memoryId })
+                        }
+                    }
                     synchronized(sessionHistory) {
                         if (sessionGeneration.get() == myGen) {
                             sessionHistory.add(
@@ -775,7 +1085,9 @@ class AgentSessionController(
                                     content = text,
                                     providerFingerprint = provider.providerFingerprint,
                                     egressProvenance = result.egressProvenanceUsed,
-                                    oneTimeEgressScoped = result.usedOneTimeEgress
+                                    oneTimeEgressScoped = result.usedOneTimeEgress,
+                                    memoryProvenance = memoryPayload.provenanceTokens,
+                                    oneTimeMemoryScoped = memoryPayload.usedOneTimeGrant
                                 )
                             )
                             sessionHistory.add(
@@ -784,7 +1096,9 @@ class AgentSessionController(
                                     content = reply,
                                     providerFingerprint = provider.providerFingerprint,
                                     egressProvenance = result.egressProvenanceUsed,
-                                    oneTimeEgressScoped = result.usedOneTimeEgress
+                                    oneTimeEgressScoped = result.usedOneTimeEgress,
+                                    memoryProvenance = memoryPayload.provenanceTokens,
+                                    oneTimeMemoryScoped = memoryPayload.usedOneTimeGrant
                                 )
                             )
                         }
@@ -794,6 +1108,14 @@ class AgentSessionController(
                         isUser = false,
                         text = reply,
                         toolRecords = result.toolRecords,
+                        usedMemories = memoryPayload.usedMemories.map { mem ->
+                            UsedMemoryUiRef(
+                                memoryId = mem.memoryId,
+                                subject = mem.subject,
+                                category = mem.category.name,
+                                revision = mem.revision
+                            )
+                        },
                         hasUncertainWrite = result.hasUncertainWrite,
                         isStreaming = false
                     )
@@ -863,6 +1185,7 @@ class AgentSessionController(
                         providerFingerprint = provider.providerFingerprint,
                         egressGrantKeys = result.egressProvenanceUsed.map { it.storageKey }.toSet(),
                         usedOneTimeEgress = result.usedOneTimeEgress,
+                        memoryProvenanceTokens = memoryPayload.provenanceTokens,
                         createConversationIfMissing = false
                     )
                 }.onFailure { err ->
@@ -870,8 +1193,182 @@ class AgentSessionController(
                 }
             }
             } finally {
-                lease.release()
+                withContext(NonCancellable) {
+                    activeRunMemoryIds = emptySet()
+                    _pendingMemoryEgress.value?.let { pending ->
+                        pending.deferred.complete(MemoryCloudEgressDecision.DENY)
+                        _pendingMemoryEgress.value = null
+                    }
+                    if (revocationEpoch.get() != runStartRevocationEpoch) {
+                        sessionRepository?.let { repo ->
+                            runCatching { repo.forceRedactMessage(convId, assistantMsgId) }
+                        }
+                    }
+                    lease.release()
+                }
             }
+        }
+    }
+
+    private fun handleLocalMemoryListQuery(userQuery: String) {
+        val mgr = memoryManager ?: return
+        val isZh = isZhLocaleProvider()
+        val userMsg = ChatUiMessage(isUser = true, text = userQuery)
+        _messages.value = _messages.value + userMsg
+        scope.launch {
+            val active = runCatching { mgr.repository.listActive() }.getOrElse { err ->
+                reportHistoryError("Failed to read encrypted long-term memories: ${err.message}")
+                return@launch
+            }
+            val reply = if (active.isEmpty()) {
+                if (isZh) "当前没有已启用的长期记忆。您可以在「设置 -> 长期记忆」中手动添加，或在聊天中对我说“记住……”。"
+                else "You currently have no active long-term memories. Add one in Settings -> Memory or say \"Remember that...\" in chat."
+            } else {
+                val lines = active.mapIndexed { idx, mem ->
+                    "${idx + 1}. [${mem.category.name}] ${mem.subject}：${mem.content}"
+                }
+                if (isZh) {
+                    "已从本机加密记忆库查询到 ${active.size} 条有效记忆（未调用云端模型）：\n${lines.joinToString("\n")}"
+                } else {
+                    "Found ${active.size} active local encrypted memory entry/entries (no cloud model called):\n${lines.joinToString("\n")}"
+                }
+            }
+            _messages.value = _messages.value + ChatUiMessage(isUser = false, text = reply)
+        }
+    }
+
+    private fun handleExplicitMemoryInstruction(userQuery: String, candidate: MemoryCandidate) {
+        val mgr = memoryManager ?: return
+        val isZh = isZhLocaleProvider()
+        val secretCheck = MemorySecretGuard.checkCandidate(candidate)
+        if (!secretCheck.allowed) {
+            val errText = if (isZh) {
+                "为保障隐私安全，API Key、密码、验证码或金融凭证不能保存到长期记忆（${secretCheck.reasonCode}）。"
+            } else {
+                "For security, API keys, passwords, verification codes, and financial credentials cannot be saved to long-term memory (${secretCheck.reasonCode})."
+            }
+            _lastError.value = errText
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.MEMORY_SECRET_REJECTED, secretCheck.reasonCode)
+            _messages.value = _messages.value +
+                ChatUiMessage(isUser = true, text = userQuery) +
+                ChatUiMessage(isUser = false, text = errText, isError = true, noticeCode = SessionNoticeCode.MEMORY_SECRET_REJECTED)
+            return
+        }
+        _messages.value = _messages.value +
+            ChatUiMessage(isUser = true, text = userQuery) +
+            ChatUiMessage(
+                isUser = false,
+                text = if (isZh) {
+                    "已识别为长期记忆候选（主题：${candidate.subject}）。请在弹窗中确认后保存，未经确认不会写入记忆库。"
+                } else {
+                    "Prepared a long-term memory draft (Subject: ${candidate.subject}). Please review and confirm in the dialog before saving."
+                },
+                noticeCode = SessionNoticeCode.MEMORY_CANDIDATE_PROMPT
+            )
+        scope.launch {
+            val existing = runCatching { mgr.repository.listActive() }.getOrDefault(emptyList())
+            val conflicts = MemoryExtractor.detectConflicts(candidate, existing)
+            _pendingMemoryCandidate.value = PendingMemoryCandidateUi(candidate, conflicts)
+        }
+    }
+
+    private suspend fun resolveAuthorizedMemoryContextForTurn(
+        query: String,
+        providerName: String,
+        providerFingerprint: String
+    ): MemoryContextPayload {
+        val mgr = memoryManager ?: return MemoryContextPayload.EMPTY
+        if (memorySettingsStore?.memoryEnabled?.value == false) return MemoryContextPayload.EMPTY
+
+        val activeEntries = runCatching { mgr.repository.listActive() }.getOrElse { return MemoryContextPayload.EMPTY }
+        if (activeEntries.isEmpty()) return MemoryContextPayload.EMPTY
+
+        val retrieved = mgr.retriever.retrieve(query = query, candidates = activeEntries)
+        if (retrieved.isEmpty()) return MemoryContextPayload.EMPTY
+
+        val allGrants = runCatching { mgr.repository.listAllGrants() }.getOrDefault(emptyList())
+        val access = mgr.policy.evaluateForegroundCloudAccess(
+            retrieved = retrieved.map { it.entry },
+            providerFingerprint = providerFingerprint,
+            grants = allGrants
+        )
+
+        val authorized = access.authorized.toMutableList()
+        val usedGrantIds = access.usedGrantIds.toMutableSet()
+        var usedOneTime = access.usedOneTimeGrant
+
+        if (access.requiringConfirmation.isNotEmpty()) {
+            val deferred = CompletableDeferred<MemoryCloudEgressDecision>()
+            _pendingMemoryEgress.value = PendingMemoryEgressUi(
+                providerName = providerName,
+                providerFingerprint = providerFingerprint,
+                memories = access.requiringConfirmation,
+                deferred = deferred
+            )
+            val decision = try {
+                deferred.await()
+            } finally {
+                if (_pendingMemoryEgress.value?.deferred === deferred) {
+                    _pendingMemoryEgress.value = null
+                }
+            }
+            when (decision) {
+                MemoryCloudEgressDecision.ALLOW_ONCE -> {
+                    authorized.addAll(access.requiringConfirmation)
+                    usedOneTime = true
+                }
+                MemoryCloudEgressDecision.ALLOW_PERSISTENT -> {
+                    for (mem in access.requiringConfirmation) {
+                        val savedGrant = mgr.grantForegroundCloudAccess(
+                            memoryId = mem.memoryId,
+                            providerFingerprint = providerFingerprint,
+                            oneTimeOnly = false
+                        ).getOrNull()
+                        if (savedGrant != null) {
+                            authorized.add(mem)
+                            usedGrantIds.add(savedGrant.grantId)
+                        }
+                    }
+                }
+                MemoryCloudEgressDecision.DENY -> Unit
+            }
+        }
+
+        if (authorized.isEmpty()) return MemoryContextPayload.EMPTY
+        return mgr.contextBuilder.build(
+            authorizedMemories = authorized,
+            usedGrantIds = usedGrantIds,
+            usedOneTimeGrant = usedOneTime
+        )
+    }
+
+    private fun checkLiveForegroundMemoryValiditySync(
+        usedMemories: List<MemoryEntry>,
+        oneTimeApprovedIds: Set<String>,
+        providerFingerprint: String,
+        expectedRevocationEpoch: Long
+    ): String? {
+        if (revocationEpoch.get() != expectedRevocationEpoch) return "MEMORY_REVOKED_OR_MODIFIED"
+        if (memorySettingsStore?.memoryEnabled?.value == false) return "MEMORY_GLOBALLY_DISABLED"
+        val mgr = memoryManager ?: return "MEMORY_MANAGER_UNAVAILABLE"
+        return runBlocking {
+            val grants = mgr.repository.listAllGrants()
+            val now = System.currentTimeMillis()
+            for (mem in usedMemories) {
+                val live = mgr.repository.getById(mem.memoryId) ?: return@runBlocking "MEMORY_DELETED:${mem.memoryId}"
+                if (!live.isActiveAt(now)) return@runBlocking "MEMORY_DISABLED:${mem.memoryId}"
+                if (live.revision != mem.revision) return@runBlocking "MEMORY_REVISION_CHANGED:${mem.memoryId}"
+                if (mem.memoryId in oneTimeApprovedIds) continue
+                val stillGranted = grants.any { g ->
+                    g.enabled &&
+                        g.scope == com.paos.memory.MemoryGrantScope.FOREGROUND_CLOUD &&
+                        g.memoryId == live.memoryId &&
+                        g.memoryRevision == live.revision &&
+                        g.providerFingerprint == providerFingerprint
+                }
+                if (!stillGranted) return@runBlocking "MEMORY_GRANT_REVOKED:${mem.memoryId}"
+            }
+            null
         }
     }
 
@@ -972,7 +1469,9 @@ class AgentSessionController(
         }
     }
 
-    fun stopActiveRun() {
+    fun stopActiveRun() = stopActiveRunInternal(redactedByRevocation = false)
+
+    private fun stopActiveRunInternal(redactedByRevocation: Boolean) {
         val currentRunId = runtime.status.value.runId
         if (currentRunId != null) {
             interactionCoordinator.rejectActiveApprovalForRun(currentRunId)
@@ -981,8 +1480,14 @@ class AgentSessionController(
             pending.deferred.complete(CloudEgressPromptDecision.DENY)
             _pendingEgress.value = null
         }
+        _pendingMemoryEgress.value?.let { pending ->
+            pending.deferred.complete(MemoryCloudEgressDecision.DENY)
+            _pendingMemoryEgress.value = null
+        }
         streamFlushJob?.cancel()
-        finalizeActiveStreamingMessageInStorage("CANCELLED")
+        if (!redactedByRevocation) {
+            finalizeActiveStreamingMessageInStorage("CANCELLED")
+        }
         activeJob?.cancel()
     }
 
@@ -998,47 +1503,78 @@ class AgentSessionController(
         )
     }
 
-    fun retryPendingWriteWithSameKey() {
+    fun retryPendingWriteWithSameKey(cancelBackgroundIfRunning: Boolean = false) {
         val retry = pendingWriteRetry.value ?: return
         if (activeJob?.isActive == true) return
+        if (runCoordinator.isBackgroundTaskRunning() && !cancelBackgroundIfRunning) {
+            val activeLabel = runCoordinator.activeRun.value?.label
+            _lastError.value = "A scheduled background task (${activeLabel ?: "task"}) is running. Cancel it before retrying."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.BACKGROUND_TASK_RUNNING, activeLabel)
+            return
+        }
         val myGen = sessionGeneration.get()
         activeJob = scope.launch {
-            val res = runtime.retryTimedOutWriteWithSameKey(retry)
-            if (res.isSuccess) {
-                val isReplayed = res.status == ToolExecutionStatus.REPLAYED
-                val label = if (isReplayed) {
-                    "Safe retry confirmed original write succeeded (replayed with same idempotencyKey; zero duplicate created)."
-                } else {
-                    "Safe retry succeeded with original idempotencyKey."
-                }
+            if (cancelBackgroundIfRunning && runCoordinator.isBackgroundTaskRunning()) {
+                runCoordinator.cancelActiveBackgroundTask()
+            }
+            val leaseId = "safe-retry-${UUID.randomUUID().toString().take(10)}"
+            val acquired = runCoordinator.tryAcquire(
+                leaseId = leaseId,
+                kind = CoordinatedRunKind.MANUAL_CHAT,
+                label = "Safe Retry: ${retry.aapToolName}",
+                job = activeJob
+            )
+            if (acquired !is RunAcquireResult.Acquired) {
+                val busyLabel = (acquired as? RunAcquireResult.Busy)?.activeRun?.label
                 if (sessionGeneration.get() == myGen) {
-                    _messages.value = _messages.value + ChatUiMessage(
-                        isUser = false,
-                        text = label,
-                        noticeCode = if (isReplayed) SessionNoticeCode.SAFE_RETRY_REPLAYED else SessionNoticeCode.SAFE_RETRY_SUCCEEDED,
-                        toolRecords = listOf(
-                            ToolExecutionRecord(
-                                toolCallId = "safe-retry-${retry.operationId}",
-                                appId = retry.trustRef.appId,
-                                appName = retry.trustRef.appName,
-                                aapToolName = retry.aapToolName,
-                                modelAlias = retry.aapToolName,
-                                sideEffect = SideEffect.WRITE,
-                                argumentKeys = retry.argumentKeys,
-                                status = res.status.name,
-                                idempotencyKey = retry.idempotencyKey,
-                                durationMs = res.durationMs,
-                                deviceId = retry.trustRef.deviceId,
-                                deviceName = retry.trustRef.deviceName
+                    _lastError.value = "Another task (${busyLabel ?: "task"}) is currently running."
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.BACKGROUND_TASK_RUNNING, busyLabel)
+                }
+                return@launch
+            }
+            val lease = acquired.lease
+            try {
+                val res = runtime.retryTimedOutWriteWithSameKey(retry)
+                if (res.isSuccess) {
+                    val isReplayed = res.status == ToolExecutionStatus.REPLAYED
+                    val label = if (isReplayed) {
+                        "Safe retry confirmed original write succeeded (replayed with same idempotencyKey; zero duplicate created)."
+                    } else {
+                        "Safe retry succeeded with original idempotencyKey."
+                    }
+                    if (sessionGeneration.get() == myGen) {
+                        _messages.value = _messages.value + ChatUiMessage(
+                            isUser = false,
+                            text = label,
+                            noticeCode = if (isReplayed) SessionNoticeCode.SAFE_RETRY_REPLAYED else SessionNoticeCode.SAFE_RETRY_SUCCEEDED,
+                            toolRecords = listOf(
+                                ToolExecutionRecord(
+                                    toolCallId = "safe-retry-${retry.operationId}",
+                                    appId = retry.trustRef.appId,
+                                    appName = retry.trustRef.appName,
+                                    aapToolName = retry.aapToolName,
+                                    modelAlias = retry.aapToolName,
+                                    sideEffect = SideEffect.WRITE,
+                                    argumentKeys = retry.argumentKeys,
+                                    status = res.status.name,
+                                    idempotencyKey = retry.idempotencyKey,
+                                    durationMs = res.durationMs,
+                                    deviceId = retry.trustRef.deviceId,
+                                    deviceName = retry.trustRef.deviceName
+                                )
                             )
                         )
-                    )
+                    }
+                } else {
+                    if (sessionGeneration.get() == myGen) {
+                        val detail = res.safeErrorMessage ?: res.status.name
+                        _lastError.value = res.safeErrorMessage ?: "Safe retry failed (${res.status})."
+                        _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.SAFE_RETRY_FAILED, detail)
+                    }
                 }
-            } else {
-                if (sessionGeneration.get() == myGen) {
-                    val detail = res.safeErrorMessage ?: res.status.name
-                    _lastError.value = res.safeErrorMessage ?: "Safe retry failed (${res.status})."
-                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.SAFE_RETRY_FAILED, detail)
+            } finally {
+                withContext(NonCancellable) {
+                    lease.release()
                 }
             }
         }

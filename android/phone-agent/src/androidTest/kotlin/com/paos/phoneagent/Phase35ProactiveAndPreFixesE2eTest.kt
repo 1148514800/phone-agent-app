@@ -589,6 +589,14 @@ class Phase35ProactiveAndPreFixesE2eTest {
 
             // 2. Missed Window (>6h past scheduledAt) -> records MISSED without running model!
             val missedAt = System.currentTimeMillis() - 8 * 3600_000L
+            runBlocking {
+                app.scheduleRepository.updateTaskScheduleState(
+                    taskId = savedA.taskId,
+                    enabled = true,
+                    nextRunAtEpochMs = missedAt,
+                    nowEpochMs = System.currentTimeMillis()
+                )
+            }
             val missedRun = runBlocking {
                 app.proactiveTaskEngine.executeScheduledOccurrence(
                     taskId = savedA.taskId,

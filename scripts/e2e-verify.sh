@@ -742,7 +742,38 @@ echo "[PASS] Captured Phase 3.5 English Tasks UI screenshot (tasks-en.png)."
 adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales ""
 
 echo ""
-echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive Bodies & API Keys Never Logged to Logcat ==="
+echo "=== [Phase 3.6 Long-Term Memory Engine, Phase 3.5 Pre-Fixes & Bilingual Screenshots] ==="
+run_instrument "$SERIAL" 5 \
+  -e class com.paos.phoneagent.Phase36MemoryAndPreFixesE2eTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+SCREENSHOT_P36_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_6"
+mkdir -p "$SCREENSHOT_P36_DIR"
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales zh-CN
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+sleep 1
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase36ColdRestartMemoryVerifyTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+adb -s "$SERIAL" shell am start -W -a com.paos.phoneagent.action.OPEN_MEMORY_SCREEN -n com.paos.phoneagent/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_P36_DIR/memory-zh.png"
+echo "[PASS] Verified encrypted memory cold-restart persistence & captured Phase 3.6 Chinese Memory UI screenshot (memory-zh.png)."
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales en
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+adb -s "$SERIAL" shell am start -W -a com.paos.phoneagent.action.OPEN_MEMORY_SCREEN -n com.paos.phoneagent/.ui.MainActivity
+sleep 2
+adb -s "$SERIAL" exec-out screencap -p > "$SCREENSHOT_P36_DIR/memory-en.png"
+echo "[PASS] Captured Phase 3.6 English Memory UI screenshot (memory-en.png)."
+
+adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales ""
+
+echo ""
+echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
 for secret in \
   "Typed_via_real_Notes_Compose_UI" \
@@ -770,6 +801,19 @@ for secret in \
   "sk-p34-enc-audit-secret-" \
   "sk-p35-zero-http-secret-" \
   "sk-p35-ai-secret-" \
+  "PARTIAL_STREAM_RESIDUE_SECRET_" \
+  "PRIVATE_MEM_CONTENT_EVENING_RUN_" \
+  "PRIVATE_MEM_SUBJECT_" \
+  "UNRELATED_COOKING_SECRET_9911_" \
+  "PRIVATE_MEM_REVOCATION_TOKEN_" \
+  "DEEP_WORK_MORNING_PREF_" \
+  "FOREGROUND_ONLY_MEM_SECRET_7722_" \
+  "sk-p36-forbidden-memory-key-1234567890" \
+  "sk-p36-stream-rev-" \
+  "sk-p36-zero-http-" \
+  "sk-p36-scen-a-" \
+  "sk-p36-scen-c-" \
+  "sk-p36-bg-mem-" \
   "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
@@ -779,4 +823,4 @@ done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 E2E VERIFICATION CHECKS PASSED ==="

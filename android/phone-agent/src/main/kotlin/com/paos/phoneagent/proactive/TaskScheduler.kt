@@ -6,15 +6,19 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
 
 /**
- * AndroidX WorkManager scheduler for proactive tasks (Phase 3.5 Section 6).
+ * AndroidX WorkManager scheduler for proactive tasks (Phase 3.5 Section 6 & Phase 3.6 Section 2.3).
  *
  * Architecture & Privacy guarantees:
  * - Enqueues ONE unique `OneTimeWorkRequest` per task calculated from the next wall-clock target time
  *   in the task's pinned IANA timezone (never a fixed 24-hour loop).
+ * - Tracks scheduled instances by stable `occurrenceId` tag (`paos_occ_<occurrenceId>`): when reconciling,
+ *   existing valid `ENQUEUED` or `RUNNING` workers for the SAME occurrence are preserved rather than
+ *   unconditionally cancelled via `ExistingWorkPolicy.REPLACE`.
  * - WorkManager `Data` carries ONLY non-sensitive identifiers (`taskId`, `taskRevision`, `occurrenceId`,
  *   `scheduledAtEpochMs`) — NEVER prompts, titles, API keys, or private results!
  * - Registers a low-frequency 6-hour periodic recovery check (`TaskRecoveryWorker`).
@@ -27,7 +31,8 @@ class TaskScheduler(
 
     fun scheduleNextOccurrence(
         task: ScheduledTask,
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        forceReplace: Boolean = false
     ): String? {
         val nextAt = task.nextRunAtEpochMs
         if (!task.enabled || !task.authConfig.hasValidAuthorizationForRevision(task.revision) || nextAt == null) {
@@ -39,6 +44,26 @@ class TaskScheduler(
             revision = task.revision,
             scheduledAtEpochMs = nextAt
         )
+        val occTag = occurrenceWorkTag(occurrenceId)
+        val uniqueName = uniqueWorkName(task.taskId)
+
+        // Phase 3.6 Section 2.3: Never cancel an already ENQUEUED or RUNNING valid worker for the same occurrence!
+        val existingInfos = runCatching { workManager().getWorkInfosForUniqueWork(uniqueName).get() }.getOrNull().orEmpty()
+        val hasRunningSameOccurrence = existingInfos.any { info ->
+            info.state == WorkInfo.State.RUNNING && occTag in info.tags
+        }
+        if (hasRunningSameOccurrence) {
+            return occurrenceId
+        }
+        if (!forceReplace) {
+            val hasEnqueuedSameOccurrence = existingInfos.any { info ->
+                (info.state == WorkInfo.State.ENQUEUED || info.state == WorkInfo.State.BLOCKED) && occTag in info.tags
+            }
+            if (hasEnqueuedSameOccurrence) {
+                return occurrenceId
+            }
+        }
+
         val delayMs = (nextAt - nowEpochMs).coerceAtLeast(0L)
         val input = Data.Builder()
             .putString(KEY_TASK_ID, task.taskId)
@@ -52,10 +77,11 @@ class TaskScheduler(
             .setInputData(input)
             .addTag(TAG_ALL_PROACTIVE)
             .addTag(taskWorkTag(task.taskId))
+            .addTag(occTag)
             .build()
 
         workManager().enqueueUniqueWork(
-            uniqueWorkName(task.taskId),
+            uniqueName,
             ExistingWorkPolicy.REPLACE,
             request
         )
@@ -92,5 +118,6 @@ class TaskScheduler(
 
         fun uniqueWorkName(taskId: String): String = "paos_proactive_task_$taskId"
         fun taskWorkTag(taskId: String): String = "paos_task_tag_$taskId"
+        fun occurrenceWorkTag(occurrenceId: String): String = "paos_occ_$occurrenceId"
     }
 }

@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.paos.agent.core.AgentCallableTool
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.locale.AppLocaleManager
+import com.paos.memory.MemoryEntry
 import com.paos.phoneagent.R
 import com.paos.phoneagent.proactive.CoordinatedRunKind
 import com.paos.phoneagent.proactive.NotificationDeliveryStatus
@@ -96,6 +97,7 @@ import java.util.UUID
 fun TasksTabScreen(
     engine: ProactiveTaskEngine,
     modelState: ModelConfigState,
+    activeMemories: List<MemoryEntry> = emptyList(),
     openEditorTrigger: Int,
     deepLinkTaskId: String?,
     deepLinkOccurrenceId: String?,
@@ -346,6 +348,7 @@ fun TasksTabScreen(
         TaskEditorDialog(
             initialTask = editingTask,
             eligibleTools = eligibleTools,
+            activeMemories = activeMemories,
             modelState = modelState,
             onSave = { draft, confirmAuth ->
                 scope.launch(Dispatchers.IO) {
@@ -511,6 +514,7 @@ private fun ScheduledTaskCard(
 private fun TaskEditorDialog(
     initialTask: ScheduledTask?,
     eligibleTools: List<AgentCallableTool>,
+    activeMemories: List<MemoryEntry>,
     modelState: ModelConfigState,
     onSave: (ScheduledTask, Boolean) -> Unit,
     onDismiss: () -> Unit
@@ -535,7 +539,10 @@ private fun TaskEditorDialog(
         mutableStateOf(initialTask?.authConfig?.allowedCloudScopes?.contains(CloudEgressDataScope.APP_SUMMARY.id) ?: true)
     }
     var allowCloudPrivate by remember {
-        mutableStateOf(initialTask?.authConfig?.allowedCloudScopes?.contains(CloudEgressDataScope.PRIVATE_CONTENT.id) ?: true)
+        mutableStateOf(initialTask?.authConfig?.allowedCloudScopes?.contains(CloudEgressDataScope.PRIVATE_CONTENT.id) ?: false)
+    }
+    var selectedMemoryIds by remember {
+        mutableStateOf(initialTask?.authConfig?.authorizedMemoryIds?.toSet() ?: emptySet())
     }
     var notifyOnComplete by remember { mutableStateOf(initialTask?.authConfig?.notifyOnComplete ?: true) }
     var pendingDraftForAuthReview by remember { mutableStateOf<ScheduledTask?>(null) }
@@ -600,7 +607,8 @@ private fun TaskEditorDialog(
                 providerName = if (taskType == ProactiveTaskType.AI) activeCfg?.providerName else null,
                 providerFingerprint = if (taskType == ProactiveTaskType.AI) activeCfg?.computeFingerprint() else null,
                 notifyOnComplete = notifyOnComplete,
-                notifyPrivacyMode = TaskAuthorizationConfig.PRIVACY_MODE_TITLE_ONLY
+                notifyPrivacyMode = TaskAuthorizationConfig.PRIVACY_MODE_TITLE_ONLY,
+                authorizedMemoryIds = if (taskType == ProactiveTaskType.AI) selectedMemoryIds.sorted() else emptyList()
             )
         )
     }
@@ -821,6 +829,40 @@ private fun TaskEditorDialog(
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF92400E)
                     )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        stringResource(R.string.proactive_field_memories),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (activeMemories.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.proactive_memories_empty_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        activeMemories.forEach { mem ->
+                            val memChecked = mem.memoryId in selectedMemoryIds
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Checkbox(
+                                    checked = memChecked,
+                                    onCheckedChange = { checked ->
+                                        selectedMemoryIds = if (checked) {
+                                            selectedMemoryIds + mem.memoryId
+                                        } else {
+                                            selectedMemoryIds - mem.memoryId
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("chk_task_mem_${mem.memoryId}")
+                                )
+                                Text(
+                                    text = "${mem.subject} (r${mem.revision})",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -910,6 +952,12 @@ private fun TaskAuthorizationReviewDialog(
                     )
                 }
                 Text(stringResource(R.string.proactive_auth_row_data, cloudDataSummary), style = MaterialTheme.typography.bodySmall)
+                if (draft.taskType == ProactiveTaskType.AI) {
+                    Text(
+                        stringResource(R.string.proactive_review_memories, draft.authConfig.authorizedMemoryIds.size),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 Text(stringResource(R.string.proactive_auth_row_notif), style = MaterialTheme.typography.bodySmall)
                 Text(
                     text = stringResource(R.string.proactive_auth_security_note),

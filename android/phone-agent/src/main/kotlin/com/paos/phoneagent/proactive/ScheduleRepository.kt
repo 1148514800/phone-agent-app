@@ -93,11 +93,19 @@ class ScheduleRepository(
         dao.getRun(occurrenceId)?.toDomain()
 
     /**
-     * Marks any previously-RUNNING task rows as INTERRUPTED on process startup so a crash mid-execution
-     * never silently re-runs uncertain cloud model calls (Phase 3.5 Section 6).
+     * Marks only pre-startup `RUNNING` task rows (`startedAtEpochMs < cutoffEpochMs`) as INTERRUPTED
+     * so a crash mid-execution never silently re-runs uncertain cloud model calls, while never
+     * interrupting newly claimed active runs (Phase 3.6 Section 2.3).
      */
-    suspend fun markInterruptedRunsOnStartup(nowEpochMs: Long = System.currentTimeMillis()): Int =
-        dao.markRunningAsInterrupted(nowEpochMs)
+    suspend fun markInterruptedRunsOnStartup(
+        nowEpochMs: Long = System.currentTimeMillis(),
+        cutoffEpochMs: Long = nowEpochMs,
+        excludeOccurrenceId: String? = null
+    ): Int = dao.markStaleRunningAsInterrupted(
+        nowEpochMs = nowEpochMs,
+        cutoffEpochMs = cutoffEpochMs,
+        excludeOccurrenceId = excludeOccurrenceId.orEmpty()
+    )
 
     /**
      * Saves or updates a scheduled task transactionally, enforcing the enabled task cap (default 10).
@@ -142,13 +150,66 @@ class ScheduleRepository(
         }
     }
 
+    /**
+     * Phase 3.6 Section 2.2: Conditional state transition so stale workers can NEVER overwrite
+     * a user's concurrent edit/pause or re-enable a paused task. Returns true only if the row
+     * still matched `[expectedRevision]` and `[expectedEnabled]`.
+     */
+    suspend fun updateTaskScheduleStateConditional(
+        taskId: String,
+        expectedRevision: Int,
+        expectedEnabled: Boolean,
+        enabled: Boolean,
+        nextRunAtEpochMs: Long?,
+        lastRunAtEpochMs: Long? = null,
+        lastRunStatus: TaskRunStatus? = null,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Boolean = database.withTransaction {
+        val existing = dao.getTask(taskId) ?: return@withTransaction false
+        if (existing.revision != expectedRevision || existing.enabled != expectedEnabled) {
+            return@withTransaction false
+        }
+        if (enabled && !existing.enabled) {
+            val enabledCount = dao.countEnabledTasks()
+            if (enabledCount >= TaskAuthorizationConfig.MAX_ENABLED_TASKS) {
+                return@withTransaction false
+            }
+        }
+        dao.updateTaskScheduleStateIfMatches(
+            taskId = taskId,
+            expectedRevision = expectedRevision,
+            expectedEnabled = expectedEnabled,
+            enabled = enabled,
+            nextRunAtEpochMs = nextRunAtEpochMs,
+            lastRunAtEpochMs = lastRunAtEpochMs,
+            lastRunStatus = lastRunStatus?.name,
+            updatedAtEpochMs = nowEpochMs
+        ) > 0
+    }
+
+    suspend fun updateTaskLastRunConditional(
+        taskId: String,
+        expectedRevision: Int,
+        lastRunAtEpochMs: Long,
+        lastRunStatus: TaskRunStatus,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Boolean = dao.updateTaskLastRunIfRevisionMatches(
+        taskId = taskId,
+        expectedRevision = expectedRevision,
+        lastRunAtEpochMs = lastRunAtEpochMs,
+        lastRunStatus = lastRunStatus.name,
+        updatedAtEpochMs = nowEpochMs
+    ) > 0
+
     suspend fun deleteTask(taskId: String) {
         dao.deleteTask(taskId)
     }
 
     /**
-     * Atomically claims an occurrence ID inside a Room transaction.
-     * Returns `true` ONLY for the single winner; duplicate WorkManager callbacks receive `false`.
+     * Atomically claims an occurrence ID inside a Room transaction (Phase 3.6 Section 2.2).
+     * Validates live `revision`, `enabled`, `nextRunAtEpochMs`, and optional [claimValidator]
+     * inside the SAME transaction as `INSERT OR IGNORE` on `@PrimaryKey occurrenceId`.
+     * Returns `true` ONLY for the single valid winner; duplicate or stale Worker callbacks receive `false`.
      */
     suspend fun tryClaimRunAtomically(
         occurrenceId: String,
@@ -159,9 +220,20 @@ class ScheduleRepository(
         startedAtEpochMs: Long? = System.currentTimeMillis(),
         errorCode: String? = null,
         summaryText: String = "",
-        completedAtEpochMs: Long? = null
+        completedAtEpochMs: Long? = null,
+        requireEnabled: Boolean = false,
+        expectedNextRunAtEpochMs: Long? = null,
+        claimValidator: ((ScheduledTask) -> Boolean)? = null
     ): Boolean = database.withTransaction {
-        if (dao.getTask(taskId) == null) return@withTransaction false
+        val liveEntity = dao.getTask(taskId) ?: return@withTransaction false
+        if (liveEntity.revision != taskRevision) return@withTransaction false
+        if (requireEnabled && !liveEntity.enabled) return@withTransaction false
+        if (expectedNextRunAtEpochMs != null && liveEntity.nextRunAtEpochMs != expectedNextRunAtEpochMs) {
+            return@withTransaction false
+        }
+        if (claimValidator != null && !claimValidator(liveEntity.toDomain())) {
+            return@withTransaction false
+        }
         val encSummary = if (summaryText.isEmpty()) "" else cipher.encrypt(summaryText, runSummaryAad(occurrenceId))
         val rowId = dao.insertRunIgnoreConflict(
             ScheduledTaskRunEntity(
@@ -189,7 +261,8 @@ class ScheduleRepository(
         errorCode: String?,
         toolRecords: List<ToolExecutionRecord>,
         notificationStatus: NotificationDeliveryStatus,
-        completedAtEpochMs: Long = System.currentTimeMillis()
+        completedAtEpochMs: Long = System.currentTimeMillis(),
+        memoryProvenanceTokens: Set<String> = emptySet()
     ) {
         val encSummary = if (resultSummary.isEmpty()) "" else cipher.encrypt(resultSummary, runSummaryAad(occurrenceId))
         val dtos = toolRecords.map { r ->
@@ -208,6 +281,7 @@ class ScheduleRepository(
             )
         }
         val toolsJson = json.encodeToString(ListSerializer(ToolSummaryDto.serializer()), dtos)
+        val memCsv = memoryProvenanceTokens.map { it.trim() }.filter { it.isNotEmpty() }.sorted().joinToString(",")
         dao.completeRun(
             occurrenceId = occurrenceId,
             status = status.name,
@@ -216,9 +290,35 @@ class ScheduleRepository(
             encryptedResultSummary = encSummary,
             errorCode = errorCode,
             toolSummariesJson = toolsJson,
-            notificationStatus = notificationStatus.name
+            notificationStatus = notificationStatus.name,
+            memoryProvenanceCsv = memCsv
         )
     }
+
+    /**
+     * Phase 3.6 Section 11.4: Redacts encrypted proactive task summaries derived from a revoked,
+     * disabled, updated, or deleted long-term memory.
+     */
+    suspend fun redactRunsForRevokedMemory(memoryId: String, revokedRevision: Int? = null): Int =
+        database.withTransaction {
+            val rows = dao.listRunsWithMemoryProvenance()
+            val prefix = "$memoryId:"
+            val exact = revokedRevision?.let { "$memoryId:r$it" }
+            var redacted = 0
+            for (row in rows) {
+                val tokens = row.memoryProvenanceCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                val matches = if (exact != null) {
+                    tokens.any { it == exact || it == memoryId }
+                } else {
+                    tokens.any { it == memoryId || it.startsWith(prefix) }
+                }
+                if (matches) {
+                    dao.redactRunSummary(row.occurrenceId, "")
+                    redacted += 1
+                }
+            }
+            redacted
+        }
 
     suspend fun updateNotificationStatus(occurrenceId: String, status: NotificationDeliveryStatus) {
         dao.updateNotificationStatus(occurrenceId, status.name)
@@ -314,7 +414,12 @@ class ScheduleRepository(
             errorCode = errorCode,
             toolRecords = records,
             notificationStatus = runCatching { NotificationDeliveryStatus.valueOf(notificationStatus) }
-                .getOrDefault(NotificationDeliveryStatus.NOT_NEEDED)
+                .getOrDefault(NotificationDeliveryStatus.NOT_NEEDED),
+            usedMemoryProvenance = memoryProvenanceCsv
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
         )
     }
 
@@ -343,6 +448,7 @@ class ScheduleRepository(
             if (pAuth.allowedCloudScopes != uAuth.allowedCloudScopes) return true
             if (pAuth.providerFingerprint != uAuth.providerFingerprint) return true
             if (pAuth.notifyPrivacyMode != uAuth.notifyPrivacyMode) return true
+            if (pAuth.authorizedMemoryIds.toSet() != uAuth.authorizedMemoryIds.toSet()) return true
             return false
         }
     }

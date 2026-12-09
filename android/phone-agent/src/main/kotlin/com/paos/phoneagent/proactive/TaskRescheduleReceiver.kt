@@ -20,9 +20,10 @@ class TaskRescheduleReceiver : BroadcastReceiver() {
         if (action !in HANDLED_ACTIONS) return
         val app = context.applicationContext as? PhoneAgentApplication ?: return
         val pending = goAsync()
+        val isClockChange = action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                app.proactiveTaskEngine.reconcileAllSchedules()
+                app.proactiveTaskEngine.reconcileAllSchedules(clockChanged = isClockChange)
             } finally {
                 pending.finish()
             }

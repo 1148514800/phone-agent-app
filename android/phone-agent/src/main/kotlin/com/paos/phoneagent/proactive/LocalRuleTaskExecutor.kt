@@ -50,11 +50,13 @@ class LocalRuleTaskExecutor(
         val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
         val toolRecords = mutableListOf<ToolExecutionRecord>()
 
+        var nextSeq = 1
+
         suspend fun invokeReadTool(
             aapToolName: String,
-            args: JsonObject,
-            seq: Int
+            args: JsonObject
         ): Pair<JsonObject?, String?> {
+            val seq = nextSeq++
             livePolicyRecheck()?.let { reason ->
                 return null to "POLICY_REVOKED:$reason"
             }
@@ -99,17 +101,83 @@ class LocalRuleTaskExecutor(
             }
         }
 
+        data class PaginatedResult(
+            val items: List<JsonObject>,
+            val truncated: Boolean,
+            val errorCode: String?,
+            val succeededAtLeastOnePage: Boolean
+        )
+
+        /**
+         * Phase 3.6 Section 2.5: Paginated bounded read for local rule tasks.
+         * Explicitly reports `truncated = true` when data exceeds the pagination cap or when a subsequent
+         * page fails, so the summary NEVER claims all records were queried!
+         */
+        suspend fun paginatedReadList(
+            aapToolName: String,
+            buildArgs: (limit: Int, offset: Int) -> JsonObject
+        ): PaginatedResult {
+            val collected = mutableListOf<JsonObject>()
+            var offset = 0
+            var succeededPages = 0
+            var truncated = false
+            var lastErr: String? = null
+
+            for (page in 0 until MAX_PAGES_PER_TOOL) {
+                val (output, err) = invokeReadTool(aapToolName, buildArgs(DEFAULT_PAGE_SIZE, offset))
+                if (output == null) {
+                    lastErr = err
+                    if (succeededPages > 0) {
+                        truncated = true
+                    }
+                    break
+                }
+                succeededPages += 1
+                val pageItems = extractJsonObjects(output["items"])
+                collected.addAll(pageItems)
+
+                val hasMoreFlag = output.boolOrNull("hasMore")
+                val totalCount = output.intOrNull("total") ?: output.intOrNull("totalCount")
+                val reachedEnd = when {
+                    hasMoreFlag == false -> true
+                    totalCount != null && collected.size >= totalCount -> true
+                    pageItems.isEmpty() -> true
+                    hasMoreFlag == null && totalCount == null && pageItems.size < DEFAULT_PAGE_SIZE -> true
+                    else -> false
+                }
+                if (reachedEnd) {
+                    break
+                }
+                offset += pageItems.size
+                if (page == MAX_PAGES_PER_TOOL - 1) {
+                    truncated = true
+                }
+            }
+            return PaginatedResult(
+                items = collected,
+                truncated = truncated,
+                errorCode = if (truncated && lastErr == null) "DATA_TRUNCATED_PARTIAL" else lastErr,
+                succeededAtLeastOnePage = succeededPages > 0
+            )
+        }
+
+        fun truncationSuffix(inspectedCount: Int): String = if (isZhLocale) {
+            "\n（注意：数据量超过单次分页上限或部分分页失败，仅检查了前 $inspectedCount 条记录，并非全部数据。）"
+        } else {
+            "\n(Note: results exceeded the pagination cap or a later page failed; only the first $inspectedCount item(s) were inspected, so data is incomplete.)"
+        }
+
         return when (kind) {
             RuleTaskKind.UPCOMING_TODOS -> {
-                val (output, err) = invokeReadTool(
-                    aapToolName = "todo.list",
-                    args = buildJsonObject {
+                val pageRes = paginatedReadList("todo.list") { limit, offset ->
+                    buildJsonObject {
                         put("status", "pending")
-                        put("limit", 50)
-                    },
-                    seq = 1
-                )
-                if (output == null) {
+                        put("limit", limit)
+                        if (offset > 0) put("offset", offset)
+                    }
+                }
+                if (!pageRes.succeededAtLeastOnePage) {
+                    val err = pageRes.errorCode
                     return LocalRuleExecutionOutcome(
                         status = if (err?.startsWith("POLICY_REVOKED") == true) TaskRunStatus.NEEDS_AUTHORIZATION else TaskRunStatus.FAILED,
                         summary = if (isZhLocale) "无法查询待办数据（$err）。" else "Failed to query todos ($err).",
@@ -117,7 +185,7 @@ class LocalRuleTaskExecutor(
                         toolRecords = toolRecords
                     )
                 }
-                val items = extractJsonObjects(output["items"])
+                val items = pageRes.items
                 val horizonDate = today.plusDays(2)
                 val matched = items.filter { item ->
                     val due = parseDueDate(item)
@@ -126,11 +194,11 @@ class LocalRuleTaskExecutor(
                     isUpcomingOrOverdue || priority == "high"
                 }.sortedWith(compareBy<JsonObject>({ parseDueDate(it) ?: LocalDate.MAX }, { priorityRank(it.str("priority")) }))
 
-                val summary = if (matched.isEmpty()) {
+                val baseSummary = if (matched.isEmpty()) {
                     if (isZhLocale) {
-                        "本地待办检查完成：共有 ${items.size} 条未完成待办，目前无即将到期或高优先级待办。"
+                        "本地待办检查完成：已检查 ${items.size} 条未完成待办，目前无即将到期或高优先级待办。"
                     } else {
-                        "Local todo check complete: ${items.size} pending todo(s), none due soon or high priority."
+                        "Local todo check complete: inspected ${items.size} pending todo(s), none due soon or high priority."
                     }
                 } else {
                     val lines = matched.take(10).map { item ->
@@ -140,24 +208,26 @@ class LocalRuleTaskExecutor(
                         "- [$pri] $title ($due)"
                     }
                     if (isZhLocale) {
-                        "本地待办检查完成：发现 ${matched.size} 条即将到期/高优先级待办（共 ${items.size} 条未完成）：\n${lines.joinToString("\n")}"
+                        "本地待办检查完成：发现 ${matched.size} 条即将到期/高优先级待办（已检查 ${items.size} 条未完成）：\n${lines.joinToString("\n")}"
                     } else {
-                        "Local todo check complete: ${matched.size} upcoming/high-priority todo(s) out of ${items.size} pending:\n${lines.joinToString("\n")}"
+                        "Local todo check complete: ${matched.size} upcoming/high-priority todo(s) out of ${items.size} inspected pending:\n${lines.joinToString("\n")}"
                     }
                 }
-                LocalRuleExecutionOutcome(TaskRunStatus.COMPLETED, summary, null, toolRecords)
+                val finalSummary = if (pageRes.truncated) baseSummary + truncationSuffix(items.size) else baseSummary
+                val finalStatus = if (pageRes.truncated) TaskRunStatus.PARTIAL else TaskRunStatus.COMPLETED
+                LocalRuleExecutionOutcome(finalStatus, finalSummary, pageRes.errorCode, toolRecords)
             }
 
             RuleTaskKind.OVERDUE_TODOS -> {
-                val (output, err) = invokeReadTool(
-                    aapToolName = "todo.list",
-                    args = buildJsonObject {
+                val pageRes = paginatedReadList("todo.list") { limit, offset ->
+                    buildJsonObject {
                         put("status", "pending")
-                        put("limit", 50)
-                    },
-                    seq = 1
-                )
-                if (output == null) {
+                        put("limit", limit)
+                        if (offset > 0) put("offset", offset)
+                    }
+                }
+                if (!pageRes.succeededAtLeastOnePage) {
+                    val err = pageRes.errorCode
                     return LocalRuleExecutionOutcome(
                         status = if (err?.startsWith("POLICY_REVOKED") == true) TaskRunStatus.NEEDS_AUTHORIZATION else TaskRunStatus.FAILED,
                         summary = if (isZhLocale) "无法查询待办数据（$err）。" else "Failed to query todos ($err).",
@@ -165,44 +235,46 @@ class LocalRuleTaskExecutor(
                         toolRecords = toolRecords
                     )
                 }
-                val items = extractJsonObjects(output["items"])
+                val items = pageRes.items
                 val overdue = items.filter { item ->
                     val due = parseDueDate(item)
                     due != null && due.isBefore(today)
                 }.sortedBy { parseDueDate(it) }
 
-                val summary = if (overdue.isEmpty()) {
+                val baseSummary = if (overdue.isEmpty()) {
                     if (isZhLocale) {
-                        "逾期待办检查完成：当前无逾期待办（未完成共 ${items.size} 条）。"
+                        "逾期待办检查完成：已检查 ${items.size} 条未完成待办，暂未发现逾期待办。"
                     } else {
-                        "Overdue todo check complete: 0 overdue todos (${items.size} pending total)."
+                        "Overdue todo check complete: 0 overdue todos found among ${items.size} inspected pending item(s)."
                     }
                 } else {
                     val lines = overdue.take(10).map { item ->
                         "- [${item.str("priority").uppercase()}] ${item.str("title")} (${item.str("dueDate")})"
                     }
                     if (isZhLocale) {
-                        "逾期待办检查完成：共 ${overdue.size} 条逾期待办：\n${lines.joinToString("\n")}"
+                        "逾期待办检查完成：发现 ${overdue.size} 条逾期待办（已检查 ${items.size} 条未完成）：\n${lines.joinToString("\n")}"
                     } else {
-                        "Overdue todo check complete: ${overdue.size} overdue todo(s):\n${lines.joinToString("\n")}"
+                        "Overdue todo check complete: ${overdue.size} overdue todo(s) among ${items.size} inspected pending:\n${lines.joinToString("\n")}"
                     }
                 }
-                LocalRuleExecutionOutcome(TaskRunStatus.COMPLETED, summary, null, toolRecords)
+                val finalSummary = if (pageRes.truncated) baseSummary + truncationSuffix(items.size) else baseSummary
+                val finalStatus = if (pageRes.truncated) TaskRunStatus.PARTIAL else TaskRunStatus.COMPLETED
+                LocalRuleExecutionOutcome(finalStatus, finalSummary, pageRes.errorCode, toolRecords)
             }
 
             RuleTaskKind.TODAY_SCHEDULE -> {
                 val startIso = today.atStartOfDay(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
                 val endIso = today.plusDays(1).atStartOfDay(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-                val (output, err) = invokeReadTool(
-                    aapToolName = "calendar.list",
-                    args = buildJsonObject {
+                val pageRes = paginatedReadList("calendar.list") { limit, offset ->
+                    buildJsonObject {
                         put("rangeStart", startIso)
                         put("rangeEnd", endIso)
-                        put("limit", 50)
-                    },
-                    seq = 1
-                )
-                if (output == null) {
+                        put("limit", limit)
+                        if (offset > 0) put("offset", offset)
+                    }
+                }
+                if (!pageRes.succeededAtLeastOnePage) {
+                    val err = pageRes.errorCode
                     return LocalRuleExecutionOutcome(
                         status = if (err?.startsWith("POLICY_REVOKED") == true) TaskRunStatus.NEEDS_AUTHORIZATION else TaskRunStatus.FAILED,
                         summary = if (isZhLocale) "无法查询当日日程（$err）。" else "Failed to query today's calendar ($err).",
@@ -210,79 +282,86 @@ class LocalRuleTaskExecutor(
                         toolRecords = toolRecords
                     )
                 }
-                val events = extractJsonObjects(output["items"])
-                val summary = if (events.isEmpty()) {
+                val events = pageRes.items
+                val baseSummary = if (events.isEmpty()) {
                     if (isZhLocale) "今日（$today）暂无已安排日程。" else "No calendar events scheduled for today ($today)."
                 } else {
                     val lines = events.take(10).map { ev ->
                         "- ${ev.str("startAt")} ~ ${ev.str("endAt")}: ${ev.str("title")}"
                     }
                     if (isZhLocale) {
-                        "今日（$today）共有 ${events.size} 条日程：\n${lines.joinToString("\n")}"
+                        "今日（$today）已查询到 ${events.size} 条日程：\n${lines.joinToString("\n")}"
                     } else {
-                        "Today ($today) has ${events.size} scheduled event(s):\n${lines.joinToString("\n")}"
+                        "Today ($today) has ${events.size} scheduled event(s) retrieved:\n${lines.joinToString("\n")}"
                     }
                 }
-                LocalRuleExecutionOutcome(TaskRunStatus.COMPLETED, summary, null, toolRecords)
+                val finalSummary = if (pageRes.truncated) baseSummary + truncationSuffix(events.size) else baseSummary
+                val finalStatus = if (pageRes.truncated) TaskRunStatus.PARTIAL else TaskRunStatus.COMPLETED
+                LocalRuleExecutionOutcome(finalStatus, finalSummary, pageRes.errorCode, toolRecords)
             }
 
             RuleTaskKind.DAILY_TASK_STATS -> {
                 var successCount = 0
+                var anyTruncated = false
                 val parts = mutableListOf<String>()
                 var lastErr: String? = null
 
-                val (todoOut, todoErr) = invokeReadTool(
-                    aapToolName = "todo.list",
-                    args = buildJsonObject {
+                val todoRes = paginatedReadList("todo.list") { limit, offset ->
+                    buildJsonObject {
                         put("status", "all")
-                        put("limit", 50)
-                    },
-                    seq = 1
-                )
-                if (todoOut != null) {
+                        put("limit", limit)
+                        if (offset > 0) put("offset", offset)
+                    }
+                }
+                if (todoRes.succeededAtLeastOnePage) {
                     successCount += 1
-                    val allTodos = extractJsonObjects(todoOut["items"])
+                    val allTodos = todoRes.items
                     val completed = allTodos.count { it.str("status").equals("completed", ignoreCase = true) }
                     val pending = allTodos.count { !it.str("status").equals("completed", ignoreCase = true) }
                     val overdue = allTodos.count { item ->
                         !item.str("status").equals("completed", ignoreCase = true) &&
                             parseDueDate(item)?.isBefore(today) == true
                     }
-                    parts.add(
-                        if (isZhLocale) {
-                            "待办统计：已完成 $completed 条，未完成 $pending 条（其中逾期 $overdue 条）。"
-                        } else {
-                            "Todo stats: $completed completed, $pending pending ($overdue overdue)."
-                        }
-                    )
+                    val line = if (isZhLocale) {
+                        "待办统计：已完成 $completed 条，未完成 $pending 条（其中逾期 $overdue 条）。"
+                    } else {
+                        "Todo stats: $completed completed, $pending pending ($overdue overdue)."
+                    }
+                    parts.add(if (todoRes.truncated) line + truncationSuffix(allTodos.size) else line)
+                    if (todoRes.truncated) {
+                        anyTruncated = true
+                        lastErr = todoRes.errorCode
+                    }
                 } else {
-                    lastErr = todoErr
+                    lastErr = todoRes.errorCode
                 }
 
                 if (resolvedTools.any { it.aapToolName == "calendar.list" }) {
                     val startIso = today.atStartOfDay(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
                     val endIso = today.plusDays(1).atStartOfDay(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-                    val (calOut, calErr) = invokeReadTool(
-                        aapToolName = "calendar.list",
-                        args = buildJsonObject {
+                    val calRes = paginatedReadList("calendar.list") { limit, offset ->
+                        buildJsonObject {
                             put("rangeStart", startIso)
                             put("rangeEnd", endIso)
-                            put("limit", 50)
-                        },
-                        seq = 2
-                    )
-                    if (calOut != null) {
+                            put("limit", limit)
+                            if (offset > 0) put("offset", offset)
+                        }
+                    }
+                    if (calRes.succeededAtLeastOnePage) {
                         successCount += 1
-                        val events = extractJsonObjects(calOut["items"])
-                        parts.add(
-                            if (isZhLocale) {
-                                "今日日程：共 ${events.size} 条安排。"
-                            } else {
-                                "Today's calendar: ${events.size} event(s)."
-                            }
-                        )
+                        val events = calRes.items
+                        val line = if (isZhLocale) {
+                            "今日日程：已查询到 ${events.size} 条安排。"
+                        } else {
+                            "Today's calendar: ${events.size} event(s) retrieved."
+                        }
+                        parts.add(if (calRes.truncated) line + truncationSuffix(events.size) else line)
+                        if (calRes.truncated) {
+                            anyTruncated = true
+                            lastErr = calRes.errorCode
+                        }
                     } else {
-                        lastErr = calErr
+                        lastErr = calRes.errorCode
                     }
                 }
 
@@ -294,7 +373,7 @@ class LocalRuleTaskExecutor(
                         toolRecords = toolRecords
                     )
                 } else {
-                    val status = if (lastErr != null) TaskRunStatus.PARTIAL else TaskRunStatus.COMPLETED
+                    val status = if (lastErr != null || anyTruncated) TaskRunStatus.PARTIAL else TaskRunStatus.COMPLETED
                     LocalRuleExecutionOutcome(status, parts.joinToString("\n"), lastErr, toolRecords)
                 }
             }
@@ -309,6 +388,12 @@ class LocalRuleTaskExecutor(
     private fun JsonObject.str(key: String): String =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
 
+    private fun JsonObject.boolOrNull(key: String): Boolean? =
+        (this[key] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+
+    private fun JsonObject.intOrNull(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.content?.toIntOrNull()
+
     private fun parseDueDate(item: JsonObject): LocalDate? {
         val raw = item.str("dueDate").trim()
         if (raw.length < 10) return null
@@ -320,5 +405,10 @@ class LocalRuleTaskExecutor(
         "normal", "medium" -> 1
         "low" -> 2
         else -> 3
+    }
+
+    companion object {
+        const val DEFAULT_PAGE_SIZE = 50
+        const val MAX_PAGES_PER_TOOL = 5
     }
 }

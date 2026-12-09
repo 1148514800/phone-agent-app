@@ -73,5 +73,7 @@ data class ScheduledTaskRunEntity(
     val errorCode: String? = null,
     /** Privacy-safe JSON list of ToolExecutionSummaryDto (never stores raw private bodies/args). */
     val toolSummariesJson: String = "[]",
-    val notificationStatus: String = "NOT_NEEDED"
+    val notificationStatus: String = "NOT_NEEDED",
+    /** Phase 3.6 Section 11.4: Comma-separated `memoryId:r<rev>` tokens used during this AI task run. */
+    val memoryProvenanceCsv: String = ""
 )

@@ -136,6 +136,7 @@ class LocalizationResourcesIntegrityTest {
             File(root, "android/phone-agent/src/main/kotlin/com/paos/phoneagent/ui/MainActivity.kt"),
             File(root, "android/phone-agent/src/main/kotlin/com/paos/phoneagent/ui/ChatHistoryComponents.kt"),
             File(root, "android/phone-agent/src/main/kotlin/com/paos/phoneagent/ui/TasksTabScreen.kt"),
+            File(root, "android/phone-agent/src/main/kotlin/com/paos/phoneagent/ui/MemoryScreens.kt"),
             File(root, "android/phone-agent/src/main/kotlin/com/paos/phoneagent/ui/DevicesScreen.kt"),
             File(root, "android/phone-agent/src/main/kotlin/com/paos/phoneagent/ui/AdvancedDebugConsole.kt")
         )

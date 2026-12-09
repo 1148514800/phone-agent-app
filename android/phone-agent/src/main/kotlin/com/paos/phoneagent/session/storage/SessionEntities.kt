@@ -50,7 +50,9 @@ data class ChatMessageEntity(
     val usedOneTimeEgress: Boolean = false,
     /** 0 = legacy Phase 3.4 row with unknown provenance (conservatively redacted on revocation); >= 1 = tracked. */
     val provenanceVersion: Int = 1,
-    val redactedByRevocation: Boolean = false
+    val redactedByRevocation: Boolean = false,
+    /** Phase 3.6 Section 11.4: Comma-separated `memoryId:r<rev>` tokens relied upon to generate this message. */
+    val memoryProvenanceCsv: String = ""
 )
 
 /**

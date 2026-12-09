@@ -35,8 +35,8 @@ android {
         applicationId = "com.paos.phoneagent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.4.5"
+        versionCode = 11
+        versionName = "0.4.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PAOS_CERT_SHA256", "\"$pinnedCertSha256\"")
@@ -92,6 +92,7 @@ android {
 dependencies {
     implementation(project(":android:phone-gateway"))
     implementation(project(":android:agent-core"))
+    implementation(project(":android:memory-core"))
     implementation(project(":android:model-openai-compatible"))
     implementation(project(":android:app-locale"))
 

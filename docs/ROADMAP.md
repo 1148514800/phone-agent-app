@@ -87,6 +87,16 @@ Goal: Close Phase 3.4 security/lifecycle pre-fixes and deliver user-configured p
 
 ---
 
+## Phase 3.6 (`v0.4.6`) — Long-Term Memory & Personal Knowledge System — COMPLETED
+
+Goal: Close all Phase 3.5 scheduling/revocation pre-fixes and build an independent, encrypted, user-confirmed, independently authorized Long-Term Memory Engine (`:android:memory-core` + `paos_memory.db`) without vector DBs, embeddings, or background unsupervised extraction.
+
+- **Phase 3.5 Pre-Fixes**: `ProactiveDao.@Upsert` preserving run history & `occurrenceId` dedup across task edits; `TOO_EARLY` refusal + transactional atomic claim + conditional schedule updates preventing stale workers from overwriting pauses/edits; WorkManager `paos_occ_<occurrenceId>` reconciliation preserving valid enqueued/running workers + `NonCancellable` cleanup & startup cutoff isolation; immediate redaction of in-flight `STREAMING` placeholders on authorization revocation (zero partial text residue); paginated `LocalRuleTaskExecutor` (`PARTIAL` on truncation), `allowCloudPrivate = false` default, `RunCoordinator` lock on safe retry, and post-persistence notification delivery.
+- **Long-Term Memory Engine**: Pure-JVM `:android:memory-core` (`MemoryModels`, `MemorySecretGuard`, `MemoryExtractor`, `DeterministicLocalMemoryRetriever`, `MemoryPolicy`, `MemoryContextBuilder`, `MemoryLifecycleManager`); encrypted Room `paos_memory.db` (`AndroidKeyStore` AES-256-GCM per-field AADs, zero plaintext FTS index, `deleted_memories` tombstones); formal Room migrations `paos_sessions.db` `MIGRATION_2_3` & `paos_proactive.db` `MIGRATION_1_2` for `memoryProvenanceCsv`; strict separation of local, foreground-cloud, and background-task memory grants (default DENY); Settings -> **Long-Term Memory / 长期记忆** UI, Chat `"Save as Memory"` + expandable `"Used N relevant memories"` badge, and AI task memory selector.
+- **Gate Status**: **199 distinct / 201 total automated test executions PASS** (`137` JVM/unit/real-mTLS/integrity + `62` distinct / `64` executed Android Emulator E2E including real WorkManager personalized AI briefing, memory prompt-injection defense, raw SQLite `paos_memory.db` ciphertext audit, cold-restart verification, bilingual screenshots, and Logcat zero-leak audit). Real Cloud Model live runs, Physical Android Phone (Criterion O / OEM Doze / reboot), and Android <= 12 persistence remain **`BLOCKED`** pending hardware/API key; the three Phase 3.1 audit P1 remote security items remain explicitly open for Phase 4 (see [`docs/MEMORY_ENGINE.md`](MEMORY_ENGINE.md), [`docs/MEMORY_POLICY.md`](MEMORY_POLICY.md), and [`docs/PHASE3_6_REPORT.md`](PHASE3_6_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

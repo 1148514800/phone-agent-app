@@ -162,6 +162,13 @@ object LocalizedStatusFormatter {
             R.string.session_notice_background_task_running,
             detail ?: ""
         )
+        SessionNoticeCode.MEMORY_SECRET_REJECTED -> context.getString(
+            R.string.session_notice_memory_secret_rejected,
+            detail ?: "SECRET"
+        )
+        SessionNoticeCode.MEMORY_CANDIDATE_PROMPT -> context.getString(
+            R.string.session_notice_memory_candidate_prompt
+        )
     }
 
     fun formatChatMessageText(context: Context, msg: ChatUiMessage): String {

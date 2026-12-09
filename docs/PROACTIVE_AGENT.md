@@ -76,3 +76,17 @@ Before enabling any task, the **Authorize Scheduled Task** review screen explici
 - Uses deterministic notification IDs derived from `occurrenceId` (`stableNotificationId`) to prevent duplicate alerts.
 - Tapping a notification deep-links directly into the **Tasks** tab and opens that specific run detail (`ACTION_OPEN_PROACTIVE_RUN`).
 - Zero full-screen intents and zero notification action buttons that trigger background writes.
+
+---
+
+## 6. Phase 3.6 (`v0.4.6`) Scheduling Hardening & Personalized Task Memories
+
+- **Scheduling & History Hardening**:
+  - `ProactiveDao.upsertTask` uses Room `@Upsert` (never `@Insert(REPLACE)`), preserving all historical `scheduled_task_runs` and `occurrenceId` dedup records across task edits.
+  - `TOO_EARLY` triggers reschedule and return `null` with zero execution; atomic claiming validates `revision`, `enabled`, `nextRunAtEpochMs`, execution window, and `globalPaused` transactionally; conditional SQL updates prevent stale workers from overwriting concurrent edits or re-enabling paused tasks.
+  - `TaskScheduler` tags work with `paos_occ_<occurrenceId>` so `reconcileAllSchedules` preserves active `ENQUEUED`/`RUNNING` instances; startup crash recovery isolates pre-startup `RUNNING` rows (`startedAtEpochMs < processStartEpochMs`) from newly claimed active runs; `NonCancellable` blocks guarantee terminal persistence, schedule advancement, and `RunCoordinator` lease release.
+  - `LocalRuleTaskExecutor` paginates bounded reads (`offset`/`hasMore`) and reports `PARTIAL` (`DATA_TRUNCATED_PARTIAL`) whenever results are truncated; AI tasks default `allowCloudPrivate = false`; system notifications are delivered strictly **after** `completeRun` persists the run outcome (`retryNotificationDelivery` never re-runs the Agent).
+- **Optional Task-Bound Personal Memories**:
+  - AI scheduled tasks may optionally select specific active memories from `paos_memory.db` (default OFF). Grants bind strictly to `(taskId, taskRevision, memoryId, memoryRevision, providerFingerprint)` and **never** inherit foreground chat memory grants.
+  - Background tasks cannot create, modify, or delete memories, and memory content never loosens `readOnlyOnly = true` or `allowRemoteDevices = false`.
+  - `ProactiveDatabase.MIGRATION_1_2` adds `memoryProvenanceCsv` to `scheduled_task_runs` so revoking/deleting/updating a memory immediately cancels affected runs and redacts derived summaries. Local rule tasks remain 0 HTTP calls.

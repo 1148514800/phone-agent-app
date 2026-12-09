@@ -17,6 +17,11 @@ import com.paos.gateway.SharedPrefsDevicePermissionStore
 import com.paos.gateway.SharedPrefsDeviceTrustStore
 import com.paos.gateway.SharedPrefsPermissionStore
 import com.paos.gateway.SharedPrefsRemoteOperationLedger
+import com.paos.locale.AppLocaleManager
+import com.paos.memory.MemoryLifecycleManager
+import com.paos.phoneagent.memory.MemoryDatabase
+import com.paos.phoneagent.memory.MemorySettingsStore
+import com.paos.phoneagent.memory.RoomMemoryRepository
 import com.paos.phoneagent.proactive.ProactiveDatabase
 import com.paos.phoneagent.proactive.ProactiveSettingsStore
 import com.paos.phoneagent.proactive.ProactiveTaskEngine
@@ -113,6 +118,13 @@ class PhoneAgentApplication : Application() {
     val chatContentCipher: AndroidKeystoreChatCipher by lazy { AndroidKeystoreChatCipher() }
     val sessionRepository: SessionRepository by lazy { SessionRepository(sessionDatabase, chatContentCipher) }
 
+    // Phase 3.6 Independent Encrypted Long-Term Memory Engine (`paos_memory.db`)
+    val memoryDatabase: MemoryDatabase by lazy { MemoryDatabase.create(this) }
+    val memoryCipher: AndroidKeystoreChatCipher by lazy { AndroidKeystoreChatCipher(RoomMemoryRepository.MEMORY_KEY_ALIAS) }
+    val memoryRepository: RoomMemoryRepository by lazy { RoomMemoryRepository(memoryDatabase, memoryCipher) }
+    val memorySettingsStore: MemorySettingsStore by lazy { MemorySettingsStore(this) }
+    val memoryLifecycleManager: MemoryLifecycleManager by lazy { MemoryLifecycleManager(memoryRepository) }
+
     /** Single unified RunCoordinator governing Manual Chat, Proactive AI Tasks, and Local Rule Tasks. */
     val runCoordinator: RunCoordinator by lazy { RunCoordinator() }
 
@@ -137,7 +149,12 @@ class PhoneAgentApplication : Application() {
             modelConfigStore = modelConfigStore,
             cloudEgressStore = cloudEgressStore,
             sessionRepository = sessionRepository,
-            runCoordinator = runCoordinator
+            runCoordinator = runCoordinator,
+            memoryManager = memoryLifecycleManager,
+            memorySettingsStore = memorySettingsStore,
+            isZhLocaleProvider = {
+                AppLocaleManager.createLocalizedContext(this).resources.configuration.locales[0]?.language == "zh"
+            }
         )
     }
 
@@ -162,7 +179,9 @@ class PhoneAgentApplication : Application() {
             agentRuntime = sessionController.sharedAgentRuntime,
             secureToolExecutor = secureToolExecutor,
             gateway = gateway,
-            modelConfigStore = modelConfigStore
+            modelConfigStore = modelConfigStore,
+            memoryManager = memoryLifecycleManager,
+            memorySettingsStore = memorySettingsStore
         )
     }
 }

@@ -28,7 +28,9 @@ data class ModelMessage(
     val toolName: String? = null,
     @Transient val providerFingerprint: String? = null,
     @Transient val egressProvenance: Set<CloudEgressGrantKey> = emptySet(),
-    @Transient val oneTimeEgressScoped: Boolean = false
+    @Transient val oneTimeEgressScoped: Boolean = false,
+    @Transient val memoryProvenance: Set<String> = emptySet(),
+    @Transient val oneTimeMemoryScoped: Boolean = false
 )
 
 data class ModelToolDefinition(

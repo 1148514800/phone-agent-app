@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -20,7 +21,12 @@ interface ProactiveDao {
     @Query("SELECT COUNT(*) FROM scheduled_tasks WHERE enabled = 1")
     suspend fun countEnabledTasks(): Int
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /**
+     * Phase 3.6 Section 2.1: Use Room `@Upsert` (INSERT or UPDATE in-place) instead of
+     * `OnConflictStrategy.REPLACE` so editing a task NEVER triggers `ForeignKey.CASCADE`
+     * and preserves all historical `scheduled_task_runs` and `occurrenceId` dedup records!
+     */
+    @Upsert
     suspend fun upsertTask(task: ScheduledTaskEntity)
 
     @Query(
@@ -37,6 +43,44 @@ interface ProactiveDao {
         lastRunStatus: String?,
         updatedAtEpochMs: Long
     )
+
+    /**
+     * Phase 3.6 Section 2.2: Conditional schedule state update guarding against stale workers
+     * overwriting user edits/pauses or re-enabling a paused task.
+     */
+    @Query(
+        "UPDATE scheduled_tasks SET enabled = :enabled, nextRunAtEpochMs = :nextRunAtEpochMs, " +
+            "lastRunAtEpochMs = COALESCE(:lastRunAtEpochMs, lastRunAtEpochMs), " +
+            "lastRunStatus = COALESCE(:lastRunStatus, lastRunStatus), " +
+            "updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE taskId = :taskId AND revision = :expectedRevision AND enabled = :expectedEnabled"
+    )
+    suspend fun updateTaskScheduleStateIfMatches(
+        taskId: String,
+        expectedRevision: Int,
+        expectedEnabled: Boolean,
+        enabled: Boolean,
+        nextRunAtEpochMs: Long?,
+        lastRunAtEpochMs: Long?,
+        lastRunStatus: String?,
+        updatedAtEpochMs: Long
+    ): Int
+
+    /**
+     * Phase 3.6 Section 2.2: Updates only lastRun metadata for manual runs without touching `enabled` or `nextRunAtEpochMs`.
+     */
+    @Query(
+        "UPDATE scheduled_tasks SET lastRunAtEpochMs = :lastRunAtEpochMs, " +
+            "lastRunStatus = :lastRunStatus, updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE taskId = :taskId AND revision = :expectedRevision"
+    )
+    suspend fun updateTaskLastRunIfRevisionMatches(
+        taskId: String,
+        expectedRevision: Int,
+        lastRunAtEpochMs: Long,
+        lastRunStatus: String,
+        updatedAtEpochMs: Long
+    ): Int
 
     @Query("DELETE FROM scheduled_tasks WHERE taskId = :taskId")
     suspend fun deleteTask(taskId: String)
@@ -64,7 +108,8 @@ interface ProactiveDao {
         "UPDATE scheduled_task_runs SET status = :status, runId = COALESCE(:runId, runId), " +
             "completedAtEpochMs = :completedAtEpochMs, encryptedResultSummary = :encryptedResultSummary, " +
             "errorCode = :errorCode, toolSummariesJson = :toolSummariesJson, " +
-            "notificationStatus = :notificationStatus WHERE occurrenceId = :occurrenceId"
+            "notificationStatus = :notificationStatus, memoryProvenanceCsv = :memoryProvenanceCsv " +
+            "WHERE occurrenceId = :occurrenceId"
     )
     suspend fun completeRun(
         occurrenceId: String,
@@ -74,15 +119,35 @@ interface ProactiveDao {
         encryptedResultSummary: String,
         errorCode: String?,
         toolSummariesJson: String,
-        notificationStatus: String
+        notificationStatus: String,
+        memoryProvenanceCsv: String
     )
+
+    @Query("SELECT * FROM scheduled_task_runs WHERE memoryProvenanceCsv != '' AND encryptedResultSummary != ''")
+    suspend fun listRunsWithMemoryProvenance(): List<ScheduledTaskRunEntity>
+
+    @Query(
+        "UPDATE scheduled_task_runs SET encryptedResultSummary = :encryptedResultSummary, " +
+            "errorCode = COALESCE(errorCode, 'MEMORY_REVOKED_REDACTED') WHERE occurrenceId = :occurrenceId"
+    )
+    suspend fun redactRunSummary(occurrenceId: String, encryptedResultSummary: String)
 
     @Query("UPDATE scheduled_task_runs SET notificationStatus = :notificationStatus WHERE occurrenceId = :occurrenceId")
     suspend fun updateNotificationStatus(occurrenceId: String, notificationStatus: String)
 
+    /**
+     * Phase 3.6 Section 2.3: Only marks pre-startup `RUNNING` rows (`startedAtEpochMs < cutoffEpochMs`)
+     * that are NOT the currently active occurrence, so cold-startup recovery never interrupts newly claimed runs.
+     */
     @Query(
         "UPDATE scheduled_task_runs SET status = 'INTERRUPTED', completedAtEpochMs = :nowEpochMs, " +
-            "errorCode = COALESCE(errorCode, 'PROCESS_INTERRUPTED') WHERE status = 'RUNNING'"
+            "errorCode = COALESCE(errorCode, 'PROCESS_INTERRUPTED') " +
+            "WHERE status = 'RUNNING' AND COALESCE(startedAtEpochMs, 0) < :cutoffEpochMs " +
+            "AND occurrenceId != :excludeOccurrenceId"
     )
-    suspend fun markRunningAsInterrupted(nowEpochMs: Long): Int
+    suspend fun markStaleRunningAsInterrupted(
+        nowEpochMs: Long,
+        cutoffEpochMs: Long,
+        excludeOccurrenceId: String
+    ): Int
 }

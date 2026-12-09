@@ -51,8 +51,20 @@ interface SessionDao {
     suspend fun redactMessage(messageId: String, encryptedContent: String, noticeCode: String)
 
     @Query(
+        "UPDATE chat_messages SET encryptedContent = :encryptedContent, messageStatus = 'REDACTED', " +
+            "noticeCode = :noticeCode, redactedByRevocation = 1 " +
+            "WHERE messageId = :messageId AND conversationId = :conversationId"
+    )
+    suspend fun forceRedactMessage(
+        conversationId: String,
+        messageId: String,
+        encryptedContent: String,
+        noticeCode: String
+    ): Int
+
+    @Query(
         "UPDATE chat_messages SET messageStatus = :newStatus, encryptedContent = :encryptedContent " +
-            "WHERE messageId = :messageId AND messageStatus = 'STREAMING'"
+            "WHERE messageId = :messageId AND messageStatus = 'STREAMING' AND redactedByRevocation = 0"
     )
     suspend fun finalizeStreamingMessage(messageId: String, newStatus: String, encryptedContent: String): Int
 

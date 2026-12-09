@@ -79,7 +79,9 @@ data class TaskAuthorizationConfig(
     val notifyPrivacyMode: String = PRIVACY_MODE_TITLE_ONLY,
     val authorizedRevision: Int = 0,
     val authorizedAtEpochMs: Long? = null,
-    val isAuthorized: Boolean = false
+    val isAuthorized: Boolean = false,
+    /** Phase 3.6 Section 13: Explicitly selected long-term memory IDs authorized for this background AI task (default empty). */
+    val authorizedMemoryIds: List<String> = emptyList()
 ) {
     fun hasValidAuthorizationForRevision(revision: Int): Boolean =
         isAuthorized && authorizedRevision == revision && authorizedAtEpochMs != null
@@ -130,7 +132,8 @@ data class ScheduledTaskRun(
     val resultSummary: String,
     val errorCode: String?,
     val toolRecords: List<ToolExecutionRecord>,
-    val notificationStatus: NotificationDeliveryStatus
+    val notificationStatus: NotificationDeliveryStatus,
+    val usedMemoryProvenance: Set<String> = emptySet()
 )
 
 enum class ProactiveTemplateId {

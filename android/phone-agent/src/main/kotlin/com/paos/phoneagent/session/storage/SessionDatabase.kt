@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ToolExecutionSummaryEntity::class,
         DeletedConversationEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SessionDatabase : RoomDatabase() {
@@ -42,14 +42,24 @@ abstract class SessionDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Phase 3.6: Adds memory provenance tracking (`memoryProvenanceCsv`) to `chat_messages`
+         * so revoking/deleting/updating a long-term memory cleanly redacts derived assistant outputs.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN memoryProvenanceCsv TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun create(context: Context, dbName: String = DB_NAME): SessionDatabase =
             Room.databaseBuilder(context.applicationContext, SessionDatabase::class.java, dbName)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
 
         fun createInMemory(context: Context): SessionDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, SessionDatabase::class.java)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .allowMainThreadQueries()
                 .build()
     }

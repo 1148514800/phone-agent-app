@@ -1,6 +1,6 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3.5 (`v0.4.5`): Scheduled Tasks & Proactive Agent (Android WorkManager, Local Rule & Read-Only AI Tasks, Unified `RunCoordinator`, Independent Task Authorization, Privacy-Safe Notifications & Phase 3.4 Security Pre-Fixes), SSE Streaming, Encrypted Local History, Voice Input, Three-APP Collaboration (`Notes + Todo + Calendar v0.1.1`), Multi-Language Support (`zh-CN` / `en`), Security-Hardened Mac <-> Android LAN Interconnect (mTLS), Unified `SecureToolExecutor`, Desktop Gateway & Mac CLI**
+**Phase 3.6 (`v0.4.6`): Long-Term Memory & Personal Knowledge System (Pure-JVM `:android:memory-core`, Encrypted `paos_memory.db`, Deterministic Bilingual Retrieval, Conflict Resolution, Independent Foreground/Background Memory Authorization, Anti-Injection Framing & Phase 3.5 Pre-Fixes), Proactive Scheduled Tasks (`WorkManager` + `RunCoordinator`), SSE Streaming, Encrypted Local History, Voice Input, Three-APP Collaboration (`Notes + Todo + Calendar v0.1.1`), Multi-Language Support (`zh-CN` / `en`), Security-Hardened Mac <-> Android LAN Interconnect (mTLS), Unified `SecureToolExecutor`, Desktop Gateway & Mac CLI**
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -11,7 +11,8 @@ Phase 3 extends PAOS across **Mac and Android** over **Mutual TLS (mTLS) HTTPS w
 4. **Phone Gateway Network Service & Devices UI** (`android/phone-gateway/`, `android/phone-agent/` `v0.4.0`) — hardware-backed `AndroidKeyStore` EC P-256 device identity, default-OFF foreground mTLS HTTPS server (`PhoneNetworkServer`), new **Devices** tab (`Chat` / `Apps` / `Devices` / `Settings`), 3-layer cross-device authorization, and shared on-phone write approval modals.
 5. **Independent Offline Business APKs** — **PAOS Notes** (`com.paos.notes`), **PAOS Todo** (`com.paos.todo`), and **PAOS Calendar** (`com.paos.calendar`, `v0.1.1`), each with private Room SQLite storage, independent per-app localization (`:android:app-locale`), and **zero `INTERNET` permission** (and zero system calendar permissions for Calendar).
 6. **Phone Agent Daily Interaction Upgrade (`v0.4.4`)** — OpenAI-compatible SSE streaming (`stream=true`, multi-chunk `tool_calls`, stop/cancel), real-time `AgentRunEvent` updates, pure static Compose Markdown, AndroidKeyStore AES-256-GCM encrypted local history (`paos_sessions.db`, provenance-tracked revocation redaction, read-only viewing), on-device-first voice input (lifecycle-cancelled, composer-only, never auto-sends), and generic `BUSINESS_REJECTED` (`-32009`) write-outcome semantics.
-7. **Proactive Scheduled Tasks (`v0.4.5`)** — User-configured **Local Rule (Offline)** and **Read-Only AI** scheduled tasks via AndroidX `WorkManager`, deterministic IANA/DST `ScheduleCalculator`, encrypted `paos_proactive.db` with atomic `occurrenceId` claiming, unified `RunCoordinator` (manual chat priority), independent revision-bound task authorization, and privacy-safe notifications (`POST_NOTIFICATIONS`, title & generic status only).
+7. **Proactive Scheduled Tasks (`v0.4.5` -> `v0.4.6`)** — User-configured **Local Rule (Offline, paginated)** and **Read-Only AI** scheduled tasks via AndroidX `WorkManager`, deterministic IANA/DST `ScheduleCalculator`, encrypted `paos_proactive.db` (`v2`) with `@Upsert` history retention and conditional stale-worker guards, unified `RunCoordinator`, independent revision-bound task authorization, and privacy-safe notifications (`POST_NOTIFICATIONS`, title & generic status only).
+8. **Long-Term Memory & Personal Knowledge System (`v0.4.6`)** — Decoupled pure-JVM `:android:memory-core` engine + dedicated AndroidKeyStore AES-256-GCM encrypted `paos_memory.db` (zero plaintext index, `MemorySecretGuard` rejecting API keys/passwords/OTPs/cards), explicit confirmation & conflict resolution (`r1 -> r2` revoking old grants), deterministic zh-CN/en local retrieval, strict independent foreground-cloud & background-task memory grants (default DENY), untrusted reference framing (`UNTRUSTED_USER_MEMORY_REFERENCE_ONLY`), Settings -> **Memory / 长期记忆** UI, and live revocation provenance redaction across `paos_sessions.db` (`v3`) and `paos_proactive.db` (`v2`).
 
 ---
 
@@ -27,13 +28,14 @@ phone-agent-app/
 ├── desktop-cli/                     # Runnable Mac CLI (gateway, devices, apps, tools, call)
 ├── android/
 │   ├── protocol-core/               # Pure Kotlin/JVM protocol engine & In-Memory transport
+│   ├── memory-core/                 # Pure Kotlin/JVM Long-Term Memory models, secret guard, extractor, retriever, policy & context builder
 │   ├── agent-core/                  # Pure Kotlin/JVM SecureToolExecutor, AgentRuntime, ToolRegistry, Privacy/Approval
 │   ├── model-openai-compatible/     # Pure Kotlin/JVM OpenAI-compatible HTTPS + SSE streaming adapter (Native Tool Calling)
 │   ├── transport-binder/            # Minimal AIDL + BoundedIpcExecutor + BinderAapTransport
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.5, Chat/Tasks/Apps/Devices/Settings)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.6, Chat/Tasks/Apps/Devices/Settings+Memory)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, zero INTERNET)
@@ -69,7 +71,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.4.5`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.4.6`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.2`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.1`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.1`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
@@ -79,10 +81,10 @@ Built artifacts:
 ### 3. Run Automated Tests
 
 ```bash
-# Pure-JVM protocol, SecureToolExecutor, Agent Runtime, SSE streaming, proactive scheduler/DST/policy, real mTLS HTTPS, Desktop Gateway/CLI, Calendar time/DST, localization integrity & Android unit tests (124 tests)
+# Pure-JVM protocol, memory-core, SecureToolExecutor, Agent Runtime, SSE streaming, proactive scheduler/DST/policy, real mTLS HTTPS, Desktop Gateway/CLI, Calendar time/DST, localization integrity & Android unit tests (137 tests)
 ./scripts/test.sh --jvm-only
 
-# Full automated E2E suite on dedicated Android 35 emulator + real macOS Desktop Gateway/CLI + real WorkManager auto-trigger: Phase 0–3.5 (56 distinct / 58 executed passes)
+# Full automated E2E suite on dedicated Android 35 emulator + real macOS Desktop Gateway/CLI + real WorkManager auto-trigger: Phase 0–3.6 (62 distinct / 64 executed passes)
 ./scripts/e2e-verify.sh
 
 # Mac Desktop Gateway & CLI shortcuts
@@ -132,6 +134,8 @@ Interactive Phase 1 walkthrough:
 - [Encrypted Local Session Management & Voice Input (`v0.4.4`)](docs/SESSION_MANAGEMENT.md)
 - [Proactive Agent & Scheduled Tasks Architecture (`v0.4.5`)](docs/PROACTIVE_AGENT.md)
 - [Android Task Scheduler & DST Semantics (`v0.4.5`)](docs/TASK_SCHEDULER.md)
+- [Long-Term Memory Engine (`v0.4.6`)](docs/MEMORY_ENGINE.md)
+- [Long-Term Memory Security & Authorization Policy (`v0.4.6`)](docs/MEMORY_POLICY.md)
 - [Phase 1 Security & Privacy Model](docs/SECURITY_AND_PRIVACY.md)
 - [Isolated macOS Environment Guide](docs/ENVIRONMENT.md)
 - [Phased Development Roadmap](docs/ROADMAP.md)
@@ -150,3 +154,4 @@ Interactive Phase 1 walkthrough:
 - [Phase 3.3 (`v0.4.3`) Calendar APP & Three-APP Collaboration Report](docs/PHASE3_3_REPORT.md)
 - [Phase 3.4 (`v0.4.4`) Phone Agent UX Upgrade Acceptance Report](docs/PHASE3_4_REPORT.md)
 - [Phase 3.5 (`v0.4.5`) Scheduled Tasks & Proactive Agent Acceptance Report](docs/PHASE3_5_REPORT.md)
+- [Phase 3.6 (`v0.4.6`) Long-Term Memory & Personal Knowledge System Acceptance Report](docs/PHASE3_6_REPORT.md)

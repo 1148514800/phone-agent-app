@@ -62,3 +62,13 @@ Phone Agent adds a lightweight microphone button in the Chat composer for hands-
   - Zero audio files are recorded or saved to disk.
   - Recognition immediately stops on user tap, cancel, screen exit, or `Activity` lifecycle stop — no wake word, no background microphone access, no TTS voice playback.
 - **Bilingual recognition**: Automatically maps the active per-app locale (`zh-CN` vs. `en-US`) to the recognizer language tag.
+
+---
+
+## 4. Phase 3.5 & 3.6 Provenance, Revocation Redaction & Memory Boundaries
+
+- **Formal Migrations (`v1 -> v2 -> v3`)**:
+  - `MIGRATION_1_2` added cloud-egress provenance (`providerFingerprint`, `egressGrantKeysCsv`, `usedOneTimeEgress`, `provenanceVersion`, `redactedByRevocation`) and `deleted_conversations` tombstones.
+  - `MIGRATION_2_3` added `memoryProvenanceCsv` to `chat_messages` so revoking, updating, disabling, or deleting a long-term memory cleanly redacts derived assistant outputs in `paos_sessions.db` without affecting unrelated chats or business APPs.
+- **Zero Partial Streaming Residue**: When cloud-egress or memory authorization is revoked mid-stream, `AgentSessionController` clears `streamTextBuffer` and immediately calls `forceRedactMessage` (`""` + `REDACTED` + `redactedByRevocation = 1`) instead of persisting partial streamed text as `CANCELLED`.
+- **Chat History != Long-Term Memory**: Persisted history in `paos_sessions.db` is NEVER automatically scanned or uploaded to extract memories. Users explicitly trigger **"Save as Memory" / "保存为记忆"** on a message or give an explicit `"Remember..." / "记住..."` instruction and confirm before saving into `paos_memory.db`.

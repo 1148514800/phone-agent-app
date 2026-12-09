@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
@@ -114,6 +115,7 @@ import com.paos.gateway.RejectedEndpoint
 import com.paos.gateway.TrustedAppIdentity
 import com.paos.locale.AppLocaleManager
 import com.paos.locale.LanguageSelectorRadioGroup
+import com.paos.memory.MemoryLifecycleManager
 import com.paos.model.openai.EndpointUrlNormalizer
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.network.DevicePermissionStore
@@ -121,6 +123,8 @@ import com.paos.network.DeviceTrustStore
 import com.paos.phoneagent.BuildConfig
 import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
+import com.paos.phoneagent.memory.MemorySettingsStore
+import com.paos.phoneagent.memory.RoomMemoryRepository
 import com.paos.phoneagent.proactive.CoordinatedRunKind
 import com.paos.phoneagent.proactive.ProactiveTaskEngine
 import com.paos.phoneagent.proactive.TaskAuthorizationConfig
@@ -180,6 +184,9 @@ class MainActivity : AppCompatActivity() {
                         devicePermissionStore = app.devicePermissionStore,
                         networkServer = app.phoneNetworkServer,
                         compositeToolExecutor = app.compositeToolExecutor,
+                        memoryRepository = app.memoryRepository,
+                        memoryManager = app.memoryLifecycleManager,
+                        memorySettingsStore = app.memorySettingsStore,
                         deepLinkTarget = deepLinkTaskState.value,
                         onDeepLinkConsumed = { deepLinkTaskState.value = null }
                     )
@@ -200,6 +207,8 @@ class MainActivity : AppCompatActivity() {
             if (!taskId.isNullOrBlank()) {
                 deepLinkTaskState.value = taskId to occId
             }
+        } else if (intent?.action == ACTION_OPEN_MEMORY_SCREEN) {
+            deepLinkTaskState.value = MEMORY_DEEP_LINK_SENTINEL to null
         }
     }
 
@@ -208,6 +217,11 @@ class MainActivity : AppCompatActivity() {
             (application as? PhoneAgentApplication)?.transientApiKeyDraftStore?.clear()
         }
         super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_OPEN_MEMORY_SCREEN = "com.paos.phoneagent.action.OPEN_MEMORY_SCREEN"
+        const val MEMORY_DEEP_LINK_SENTINEL = "__open_memory_screen__"
     }
 }
 
@@ -225,6 +239,9 @@ private fun PhoneAgentAppRoot(
     devicePermissionStore: DevicePermissionStore,
     networkServer: PhoneNetworkServer,
     compositeToolExecutor: CompositeDeviceToolExecutor,
+    memoryRepository: RoomMemoryRepository,
+    memoryManager: MemoryLifecycleManager,
+    memorySettingsStore: MemorySettingsStore,
     deepLinkTarget: Pair<String, String?>?,
     onDeepLinkConsumed: () -> Unit
 ) {
@@ -237,9 +254,12 @@ private fun PhoneAgentAppRoot(
     val serverRunning by networkServer.isRunning.collectAsState()
     val pendingApproval by sessionController.pendingApproval.collectAsState()
     val pendingCrossDeviceEgress by sessionController.pendingCrossDeviceEgress.collectAsState()
+    val pendingMemoryCandidate by sessionController.pendingMemoryCandidate.collectAsState()
+    val pendingMemoryEgress by sessionController.pendingMemoryEgress.collectAsState()
     val conversations by sessionController.conversations.collectAsState()
     val activeConversationId by sessionController.activeConversationId.collectAsState()
     val activeConversationTitle by sessionController.activeConversationTitle.collectAsState()
+    val memoryEntries by memoryRepository.observeAllEntries().collectAsState(initial = emptyList())
     val proactiveTasks by proactiveTaskEngine.tasks.collectAsState(initial = emptyList())
     val proactiveGlobalPaused by proactiveTaskEngine.globalPaused.collectAsState()
     val scope = rememberCoroutineScope()
@@ -247,13 +267,20 @@ private fun PhoneAgentAppRoot(
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var isScanning by remember { mutableStateOf(false) }
     var showDebugConsole by rememberSaveable { mutableStateOf(false) }
+    var showMemoryScreen by rememberSaveable { mutableStateOf(false) }
     var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
     var openTaskEditorTrigger by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(deepLinkTarget) {
         if (deepLinkTarget != null) {
             showDebugConsole = false
-            selectedTab = 1
+            if (deepLinkTarget.first == MainActivity.MEMORY_DEEP_LINK_SENTINEL) {
+                showMemoryScreen = true
+                onDeepLinkConsumed()
+            } else {
+                showMemoryScreen = false
+                selectedTab = 1
+            }
         }
     }
 
@@ -281,6 +308,14 @@ private fun PhoneAgentAppRoot(
             unresolvedWriteSummary = unresolvedSummary,
             onRescan = { triggerRescan() },
             onBack = { showDebugConsole = false }
+        )
+    } else if (showMemoryScreen) {
+        MemoryManagementScreen(
+            memoryRepository = memoryRepository,
+            memoryManager = memoryManager,
+            memorySettingsStore = memorySettingsStore,
+            modelState = modelState,
+            onBack = { showMemoryScreen = false }
         )
     } else {
         Scaffold(
@@ -449,6 +484,7 @@ private fun PhoneAgentAppRoot(
                     1 -> TasksTabScreen(
                         engine = proactiveTaskEngine,
                         modelState = modelState,
+                        activeMemories = memoryEntries.filter { it.isActiveAt(System.currentTimeMillis()) },
                         openEditorTrigger = openTaskEditorTrigger,
                         deepLinkTaskId = deepLinkTarget?.first,
                         deepLinkOccurrenceId = deepLinkTarget?.second,
@@ -483,6 +519,8 @@ private fun PhoneAgentAppRoot(
                         transientApiKeyDraftStore = transientApiKeyDraftStore,
                         modelState = modelState,
                         cloudEgressStore = cloudEgressStore,
+                        activeMemoryCount = memoryEntries.count { it.isActiveAt(System.currentTimeMillis()) },
+                        onOpenMemoryManager = { showMemoryScreen = true },
                         onOpenDebugConsole = { showDebugConsole = true }
                     )
                 }
@@ -500,6 +538,32 @@ private fun PhoneAgentAppRoot(
             onDeleteConversation = { id -> sessionController.deleteConversation(id) },
             onClearAll = { sessionController.clearAllConversations() },
             onDismiss = { showHistoryDialog = false }
+        )
+    }
+
+    val memCandidate = pendingMemoryCandidate
+    if (memCandidate != null) {
+        MemoryCandidateConfirmDialog(
+            pending = memCandidate,
+            onConfirm = { cat, subj, content, tags, res, conflictTarget ->
+                sessionController.confirmPendingMemoryCandidate(
+                    editedCategory = cat,
+                    editedSubject = subj,
+                    editedContent = content,
+                    editedTags = tags,
+                    resolution = res,
+                    conflictingMemory = conflictTarget
+                )
+            },
+            onDismiss = { sessionController.dismissPendingMemoryCandidate() }
+        )
+    }
+
+    val memEgress = pendingMemoryEgress
+    if (memEgress != null) {
+        MemoryCloudEgressDialog(
+            pending = memEgress,
+            onResolve = { decision -> sessionController.resolveMemoryEgress(decision) }
         )
     }
 
@@ -878,7 +942,13 @@ private fun ChatHomeTab(
             items(messages, key = { it.id }) { msg ->
                 ChatBubbleItem(
                     msg = msg,
-                    liveToolSteps = if (msg.isStreaming) liveToolSteps else emptyList()
+                    liveToolSteps = if (msg.isStreaming) liveToolSteps else emptyList(),
+                    onSaveAsMemory = { content ->
+                        sessionController.proposeMemoryFromMessage(
+                            messageText = content,
+                            sourceReference = "msg:${msg.id}"
+                        )
+                    }
                 )
             }
 
@@ -1135,7 +1205,8 @@ private fun ChatHomeTab(
 @Composable
 private fun ChatBubbleItem(
     msg: ChatUiMessage,
-    liveToolSteps: List<LiveToolStepUi> = emptyList()
+    liveToolSteps: List<LiveToolStepUi> = emptyList(),
+    onSaveAsMemory: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -1146,6 +1217,9 @@ private fun ChatBubbleItem(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (msg.isUser) Alignment.End else Alignment.Start
     ) {
+        if (!msg.isUser && msg.usedMemories.isNotEmpty()) {
+            UsedMemoriesInlineCard(usedMemories = msg.usedMemories)
+        }
         if (!msg.isUser && msg.isStreaming && liveToolSteps.isNotEmpty()) {
             CollapsibleToolStepsCard(
                 toolRecords = emptyList(),
@@ -1231,23 +1305,42 @@ private fun ChatBubbleItem(
                         }
 
                         if (!msg.isStreaming && renderedText.isNotBlank()) {
-                            TextButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(renderedText))
-                                    copied = true
-                                },
-                                modifier = Modifier.testTag("btn_copy_message")
-                            ) {
-                                Icon(
-                                    Icons.Default.ContentCopy,
-                                    contentDescription = stringResource(R.string.cd_copy_message),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = stringResource(if (copied) R.string.chat_copied_feedback else R.string.chat_btn_copy),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (!msg.isError && msg.noticeCode == null) {
+                                    TextButton(
+                                        onClick = { onSaveAsMemory(renderedText) },
+                                        modifier = Modifier.testTag("btn_save_as_memory")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Bookmark,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = stringResource(R.string.chat_btn_save_memory),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(renderedText))
+                                        copied = true
+                                    },
+                                    modifier = Modifier.testTag("btn_copy_message")
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = stringResource(R.string.cd_copy_message),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(if (copied) R.string.chat_copied_feedback else R.string.chat_btn_copy),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             }
                         }
                     }
@@ -1495,6 +1588,8 @@ private fun SettingsTab(
     transientApiKeyDraftStore: TransientApiKeyDraftStore,
     modelState: ModelConfigState,
     cloudEgressStore: CloudEgressStore,
+    activeMemoryCount: Int,
+    onOpenMemoryManager: () -> Unit,
     onOpenDebugConsole: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -1767,6 +1862,44 @@ private fun SettingsTab(
                             Text(report.summary, style = MaterialTheme.typography.bodySmall)
                         }
                     }
+                }
+            }
+        }
+
+        // Long-Term Memory Entry Card (Phase 3.6 Section 12 — under Settings, NO extra bottom nav tab!)
+        Card(
+            modifier = Modifier.fillMaxWidth().testTag("card_settings_memory"),
+            colors = CardDefaults.cardColors(containerColor = Color.White)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        stringResource(R.string.settings_memory_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_memory_summary_count, activeMemoryCount),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.settings_memory_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = onOpenMemoryManager,
+                    modifier = Modifier.fillMaxWidth().testTag("btn_open_memory_manager")
+                ) {
+                    Icon(Icons.Default.Bookmark, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.settings_memory_btn_open))
                 }
             }
         }

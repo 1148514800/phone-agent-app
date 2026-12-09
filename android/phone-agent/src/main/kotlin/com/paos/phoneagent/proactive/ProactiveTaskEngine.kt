@@ -8,10 +8,17 @@ import com.paos.agent.core.SecureToolExecutor
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.gateway.PhoneGateway
 import com.paos.locale.AppLocaleManager
+import com.paos.memory.MemoryContextPayload
+import com.paos.memory.MemoryEntry
+import com.paos.memory.MemoryLifecycleManager
+import com.paos.memory.MemoryMutationEvent
+import com.paos.memory.MemoryMutationKind
+import com.paos.phoneagent.memory.MemorySettingsStore
 import com.paos.phoneagent.security.ModelConfigStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.coroutineScope
@@ -21,8 +28,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -43,11 +52,15 @@ class ProactiveTaskEngine(
     private val secureToolExecutor: SecureToolExecutor,
     private val gateway: PhoneGateway,
     private val modelConfigStore: ModelConfigStore,
-    calculator: ScheduleCalculator = ScheduleCalculator()
+    calculator: ScheduleCalculator = ScheduleCalculator(),
+    private val memoryManager: MemoryLifecycleManager? = null,
+    private val memorySettingsStore: MemorySettingsStore? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val localRuleExecutor = LocalRuleTaskExecutor(secureToolExecutor)
     private val calculatorRef = AtomicReference(calculator)
+    private val processStartEpochMs: Long = calculator.nowEpochMs()
+    private val policyRevocationEpoch = AtomicLong(0L)
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
@@ -64,12 +77,18 @@ class ProactiveTaskEngine(
     private var lastObservedProviderFp: String? = modelConfigStore.state.value.config?.computeFingerprint()
 
     init {
-        // Startup crash recovery & schedule reconciliation
+        // Startup crash recovery & schedule reconciliation (Phase 3.6 Section 2.3:
+        // only marks pre-startup RUNNING rows as INTERRUPTED and never cancels newly claimed active runs!)
         scope.launch {
             runCatching {
-                repository.markInterruptedRunsOnStartup(calculatorRef.get().nowEpochMs())
+                val activeOcc = runCoordinator.activeRun.value?.occurrenceId
+                repository.markInterruptedRunsOnStartup(
+                    nowEpochMs = calculatorRef.get().nowEpochMs(),
+                    cutoffEpochMs = processStartEpochMs,
+                    excludeOccurrenceId = activeOcc
+                )
                 scheduler.ensureRecoveryCheckScheduled()
-                reconcileAllSchedules()
+                reconcileAllSchedules(clockChanged = false)
             }
         }
 
@@ -80,6 +99,7 @@ class ProactiveTaskEngine(
                 val revoked = lastObservedLocalPerms - current
                 lastObservedLocalPerms = current
                 if (revoked.isNotEmpty()) {
+                    policyRevocationEpoch.incrementAndGet()
                     cancelAffectedBackgroundRunIfNeeded()
                 }
             }
@@ -91,12 +111,28 @@ class ProactiveTaskEngine(
                 val nextFp = state.config?.computeFingerprint()
                 if (lastObservedProviderFp != null && nextFp != lastObservedProviderFp) {
                     lastObservedProviderFp = nextFp
+                    policyRevocationEpoch.incrementAndGet()
                     val cur = runCoordinator.activeRun.value
                     if (cur != null && cur.kind == CoordinatedRunKind.PROACTIVE_AI) {
                         runCoordinator.cancelActiveBackgroundTask()
                     }
                 } else {
                     lastObservedProviderFp = nextFp
+                }
+            }
+        }
+
+        // Phase 3.6 Section 11.4 & 13: Observe memory mutations to cancel affected AI tasks and redact derived runs
+        memoryManager?.let { mgr ->
+            scope.launch {
+                mgr.mutations.collect { event ->
+                    when (event.kind) {
+                        MemoryMutationKind.UPDATED,
+                        MemoryMutationKind.DISABLED,
+                        MemoryMutationKind.DELETED,
+                        MemoryMutationKind.GRANT_REVOKED -> onMemoryRevokedOrMutated(event)
+                        else -> Unit
+                    }
                 }
             }
         }
@@ -197,14 +233,26 @@ class ProactiveTaskEngine(
 
         if (existing != null && substantiveChange) {
             // Cancel any in-flight run from the old revision immediately
+            policyRevocationEpoch.incrementAndGet()
             runCoordinator.cancelActiveBackgroundTaskIfMatches(existing.taskId)
         }
 
         repository.saveTask(finalTask)
+        if (confirmAuthorizationNow && finalTask.taskType == ProactiveTaskType.AI) {
+            memoryManager?.setBackgroundTaskMemoryGrants(
+                taskId = finalTask.taskId,
+                taskRevision = finalTask.revision,
+                memoryIds = finalTask.authConfig.authorizedMemoryIds,
+                providerFingerprint = finalTask.authConfig.providerFingerprint.orEmpty(),
+                nowEpochMs = now
+            )
+        } else if (finalTask.taskType == ProactiveTaskType.RULE || substantiveChange) {
+            memoryManager?.repository?.revokeGrantsForTask(finalTask.taskId)
+        }
         recordSkippedDstOccurrences(finalTask, triggerResult.skippedDstOccurrences)
 
         if (!settingsStore.globalPaused.value && finalTask.enabled && finalTask.nextRunAtEpochMs != null) {
-            scheduler.scheduleNextOccurrence(finalTask, now)
+            scheduler.scheduleNextOccurrence(finalTask, now, forceReplace = substantiveChange)
         } else {
             scheduler.cancelTask(finalTask.taskId)
         }
@@ -264,6 +312,7 @@ class ProactiveTaskEngine(
     suspend fun deleteTask(taskId: String) {
         runCoordinator.cancelActiveBackgroundTaskIfMatches(taskId)
         scheduler.cancelTask(taskId)
+        memoryManager?.repository?.revokeGrantsForTask(taskId)
         repository.deleteTask(taskId)
     }
 
@@ -279,24 +328,31 @@ class ProactiveTaskEngine(
 
     /**
      * Reconciles all stored tasks after reboot, clock change, timezone change, or recovery check.
+     * - Phase 3.6 Section 2.3: Does NOT cancel valid ENQUEUED/RUNNING WorkManager instances for the
+     *   same occurrenceId unless [clockChanged] is true (and even then skips currently running tasks).
      * - Missed windows are recorded ONCE as MISSED and advanced to the next future slot (zero batch catch-up).
      * - Disabled / unauthorized / globally-paused tasks have their WorkManager jobs cancelled.
      */
-    suspend fun reconcileAllSchedules() {
+    suspend fun reconcileAllSchedules(clockChanged: Boolean = false) {
         val calc = calculatorRef.get()
         val now = calc.nowEpochMs()
         val paused = settingsStore.globalPaused.value
         val all = repository.listTasks()
+        val activeTaskId = runCoordinator.activeRun.value?.taskId
 
         for (task in all) {
             if (paused || !task.enabled || !task.authConfig.hasValidAuthorizationForRevision(task.revision)) {
                 scheduler.cancelTask(task.taskId)
                 continue
             }
+            if (activeTaskId == task.taskId) {
+                // Never disrupt a task that is actively executing right now
+                continue
+            }
             val currentNext = task.nextRunAtEpochMs
             if (currentNext != null && calc.evaluateWindow(currentNext, now) == TriggerWindowEvaluation.MISSED_WINDOW) {
                 val missedOccId = ScheduleCalculator.stableScheduledOccurrenceId(task.taskId, task.revision, currentNext)
-                repository.tryClaimRunAtomically(
+                val claimed = repository.tryClaimRunAtomically(
                     occurrenceId = missedOccId,
                     taskId = task.taskId,
                     taskRevision = task.revision,
@@ -305,15 +361,44 @@ class ProactiveTaskEngine(
                     startedAtEpochMs = null,
                     completedAtEpochMs = now,
                     errorCode = "MISSED_EXECUTION_WINDOW",
-                    summaryText = ""
+                    summaryText = "",
+                    requireEnabled = true,
+                    expectedNextRunAtEpochMs = currentNext
                 )
-                advanceAndScheduleNext(task, afterEpochMs = now, lastRunAt = null, lastRunStatus = TaskRunStatus.MISSED)
+                if (claimed) {
+                    advanceAndScheduleNext(task, afterEpochMs = now, lastRunAt = null, lastRunStatus = TaskRunStatus.MISSED)
+                }
             } else if (currentNext == null) {
                 advanceAndScheduleNext(task, afterEpochMs = now, lastRunAt = null, lastRunStatus = null)
             } else {
-                scheduler.scheduleNextOccurrence(task, now)
+                val existingRun = repository.getRun(
+                    ScheduleCalculator.stableScheduledOccurrenceId(task.taskId, task.revision, currentNext)
+                )
+                if (existingRun != null && existingRun.status != TaskRunStatus.RUNNING) {
+                    // Occurrence already finalized (e.g. INTERRUPTED after crash) -> advance cleanly to next future slot!
+                    advanceAndScheduleNext(task, afterEpochMs = maxOf(now, currentNext), lastRunAt = null, lastRunStatus = null)
+                } else {
+                    scheduler.scheduleNextOccurrence(task, now, forceReplace = clockChanged)
+                }
             }
         }
+    }
+
+    /**
+     * Retries ONLY notification delivery for an already-persisted run (Phase 3.6 Section 2.5).
+     * NEVER re-executes the Agent or tool queries!
+     */
+    suspend fun retryNotificationDelivery(occurrenceId: String): NotificationDeliveryStatus? {
+        val run = repository.getRun(occurrenceId) ?: return null
+        if (run.status == TaskRunStatus.RUNNING || run.status == TaskRunStatus.SCHEDULED) return null
+        val task = repository.getTask(run.taskId) ?: return null
+        if (settingsStore.globalPaused.value || task.revision != run.taskRevision) {
+            repository.updateNotificationStatus(occurrenceId, NotificationDeliveryStatus.SUPPRESSED_BY_POLICY)
+            return NotificationDeliveryStatus.SUPPRESSED_BY_POLICY
+        }
+        val status = notificationManager.notifyRunOutcome(task, occurrenceId, run.status)
+        repository.updateNotificationStatus(occurrenceId, status)
+        return status
     }
 
     /**
@@ -378,9 +463,18 @@ class ProactiveTaskEngine(
             return null
         }
 
-        // 3. Scheduled window evaluation (skip missed windows without batch catch-up)
+        // 3. Scheduled window & current-slot evaluation (Phase 3.6 Section 2.2: TOO_EARLY MUST NOT execute!)
         if (!isManualRun) {
+            if (task.nextRunAtEpochMs != scheduledAtEpochMs) {
+                // Stale worker for a superseded trigger slot -> reject cleanly with zero execution
+                return null
+            }
             when (calc.evaluateWindow(scheduledAtEpochMs, now)) {
+                TriggerWindowEvaluation.TOO_EARLY -> {
+                    // Reschedule accurately for the remaining delay; NEVER claim or execute early!
+                    scheduler.scheduleNextOccurrence(task, now, forceReplace = true)
+                    return null
+                }
                 TriggerWindowEvaluation.MISSED_WINDOW -> {
                     val claimed = repository.tryClaimRunAtomically(
                         occurrenceId = occurrenceId,
@@ -390,7 +484,9 @@ class ProactiveTaskEngine(
                         initialStatus = TaskRunStatus.MISSED,
                         startedAtEpochMs = null,
                         completedAtEpochMs = now,
-                        errorCode = "MISSED_EXECUTION_WINDOW"
+                        errorCode = "MISSED_EXECUTION_WINDOW",
+                        requireEnabled = true,
+                        expectedNextRunAtEpochMs = scheduledAtEpochMs
                     )
                     if (claimed) {
                         advanceAndScheduleNext(task, afterEpochMs = now, lastRunAt = null, lastRunStatus = TaskRunStatus.MISSED)
@@ -398,19 +494,25 @@ class ProactiveTaskEngine(
                     }
                     return null
                 }
-                TriggerWindowEvaluation.TOO_EARLY,
                 TriggerWindowEvaluation.READY_TO_RUN -> Unit
             }
         }
 
-        // 4. ATOMIC occurrence claim via Room PRIMARY KEY constraint (blocks duplicate WorkManager callbacks!)
+        // 4. ATOMIC occurrence claim inside Room transaction validating revision, enabled, nextRunAt, window & globalPause!
         val claimed = repository.tryClaimRunAtomically(
             occurrenceId = occurrenceId,
             taskId = taskId,
             taskRevision = task.revision,
             scheduledAtEpochMs = scheduledAtEpochMs,
             initialStatus = TaskRunStatus.RUNNING,
-            startedAtEpochMs = now
+            startedAtEpochMs = now,
+            requireEnabled = !isManualRun,
+            expectedNextRunAtEpochMs = if (isManualRun) null else scheduledAtEpochMs,
+            claimValidator = { live ->
+                !settingsStore.globalPaused.value &&
+                    (isManualRun || calc.evaluateWindow(scheduledAtEpochMs, calc.nowEpochMs()) == TriggerWindowEvaluation.READY_TO_RUN) &&
+                    (isManualRun || live.nextRunAtEpochMs == scheduledAtEpochMs)
+            }
         )
         if (!claimed) {
             return null
@@ -419,27 +521,29 @@ class ProactiveTaskEngine(
         // 5. Evaluate independent proactive task authorization & live APP permissions/tool hashes
         val policyResult = policy.evaluateBeforeRun(task)
         if (policyResult is PolicyValidationResult.NeedsAuthorization) {
-            val notif = notificationManager.notifyRunOutcome(task, occurrenceId, TaskRunStatus.NEEDS_AUTHORIZATION)
+            // Phase 3.6 Section 2.5: Persist run result FIRST, then send notification and update notificationStatus!
+            val doneAt = calc.nowEpochMs()
             repository.completeRun(
                 occurrenceId = occurrenceId,
                 status = TaskRunStatus.NEEDS_AUTHORIZATION,
                 runId = null,
-                resultSummary = policyResult.detail,
+                resultSummary = "",
                 errorCode = policyResult.reasonCode,
                 toolRecords = emptyList(),
-                notificationStatus = notif,
-                completedAtEpochMs = calc.nowEpochMs()
+                notificationStatus = NotificationDeliveryStatus.NOT_NEEDED,
+                completedAtEpochMs = doneAt
             )
+            val notif = notificationManager.notifyRunOutcome(task, occurrenceId, TaskRunStatus.NEEDS_AUTHORIZATION)
+            repository.updateNotificationStatus(occurrenceId, notif)
             if (!isManualRun) {
-                advanceAndScheduleNext(task, afterEpochMs = calc.nowEpochMs(), lastRunAt = now, lastRunStatus = TaskRunStatus.NEEDS_AUTHORIZATION)
+                advanceAndScheduleNext(task, afterEpochMs = doneAt, lastRunAt = now, lastRunStatus = TaskRunStatus.NEEDS_AUTHORIZATION)
             } else {
-                repository.updateTaskScheduleState(
+                repository.updateTaskLastRunConditional(
                     taskId = task.taskId,
-                    enabled = task.enabled,
-                    nextRunAtEpochMs = task.nextRunAtEpochMs,
+                    expectedRevision = task.revision,
                     lastRunAtEpochMs = now,
                     lastRunStatus = TaskRunStatus.NEEDS_AUTHORIZATION,
-                    nowEpochMs = calc.nowEpochMs()
+                    nowEpochMs = doneAt
                 )
             }
             return repository.getRun(occurrenceId)
@@ -457,6 +561,7 @@ class ProactiveTaskEngine(
             occurrenceId = occurrenceId
         )
         if (acquire is RunAcquireResult.Busy) {
+            val doneAt = calc.nowEpochMs()
             repository.completeRun(
                 occurrenceId = occurrenceId,
                 status = TaskRunStatus.SKIPPED,
@@ -465,28 +570,36 @@ class ProactiveTaskEngine(
                 errorCode = "CONCURRENT_RUN_ACTIVE",
                 toolRecords = emptyList(),
                 notificationStatus = NotificationDeliveryStatus.NOT_NEEDED,
-                completedAtEpochMs = calc.nowEpochMs()
+                completedAtEpochMs = doneAt
             )
             if (!isManualRun) {
-                advanceAndScheduleNext(task, afterEpochMs = calc.nowEpochMs(), lastRunAt = now, lastRunStatus = TaskRunStatus.SKIPPED)
+                advanceAndScheduleNext(task, afterEpochMs = doneAt, lastRunAt = now, lastRunStatus = TaskRunStatus.SKIPPED)
             }
             return repository.getRun(occurrenceId)
         }
         val lease = (acquire as RunAcquireResult.Acquired).lease
 
         val runId = "ptask-run-${UUID.randomUUID().toString().take(10)}"
+        val startRevocationEpoch = policyRevocationEpoch.get()
         val maxDurationMs = (task.authConfig.maxDurationSec.coerceIn(10, 120)) * 1000L
         val liveRecheck: () -> String? = {
-            checkLiveTaskValiditySync(taskId = task.taskId, expectedRevision = task.revision, isManualRun = isManualRun)
+            if (policyRevocationEpoch.get() != startRevocationEpoch) {
+                "POLICY_REVOKED_DURING_RUN"
+            } else {
+                checkLiveTaskValiditySync(taskId = task.taskId, expectedRevision = task.revision, isManualRun = isManualRun)
+            }
         }
 
-        try {
-            var finalStatus: TaskRunStatus = TaskRunStatus.CANCELLED
-            var finalSummary = ""
-            var finalError: String? = "CANCELLED"
-            var finalTools: List<ToolExecutionRecord> = emptyList()
-            var actualRunId: String? = runId
+        var finalStatus: TaskRunStatus = TaskRunStatus.CANCELLED
+        var finalSummary = ""
+        var finalError: String? = "CANCELLED"
+        var finalTools: List<ToolExecutionRecord> = emptyList()
+        var actualRunId: String? = runId
+        var persistedTerminal = false
+        var usedMemoryProvenance: Set<String> = emptySet()
+        var usedMemoryEntries: List<MemoryEntry> = emptyList()
 
+        try {
             coroutineScope {
                 val execJob = launch {
                     val isZh = AppLocaleManager.createLocalizedContext(context).resources.configuration.locales[0]?.language == "zh"
@@ -509,9 +622,31 @@ class ProactiveTaskEngine(
                                 val provider = modelConfigStore.buildProvider()
                                 if (provider == null) {
                                     finalStatus = TaskRunStatus.NEEDS_AUTHORIZATION
-                                    finalSummary = "Model provider is not configured."
+                                    finalSummary = ""
                                     finalError = "MODEL_NOT_CONFIGURED"
                                 } else {
+                                    // Phase 3.6 Section 11.3 & 13: Resolve ONLY explicitly task-bound memories
+                                    // (never inherits foreground grants, never auto-fetches unrelated memories!)
+                                    val taskMemPayload = resolveTaskAuthorizedMemoryContext(
+                                        task = task,
+                                        providerFingerprint = provider.providerFingerprint,
+                                        nowEpochMs = calc.nowEpochMs()
+                                    )
+                                    usedMemoryEntries = taskMemPayload.usedMemories
+                                    usedMemoryProvenance = taskMemPayload.provenanceTokens
+
+                                    val combinedLiveRecheck: () -> String? = {
+                                        liveRecheck() ?: if (usedMemoryEntries.isEmpty()) {
+                                            null
+                                        } else {
+                                            checkLiveBackgroundMemoryValiditySync(
+                                                task = task,
+                                                usedMemories = usedMemoryEntries,
+                                                providerFingerprint = provider.providerFingerprint
+                                            )
+                                        }
+                                    }
+
                                     val aiPolicy = AgentRunExecutionPolicy(
                                         readOnlyOnly = true,
                                         allowRemoteDevices = false,
@@ -520,10 +655,13 @@ class ProactiveTaskEngine(
                                         maxModelTurnsOverride = task.authConfig.maxModelTurns.coerceIn(1, 4),
                                         maxToolCallsOverride = task.authConfig.maxToolCalls.coerceIn(1, 10),
                                         maxRunActiveDurationMsOverride = maxDurationMs,
-                                        livePolicyRecheck = liveRecheck,
+                                        livePolicyRecheck = combinedLiveRecheck,
                                         taskCloudEgressEvaluator = { tool, classification, scope ->
                                             policy.isTaskCloudEgressAllowed(task, tool, classification, scope)
-                                        }
+                                        },
+                                        memoryContextBlock = taskMemPayload.contextBlock.ifBlank { null },
+                                        memoryProvenanceTokens = taskMemPayload.provenanceTokens,
+                                        usedOneTimeMemoryGrant = false
                                     )
                                     val agentRes = agentRuntime.executeRun(
                                         userMessage = task.instruction,
@@ -558,7 +696,7 @@ class ProactiveTaskEngine(
                                         RunState.CANCELLED -> {
                                             finalStatus = TaskRunStatus.CANCELLED
                                             finalError = "CANCELLED"
-                                            finalSummary = agentRes.partialAssistantText.orEmpty()
+                                            finalSummary = ""
                                         }
                                         else -> {
                                             val errText = agentRes.errorMessage.orEmpty()
@@ -568,7 +706,7 @@ class ProactiveTaskEngine(
                                                 TaskRunStatus.FAILED
                                             }
                                             finalError = errText.take(120).ifBlank { "AI_RUN_FAILED" }
-                                            finalSummary = agentRes.partialAssistantText.orEmpty()
+                                            finalSummary = ""
                                         }
                                     }
                                 }
@@ -588,52 +726,84 @@ class ProactiveTaskEngine(
                 lease.attachJob(execJob)
                 execJob.join()
             }
-
-            // Re-verify live task status & authorization right BEFORE delivering result/notification!
-            val postRevocation = liveRecheck()
-            val deliveredNotifStatus = if (postRevocation != null) {
-                if (finalStatus == TaskRunStatus.COMPLETED || finalStatus == TaskRunStatus.PARTIAL) {
-                    finalStatus = TaskRunStatus.NEEDS_AUTHORIZATION
-                    finalError = "POST_RUN_REVOKED:$postRevocation"
-                    finalSummary = ""
-                }
-                NotificationDeliveryStatus.SUPPRESSED_BY_POLICY
-            } else {
-                notificationManager.notifyRunOutcome(task, occurrenceId, finalStatus)
-            }
-
-            val doneAt = calc.nowEpochMs()
-            repository.completeRun(
-                occurrenceId = occurrenceId,
-                status = finalStatus,
-                runId = actualRunId,
-                resultSummary = finalSummary,
-                errorCode = finalError,
-                toolRecords = finalTools,
-                notificationStatus = deliveredNotifStatus,
-                completedAtEpochMs = doneAt
-            )
-
-            // Update task schedule state & enqueue next occurrence if still active and enabled
-            val latestTask = repository.getTask(task.taskId)
-            if (latestTask != null && latestTask.revision == task.revision) {
-                if (!isManualRun) {
-                    advanceAndScheduleNext(latestTask, afterEpochMs = doneAt, lastRunAt = doneAt, lastRunStatus = finalStatus)
-                } else {
-                    repository.updateTaskScheduleState(
-                        taskId = latestTask.taskId,
-                        enabled = latestTask.enabled,
-                        nextRunAtEpochMs = latestTask.nextRunAtEpochMs,
-                        lastRunAtEpochMs = doneAt,
-                        lastRunStatus = finalStatus,
-                        nowEpochMs = doneAt
-                    )
-                }
-            }
-            return repository.getRun(occurrenceId)
+        } catch (_: CancellationException) {
+            finalStatus = TaskRunStatus.CANCELLED
+            finalError = "WORKER_CANCELLED"
+            finalSummary = ""
+        } catch (t: Throwable) {
+            finalStatus = TaskRunStatus.FAILED
+            finalError = "UNEXPECTED_ERROR:${t.javaClass.simpleName}"
+            finalSummary = ""
         } finally {
-            lease.release()
+            // Phase 3.6 Section 2.3, 2.4 & 2.5:
+            // Guarantee NonCancellable finalization, summary redaction on revocation,
+            // result persistence BEFORE notification delivery, conditional schedule advance, and lease release!
+            withContext(NonCancellable) {
+                try {
+                    val postRevocation = liveRecheck()
+                    if (postRevocation != null) {
+                        finalSummary = ""
+                        if (finalStatus == TaskRunStatus.COMPLETED || finalStatus == TaskRunStatus.PARTIAL || finalStatus == TaskRunStatus.CANCELLED) {
+                            finalStatus = TaskRunStatus.NEEDS_AUTHORIZATION
+                            finalError = "POST_RUN_REVOKED:$postRevocation"
+                        }
+                    } else if (finalStatus == TaskRunStatus.NEEDS_AUTHORIZATION) {
+                        finalSummary = ""
+                    }
+
+                    val doneAt = calc.nowEpochMs()
+                    val initialNotifStatus = if (postRevocation != null) {
+                        NotificationDeliveryStatus.SUPPRESSED_BY_POLICY
+                    } else {
+                        NotificationDeliveryStatus.NOT_NEEDED
+                    }
+                    repository.completeRun(
+                        occurrenceId = occurrenceId,
+                        status = finalStatus,
+                        runId = actualRunId,
+                        resultSummary = finalSummary,
+                        errorCode = finalError,
+                        toolRecords = finalTools,
+                        notificationStatus = initialNotifStatus,
+                        completedAtEpochMs = doneAt,
+                        memoryProvenanceTokens = if (postRevocation == null) usedMemoryProvenance else emptySet()
+                    )
+                    if (postRevocation == null && usedMemoryEntries.isNotEmpty() &&
+                        (finalStatus == TaskRunStatus.COMPLETED || finalStatus == TaskRunStatus.PARTIAL)
+                    ) {
+                        runCatching {
+                            memoryManager?.repository?.touchLastUsed(usedMemoryEntries.map { it.memoryId }, doneAt)
+                        }
+                    }
+                    persistedTerminal = true
+
+                    // Send system notification STRICTLY AFTER result persistence!
+                    if (postRevocation == null) {
+                        val deliveredNotifStatus = notificationManager.notifyRunOutcome(task, occurrenceId, finalStatus)
+                        repository.updateNotificationStatus(occurrenceId, deliveredNotifStatus)
+                    }
+
+                    // Conditional schedule update: NEVER overwrite concurrent user edits or re-enable paused tasks!
+                    val latestTask = repository.getTask(task.taskId)
+                    if (latestTask != null && latestTask.revision == task.revision) {
+                        if (!isManualRun && latestTask.enabled) {
+                            advanceAndScheduleNext(latestTask, afterEpochMs = doneAt, lastRunAt = doneAt, lastRunStatus = finalStatus)
+                        } else if (isManualRun) {
+                            repository.updateTaskLastRunConditional(
+                                taskId = latestTask.taskId,
+                                expectedRevision = latestTask.revision,
+                                lastRunAtEpochMs = doneAt,
+                                lastRunStatus = finalStatus,
+                                nowEpochMs = doneAt
+                            )
+                        }
+                    }
+                } finally {
+                    lease.release()
+                }
+            }
         }
+        return if (persistedTerminal) repository.getRun(occurrenceId) else null
     }
 
     private suspend fun advanceAndScheduleNext(
@@ -644,15 +814,19 @@ class ProactiveTaskEngine(
     ) {
         val calc = calculatorRef.get()
         if (task.scheduleType == ScheduleType.ONCE) {
-            scheduler.cancelTask(task.taskId)
-            repository.updateTaskScheduleState(
+            val updated = repository.updateTaskScheduleStateConditional(
                 taskId = task.taskId,
+                expectedRevision = task.revision,
+                expectedEnabled = task.enabled,
                 enabled = false,
                 nextRunAtEpochMs = null,
                 lastRunAtEpochMs = lastRunAt,
                 lastRunStatus = lastRunStatus,
                 nowEpochMs = afterEpochMs
             )
+            if (updated) {
+                scheduler.cancelTask(task.taskId)
+            }
             return
         }
 
@@ -664,18 +838,25 @@ class ProactiveTaskEngine(
             daysOfWeek = task.daysOfWeek,
             afterEpochMs = afterEpochMs
         )
-        repository.updateTaskScheduleState(
+        val updated = repository.updateTaskScheduleStateConditional(
             taskId = task.taskId,
+            expectedRevision = task.revision,
+            expectedEnabled = task.enabled,
             enabled = task.enabled && nextRes.nextTriggerAtEpochMs != null,
             nextRunAtEpochMs = nextRes.nextTriggerAtEpochMs,
             lastRunAtEpochMs = lastRunAt,
             lastRunStatus = lastRunStatus,
             nowEpochMs = afterEpochMs
         )
+        if (!updated) {
+            // Task was concurrently modified, paused, or deleted -> do NOT touch WorkManager!
+            return
+        }
         val refreshed = repository.getTask(task.taskId) ?: return
+        if (refreshed.revision != task.revision || !refreshed.enabled) return
         recordSkippedDstOccurrences(refreshed, nextRes.skippedDstOccurrences)
-        if (!settingsStore.globalPaused.value && refreshed.enabled && refreshed.nextRunAtEpochMs != null) {
-            scheduler.scheduleNextOccurrence(refreshed, afterEpochMs)
+        if (!settingsStore.globalPaused.value && refreshed.nextRunAtEpochMs != null) {
+            scheduler.scheduleNextOccurrence(refreshed, afterEpochMs, forceReplace = false)
         } else {
             scheduler.cancelTask(refreshed.taskId)
         }
@@ -734,6 +915,81 @@ class ProactiveTaskEngine(
         val task = repository.getTask(taskId)
         if (task == null || policy.evaluateBeforeRun(task) is PolicyValidationResult.NeedsAuthorization) {
             runCoordinator.cancelActiveBackgroundTaskIfMatches(taskId)
+        }
+    }
+
+    private suspend fun onMemoryRevokedOrMutated(event: MemoryMutationEvent) {
+        policyRevocationEpoch.incrementAndGet()
+        val active = runCoordinator.activeRun.value
+        if (active != null && active.kind == CoordinatedRunKind.PROACTIVE_AI) {
+            val taskId = active.taskId
+            val task = taskId?.let { repository.getTask(it) }
+            if (task == null || event.memoryId in task.authConfig.authorizedMemoryIds) {
+                if (taskId != null) {
+                    runCoordinator.cancelActiveBackgroundTaskIfMatches(taskId)
+                }
+            }
+        }
+        runCatching {
+            repository.redactRunsForRevokedMemory(
+                memoryId = event.memoryId,
+                revokedRevision = if (event.kind == MemoryMutationKind.UPDATED) event.previousRevision else null
+            )
+        }
+    }
+
+    private suspend fun resolveTaskAuthorizedMemoryContext(
+        task: ScheduledTask,
+        providerFingerprint: String,
+        nowEpochMs: Long
+    ): MemoryContextPayload {
+        val mgr = memoryManager ?: return MemoryContextPayload.EMPTY
+        if (memorySettingsStore?.memoryEnabled?.value == false) return MemoryContextPayload.EMPTY
+        if (task.authConfig.authorizedMemoryIds.isEmpty()) return MemoryContextPayload.EMPTY
+        val allActive = runCatching { mgr.repository.listActive(nowEpochMs) }.getOrDefault(emptyList())
+        val taskGrants = runCatching {
+            mgr.repository.listGrantsForTask(task.taskId, task.revision)
+        }.getOrDefault(emptyList())
+        val (allowedEntries, grantIds) = mgr.policy.filterAuthorizedForBackgroundTask(
+            allMemories = allActive,
+            taskId = task.taskId,
+            taskRevision = task.revision,
+            providerFingerprint = providerFingerprint,
+            grants = taskGrants,
+            nowEpochMs = nowEpochMs
+        )
+        if (allowedEntries.isEmpty()) return MemoryContextPayload.EMPTY
+        return mgr.contextBuilder.build(
+            authorizedMemories = allowedEntries,
+            usedGrantIds = grantIds,
+            usedOneTimeGrant = false
+        )
+    }
+
+    private fun checkLiveBackgroundMemoryValiditySync(
+        task: ScheduledTask,
+        usedMemories: List<MemoryEntry>,
+        providerFingerprint: String
+    ): String? {
+        if (memorySettingsStore?.memoryEnabled?.value == false) return "MEMORY_GLOBALLY_DISABLED"
+        val mgr = memoryManager ?: return "MEMORY_MANAGER_UNAVAILABLE"
+        return runBlocking {
+            val allActive = mgr.repository.listActive()
+            val taskGrants = mgr.repository.listGrantsForTask(task.taskId, task.revision)
+            val (allowedNow, _) = mgr.policy.filterAuthorizedForBackgroundTask(
+                allMemories = allActive,
+                taskId = task.taskId,
+                taskRevision = task.revision,
+                providerFingerprint = providerFingerprint,
+                grants = taskGrants
+            )
+            val allowedByKey = allowedNow.associateBy { "${it.memoryId}:r${it.revision}" }
+            for (mem in usedMemories) {
+                if ("${mem.memoryId}:r${mem.revision}" !in allowedByKey) {
+                    return@runBlocking "TASK_MEMORY_REVOKED:${mem.memoryId}"
+                }
+            }
+            null
         }
     }
 }

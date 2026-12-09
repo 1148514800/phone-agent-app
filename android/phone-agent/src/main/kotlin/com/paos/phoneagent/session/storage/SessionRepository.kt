@@ -29,7 +29,8 @@ data class PersistedChatMessage(
     val egressGrantKeys: Set<String> = emptySet(),
     val usedOneTimeEgress: Boolean = false,
     val provenanceVersion: Int = 1,
-    val redactedByRevocation: Boolean = false
+    val redactedByRevocation: Boolean = false,
+    val memoryProvenanceTokens: Set<String> = emptySet()
 )
 
 data class RevocationHistoryCleanupResult(
@@ -121,12 +122,18 @@ class SessionRepository(
         providerFingerprint: String? = null,
         egressGrantKeys: Set<String> = emptySet(),
         usedOneTimeEgress: Boolean = false,
+        memoryProvenanceTokens: Set<String> = emptySet(),
         provenanceVersion: Int = CURRENT_PROVENANCE_VERSION,
         createConversationIfMissing: Boolean = true,
         nowEpochMs: Long = System.currentTimeMillis()
     ): Boolean {
         val encContent = cipher.encrypt(content, messageAad(conversationId, messageId))
         val encodedGrantKeys = egressGrantKeys
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sorted()
+            .joinToString(PROVENANCE_DELIMITER)
+        val encodedMemoryProv = memoryProvenanceTokens
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .sorted()
@@ -154,6 +161,12 @@ class SessionRepository(
                 dao.touchConversation(conversationId, nowEpochMs, providerFingerprint)
             }
 
+            val existingMsg = dao.getMessageById(messageId)
+            if (existingMsg != null && existingMsg.redactedByRevocation && messageStatus != "REDACTED") {
+                // Phase 3.6 Section 2.4: Never allow a late unredacted write to overwrite a message already redacted by revocation!
+                return@withTransaction false
+            }
+
             dao.insertMessage(
                 ChatMessageEntity(
                     messageId = messageId,
@@ -168,7 +181,8 @@ class SessionRepository(
                     egressGrantKeysCsv = encodedGrantKeys,
                     usedOneTimeEgress = usedOneTimeEgress,
                     provenanceVersion = provenanceVersion,
-                    redactedByRevocation = false
+                    redactedByRevocation = messageStatus == "REDACTED",
+                    memoryProvenanceCsv = encodedMemoryProv
                 )
             )
 
@@ -215,9 +229,27 @@ class SessionRepository(
     }
 
     /**
-     * Phase 3.5 Section 2.2: Redacts persisted derived assistant content affected by revoked cloud egress grants.
+     * Phase 3.6 Section 2.4: Immediately redacts an in-flight streaming placeholder message in Room
+     * (`""` + `REDACTED` + `redactedByRevocation = 1`), guaranteeing partial streaming text is NEVER
+     * persisted on authorization revocation and late unredacted callbacks are blocked transactionally.
+     */
+    suspend fun forceRedactMessage(
+        conversationId: String,
+        messageId: String,
+        noticeCode: String = NOTICE_REDACTED_ON_REVOCATION
+    ): Boolean = database.withTransaction {
+        if (dao.isConversationDeleted(conversationId) > 0) return@withTransaction false
+        if (dao.getConversation(conversationId) == null) return@withTransaction false
+        val emptyEnc = cipher.encrypt("", messageAad(conversationId, messageId))
+        dao.forceRedactMessage(conversationId, messageId, emptyEnc, noticeCode) > 0
+    }
+
+    /**
+     * Phase 3.5 Section 2.2 & Phase 3.6 Section 2.4:
+     * Redacts persisted derived assistant content affected by revoked cloud egress grants.
      * - Affects assistant messages whose recorded egress provenance intersects [revokedGrantKeys] or is no longer in [currentGrants],
-     *   OR that relied on one-time cloud egress (`usedOneTimeEgress == true`).
+     *   OR that relied on one-time cloud egress (`usedOneTimeEgress == true`),
+     *   OR that are currently in-flight (`messageStatus == "STREAMING"`, unknown/incomplete provenance).
      * - Applies conservative cleanup to legacy Phase 3.4 assistant rows with unknown provenance (`provenanceVersion == 0`).
      * - Preserves unrelated conversations/messages (e.g., general chat with `provenanceVersion >= 1` and empty grant keys)
      *   and preserves ALL user messages & business APP data.
@@ -239,11 +271,58 @@ class SessionRepository(
                 .toSet()
 
             val shouldRedact = when {
+                msg.messageStatus == "STREAMING" -> true // Phase 3.6 Section 2.4: never skip in-flight streaming placeholders!
                 msg.provenanceVersion <= 0 -> true // Conservative cleanup for unknown-provenance legacy rows
                 msg.usedOneTimeEgress -> true
                 recordedKeys.any { it in revokedGrantKeys || it !in currentGrants } -> true
                 else -> false
             }
+            if (shouldRedact) {
+                val emptyCiphertext = cipher.encrypt("", messageAad(msg.conversationId, msg.messageId))
+                dao.redactMessage(
+                    messageId = msg.messageId,
+                    encryptedContent = emptyCiphertext,
+                    noticeCode = NOTICE_REDACTED_ON_REVOCATION
+                )
+                redactedCount += 1
+                affectedConvIds.add(msg.conversationId)
+                redactedMsgIds.add(msg.messageId)
+            }
+        }
+        RevocationHistoryCleanupResult(
+            redactedMessageCount = redactedCount,
+            affectedConversationIds = affectedConvIds,
+            redactedMessageIds = redactedMsgIds
+        )
+    }
+
+    /**
+     * Phase 3.6 Section 11.4: Redacts persisted derived assistant messages that depended on a
+     * revoked, disabled, updated, or deleted long-term memory (plus in-flight STREAMING placeholders).
+     */
+    suspend fun redactDerivedHistoryForRevokedMemory(
+        memoryId: String,
+        revokedRevision: Int? = null
+    ): RevocationHistoryCleanupResult = database.withTransaction {
+        val candidates = dao.listNonRedactedAssistantMessages()
+        var redactedCount = 0
+        val affectedConvIds = mutableSetOf<String>()
+        val redactedMsgIds = mutableSetOf<String>()
+        val targetPrefix = "$memoryId:"
+        val exactRevToken = revokedRevision?.let { "$memoryId:r$it" }
+
+        for (msg in candidates) {
+            val tokens = msg.memoryProvenanceCsv
+                .split(PROVENANCE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+
+            val matchesMemory = if (exactRevToken != null) {
+                tokens.any { it == exactRevToken || it == memoryId }
+            } else {
+                tokens.any { it == memoryId || it.startsWith(targetPrefix) }
+            }
+            val shouldRedact = matchesMemory || msg.messageStatus == "STREAMING"
             if (shouldRedact) {
                 val emptyCiphertext = cipher.encrypt("", messageAad(msg.conversationId, msg.messageId))
                 dao.redactMessage(
@@ -303,7 +382,12 @@ class SessionRepository(
                     .toSet(),
                 usedOneTimeEgress = row.usedOneTimeEgress,
                 provenanceVersion = row.provenanceVersion,
-                redactedByRevocation = row.redactedByRevocation
+                redactedByRevocation = row.redactedByRevocation,
+                memoryProvenanceTokens = row.memoryProvenanceCsv
+                    .split(PROVENANCE_DELIMITER)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
             )
         }
     }

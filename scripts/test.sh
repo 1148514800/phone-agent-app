@@ -22,6 +22,7 @@ done
 echo "=== 1. Running Pure-JVM Protocol, Agent Runtime, Network mTLS & Desktop Gateway/CLI Tests ==="
 ./gradlew \
   :android:protocol-core:test \
+  :android:memory-core:test \
   :android:agent-core:test \
   :android:model-openai-compatible:test \
   :network-core:test \
