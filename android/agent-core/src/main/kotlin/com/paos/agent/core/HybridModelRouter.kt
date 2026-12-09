@@ -1,5 +1,7 @@
 package com.paos.agent.core
 
+import com.paos.protocol.SideEffect
+
 /**
  * User-selectable Hybrid Model Routing modes (Phase 3.7 Section 8).
  * Default for upgrading users is [CLOUD] to preserve existing behavior.
@@ -22,9 +24,36 @@ enum class TaskComplexity {
     SIMPLE_CHAT,
     SUMMARIZE_OR_TRANSLATE,
     SIMPLE_READ_TOOL,
+    MULTI_APP_READ,
     COMPLEX_PLANNING_OR_WRITE,
-    MULTI_APP_COLLABORATION
+    MULTI_APP_COLLABORATION,
+    AMBIGUOUS_OR_ELLIPTICAL
 }
+
+/**
+ * Privacy-safe capability summary of an authorized registered tool passed into [HybridModelRouter].
+ */
+data class ToolCapabilityHint(
+    val appId: String,
+    val aapToolName: String,
+    val sideEffect: SideEffect
+)
+
+/**
+ * Structured, explainable task features extracted from the user request, registered tools,
+ * and bounded session context (Phase 3.7.1 Section 6).
+ */
+data class TaskClassificationFeatures(
+    val referencedDomains: Set<String>,
+    val hasDestructiveOrDeleteIntent: Boolean,
+    val hasMutatingWriteIntent: Boolean,
+    val hasAnalyticalOrPlanningIntent: Boolean,
+    val hasReadQueryIntent: Boolean,
+    val hasTextTransformIntent: Boolean,
+    val isEllipticalFollowUp: Boolean,
+    val requiresWriteOrDestructiveCapability: Boolean,
+    val exceedsLocalContextBudget: Boolean
+)
 
 data class RoutingContext(
     val userMessage: String,
@@ -36,13 +65,17 @@ data class RoutingContext(
     val localModelState: ModelAvailabilityState = ModelAvailabilityState.NOT_INSTALLED,
     val localModelName: String? = null,
     val localModelSupportsTools: Boolean = true,
+    val localModelSupportsWriteTools: Boolean = false,
     val localModelMaxContextChars: Int = 8_000,
     val cloudConfigured: Boolean = false,
     val cloudModelName: String? = null,
     val networkAvailable: Boolean = true,
     val estimatedContextChars: Int = userMessage.length,
     val privacyRequiresLocalOnly: Boolean = false,
-    val lowMemoryWarning: Boolean = false
+    val lowMemoryWarning: Boolean = false,
+    val availableTools: List<ToolCapabilityHint> = emptyList(),
+    val recentUserMessages: List<String> = emptyList(),
+    val recentToolNames: List<String> = emptyList()
 )
 
 /**
@@ -68,89 +101,147 @@ data class FallbackEvaluation(
 )
 
 /**
- * Deterministic, explainable, pure-JVM Hybrid Model Router (Phase 3.7 Section 8 & Section 9.1).
+ * Deterministic, explainable, pure-JVM Hybrid Model Router (Phase 3.7 & Phase 3.7.1 Section 6).
  *
- * Security & Behavioral Guarantees:
- * - Zero cloud calls needed to decide routing.
- * - [ModelRoutingMode.CLOUD]: preserves existing cloud-first behavior.
- * - [ModelRoutingMode.LOCAL]: strictly local (Rule or Local LLM ONLY); NEVER silently falls back to Cloud!
- * - [ModelRoutingMode.AUTO]: uses deterministic rules -> on-device LLM for simple chat/summarize/translate/
- *   simple single-APP read queries -> Cloud LLM for complex planning, writes, multi-APP collaboration,
- *   oversized context, or when local model is unavailable (subject to privacy & cloud readiness).
- * - [ModelRoutingMode.LOCAL_FIRST]: prefers Rule/Local LLM; falls back to Cloud ONLY when
- *   `allowCloudFallbackInLocalFirst == true`, `!privacyRequiresLocalOnly`, `cloudConfigured`, and `networkAvailable`.
- * - [evaluateFallbackAfterLocalFailure]: strictly forbids automatic Cloud fallback whenever ANY tool
- *   with side effects was dispatched or outcome is uncertain (`hadSideEffects || hasUncertainWrite`).
+ * Architectural role:
+ * - Decides WHICH target is best suited given structured task features, registered tools,
+ *   model capabilities, and bounded multi-turn context.
+ * - Works alongside [ModelRoutingPolicy] (which enforces whether Cloud is permitted) and NEVER
+ *   substitutes for [SecureToolExecutor]'s permission/schema/approval checks.
+ * - Conservative on ambiguous or high-risk write/delete requests: in strict [ModelRoutingMode.LOCAL]
+ *   (or unauthorized [ModelRoutingMode.LOCAL_FIRST]), unsupported write/destructive tasks are explicitly
+ *   blocked (`LOCAL_WRITE_UNSUPPORTED`) rather than letting an on-device model hallucinate success.
  */
 class HybridModelRouter {
+
+    fun extractFeatures(
+        userMessage: String,
+        estimatedContextChars: Int = userMessage.length,
+        localModelMaxContextChars: Int = 8_000,
+        availableTools: List<ToolCapabilityHint> = emptyList(),
+        recentUserMessages: List<String> = emptyList(),
+        recentToolNames: List<String> = emptyList()
+    ): TaskClassificationFeatures {
+        val text = userMessage.trim()
+        val lower = text.lowercase()
+
+        val currentDomains = detectDomains(lower, availableTools)
+        val hasPronounOrEllipsis = ELLIPTICAL_CUES.any { lower.contains(it) }
+        val isShortElliptical = (text.length <= 24 && hasPronounOrEllipsis) ||
+            (recentUserMessages.isNotEmpty() && hasPronounOrEllipsis && currentDomains.isEmpty())
+
+        val inheritedDomains = if (isShortElliptical && currentDomains.isEmpty()) {
+            val fromTools = detectDomainsFromToolNames(recentToolNames)
+            if (fromTools.isNotEmpty()) {
+                fromTools
+            } else {
+                recentUserMessages.lastOrNull()?.let { detectDomains(it.lowercase(), availableTools) }.orEmpty()
+            }
+        } else {
+            emptySet()
+        }
+        val effectiveDomains = currentDomains + inheritedDomains
+
+        val hasDelete = DESTRUCTIVE_DELETE_PATTERNS.any { it.containsMatchIn(lower) }
+        val hasMutatingWrite = MUTATING_WRITE_PATTERNS.any { it.containsMatchIn(lower) }
+        val hasAnalysisOrPlanning = ANALYTICAL_PLANNING_PATTERNS.any { it.containsMatchIn(lower) }
+        val hasReadQuery = READ_QUERY_PATTERNS.any { it.containsMatchIn(lower) }
+        val hasTextTransform = TEXT_TRANSFORM_PATTERNS.any { it.containsMatchIn(lower) }
+
+        val requiresWrite = hasDelete || hasMutatingWrite
+
+        return TaskClassificationFeatures(
+            referencedDomains = effectiveDomains,
+            hasDestructiveOrDeleteIntent = hasDelete,
+            hasMutatingWriteIntent = hasMutatingWrite,
+            hasAnalyticalOrPlanningIntent = hasAnalysisOrPlanning,
+            hasReadQueryIntent = hasReadQuery,
+            hasTextTransformIntent = hasTextTransform,
+            isEllipticalFollowUp = isShortElliptical && (recentUserMessages.isNotEmpty() || recentToolNames.isNotEmpty()),
+            requiresWriteOrDestructiveCapability = requiresWrite,
+            exceedsLocalContextBudget = estimatedContextChars > localModelMaxContextChars
+        )
+    }
 
     fun classifyTaskComplexity(
         userMessage: String,
         estimatedContextChars: Int = userMessage.length,
-        localModelMaxContextChars: Int = 8_000
+        localModelMaxContextChars: Int = 8_000,
+        availableTools: List<ToolCapabilityHint> = emptyList(),
+        recentUserMessages: List<String> = emptyList(),
+        recentToolNames: List<String> = emptyList()
     ): TaskComplexity {
-        val text = userMessage.trim()
-        val lower = text.lowercase()
+        val features = extractFeatures(
+            userMessage = userMessage,
+            estimatedContextChars = estimatedContextChars,
+            localModelMaxContextChars = localModelMaxContextChars,
+            availableTools = availableTools,
+            recentUserMessages = recentUserMessages,
+            recentToolNames = recentToolNames
+        )
+        return classifyFromFeatures(userMessage, features)
+    }
 
-        // Explicit pure text summarize / translate / paraphrase requests without multi-app write cues
-        val startsWithTextTransform = listOf(
-            "帮我总结", "请总结", "总结一下", "总结这段", "概括这段", "翻译", "帮我翻译", "请翻译", "将这段", "把这段",
-            "summarize this", "summarize the following", "translate this", "translate the following", "paraphrase"
-        ).any { lower.startsWith(it) || lower.contains("这段文字") && (lower.contains("总结") || lower.contains("翻译")) }
+    private fun classifyFromFeatures(userMessage: String, f: TaskClassificationFeatures): TaskComplexity {
+        val lower = userMessage.trim().lowercase()
+        val domainCount = f.referencedDomains.size
 
-        // Count distinct business APP domains referenced in the request
-        val mentionsNotes = listOf("笔记", "备忘", "note", "notes").any { lower.contains(it) }
-        val mentionsTodo = listOf("待办", "todo", "todos", "to-do").any { lower.contains(it) }
-        val mentionsCalendar = listOf("日程", "日历", "行程", "会议", "calendar", "schedule", "event", "meeting").any { lower.contains(it) }
-        val domainCount = listOf(mentionsNotes, mentionsTodo, mentionsCalendar).count { it }
-
-        if (startsWithTextTransform && domainCount == 0 && estimatedContextChars <= localModelMaxContextChars) {
+        // 1. Explicit pure text transform (no business APP domain referenced, no write/delete intent)
+        val startsWithPureTextTransform = PURE_TEXT_TRANSFORM_PREFIXES.any { lower.startsWith(it) } ||
+            (lower.contains("这段文字") && f.hasTextTransformIntent)
+        if (startsWithPureTextTransform && domainCount == 0 && !f.requiresWriteOrDestructiveCapability && !f.exceedsLocalContextBudget) {
             return TaskComplexity.SUMMARIZE_OR_TRANSLATE
         }
 
-        val requestsWriteAction = listOf(
-            "创建", "新建", "添加", "写入", "保存笔记", "保存一条", "记一条", "帮我安排", "安排一个", "预约",
-            "修改日程", "更新日程", "修改笔记", "完成待办", "标记完成", "标记为已完成", "标记已完成", "加入日历",
-            "create ", "add a ", "add to ", "new note", "new todo", "new event", "save a note",
-            "schedule ", "book ", "update event", "edit event", "complete todo", "mark todo", "mark as completed"
-        ).any { lower.contains(it) }
-
-        val requestsComplexPlanning = listOf(
-            "制定", "规划", "工作计划", "周计划", "联合", "综合分析", "对比分析", "架构设计",
-            "plan my", "weekly plan", "work plan", "comprehensive", "compare and analyze"
-        ).any { lower.contains(it) }
-
-        if (domainCount >= 2 && (requestsComplexPlanning || requestsWriteAction)) {
+        // 2. Multi-APP collaboration (2+ domains with planning, analysis, or write/delete)
+        if (domainCount >= 2 && (f.hasAnalyticalOrPlanningIntent || f.requiresWriteOrDestructiveCapability)) {
             return TaskComplexity.MULTI_APP_COLLABORATION
         }
-        if (requestsWriteAction || requestsComplexPlanning || estimatedContextChars > localModelMaxContextChars) {
+
+        // 3. Any write, edit, reschedule, cancel, clear, delete, complex analysis/planning, or oversized context
+        if (f.requiresWriteOrDestructiveCapability || f.hasAnalyticalOrPlanningIntent || f.exceedsLocalContextBudget) {
             return TaskComplexity.COMPLEX_PLANNING_OR_WRITE
         }
-        if (domainCount == 1) {
-            val isReadQuery = listOf(
-                "查询", "查看", "搜索", "查找", "列出", "有哪些", "今天", "明天", "总结",
-                "list", "show", "find", "search", "get", "what", "today", "tomorrow", "check", "summarize"
-            ).any { lower.contains(it) }
-            if (isReadQuery) {
-                return TaskComplexity.SIMPLE_READ_TOOL
-            }
+
+        // 4. Multi-APP read query (e.g. "列出我的待办和日程")
+        if (domainCount >= 2) {
+            return TaskComplexity.MULTI_APP_READ
         }
-        val isSummarizeOrTranslate = listOf(
-            "总结", "摘要", "概括", "翻译", "译成", "译为", "润色",
-            "summarize", "summary", "translate", "translation", "paraphrase"
-        ).any { lower.contains(it) }
-        if (isSummarizeOrTranslate) {
+
+        // 5. Elliptical multi-turn follow-up referencing prior context without explicit clear read-only command
+        if (f.isEllipticalFollowUp && !f.hasReadQueryIntent && !f.hasTextTransformIntent) {
+            return TaskComplexity.AMBIGUOUS_OR_ELLIPTICAL
+        }
+
+        // 6. Single-APP read query (e.g. "今天有哪些日程", "查看未完成待办", "搜索我的笔记")
+        if (domainCount == 1 && (f.hasReadQueryIntent || f.hasTextTransformIntent)) {
+            return TaskComplexity.SIMPLE_READ_TOOL
+        }
+
+        // 7. Single-APP mention without clear read-only verb -> treat conservatively as ambiguous if elliptical or short imperative
+        if (domainCount == 1 && f.isEllipticalFollowUp) {
+            return TaskComplexity.AMBIGUOUS_OR_ELLIPTICAL
+        }
+
+        // 8. General summarization / translation / paraphrase
+        if (f.hasTextTransformIntent) {
             return TaskComplexity.SUMMARIZE_OR_TRANSLATE
         }
+
+        // 9. Simple general chat
         return TaskComplexity.SIMPLE_CHAT
     }
 
     fun route(ctx: RoutingContext): RoutingDecision {
-        val complexity = classifyTaskComplexity(
+        val features = extractFeatures(
             userMessage = ctx.userMessage,
             estimatedContextChars = ctx.estimatedContextChars,
-            localModelMaxContextChars = ctx.localModelMaxContextChars
+            localModelMaxContextChars = ctx.localModelMaxContextChars,
+            availableTools = ctx.availableTools,
+            recentUserMessages = ctx.recentUserMessages,
+            recentToolNames = ctx.recentToolNames
         )
+        val complexity = classifyFromFeatures(ctx.userMessage, features)
         val localReady = ctx.localModelInstalled &&
             ctx.localModelState == ModelAvailabilityState.READY &&
             !ctx.lowMemoryWarning
@@ -158,9 +249,8 @@ class HybridModelRouter {
         val localName = ctx.localModelName?.ifBlank { "Local LLM" } ?: "Local LLM"
         val cloudName = ctx.cloudModelName?.ifBlank { "Cloud LLM" } ?: "Cloud LLM"
 
-        // Deterministic local rules (e.g., local memory listing, explicit local-only commands) always run free & fast
-        // in LOCAL, LOCAL_FIRST, and AUTO modes!
-        if (ctx.hasDeterministicRule && ctx.mode != ModelRoutingMode.CLOUD) {
+        // Deterministic local rules always run free & fast!
+        if (ctx.hasDeterministicRule) {
             return RoutingDecision(
                 requestedMode = ctx.mode,
                 target = ExecutionRouteTarget.LOCAL_RULE,
@@ -174,20 +264,12 @@ class HybridModelRouter {
             )
         }
 
+        val requiresUnsupportedLocalWrite = features.requiresWriteOrDestructiveCapability && !ctx.localModelSupportsWriteTools
+
         return when (ctx.mode) {
             ModelRoutingMode.CLOUD -> {
-                if (ctx.hasDeterministicRule) {
-                    RoutingDecision(
-                        requestedMode = ctx.mode,
-                        target = ExecutionRouteTarget.LOCAL_RULE,
-                        selectedProviderLabel = "LOCAL_RULE",
-                        actualModelName = ctx.deterministicRuleId ?: "local-rule",
-                        complexity = complexity,
-                        reasonCode = "DETERMINISTIC_LOCAL_RULE",
-                        networkAvailable = ctx.networkAvailable,
-                        localModelState = ctx.localModelState,
-                        cloudConfigured = ctx.cloudConfigured
-                    )
+                if (ctx.privacyRequiresLocalOnly) {
+                    blocked(ctx, complexity, "PRIVACY_REQUIRES_LOCAL_ONLY")
                 } else if (!ctx.cloudConfigured) {
                     blocked(ctx, complexity, "CLOUD_NOT_CONFIGURED")
                 } else if (!ctx.networkAvailable) {
@@ -209,14 +291,18 @@ class HybridModelRouter {
 
             ModelRoutingMode.LOCAL -> {
                 // STRICT LOCAL MODE: NEVER fall back to Cloud under ANY circumstance!
+                // Conservative safety: refuse unsupported write/destructive tasks upfront so a small local LLM
+                // cannot hallucinate that a note/todo/event was created, modified, or deleted!
                 if (!ctx.localModelInstalled) {
                     blocked(ctx, complexity, "LOCAL_MODEL_NOT_INSTALLED")
                 } else if (ctx.localModelState != ModelAvailabilityState.READY) {
                     blocked(ctx, complexity, "LOCAL_MODEL_NOT_READY:${ctx.localModelState.name}")
                 } else if (ctx.lowMemoryWarning) {
                     blocked(ctx, complexity, "LOCAL_LOW_MEMORY")
-                } else if (ctx.estimatedContextChars > ctx.localModelMaxContextChars) {
+                } else if (features.exceedsLocalContextBudget) {
                     blocked(ctx, complexity, "LOCAL_CONTEXT_LIMIT_EXCEEDED")
+                } else if (requiresUnsupportedLocalWrite) {
+                    blocked(ctx, complexity, "LOCAL_WRITE_UNSUPPORTED")
                 } else {
                     RoutingDecision(
                         requestedMode = ctx.mode,
@@ -235,11 +321,13 @@ class HybridModelRouter {
             ModelRoutingMode.AUTO -> {
                 val fitsLocalCapability = when (complexity) {
                     TaskComplexity.SIMPLE_CHAT,
-                    TaskComplexity.SUMMARIZE_OR_TRANSLATE -> ctx.estimatedContextChars <= ctx.localModelMaxContextChars
+                    TaskComplexity.SUMMARIZE_OR_TRANSLATE -> !features.exceedsLocalContextBudget
                     TaskComplexity.SIMPLE_READ_TOOL ->
-                        ctx.localModelSupportsTools && ctx.estimatedContextChars <= ctx.localModelMaxContextChars
+                        ctx.localModelSupportsTools && !features.exceedsLocalContextBudget
+                    TaskComplexity.MULTI_APP_READ,
                     TaskComplexity.COMPLEX_PLANNING_OR_WRITE,
-                    TaskComplexity.MULTI_APP_COLLABORATION -> false
+                    TaskComplexity.MULTI_APP_COLLABORATION,
+                    TaskComplexity.AMBIGUOUS_OR_ELLIPTICAL -> false
                 }
 
                 if (fitsLocalCapability && localReady) {
@@ -274,8 +362,7 @@ class HybridModelRouter {
                         localModelState = ctx.localModelState,
                         cloudConfigured = ctx.cloudConfigured
                     )
-                } else if (localReady && ctx.estimatedContextChars <= ctx.localModelMaxContextChars) {
-                    // Cloud offline/unconfigured/privacy-restricted, but local model is ready -> serve locally!
+                } else if (localReady && !features.exceedsLocalContextBudget && !requiresUnsupportedLocalWrite) {
                     RoutingDecision(
                         requestedMode = ctx.mode,
                         target = ExecutionRouteTarget.LOCAL_LLM,
@@ -291,6 +378,7 @@ class HybridModelRouter {
                     )
                 } else {
                     val blockReason = when {
+                        requiresUnsupportedLocalWrite && (ctx.privacyRequiresLocalOnly || !cloudUsable) -> "LOCAL_WRITE_UNSUPPORTED"
                         ctx.privacyRequiresLocalOnly -> "PRIVACY_BLOCKS_CLOUD_AND_LOCAL_UNAVAILABLE"
                         !ctx.cloudConfigured && !ctx.localModelInstalled -> "NO_LOCAL_OR_CLOUD_MODEL_READY"
                         !ctx.networkAvailable -> "CLOUD_OFFLINE_AND_LOCAL_UNAVAILABLE"
@@ -301,13 +389,17 @@ class HybridModelRouter {
             }
 
             ModelRoutingMode.LOCAL_FIRST -> {
-                val canRunLocally = localReady && ctx.estimatedContextChars <= ctx.localModelMaxContextChars &&
+                val canRunLocally = localReady && !features.exceedsLocalContextBudget &&
+                    !requiresUnsupportedLocalWrite &&
                     (complexity != TaskComplexity.SIMPLE_READ_TOOL || ctx.localModelSupportsTools)
-                val needsCloudBecauseWriteOrComplex =
-                    complexity == TaskComplexity.MULTI_APP_COLLABORATION ||
-                        complexity == TaskComplexity.COMPLEX_PLANNING_OR_WRITE
+                val needsCloudBecauseComplexOrWrite =
+                    requiresUnsupportedLocalWrite ||
+                        complexity == TaskComplexity.MULTI_APP_COLLABORATION ||
+                        complexity == TaskComplexity.COMPLEX_PLANNING_OR_WRITE ||
+                        complexity == TaskComplexity.MULTI_APP_READ ||
+                        complexity == TaskComplexity.AMBIGUOUS_OR_ELLIPTICAL
 
-                if (canRunLocally && !needsCloudBecauseWriteOrComplex) {
+                if (canRunLocally && !needsCloudBecauseComplexOrWrite) {
                     RoutingDecision(
                         requestedMode = ctx.mode,
                         target = ExecutionRouteTarget.LOCAL_LLM,
@@ -324,8 +416,8 @@ class HybridModelRouter {
                         !ctx.localModelInstalled -> "LOCAL_MODEL_NOT_INSTALLED"
                         ctx.localModelState != ModelAvailabilityState.READY -> "LOCAL_MODEL_${ctx.localModelState.name}"
                         ctx.lowMemoryWarning -> "LOCAL_LOW_MEMORY"
-                        ctx.estimatedContextChars > ctx.localModelMaxContextChars -> "LOCAL_CONTEXT_EXCEEDED"
-                        needsCloudBecauseWriteOrComplex -> "LOCAL_CAPABILITY_EXCEEDED"
+                        features.exceedsLocalContextBudget -> "LOCAL_CONTEXT_EXCEEDED"
+                        needsCloudBecauseComplexOrWrite -> "LOCAL_CAPABILITY_EXCEEDED"
                         else -> "LOCAL_UNAVAILABLE"
                     }
                     RoutingDecision(
@@ -342,7 +434,8 @@ class HybridModelRouter {
                         cloudConfigured = ctx.cloudConfigured
                     )
                 } else if (canRunLocally) {
-                    // User did NOT authorize cloud fallback (or offline/privacy-restricted); run best-effort on-device
+                    // Read-only or non-write multi-app/analysis task when cloud fallback is unauthorized:
+                    // run best-effort on-device with ZERO cloud calls!
                     RoutingDecision(
                         requestedMode = ctx.mode,
                         target = ExecutionRouteTarget.LOCAL_LLM,
@@ -357,7 +450,9 @@ class HybridModelRouter {
                 } else {
                     val reason = when {
                         ctx.privacyRequiresLocalOnly -> "PRIVACY_BLOCKS_CLOUD_FALLBACK"
+                        !ctx.allowCloudFallbackInLocalFirst && requiresUnsupportedLocalWrite -> "CLOUD_FALLBACK_NOT_AUTHORIZED"
                         !ctx.allowCloudFallbackInLocalFirst -> "CLOUD_FALLBACK_NOT_AUTHORIZED"
+                        requiresUnsupportedLocalWrite -> "LOCAL_WRITE_UNSUPPORTED"
                         !ctx.cloudConfigured -> "CLOUD_NOT_CONFIGURED"
                         !ctx.networkAvailable -> "CLOUD_OFFLINE"
                         else -> "LOCAL_MODEL_UNAVAILABLE"
@@ -369,7 +464,7 @@ class HybridModelRouter {
     }
 
     /**
-     * Phase 3.7 Section 9.1: Safe post-failure Cloud fallback gate.
+     * Phase 3.7 Section 9.1 & Phase 3.7.1 Section 4: Safe post-failure Cloud fallback gate.
      * STRICTLY forbids replaying to Cloud if ANY side-effect tool was triggered, outcome is uncertain,
      * visible output was already streamed, privacy requires local-only, or mode is strict LOCAL!
      */
@@ -407,6 +502,32 @@ class HybridModelRouter {
         return FallbackEvaluation(true, "SAFE_PRE_SIDE_EFFECT_CLOUD_FALLBACK")
     }
 
+    private fun detectDomains(lower: String, availableTools: List<ToolCapabilityHint>): Set<String> {
+        val out = mutableSetOf<String>()
+        if (DOMAIN_NOTES_CUES.any { lower.contains(it) }) out.add("notes")
+        if (DOMAIN_TODO_CUES.any { lower.contains(it) }) out.add("todo")
+        if (DOMAIN_CALENDAR_CUES.any { lower.contains(it) }) out.add("calendar")
+        // Also inspect any registered non-built-in app domains generically by appId suffix
+        for (tool in availableTools) {
+            val suffix = tool.appId.substringAfterLast('.').lowercase()
+            if (suffix.length >= 3 && suffix !in setOf("notes", "todo", "calendar") && lower.contains(suffix)) {
+                out.add(suffix)
+            }
+        }
+        return out
+    }
+
+    private fun detectDomainsFromToolNames(toolNames: List<String>): Set<String> {
+        val out = mutableSetOf<String>()
+        for (name in toolNames) {
+            val l = name.lowercase()
+            if (l.contains("note")) out.add("notes")
+            if (l.contains("todo")) out.add("todo")
+            if (l.contains("calendar") || l.contains("event")) out.add("calendar")
+        }
+        return out
+    }
+
     private fun blocked(ctx: RoutingContext, complexity: TaskComplexity, reasonCode: String): RoutingDecision =
         RoutingDecision(
             requestedMode = ctx.mode,
@@ -419,4 +540,46 @@ class HybridModelRouter {
             localModelState = ctx.localModelState,
             cloudConfigured = ctx.cloudConfigured
         )
+
+    companion object {
+        private val DOMAIN_NOTES_CUES = listOf("笔记", "备忘", "备忘录", "note", "notes", "memo")
+        private val DOMAIN_TODO_CUES = listOf("待办", "任务", "清单", "todo", "todos", "to-do", "task", "tasks")
+        private val DOMAIN_CALENDAR_CUES = listOf("日程", "日历", "行程", "会议", "约会", "calendar", "schedule", "event", "events", "meeting", "meetings", "appointment")
+
+        private val PURE_TEXT_TRANSFORM_PREFIXES = listOf(
+            "帮我总结", "请总结", "总结一下", "总结这段", "概括这段",
+            "翻译", "帮我翻译", "请翻译", "将这段", "把这段",
+            "summarize this", "summarize the following", "translate this", "translate the following", "paraphrase"
+        )
+
+        private val DESTRUCTIVE_DELETE_PATTERNS = listOf(
+            Regex("(删除|删掉|删了|移除|清空|清除|取消|作废|去掉)"),
+            Regex("\\b(delete|remove|clear|cancel|drop|wipe|erase|purge)\\b")
+        )
+
+        private val MUTATING_WRITE_PATTERNS = listOf(
+            Regex("(创建|新建|添加|新增|写入|保存|记一条|记录一下|(?<!日程|行程|时间|工作|会议)安排|预约|加入日历|修改|更改|改成|改到|调整|推迟|提前|挪到|移到|更新|编辑|完成待办|标记完成|标记为已完成|标记已完成|勾选)"),
+            Regex("\\b(create|add|new\\s+(note|todo|task|event|meeting)|save|schedule|book|update|edit|modify|reschedule|postpone|move\\s+.*\\s+to|change\\s+.*\\s+to|complete\\s+(todo|task|it|this)|mark\\s+.*(done|completed))\\b")
+        )
+
+        private val ANALYTICAL_PLANNING_PATTERNS = listOf(
+            Regex("(制定|规划|工作计划|周计划|项目进度|分析|评估|对比|综合|联合作业|联合|方案|建议|策略|排期)"),
+            Regex("\\b(plan\\s+my|weekly\\s+plan|work\\s+plan|analyze|analysis|project\\s+progress|evaluate|compare|comprehensive|strategy|prioritize)\\b")
+        )
+
+        private val READ_QUERY_PATTERNS = listOf(
+            Regex("(查询|查看|搜索|查找|列出|看看|显示|有哪些|有什么|多少|今天|明天|本周|这周|下周|未完成|已完成)"),
+            Regex("\\b(list|show|find|search|get|check|view|query|what|today|tomorrow|pending|upcoming|remaining)\\b")
+        )
+
+        private val TEXT_TRANSFORM_PATTERNS = listOf(
+            Regex("(总结|摘要|概括|翻译|译成|译为|润色|改写)"),
+            Regex("\\b(summarize|summary|translate|translation|paraphrase|rewrite)\\b")
+        )
+
+        private val ELLIPTICAL_CUES = listOf(
+            "这个", "那个", "这条", "那条", "它", "刚才", "上面", "上一个", "继续", "顺便", "同样",
+            "this one", "that one", " it", "that event", "that note", "that todo", "also "
+        )
+    }
 }

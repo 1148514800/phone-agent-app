@@ -180,6 +180,18 @@ object LocalizedStatusFormatter {
             R.string.session_notice_local_fallback_blocked,
             detail ?: "POLICY"
         )
+        SessionNoticeCode.CLOUD_AUTH_REVOKED -> context.getString(
+            R.string.session_notice_cloud_auth_revoked,
+            detail ?: "REVOKED"
+        )
+        SessionNoticeCode.CLOUD_BLOCKED_BY_MODE -> context.getString(
+            R.string.session_notice_cloud_blocked_by_mode,
+            detail ?: "POLICY"
+        )
+        SessionNoticeCode.LOCAL_TASK_UNSUPPORTED -> context.getString(
+            R.string.session_notice_local_task_unsupported,
+            detail ?: "UNSUPPORTED"
+        )
     }
 
     @Composable

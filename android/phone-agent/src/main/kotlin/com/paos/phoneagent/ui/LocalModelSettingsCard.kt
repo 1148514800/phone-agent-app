@@ -220,13 +220,41 @@ fun LocalModelSettingsCard(
             if (m.lastLoadDurationMs != null || m.lastTtftMs != null || m.lastMemoryPssMb != null) {
                 val loadStr = m.lastLoadDurationMs?.let { "${it} ms" } ?: "-"
                 val ttftStr = m.lastTtftMs?.let { "${it} ms" } ?: "-"
-                val tpsStr = m.lastDecodeTokensPerSec?.let { String.format(Locale.US, "%.1f tok/s", it) } ?: "-"
+                val speedStr = when {
+                    m.lastActualDecodeTokensPerSec != null ->
+                        String.format(Locale.US, "%.1f tok/s", m.lastActualDecodeTokensPerSec)
+                    m.lastDecodeChunksPerSec != null ->
+                        String.format(Locale.US, "%.1f chunks/s", m.lastDecodeChunksPerSec)
+                    else -> "-"
+                }
                 val pssStr = m.lastMemoryPssMb?.let { "${it} MB" } ?: "-"
                 Text(
-                    text = stringResource(R.string.local_model_metrics_summary, loadStr, ttftStr, tpsStr, pssStr),
+                    text = stringResource(R.string.local_model_metrics_summary, loadStr, ttftStr, speedStr, pssStr),
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF334155),
                     modifier = Modifier.testTag("txt_local_model_metrics")
+                )
+            }
+
+            if (status.requiresReload) {
+                Text(
+                    text = stringResource(
+                        R.string.local_model_reload_required,
+                        status.loadedBackend?.name ?: "-",
+                        status.loadedMaxContextTokens ?: 0,
+                        status.config.backend.name,
+                        status.config.maxContextTokens
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFB45309),
+                    modifier = Modifier.testTag("txt_local_model_reload_required")
+                )
+            } else if (status.state == LocalModelState.FAILED) {
+                Text(
+                    text = stringResource(R.string.local_model_load_failed_retry),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFB91C1C),
+                    modifier = Modifier.testTag("txt_local_model_retry_hint")
                 )
             }
 
@@ -254,6 +282,21 @@ fun LocalModelSettingsCard(
                         modifier = Modifier.testTag("btn_local_load")
                     ) {
                         Text(stringResource(R.string.local_model_btn_load))
+                    }
+                }
+                if (status.requiresReload) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val res = localModelManager.reloadModel()
+                                feedback = res.message
+                                feedbackIsError = !res.success
+                            }
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.testTag("btn_local_reload")
+                    ) {
+                        Text(stringResource(R.string.local_model_btn_reload))
                     }
                 }
                 if (status.state == LocalModelState.READY) {

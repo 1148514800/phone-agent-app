@@ -8,25 +8,37 @@ import com.google.ai.edge.litertlm.ResponseCallback
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.Session
 import com.google.ai.edge.litertlm.SessionConfig
+import com.paos.agent.core.ConservativeTokenEstimator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Result of a single local inference turn.
+ * Honest result of a single local inference turn (Phase 3.7.1 Section 10).
+ *
+ * Explicitly separates:
+ * - [streamedChunks] & [decodeChunksPerSec]: exact streaming callback metrics (`chunks/s`).
+ * - [estimatedPromptTokens] & [estimatedOutputTokens]: conservative heuristic estimates.
+ * - [actualPromptTokens], [actualOutputTokens], [actualDecodeTokensPerSec]: real tokenizer counts
+ *   ONLY when exposed by the underlying engine (`null` for LiteRT-LM 0.8.0 `Session`).
  */
 data class LocalGenerationResult(
     val text: String,
     val ttftMs: Long?,
-    val decodeTokensPerSec: Double?,
-    val decodeTokenCount: Int?,
-    val prefillTokenCount: Int?,
+    val streamedChunks: Int,
+    val decodeChunksPerSec: Double?,
+    val estimatedPromptTokens: Int,
+    val estimatedOutputTokens: Int,
+    val actualPromptTokens: Int? = null,
+    val actualOutputTokens: Int? = null,
+    val actualDecodeTokensPerSec: Double? = null,
     val totalLatencyMs: Long
 )
 
@@ -50,10 +62,16 @@ interface LocalInferenceEngine {
         userPrompt: String,
         maxOutputTokens: Int,
         temperature: Double = 0.2,
+        generationId: Long = 0L,
         onTokenDelta: (String) -> Unit
     ): LocalGenerationResult
 
-    fun cancelActiveGeneration()
+    /**
+     * Cancels the currently active generation.
+     * When [expectedGenerationId] is non-null, ONLY cancels if it matches the currently executing
+     * generation, preventing late cancellation of an older request from aborting a newer request.
+     */
+    fun cancelActiveGeneration(expectedGenerationId: Long? = null)
 
     suspend fun unload()
 }
@@ -63,9 +81,9 @@ interface LocalInferenceEngine {
  *
  * Uses LiteRT-LM's low-level [Session] streaming API (`generateContentStream`) rather than `Conversation` 0.8.0
  * so Qwen2.5 / Gemma string prompt templates work reliably without JSON content-array Jinja mismatches.
- * - Runs completely on-device with zero network calls.
- * - Executes native C++/JNI initialization and decoding off the Android main thread.
- * - Supports real token streaming via [ResponseCallback] and immediate native cancellation via [Session.cancelProcess].
+ * Note: LiteRT-LM 0.8.0's [Session] API does not expose native tokenizer token counts (`BenchmarkInfo` exists
+ * only on `Conversation`), so `actualPromptTokens` / `actualOutputTokens` are explicitly reported as `null`
+ * while exact `streamedChunks` (`chunks/s`) and conservative estimates are reported separately.
  */
 class LiteRtLmInferenceEngine : LocalInferenceEngine {
 
@@ -73,6 +91,7 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
 
     private val engineRef = AtomicReference<Engine?>(null)
     private val activeSessionRef = AtomicReference<Session?>(null)
+    private val activeGenId = AtomicLong(0L)
     private val cancelRequested = AtomicBoolean(false)
 
     override val isLoaded: Boolean
@@ -102,21 +121,27 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
             ),
             cacheDir = cacheDir.absolutePath
         )
+        var createdEngine: Engine? = null
         val engine = try {
-            Engine(config).also { it.initialize() }
+            createdEngine = Engine(config)
+            createdEngine.initialize()
+            createdEngine
         } catch (oom: OutOfMemoryError) {
+            runCatching { createdEngine?.close() }
             throw LocalEngineException(
                 code = LocalEngineErrorCode.OUT_OF_MEMORY,
                 message = "Insufficient device memory to initialize local model.",
                 cause = oom
             )
         } catch (linkErr: UnsatisfiedLinkError) {
+            runCatching { createdEngine?.close() }
             throw LocalEngineException(
                 code = LocalEngineErrorCode.INCOMPATIBLE,
                 message = "Native LiteRT-LM library is incompatible with this device ABI.",
                 cause = linkErr
             )
         } catch (t: Throwable) {
+            runCatching { createdEngine?.close() }
             throw LocalEngineException(
                 code = LocalEngineErrorCode.LOAD_FAILED,
                 message = "Failed to initialize LiteRT-LM engine: ${t.message?.take(200) ?: t.javaClass.simpleName}",
@@ -132,6 +157,7 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
         userPrompt: String,
         maxOutputTokens: Int,
         temperature: Double,
+        generationId: Long,
         onTokenDelta: (String) -> Unit
     ): LocalGenerationResult = withContext(Dispatchers.IO) {
         val engine = engineRef.get()
@@ -139,9 +165,10 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
                 code = LocalEngineErrorCode.NOT_LOADED,
                 message = "Local model is not loaded."
             )
+        activeGenId.set(generationId)
         cancelRequested.set(false)
         val startedMs = System.currentTimeMillis()
-        var firstTokenAtMs: Long? = null
+        var firstChunkAtMs: Long? = null
         val outputBuilder = StringBuilder()
         var streamedChunks = 0
         val effectiveMaxOut = maxOutputTokens.coerceIn(
@@ -189,10 +216,12 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
                 val finished = AtomicBoolean(false)
 
                 cont.invokeOnCancellation {
-                    cancelRequested.set(true)
-                    runCatching {
-                        if (session.isAlive) {
-                            session.cancelProcess()
+                    if (activeGenId.get() == generationId) {
+                        cancelRequested.set(true)
+                        runCatching {
+                            if (session.isAlive) {
+                                session.cancelProcess()
+                            }
                         }
                     }
                 }
@@ -203,8 +232,8 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
                         override fun onNext(response: String) {
                             if (cancelRequested.get() || !cont.isActive) return
                             if (response.isNotEmpty()) {
-                                if (firstTokenAtMs == null) {
-                                    firstTokenAtMs = System.currentTimeMillis()
+                                if (firstChunkAtMs == null) {
+                                    firstChunkAtMs = System.currentTimeMillis()
                                 }
                                 outputBuilder.append(response)
                                 streamedChunks++
@@ -257,26 +286,34 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
             }
         } finally {
             activeSessionRef.compareAndSet(session, null)
+            activeGenId.compareAndSet(generationId, 0L)
             runCatching { session.close() }
         }
 
         val endMs = System.currentTimeMillis()
         val totalMs = (endMs - startedMs).coerceAtLeast(1L)
-        val measuredTtft = firstTokenAtMs?.let { (it - startedMs).coerceAtLeast(1L) }
-        val decodeDurationMs = firstTokenAtMs?.let { (endMs - it).coerceAtLeast(1L) } ?: totalMs
-        val effectiveDecodeTokens = streamedChunks.takeIf { it > 0 }
-        val measuredDecodeTps = effectiveDecodeTokens?.let { (it * 1000.0) / decodeDurationMs }
+        val measuredTtft = firstChunkAtMs?.let { (it - startedMs).coerceAtLeast(1L) }
+        val decodeDurationMs = firstChunkAtMs?.let { (endMs - it).coerceAtLeast(1L) } ?: totalMs
+        val outputText = outputBuilder.toString()
+        val measuredChunksPerSec = streamedChunks.takeIf { it > 0 }?.let { (it * 1000.0) / decodeDurationMs }
         LocalGenerationResult(
-            text = outputBuilder.toString(),
+            text = outputText,
             ttftMs = measuredTtft,
-            decodeTokensPerSec = measuredDecodeTps,
-            decodeTokenCount = effectiveDecodeTokens,
-            prefillTokenCount = (combinedPrompt.length / 3).coerceAtLeast(1),
+            streamedChunks = streamedChunks,
+            decodeChunksPerSec = measuredChunksPerSec,
+            estimatedPromptTokens = ConservativeTokenEstimator.estimateTokens(combinedPrompt),
+            estimatedOutputTokens = ConservativeTokenEstimator.estimateTokens(outputText),
+            actualPromptTokens = null, // LiteRT-LM 0.8.0 Session API does not expose native tokenizer counts
+            actualOutputTokens = null,
+            actualDecodeTokensPerSec = null,
             totalLatencyMs = totalMs
         )
     }
 
-    override fun cancelActiveGeneration() {
+    override fun cancelActiveGeneration(expectedGenerationId: Long?) {
+        if (expectedGenerationId != null && activeGenId.get() != expectedGenerationId) {
+            return
+        }
         cancelRequested.set(true)
         val active = activeSessionRef.get()
         if (active != null) {
@@ -290,7 +327,7 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
 
     override suspend fun unload() {
         withContext(Dispatchers.IO) {
-            cancelActiveGeneration()
+            cancelActiveGeneration(null)
             val old = engineRef.getAndSet(null)
             if (old != null) {
                 runCatching { old.close() }

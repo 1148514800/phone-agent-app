@@ -1,12 +1,11 @@
 package com.paos.agent.core
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
 sealed class ParsedLocalModelOutput {
@@ -17,7 +16,7 @@ sealed class ParsedLocalModelOutput {
 
 /**
  * Strict structured JSON tool-calling protocol & parser for on-device LLMs that lack native
- * OpenAI-style `tool_calls` wire frames (Phase 3.7 Section 6 & Section 9).
+ * OpenAI-style `tool_calls` wire frames (Phase 3.7 & Phase 3.7.1 Section 8).
  *
  * Security invariants:
  * - NEVER treats arbitrary natural-language text as executable commands.
@@ -25,6 +24,7 @@ sealed class ParsedLocalModelOutput {
  *   (optionally wrapped in a single ```json ... ``` fence).
  * - Rejects missing/non-object `arguments` (never auto-fills `{}`).
  * - Rejects any tool `name` not explicitly registered in the current run's authorized `ModelToolDefinition`s.
+ * - Candidate filtering ONLY narrows within the already-authorized list (NEVER expands permissions!).
  * - Parsed [ToolCallSpec] STILL passes through full `AgentRuntime` -> `ToolRegistry` -> `JsonSchemaValidator`
  *   -> `SecureToolExecutor` -> `PhoneGateway` security pipeline!
  */
@@ -32,56 +32,134 @@ object LocalStructuredToolCallParser {
     private val json = Json { ignoreUnknownKeys = false; isLenient = false }
 
     /**
-     * Builds a concise, token-efficient system instruction appendix describing ONLY the
-     * currently authorized tools so compact 0.5B–2B models reliably emit valid JSON tool calls.
+     * Narrows candidate tools offered in the compact on-device prompt appendix based on the
+     * user's query domain, reducing prompt bloat and argument confusion for 0.5B–2B models.
+     *
+     * Security invariant: returned list is ALWAYS a subset of [authorizedTools].
      */
-    fun buildToolPromptAppendix(tools: List<ModelToolDefinition>): String {
+    fun selectCandidateTools(
+        userMessage: String,
+        authorizedTools: List<ModelToolDefinition>
+    ): List<ModelToolDefinition> {
+        if (authorizedTools.size <= 2) return authorizedTools
+        val lower = userMessage.lowercase()
+        val wantNotes = listOf("笔记", "备忘", "note", "notes", "memo").any { lower.contains(it) }
+        val wantTodo = listOf("待办", "任务", "清单", "todo", "todos", "to-do", "task").any { lower.contains(it) }
+        val wantCalendar = listOf("日程", "日历", "行程", "会议", "calendar", "schedule", "event", "meeting").any { lower.contains(it) }
+
+        val activeDomains = listOf(wantNotes, wantTodo, wantCalendar).count { it }
+        if (activeDomains == 0) return authorizedTools
+
+        val filtered = authorizedTools.filter { tool ->
+            val n = tool.name.lowercase()
+            (wantNotes && n.contains("note")) ||
+                (wantTodo && n.contains("todo")) ||
+                (wantCalendar && (n.contains("calendar") || n.contains("event")))
+        }
+        return if (filtered.isNotEmpty()) filtered else authorizedTools
+    }
+
+    /**
+     * Builds a concise, schema-accurate system instruction appendix describing ONLY the
+     * offered authorized tools, including explicit parameter types, enums, regex/ISO date formats,
+     * and compact valid examples derived from the actual schemas.
+     */
+    fun buildToolPromptAppendix(
+        tools: List<ModelToolDefinition>,
+        currentDateTimeHint: String? = null
+    ): String {
         if (tools.isEmpty()) return ""
+        val extractedDate = extractIsoDate(currentDateTimeHint) ?: "2026-12-09"
+        val extractedOffset = extractUtcOffset(currentDateTimeHint) ?: "+08:00"
+
         return buildString {
-            appendLine()
             appendLine("[LOCAL_TOOL_CALL_PROTOCOL]")
-            appendLine("You have access to the following authorized local tools:")
+            appendLine("Authorized read-only tools:")
             for (tool in tools) {
                 val propsObj = tool.parametersSchema["properties"] as? JsonObject
-                val req = (tool.parametersSchema["required"] as? kotlinx.serialization.json.JsonArray)
+                val req = (tool.parametersSchema["required"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty().toSet()
                 append("- ")
                 append(tool.name)
                 append(": ")
-                append(tool.description.take(100))
+                append(tool.description.take(96))
                 if (propsObj != null && propsObj.isNotEmpty()) {
-                    append(" | args: ")
+                    append(" | params: ")
                     append(
                         propsObj.entries.sortedBy { it.key }.joinToString(", ") { (key, schemaEl) ->
                             val propObj = schemaEl as? JsonObject
                             val typeStr = (propObj?.get("type") as? JsonPrimitive)?.content ?: "any"
-                            val enumVals = (propObj?.get("enum") as? kotlinx.serialization.json.JsonArray)
+                            val enumVals = (propObj?.get("enum") as? JsonArray)
                                 ?.mapNotNull { (it as? JsonPrimitive)?.content }
-                            val typeHint = if (!enumVals.isNullOrEmpty()) {
-                                enumVals.joinToString("|", prefix = "\"", postfix = "\"")
-                            } else {
-                                typeStr
+                            val pattern = (propObj?.get("pattern") as? JsonPrimitive)?.content
+                            val formatHint = when {
+                                !enumVals.isNullOrEmpty() -> enumVals.joinToString("|", prefix = "\"", postfix = "\"")
+                                pattern == "^\\d{4}-\\d{2}-\\d{2}$" -> "string YYYY-MM-DD"
+                                key == "rangeStart" || key == "rangeEnd" -> "ISO-8601 e.g. ${extractedDate}T00:00:00$extractedOffset"
+                                else -> typeStr
                             }
-                            if (key in req) "$key(required:$typeHint)" else "$key($typeHint)"
+                            if (key in req) "$key[REQUIRED:$formatHint]" else "$key[optional:$formatHint]"
                         }
                     )
                 }
                 appendLine()
             }
-            appendLine("If the user asks to view/query/list/search their todos, notes, or calendar events, you MUST call the matching tool by outputting ONLY this exact JSON object (no extra text before or after):")
+            appendLine("To call a tool, output ONLY a single valid JSON object (no prose before/after):")
             appendLine("""{"tool_call":{"name":"<exact_tool_name>","arguments":{...}}}""")
-            val exampleTool = tools.firstOrNull { it.name.contains("todo_list") }
-                ?: tools.firstOrNull { it.name.contains("notes_list") }
-                ?: tools.first()
-            appendLine("""Example: {"tool_call":{"name":"${exampleTool.name}","arguments":{}}}""")
-            appendLine("Rules:")
-            appendLine("- Only include required arguments or optional arguments whose exact type/enum matches the schema; omit unnecessary optional arguments.")
+
+            // Schema-derived valid format examples (strictly generated from offered tools' schemas!)
+            val examples = buildSchemaDerivedExamples(tools, extractedDate, extractedOffset)
+            if (examples.isNotEmpty()) {
+                appendLine("Valid format examples:")
+                for (ex in examples) {
+                    appendLine(ex)
+                }
+            }
+            appendLine("Strict rules:")
             appendLine("1. Use ONLY an exact tool name listed above.")
-            appendLine("2. Always include an \"arguments\" JSON object (use {} only if no arguments are needed).")
-            appendLine("3. After receiving tool results, answer the user directly in plain natural language (do NOT repeat the JSON).")
-            appendLine("4. If no tool is needed, reply directly in natural language.")
+            appendLine("2. Always include \"arguments\" as a JSON object; omit optional fields you do not need (e.g. do NOT put 'today' or timestamps into YYYY-MM-DD fields; omit optional dueDate to list all/pending todos).")
+            appendLine("3. For ISO-8601 rangeStart/rangeEnd, always include date, time, and UTC offset (e.g. ${extractedDate}T00:00:00$extractedOffset to ${extractedDate}T23:59:59$extractedOffset).")
+            appendLine("4. Never invent extra keys not listed in params.")
+            appendLine("5. If no tool is needed, reply directly in plain natural language.")
             append("[/LOCAL_TOOL_CALL_PROTOCOL]")
         }
+    }
+
+    private fun buildSchemaDerivedExamples(
+        tools: List<ModelToolDefinition>,
+        isoDate: String,
+        utcOffset: String
+    ): List<String> {
+        val out = mutableListOf<String>()
+        for (tool in tools) {
+            if (out.size >= 3) break
+            val propsObj = tool.parametersSchema["properties"] as? JsonObject ?: continue
+            val req = (tool.parametersSchema["required"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty().toSet()
+            // Prioritize list/query tools for concise examples
+            if (!tool.name.contains("list")) continue
+            val sampleArgs = when {
+                "rangeStart" in req && "rangeEnd" in req ->
+                    """{"rangeStart":"${isoDate}T00:00:00$utcOffset","rangeEnd":"${isoDate}T23:59:59$utcOffset"}"""
+                "status" in propsObj ->
+                    """{"status":"pending"}"""
+                req.isEmpty() ->
+                    "{}"
+                else -> continue
+            }
+            out.add("""- {"tool_call":{"name":"${tool.name}","arguments":$sampleArgs}}""")
+        }
+        return out
+    }
+
+    private fun extractIsoDate(hint: String?): String? {
+        if (hint.isNullOrBlank()) return null
+        return Regex("""\b(\d{4}-\d{2}-\d{2})\b""").find(hint)?.groupValues?.getOrNull(1)
+    }
+
+    private fun extractUtcOffset(hint: String?): String? {
+        if (hint.isNullOrBlank()) return null
+        return Regex("""([+-]\d{2}:\d{2}|Z)\b""").find(hint)?.groupValues?.getOrNull(1)
     }
 
     /**
@@ -101,7 +179,6 @@ object LocalStructuredToolCallParser {
         // Unwrap a single markdown fenced block if the entire output is a code fence
         val candidateJson = unwrapSingleFenceIfPresent(trimmed)
         if (!candidateJson.startsWith("{")) {
-            // Also check if a small model appended a single {"tool_call":...} block inside a short fence
             val fencedBlock = extractSingleToolCallJsonBlock(trimmed)
                 ?: return ParsedLocalModelOutput.PlainText(trimmed)
             return parseToolCallJson(fencedBlock, allowedTools)

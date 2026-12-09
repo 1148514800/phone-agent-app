@@ -34,13 +34,16 @@ Phase 3.7 (`v0.4.7`) integrates real, offline on-device LLM inference directly i
 | **Recommended Hardware** | Android 10+ (minSdk 26), `arm64-v8a` SoC, **>= 6 GB RAM** recommended (`>= 4 GB` minimum for CPU inference), **>= 2.5 GB** free internal storage |
 | **Supported Formats** | `.litertlm` (magic header `LITERTLM`), `.task` (MediaPipe task archive `PK\x03\x04`) |
 
-### Local Storage & Isolated Development Staging
+### Local Storage, Transactional Import & Integrity Distinction (Phase 3.7.1)
 - **Development host**: Download models strictly into `$PAOS_ENV_ROOT/models/` (default `.dev-env/models/`, ignored by `.gitignore`). Never commit `.litertlm`, `.task`, or `.gguf` files to Git.
-- **On Android device**: Users import a model via **Settings -> On-Device Local Model -> Import Model** (Android Storage Access Framework `ActivityResultContracts.OpenDocument`). `LocalModelManager` copies the model off the main thread into app-private `context.filesDir/local_models/` with:
+- **On Android device**: Users import a model via **Settings -> On-Device Local Model -> Import Model** (Android Storage Access Framework `ActivityResultContracts.OpenDocument`). `LocalModelManager` performs a **transactional import** off the main thread into app-private `context.filesDir/local_models/`:
   - Zero broad external storage permissions (`READ_EXTERNAL_STORAGE` / `MANAGE_EXTERNAL_STORAGE` are NOT requested).
-  - Pre-copy `StatFs` free-space verification (`fileSize + 128 MB` headroom).
-  - Extension, minimum-size (`>= 1 MB`), binary magic header (`LITERTLM` / `PK`), and streaming SHA-256 verification.
-  - Atomic staging (`*.importing` -> rename) and cleanup of replaced files.
+  - Pre-copy `StatFs` free-space check (`max(actual, expected) + 128 MB` headroom) so disk exhaustion never destroys an existing model.
+  - Copies into a unique `*.<nonce>.importing` staging file while keeping any existing model intact; supports coroutine cancellation cleanly.
+  - Validates minimum size (`>= 1 MB`), exact expected size (when known), binary magic header (`LITERTLM` / `PK`), and full 64-character SHA-256 digest.
+  - **Fingerprint vs. Integrity vs. Authenticity**: `LocalModelMetadata.verificationLevel` explicitly distinguishes `FINGERPRINT_AND_HEADER_ONLY` (local SHA-256 fingerprint + header/size checks only) from `EXPECTED_SHA256_MATCHED` (matched a caller-supplied trusted expected SHA-256 digest).
+  - Only AFTER validation passes does `LocalModelManager` unload the previous engine, move any same-named existing file to `.backup`, rename staging -> target, commit metadata synchronously via `SharedPreferences.commit()`, and then delete `.backup`/obsolete files. On ANY error or commit failure, `.backup` is rolled back so the previous model remains usable.
+  - On startup (`recoverIncompleteImportsOnStartup`), orphaned `*.importing` temp files are deleted and any crashed swap with a valid `.backup` is automatically restored.
 
 ---
 
@@ -54,26 +57,36 @@ Phase 3.7 (`v0.4.7`) integrates real, offline on-device LLM inference directly i
   - `supportsStreaming = true`
   - `supportsWriteTools = false` (Phase 3.7 caps on-device tool calling to `READ_ONLY` tools for safety; writes require Cloud LLM + existing `ApprovalGate` flow)
   - `maxContextTokens` / `maxOutputTokens` bounded by user settings (`512–4096` context, `64–2048` output)
-- **`LocalModelManager` State Machine**:
+- **`LocalModelManager` State Machine & Unified Loading (Phase 3.7.1)**:
   - `NOT_INSTALLED` -> `IMPORTING` (with `%` progress) -> `INSTALLED` -> `LOADING` -> `READY` <-> `GENERATING`
-  - Failure states: `INCOMPATIBLE` (bad format/header/ABI), `FAILED` (OOM / load failure / runtime error) — never crashes the app.
+  - Failure states: `INCOMPATIBLE` (bad format/header/ABI), `FAILED` (OOM / load failure / runtime error) — never crashes the app and NEVER gets permanently stuck in `LOADING` or `GENERATING` (both manual `loadModel()` and auto-load inside `runInference()` share unified `ensureLoadedLocked()`, releasing partially initialized native resources on failure and allowing clean retries).
+  - **Config-Drift Detection & Reload**: `LocalModelStatusSnapshot` tracks `loadedBackend` and `loadedMaxContextTokens` alongside saved `config`. Modifying backend or context length flags `requiresReload = true` in Settings (with an explicit **Reload Model** button) and automatically reloads before the next inference so displayed config always matches the active native engine.
 - **Concurrency & Resource Safety**:
   - Single-model, single-queue serialization via `engineMutex` (never loads duplicate models or fights for RAM).
+  - Generation-scoped cancellation (`cancelActiveGeneration(expectedGenerationId)`) guarantees a stale timeout/cancel from an earlier request never aborts a newer queued inference.
   - `PhoneAgentApplication.onTrimMemory(level)` automatically unloads an idle `READY` model under critical Android memory pressure (`TRIM_MEMORY_RUNNING_CRITICAL` / `TRIM_MEMORY_COMPLETE`).
-  - `cancelActiveRequest()` immediately invokes `Session.cancelProcess()` on the active native inference session.
 
 ---
 
-## 4. Structured On-Device Tool Calling (`LocalStructuredToolCallParser`)
+## 4. Priority Context Budget Manager & Honest Performance Metrics (Phase 3.7.1)
+
+- **`LocalContextBudgetManager`** (`android/agent-core/.../LocalContextBudgetManager.kt`) allocates the on-device KV-cache budget strictly in priority order: (1) essential system rules & safety boundaries, (2) current user instruction (never silently truncated; returns `ModelErrorType.CONTEXT_LIMIT_EXCEEDED` if it cannot fit alongside reserved output tokens), (3) atomic active tool-call + tool-result pairs preserving `[UNTRUSTED_APP_DATA]` tags, (4) authorized `[PERSONAL_MEMORY_REFERENCE]` block, (5) recent turns, (6) older turns (dropped first).
+- **Honest Inference Metrics (`LocalGenerationResult` / `LocalModelPerformanceMetrics`)**:
+  - Because `litertlm-android:0.8.0`'s `Session` API does not expose native tokenizer counts (`BenchmarkInfo` exists only on `Conversation`), PAOS explicitly distinguishes:
+    - `streamedChunks` & `decodeChunksPerSec` (**exact** streaming callback count & `chunks/s`, displayed as `chunks/s` in UI),
+    - `estimatedPromptTokens` & `estimatedOutputTokens` (conservative CJK+ASCII heuristic estimates via `ConservativeTokenEstimator`),
+    - `actualPromptTokens`, `actualOutputTokens`, `actualDecodeTokensPerSec` (`null` on LiteRT-LM `0.8.0` `Session`; populated ONLY if a backend exposes exact native token counts).
+  - Load latency, TTFT, total latency, and process PSS memory continue to be measured directly. Emulator benchmarks are explicitly noted as host-virtualized and NOT equivalent to physical mobile SoC performance.
+
+---
+
+## 5. Structured On-Device Tool Calling (`LocalStructuredToolCallParser`)
 
 Because compact 0.5B–2B models on LiteRT-LM `0.8.0` do not emit native OpenAI `tool_calls` wire frames, `LiteRtLocalModelProvider` uses a strict, schema-typed JSON protocol (`LocalStructuredToolCallParser`):
 
-1. On initial turns when authorized tools exist, `buildToolPromptAppendix(tools)` appends a compact list of ONLY the current run's authorized `READ_ONLY` tools with exact parameter types and enums from each tool's `inputSchema`.
-2. During streaming, `LiteRtLocalModelProvider` buffers only the first few characters to detect `{` or ```` ``` ```` so raw tool JSON is never leaked into the chat bubble; plain-text answers stream immediately.
-3. On completion, `LocalStructuredToolCallParser.parse(output, tools)` strictly validates:
-   - Single JSON object `{"tool_call":{"name":"<exact_tool_name>","arguments":{...}}}`
-   - Non-null JSON object `arguments` (never auto-fills `{}` for missing arguments)
-   - `name` must match an authorized tool alias registered in `ToolRegistry`
-   - Arbitrary natural language is NEVER executed as a tool command
-4. Every validated `ToolCallSpec` then passes through the **exact same `AgentRuntime` -> `JsonSchemaValidator` -> `SecureToolExecutor` -> `PhoneGateway` -> Binder IPC** security pipeline as cloud models.
-5. On the post-tool summarization turn, the bulky tool schema appendix is omitted and tool output is length-bounded so compact models stay safely inside their KV-cache budget and summarize real APP data concisely in the user's language.
+1. `selectCandidateTools(userMessage, authorizedTools)` narrows the prompt appendix strictly within the already-authorized `READ_ONLY` tools (never expanding permissions) to keep prompts concise for 1.5B models.
+2. `buildToolPromptAppendix(tools, currentDateTimeHint)` formats exact parameter types, enums, `YYYY-MM-DD` regex patterns, ISO-8601 offset formats, and schema-derived valid examples.
+3. During streaming, `LiteRtLocalModelProvider` buffers only the initial prefix to detect `{` or ```` ``` ```` so raw tool JSON is never flashed into the chat bubble.
+4. On completion, `LocalStructuredToolCallParser.parse(output, tools)` strictly validates a single `{"tool_call":{"name":"...","arguments":{...}}}` object (rejecting missing/non-object `arguments` and unregistered tool names; never executing arbitrary text).
+5. Every validated `ToolCallSpec` passes through the **exact same `AgentRuntime` -> `JsonSchemaValidator` -> `SecureToolExecutor` -> `PhoneGateway` -> Binder IPC** security pipeline.
+6. **Bounded Validation Correction (Max 1–2 Retries)**: When `JsonSchemaValidator` returns `INVALID_ARGUMENTS` (or malformed tool JSON occurs prior to visible output), `LocalContextBudgetManager` retains the tool schema appendix for up to 2 bounded correction turns (never bypassing `JsonSchemaValidator`, never inventing risky arguments, never looping infinitely). Once a tool succeeds or hits the retry cap, `isPostToolSummaryTurn` omits the tool schema appendix and summarizes real APP data concisely in the user's language.

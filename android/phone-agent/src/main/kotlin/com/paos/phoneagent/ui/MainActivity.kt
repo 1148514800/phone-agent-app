@@ -105,6 +105,8 @@ import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressStore
 import com.paos.agent.core.ConnectionTestReport
 import com.paos.agent.core.ExecutionRouteTarget
+import com.paos.agent.core.ModelErrorType
+import com.paos.agent.core.ModelRequestOrigin
 import com.paos.agent.core.ModelRoutingMode
 import com.paos.agent.core.RunState
 import com.paos.agent.core.ToolExecutionRecord
@@ -1966,7 +1968,7 @@ private fun SettingsTab(
 
                     OutlinedButton(
                         onClick = {
-                            val provider = modelConfigStore.buildProvider()
+                            val provider = modelConfigStore.buildProvider(origin = ModelRequestOrigin.CONNECTION_TEST)
                             if (provider == null) {
                                 saveIsError = true
                                 saveFeedback = context.getString(R.string.settings_feedback_save_first)
@@ -1976,7 +1978,18 @@ private fun SettingsTab(
                             testReport = null
                             scope.launch {
                                 val report = withContext(Dispatchers.IO) { provider.testConnection() }
-                                testReport = report
+                                testReport = if (report.error?.type == ModelErrorType.POLICY_BLOCKED ||
+                                    report.error?.type == ModelErrorType.AUTHORIZATION_REVOKED
+                                ) {
+                                    report.copy(
+                                        summary = context.getString(
+                                            R.string.session_notice_cloud_blocked_by_mode,
+                                            report.error?.message ?: ""
+                                        )
+                                    )
+                                } else {
+                                    report
+                                }
                                 testing = false
                             }
                         },

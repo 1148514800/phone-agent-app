@@ -4,8 +4,13 @@ import android.content.Context
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressGrantKey
 import com.paos.agent.core.CloudEgressStore
+import com.paos.agent.core.DefaultModelRoutingPolicy
+import com.paos.agent.core.ModelProvider
+import com.paos.agent.core.ModelRequestOrigin
+import com.paos.agent.core.ModelRoutingPolicy
 import com.paos.agent.core.PendingWriteJournal
 import com.paos.agent.core.PersistedPendingWriteSummary
+import com.paos.agent.core.PolicyEnforcingCloudModelProvider
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.model.openai.OpenAiCompatibleModelProvider
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,13 +34,21 @@ data class ModelConfigState(
  */
 class ModelConfigStore(
     context: Context,
-    private val secretStore: KeystoreSecretStore
+    private val secretStore: KeystoreSecretStore,
+    private val routingPolicy: DefaultModelRoutingPolicy? = null
 ) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val _state = MutableStateFlow(loadState())
     val state: StateFlow<ModelConfigState> = _state.asStateFlow()
+
+    init {
+        routingPolicy?.update(
+            cloudProviderFingerprint = _state.value.config?.computeFingerprint(),
+            updateProviderFingerprint = true
+        )
+    }
 
     fun saveConfig(newConfig: ModelProviderConfig, newApiKey: String?): Result<ModelConfigState> {
         val secError = newConfig.validateEndpointSecurity()
@@ -69,6 +82,10 @@ class ModelConfigStore(
         prefs.edit().putString(KEY_CONFIG, json.encodeToString(canonicalConfig)).commit()
         val updated = loadState()
         _state.value = updated
+        routingPolicy?.update(
+            cloudProviderFingerprint = updated.config?.computeFingerprint(),
+            updateProviderFingerprint = true
+        )
         return Result.success(updated)
     }
 
@@ -76,16 +93,56 @@ class ModelConfigStore(
         secretStore.clearApiKey()
         prefs.edit().remove(KEY_CONFIG).commit()
         _state.value = ModelConfigState()
+        routingPolicy?.update(
+            cloudProviderFingerprint = null,
+            updateProviderFingerprint = true
+        )
     }
 
-    fun buildProvider(): OpenAiCompatibleModelProvider? {
+    /**
+     * Builds a cloud [ModelProvider] guarded by [ModelRoutingPolicy] at both the wrapper layer
+     * AND the raw HTTP transport pre-flight gate.
+     *
+     * Every caller (foreground chat, fallback, background proactive AI task, connection test)
+     * goes through this unified guarded builder so no external model request can bypass policy.
+     */
+    fun buildProvider(
+        origin: ModelRequestOrigin = ModelRequestOrigin.FOREGROUND_CHAT,
+        expectedRevision: Long? = null,
+        policyOverride: ModelRoutingPolicy? = routingPolicy
+    ): ModelProvider? {
         val cur = _state.value
         val cfg = cur.config ?: return null
         if (!cur.hasBoundApiKey) return null
-        return OpenAiCompatibleModelProvider(
+        val fp = cfg.computeFingerprint()
+        val activePolicy = policyOverride
+        val preGate: (() -> String?)? = if (activePolicy != null) {
+            {
+                val dec = activePolicy.evaluateCloudRequest(
+                    origin = origin,
+                    expectedProviderFingerprint = fp,
+                    expectedRevision = expectedRevision
+                )
+                if (dec.allowed) null else dec.reasonCode
+            }
+        } else {
+            null
+        }
+        val raw = OpenAiCompatibleModelProvider(
             config = cfg,
-            apiKeyProvider = { secretStore.getApiKeyForBaseUrl(cfg.normalizedBaseUrl()).orEmpty() }
+            apiKeyProvider = { secretStore.getApiKeyForBaseUrl(cfg.normalizedBaseUrl()).orEmpty() },
+            preRequestAuthorizationGate = preGate
         )
+        return if (activePolicy != null) {
+            PolicyEnforcingCloudModelProvider(
+                delegate = raw,
+                policy = activePolicy,
+                origin = origin,
+                boundRevision = expectedRevision
+            )
+        } else {
+            raw
+        }
     }
 
     private fun loadState(): ModelConfigState {

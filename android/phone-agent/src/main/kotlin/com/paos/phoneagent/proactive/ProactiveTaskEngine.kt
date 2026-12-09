@@ -3,7 +3,10 @@ package com.paos.phoneagent.proactive
 import android.content.Context
 import com.paos.agent.core.AgentRunExecutionPolicy
 import com.paos.agent.core.AgentRuntime
+import com.paos.agent.core.ModelProvider
+import com.paos.agent.core.ModelRequestOrigin
 import com.paos.agent.core.ModelRoutingMode
+import com.paos.agent.core.ModelRoutingPolicy
 import com.paos.agent.core.RunState
 import com.paos.agent.core.SecureToolExecutor
 import com.paos.agent.core.ToolExecutionRecord
@@ -57,13 +60,15 @@ class ProactiveTaskEngine(
     calculator: ScheduleCalculator = ScheduleCalculator(),
     private val memoryManager: MemoryLifecycleManager? = null,
     private val memorySettingsStore: MemorySettingsStore? = null,
-    private val localModelManager: LocalModelManager? = null
+    private val localModelManager: LocalModelManager? = null,
+    private val modelRoutingPolicy: ModelRoutingPolicy? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val localRuleExecutor = LocalRuleTaskExecutor(secureToolExecutor)
     private val calculatorRef = AtomicReference(calculator)
     private val processStartEpochMs: Long = calculator.nowEpochMs()
     private val policyRevocationEpoch = AtomicLong(0L)
+    private val activeCloudProviderRef = AtomicReference<ModelProvider?>(null)
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
@@ -121,6 +126,26 @@ class ProactiveTaskEngine(
                     }
                 } else {
                     lastObservedProviderFp = nextFp
+                }
+            }
+        }
+
+        // Phase 3.7.1 Section 3 & 4: Observe unified ModelRoutingPolicy; immediately abort active background AI task
+        // when cloud authorization is revoked (LOCAL mode, LOCAL_FIRST without fallback, privacy change, or provider change).
+        // Local RULE tasks are NEVER affected by cloud routing policy changes!
+        modelRoutingPolicy?.let { routingPol ->
+            var lastObservedPolicyRev = routingPol.currentRevision()
+            scope.launch {
+                routingPol.snapshot.collect { snap ->
+                    if (snap.revision != lastObservedPolicyRev) {
+                        lastObservedPolicyRev = snap.revision
+                        val decision = snap.isCloudAllowedFor(ModelRequestOrigin.BACKGROUND_PROACTIVE_AI)
+                        val cur = runCoordinator.activeRun.value
+                        if (cur != null && cur.kind == CoordinatedRunKind.PROACTIVE_AI && !decision.allowed) {
+                            activeCloudProviderRef.get()?.cancelActiveRequest()
+                            runCoordinator.cancelActiveBackgroundTask()
+                        }
+                    }
                 }
             }
         }
@@ -622,18 +647,49 @@ class ProactiveTaskEngine(
                                 finalError = ruleOutcome.errorCode
                                 finalTools = ruleOutcome.toolRecords
                             } else {
-                                // Phase 3.7 Section 10: Strict LOCAL mode must NEVER be bypassed by background AI tasks!
-                                val activeRoutingMode = localModelManager?.currentConfig()?.routingMode ?: ModelRoutingMode.CLOUD
-                                if (activeRoutingMode == ModelRoutingMode.LOCAL) {
+                                // Phase 3.7.1 Section 3 & 4: Unified ModelRoutingPolicy enforcement for background AI tasks!
+                                // Covers STRICT LOCAL, LOCAL_FIRST without cloud fallback authorization, and privacy-local-only.
+                                val cloudPolicyDecision = modelRoutingPolicy?.evaluateCloudRequest(
+                                    origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI
+                                )
+                                val fallbackCfg = localModelManager?.currentConfig()
+                                val blockedReason: String? = when {
+                                    cloudPolicyDecision != null && !cloudPolicyDecision.allowed -> cloudPolicyDecision.reasonCode
+                                    cloudPolicyDecision == null && fallbackCfg?.routingMode == ModelRoutingMode.LOCAL ->
+                                        "STRICT_LOCAL_BACKGROUND_DEFERRED"
+                                    cloudPolicyDecision == null && fallbackCfg?.routingMode == ModelRoutingMode.LOCAL_FIRST &&
+                                        !fallbackCfg.allowCloudFallbackInLocalFirst ->
+                                        "LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED"
+                                    else -> null
+                                }
+
+                                if (blockedReason != null) {
                                     finalStatus = TaskRunStatus.SKIPPED
-                                    finalError = "STRICT_LOCAL_BACKGROUND_DEFERRED"
-                                    finalSummary = if (isZh) {
-                                        "当前处于严格本地模式，禁止后台调用云端模型；由于 Android 后台资源限制，端侧模型不在后台常驻运行，本次 AI 定时任务已延期执行（本地规则任务不受影响）。"
-                                    } else {
-                                        "Strict Local Mode blocks background cloud LLM calls, and on-device LLMs are not kept resident in Android background workers. This AI task was deferred; deterministic local rule tasks remain available offline."
+                                    finalError = blockedReason
+                                    finalSummary = when (blockedReason) {
+                                        "STRICT_LOCAL_BACKGROUND_DEFERRED" -> if (isZh) {
+                                            "当前处于严格本地模式，禁止后台调用云端模型；由于 Android 后台资源限制，端侧模型不在后台常驻运行，本次 AI 定时任务已跳过（本地规则任务不受影响）。"
+                                        } else {
+                                            "Strict Local Mode blocks background cloud LLM calls, and on-device LLMs are not kept resident in Android background workers. This AI task was skipped; deterministic local rule tasks remain available offline."
+                                        }
+                                        "LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED" -> if (isZh) {
+                                            "当前处于本地优先模式且未授权云端降级，后台 AI 任务不可静默调用云端模型，本次已跳过（本地规则任务不受影响）。"
+                                        } else {
+                                            "Local-First mode without authorized cloud fallback blocks background cloud LLM calls. This AI task was skipped; local rule tasks remain unaffected."
+                                        }
+                                        else -> if (isZh) {
+                                            "受当前模型路由策略限制（$blockedReason），后台 AI 任务已跳过。"
+                                        } else {
+                                            "Background AI task skipped due to active model routing policy ($blockedReason)."
+                                        }
                                     }
                                 } else {
-                                val provider = modelConfigStore.buildProvider()
+                                val capturedPolicyRev = cloudPolicyDecision?.snapshot?.revision
+                                val provider = modelConfigStore.buildProvider(
+                                    origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI,
+                                    expectedRevision = capturedPolicyRev,
+                                    policyOverride = modelRoutingPolicy
+                                )
                                 if (provider == null) {
                                     finalStatus = TaskRunStatus.NEEDS_AUTHORIZATION
                                     finalSummary = ""
@@ -650,7 +706,12 @@ class ProactiveTaskEngine(
                                     usedMemoryProvenance = taskMemPayload.provenanceTokens
 
                                     val combinedLiveRecheck: () -> String? = {
-                                        liveRecheck() ?: if (usedMemoryEntries.isEmpty()) {
+                                        val routingDenial = modelRoutingPolicy?.evaluateCloudRequest(
+                                            origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI,
+                                            expectedProviderFingerprint = provider.providerFingerprint,
+                                            expectedRevision = capturedPolicyRev
+                                        )?.takeIf { !it.allowed }?.reasonCode
+                                        routingDenial ?: liveRecheck() ?: if (usedMemoryEntries.isEmpty()) {
                                             null
                                         } else {
                                             checkLiveBackgroundMemoryValiditySync(
@@ -677,12 +738,17 @@ class ProactiveTaskEngine(
                                         memoryProvenanceTokens = taskMemPayload.provenanceTokens,
                                         usedOneTimeMemoryGrant = false
                                     )
-                                    val agentRes = agentRuntime.executeRun(
-                                        userMessage = task.instruction,
-                                        priorMessages = emptyList(),
-                                        modelProvider = provider,
-                                        executionPolicy = aiPolicy
-                                    )
+                                    activeCloudProviderRef.set(provider)
+                                    val agentRes = try {
+                                        agentRuntime.executeRun(
+                                            userMessage = task.instruction,
+                                            priorMessages = emptyList(),
+                                            modelProvider = provider,
+                                            executionPolicy = aiPolicy
+                                        )
+                                    } finally {
+                                        activeCloudProviderRef.compareAndSet(provider, null)
+                                    }
                                     actualRunId = agentRes.runId
                                     finalTools = agentRes.toolRecords
 
@@ -708,16 +774,28 @@ class ProactiveTaskEngine(
                                             }
                                         }
                                         RunState.CANCELLED -> {
-                                            finalStatus = TaskRunStatus.CANCELLED
-                                            finalError = "CANCELLED"
+                                            val postPolicyRevoked = modelRoutingPolicy?.evaluateCloudRequest(
+                                                origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI,
+                                                expectedProviderFingerprint = provider.providerFingerprint,
+                                                expectedRevision = capturedPolicyRev
+                                            )?.takeIf { !it.allowed }?.reasonCode
+                                            if (postPolicyRevoked != null) {
+                                                finalStatus = TaskRunStatus.CANCELLED
+                                                finalError = "CLOUD_AUTH_REVOKED:$postPolicyRevoked"
+                                            } else {
+                                                finalStatus = TaskRunStatus.CANCELLED
+                                                finalError = "CANCELLED"
+                                            }
                                             finalSummary = ""
                                         }
                                         else -> {
                                             val errText = agentRes.errorMessage.orEmpty()
-                                            finalStatus = if (errText.startsWith("POLICY_REVOKED")) {
-                                                TaskRunStatus.NEEDS_AUTHORIZATION
-                                            } else {
-                                                TaskRunStatus.FAILED
+                                            finalStatus = when {
+                                                errText.contains("AUTHORIZATION_REVOKED") || errText.contains("POLICY_BLOCKED") ->
+                                                    TaskRunStatus.CANCELLED
+                                                errText.startsWith("POLICY_REVOKED") ->
+                                                    TaskRunStatus.NEEDS_AUTHORIZATION
+                                                else -> TaskRunStatus.FAILED
                                             }
                                             finalError = errText.take(120).ifBlank { "AI_RUN_FAILED" }
                                             finalSummary = ""

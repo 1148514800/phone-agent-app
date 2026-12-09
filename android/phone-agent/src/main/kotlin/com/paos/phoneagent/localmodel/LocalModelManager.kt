@@ -8,9 +8,12 @@ import android.net.Uri
 import android.os.Debug
 import android.os.StatFs
 import android.provider.OpenableColumns
+import com.paos.agent.core.DefaultModelRoutingPolicy
 import com.paos.agent.core.ModelRoutingMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,34 +26,63 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class LocalModelOperationResult(
     val success: Boolean,
     val message: String,
-    val metrics: LocalModelPerformanceMetrics? = null
+    val metrics: LocalModelPerformanceMetrics? = null,
+    val keptPreviousModel: Boolean = false
 )
 
 /**
  * Manages the full on-device LLM lifecycle inside app-private storage (`filesDir/local_models`):
- * - File import via Android SAF [Uri] or local [File] with format, size, header, and disk-space checks.
- * - Single-queue serialized loading, inference, cancellation, unloading, and deletion.
- * - Memory pressure awareness ([onTrimMemory]) and graceful OOM / corrupt-file handling.
- * - Never bundles model weights inside APK and never requests broad external storage permissions.
+ * - Transactional file import via Android SAF [Uri] or local [File] with staging temp files,
+ *   exact expected-size check, header magic check, full SHA-256 calculation, optional expected-digest
+ *   matching, startup crash recovery, and preservation of the previous model on ANY failure or cancellation.
+ * - Unified manual & auto loading (`ensureLoadedLocked`) with guaranteed state-engine consistency
+ *   (never stuck in LOADING or GENERATING), partial-resource cleanup, retry support, and config-drift reload.
+ * - Generation-scoped cancellation so cancelling an older request never aborts a newer queued request.
+ * - Syncs routing mode & cloud-fallback authorization directly to [DefaultModelRoutingPolicy].
  */
 class LocalModelManager(
-    private val context: Context,
+    private val context: Context?,
     private val settingsStore: LocalModelSettingsStore,
     private val engine: LocalInferenceEngine = LiteRtLmInferenceEngine(),
-    private val minValidModelBytes: Long = DEFAULT_MIN_MODEL_BYTES
+    private val minValidModelBytes: Long = DEFAULT_MIN_MODEL_BYTES,
+    private val routingPolicy: DefaultModelRoutingPolicy? = null,
+    modelsDirOverride: File? = null,
+    cacheDirOverride: File? = null,
+    private val availableDiskBytesProvider: (() -> Long)? = null,
+    private val lowMemoryProvider: (() -> Boolean)? = null,
+    private val pssMbProvider: (() -> Int)? = null
 ) {
-    private val modelsDir: File = File(context.filesDir, "local_models").apply { mkdirs() }
-    private val cacheDir: File = File(context.cacheDir, "litert_lm_cache").apply { mkdirs() }
+    private val modelsDir: File = (modelsDirOverride ?: File(requireNotNull(context).filesDir, "local_models")).apply { mkdirs() }
+    private val cacheDir: File = (cacheDirOverride ?: File(requireNotNull(context).cacheDir, "litert_lm_cache")).apply { mkdirs() }
     private val engineMutex = Mutex()
+    private val generationSeq = AtomicLong(0L)
+    private val activeGenerationId = AtomicLong(0L)
 
     private val _status = MutableStateFlow(buildInitialSnapshot())
     val status: StateFlow<LocalModelStatusSnapshot> = _status.asStateFlow()
 
+    init {
+        val cfg = _status.value.config
+        routingPolicy?.update(
+            routingMode = cfg.routingMode,
+            allowCloudFallbackInLocalFirst = cfg.allowCloudFallbackInLocalFirst
+        )
+    }
+
+    /**
+     * Startup crash recovery (Phase 3.7.1 Section 9):
+     * - Removes any unfinished `*.importing` staging files.
+     * - Restores `<file>.backup` if a crash occurred between moving the old model aside and committing metadata.
+     * - Removes orphaned `*.backup` files once the committed target file is verified present.
+     */
     private fun buildInitialSnapshot(): LocalModelStatusSnapshot {
+        recoverIncompleteImportsOnStartup()
         val config = settingsStore.loadConfig()
         val metadata = settingsStore.loadMetadata()
         val fileExists = metadata != null && resolveModelFile(metadata).let { it.exists() && it.length() >= minValidModelBytes }
@@ -66,16 +98,55 @@ class LocalModelManager(
             state = initialState,
             metadata = if (fileExists) metadata else null,
             config = config,
-            backendName = engine.backendDisplayName
+            backendName = engine.backendDisplayName,
+            loadedBackend = null,
+            loadedMaxContextTokens = null
         )
     }
 
+    private fun recoverIncompleteImportsOnStartup() {
+        runCatching {
+            val files = modelsDir.listFiles() ?: return
+            // 1. Delete all incomplete staging files
+            for (f in files) {
+                if (f.name.endsWith(IMPORTING_SUFFIX)) {
+                    runCatching { f.delete() }
+                }
+            }
+            // 2. Check persisted metadata against target & backup files
+            val committedMeta = settingsStore.loadMetadata()
+            if (committedMeta != null) {
+                val target = File(modelsDir, committedMeta.fileName)
+                val backup = File(modelsDir, "${committedMeta.fileName}$BACKUP_SUFFIX")
+                if ((!target.exists() || target.length() < minValidModelBytes) &&
+                    backup.exists() && backup.length() >= minValidModelBytes
+                ) {
+                    backup.renameTo(target)
+                } else if (target.exists() && target.length() >= minValidModelBytes && backup.exists()) {
+                    backup.delete()
+                }
+            }
+            // 3. Clean up any remaining orphaned backups
+            modelsDir.listFiles()?.forEach { f ->
+                if (f.name.endsWith(BACKUP_SUFFIX)) {
+                    runCatching { f.delete() }
+                }
+            }
+        }
+    }
+
     fun currentConfig(): LocalModelConfig = _status.value.config
+
+    fun allocateGenerationId(): Long = generationSeq.incrementAndGet()
 
     fun updateRoutingMode(mode: ModelRoutingMode) {
         val updated = _status.value.config.copy(routingMode = mode)
         settingsStore.saveConfig(updated)
         _status.value = _status.value.copy(config = updated)
+        routingPolicy?.update(
+            routingMode = updated.routingMode,
+            allowCloudFallbackInLocalFirst = updated.allowCloudFallbackInLocalFirst
+        )
     }
 
     fun updateConfig(transform: (LocalModelConfig) -> LocalModelConfig) {
@@ -94,16 +165,23 @@ class LocalModelManager(
         }
         settingsStore.saveConfig(next)
         _status.value = _status.value.copy(config = next)
+        routingPolicy?.update(
+            routingMode = next.routingMode,
+            allowCloudFallbackInLocalFirst = next.allowCloudFallbackInLocalFirst
+        )
     }
 
     fun isLowMemoryDeviceOrState(): Boolean {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        lowMemoryProvider?.let { return it() }
+        val ctx = context ?: return false
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
         return info.lowMemory
     }
 
     fun readCurrentProcessPssMb(): Int {
+        pssMbProvider?.let { return it() }
         return runCatching {
             val memInfo = Debug.MemoryInfo()
             Debug.getMemoryInfo(memInfo)
@@ -114,33 +192,40 @@ class LocalModelManager(
     /**
      * Imports a `.litertlm` or `.task` model selected by the user via Android Storage Access Framework.
      */
-    suspend fun importFromUri(uri: Uri): LocalModelOperationResult = withContext(Dispatchers.IO) {
-        val displayInfo = queryUriDisplayNameAndSize(uri)
+    suspend fun importFromUri(
+        uri: Uri,
+        expectedSha256Hex: String? = null
+    ): LocalModelOperationResult = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext preserveOldAndReturnFailure("Android context unavailable for URI import.")
+        val displayInfo = queryUriDisplayNameAndSize(ctx, uri)
         val rawName = displayInfo.first ?: "local_model.litertlm"
         val reportedSize = displayInfo.second
         val ext = extractSupportedExtension(rawName)
-            ?: return@withContext markIncompatibleAndReturn(
-                "Unsupported model format for '$rawName'. Expected .litertlm or .task."
+            ?: return@withContext preserveOldAndReturnFailure(
+                reason = "Unsupported model format for '$rawName'. Expected .litertlm or .task.",
+                incompatibleWhenNoPrevious = true
             )
 
         if (reportedSize != null && reportedSize in 0 until minValidModelBytes) {
-            return@withContext markIncompatibleAndReturn(
-                "Model file is too small ($reportedSize bytes) and appears incomplete or corrupted."
+            return@withContext preserveOldAndReturnFailure(
+                reason = "Model file is too small ($reportedSize bytes) and appears incomplete or corrupted.",
+                incompatibleWhenNoPrevious = true
             )
         }
         if (reportedSize != null && !hasSufficientDiskSpace(reportedSize)) {
-            return@withContext markFailedAndReturn(
-                "Insufficient internal storage space to import model (${reportedSize / (1024 * 1024)} MB required)."
+            return@withContext preserveOldAndReturnFailure(
+                reason = "Insufficient internal storage space to import model (${reportedSize / (1024 * 1024)} MB required)."
             )
         }
 
-        val input = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
-            ?: return@withContext markFailedAndReturn("Unable to open selected model file.")
+        val input = runCatching { ctx.contentResolver.openInputStream(uri) }.getOrNull()
+            ?: return@withContext preserveOldAndReturnFailure("Unable to open selected model file.")
         input.use { stream ->
             importFromStream(
                 sourceName = rawName,
                 extension = ext,
                 expectedSizeBytes = reportedSize,
+                expectedSha256Hex = expectedSha256Hex,
                 inputStream = stream
             )
         }
@@ -149,55 +234,76 @@ class LocalModelManager(
     /**
      * Imports a local model file (used for local file staging and automated device verification).
      */
-    suspend fun importFromLocalFile(file: File): LocalModelOperationResult = withContext(Dispatchers.IO) {
+    suspend fun importFromLocalFile(
+        file: File,
+        expectedSizeBytesOverride: Long? = null,
+        expectedSha256Hex: String? = null
+    ): LocalModelOperationResult = withContext(Dispatchers.IO) {
         if (!file.exists() || !file.isFile || !file.canRead()) {
-            return@withContext markFailedAndReturn("Model file does not exist or cannot be read: ${file.name}")
+            return@withContext preserveOldAndReturnFailure("Model file does not exist or cannot be read: ${file.name}")
         }
         val ext = extractSupportedExtension(file.name)
-            ?: return@withContext markIncompatibleAndReturn(
-                "Unsupported model format for '${file.name}'. Expected .litertlm or .task."
+            ?: return@withContext preserveOldAndReturnFailure(
+                reason = "Unsupported model format for '${file.name}'. Expected .litertlm or .task.",
+                incompatibleWhenNoPrevious = true
             )
-        val fileSize = file.length()
-        if (fileSize < minValidModelBytes) {
-            return@withContext markIncompatibleAndReturn(
-                "Model file '${file.name}' is too small ($fileSize bytes) or corrupted."
+        val actualFileSize = file.length()
+        val expectedSize = expectedSizeBytesOverride ?: actualFileSize
+        if (actualFileSize < minValidModelBytes) {
+            return@withContext preserveOldAndReturnFailure(
+                reason = "Model file '${file.name}' is too small ($actualFileSize bytes) or corrupted.",
+                incompatibleWhenNoPrevious = true
             )
         }
-        if (!hasSufficientDiskSpace(fileSize)) {
-            return@withContext markFailedAndReturn(
-                "Insufficient internal storage space to import '${file.name}'."
+        if (!hasSufficientDiskSpace(maxOf(actualFileSize, expectedSize))) {
+            return@withContext preserveOldAndReturnFailure(
+                reason = "Insufficient internal storage space to import '${file.name}'."
             )
         }
         FileInputStream(file).use { stream ->
             importFromStream(
                 sourceName = file.name,
                 extension = ext,
-                expectedSizeBytes = fileSize,
+                expectedSizeBytes = expectedSize,
+                expectedSha256Hex = expectedSha256Hex,
                 inputStream = stream
             )
         }
     }
 
-    private suspend fun importFromStream(
+    /**
+     * Transactional stream import (Phase 3.7.1 Section 9):
+     * - Copies into a unique temporary `.importing` file FIRST without touching or unloading the existing model.
+     * - Validates exact size (when known), minimum size, binary header magic, full SHA-256, and optional expected SHA-256.
+     * - Only AFTER full validation succeeds does it swap files safely (moving any same-named old file to `.backup`,
+     *   renaming staging -> target, committing metadata synchronously via `commit()`), then deleting the backup/old file.
+     * - On ANY error or cancellation, staging is deleted, `.backup` is restored if needed, and the old model stays usable!
+     */
+    internal suspend fun importFromStream(
         sourceName: String,
         extension: String,
         expectedSizeBytes: Long?,
+        expectedSha256Hex: String? = null,
         inputStream: InputStream
     ): LocalModelOperationResult = engineMutex.withLock {
-        // Unload any previously active model before swapping files
-        if (engine.isLoaded) {
-            engine.unload()
+        val previousSnapshot = _status.value
+        val previousMetadata = previousSnapshot.metadata
+        val hadUsablePrevious = previousMetadata != null && resolveModelFile(previousMetadata).let {
+            it.exists() && it.length() >= minValidModelBytes
         }
-        val previousMetadata = _status.value.metadata
-        _status.value = _status.value.copy(
+
+        _status.value = previousSnapshot.copy(
             state = LocalModelState.IMPORTING,
             importProgressPercent = 0,
             errorMessage = null
         )
 
         val safeFileName = sanitizeFileName(sourceName, extension)
-        val stagingFile = File(modelsDir, "$safeFileName.importing")
+        val txNonce = UUID.randomUUID().toString().take(8)
+        val stagingFile = File(modelsDir, "$safeFileName.$txNonce$IMPORTING_SUFFIX")
         val targetFile = File(modelsDir, safeFileName)
+        val backupFile = File(modelsDir, "$safeFileName$BACKUP_SUFFIX")
+        var movedOldToBackup = false
         var bytesCopied = 0L
         val digest = MessageDigest.getInstance("SHA-256")
         val headerSample = ByteArray(64)
@@ -208,6 +314,7 @@ class LocalModelManager(
                 val buffer = ByteArray(256 * 1024)
                 var lastProgress = -1
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val read = inputStream.read(buffer)
                     if (read <= 0) break
                     if (headerRead < headerSample.size) {
@@ -227,104 +334,272 @@ class LocalModelManager(
                     }
                 }
                 out.flush()
+                runCatching { out.fd.sync() }
             }
+
+            currentCoroutineContext().ensureActive()
 
             if (bytesCopied < minValidModelBytes) {
                 stagingFile.delete()
-                return markIncompatibleAndReturn(
-                    "Imported file is too small ($bytesCopied bytes) to be a valid on-device model."
+                return restorePreviousSnapshotOnImportError(
+                    previousSnapshot = previousSnapshot,
+                    hadUsablePrevious = hadUsablePrevious,
+                    reason = "Imported file is too small ($bytesCopied bytes) to be a valid on-device model.",
+                    incompatibleWhenNoPrevious = true
+                )
+            }
+            if (expectedSizeBytes != null && expectedSizeBytes > 0L && bytesCopied != expectedSizeBytes) {
+                stagingFile.delete()
+                return restorePreviousSnapshotOnImportError(
+                    previousSnapshot = previousSnapshot,
+                    hadUsablePrevious = hadUsablePrevious,
+                    reason = "Imported file size mismatch (expected $expectedSizeBytes bytes, got $bytesCopied bytes).",
+                    incompatibleWhenNoPrevious = true
                 )
             }
             val headerValidationErr = validateModelHeader(headerSample, headerRead, extension)
             if (headerValidationErr != null) {
                 stagingFile.delete()
-                return markIncompatibleAndReturn(headerValidationErr)
+                return restorePreviousSnapshotOnImportError(
+                    previousSnapshot = previousSnapshot,
+                    hadUsablePrevious = hadUsablePrevious,
+                    reason = headerValidationErr,
+                    incompatibleWhenNoPrevious = true
+                )
             }
 
-            // Replace target atomically
-            if (targetFile.exists()) {
-                targetFile.delete()
-            }
-            if (!stagingFile.renameTo(targetFile)) {
-                stagingFile.copyTo(targetFile, overwrite = true)
-                stagingFile.delete()
-            }
-            // Remove older model file if filename changed so app storage stays clean
-            if (previousMetadata != null && previousMetadata.fileName != safeFileName) {
-                resolveModelFile(previousMetadata).delete()
+            val fullSha256Hex = digest.digest().joinToString("") { "%02x".format(it) }
+            val normalizedExpectedSha = expectedSha256Hex?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            val verificationLevel = if (normalizedExpectedSha != null) {
+                if (fullSha256Hex != normalizedExpectedSha) {
+                    stagingFile.delete()
+                    return restorePreviousSnapshotOnImportError(
+                        previousSnapshot = previousSnapshot,
+                        hadUsablePrevious = hadUsablePrevious,
+                        reason = "SHA-256 digest mismatch against expected trusted digest.",
+                        incompatibleWhenNoPrevious = true
+                    )
+                }
+                LocalModelVerificationLevel.EXPECTED_SHA256_MATCHED
+            } else {
+                LocalModelVerificationLevel.FINGERPRINT_AND_HEADER_ONLY
             }
 
-            val shaPrefix = digest.digest().joinToString("") { "%02x".format(it) }.take(16)
+            // Re-check disk space before final commit if replacing in place
+            val shaPrefix = fullSha256Hex.take(16)
             val displayName = deriveDisplayName(sourceName)
-            val metadata = LocalModelMetadata(
+            val newMetadata = LocalModelMetadata(
                 modelId = "local:${displayName.lowercase(Locale.US)}:$shaPrefix",
                 displayName = displayName,
                 fileName = safeFileName,
                 format = extension,
                 sizeBytes = bytesCopied,
                 sha256Prefix = shaPrefix,
-                importedAtEpochMs = System.currentTimeMillis()
+                importedAtEpochMs = System.currentTimeMillis(),
+                sha256Hex = fullSha256Hex,
+                verificationLevel = verificationLevel
             )
-            settingsStore.saveMetadata(metadata)
+
+            // Validation completely passed! Now safely unload active engine before swapping files.
+            if (engine.isLoaded) {
+                runCatching { engine.unload() }
+            }
+
+            // If target already exists, move it aside to .backup BEFORE renaming staging -> target!
+            if (targetFile.exists()) {
+                if (backupFile.exists()) backupFile.delete()
+                if (!targetFile.renameTo(backupFile)) {
+                    throw IllegalStateException("Failed to preserve existing model file as backup prior to swap.")
+                }
+                movedOldToBackup = true
+            }
+
+            if (!stagingFile.renameTo(targetFile)) {
+                throw IllegalStateException("Failed to atomically commit staged model file.")
+            }
+
+            // Persist metadata synchronously BEFORE deleting old/backup model file!
+            val committed = settingsStore.saveMetadata(newMetadata)
+            if (!committed) {
+                throw IllegalStateException("Failed to persist new local model metadata.")
+            }
+
+            // Metadata committed cleanly -> safe to remove backup & obsolete file with different filename
+            if (movedOldToBackup && backupFile.exists()) {
+                backupFile.delete()
+            }
+            if (previousMetadata != null && previousMetadata.fileName != safeFileName) {
+                runCatching { resolveModelFile(previousMetadata).delete() }
+            }
+
             _status.value = _status.value.copy(
                 state = LocalModelState.INSTALLED,
-                metadata = metadata,
+                metadata = newMetadata,
                 importProgressPercent = null,
-                errorMessage = null
+                errorMessage = null,
+                loadedBackend = null,
+                loadedMaxContextTokens = null
             )
             LocalModelOperationResult(
                 success = true,
-                message = "Imported local model '${metadata.displayName}' (${bytesCopied / (1024 * 1024)} MB)."
+                message = "Imported local model '${newMetadata.displayName}' (${bytesCopied / (1024 * 1024)} MB, SHA-256 ${shaPrefix}…)."
             )
         } catch (ce: CancellationException) {
-            stagingFile.delete()
-            _status.value = buildInitialSnapshot()
+            rollbackFailedSwap(stagingFile, targetFile, backupFile, movedOldToBackup)
+            restorePreviousSnapshotAfterCancel(previousSnapshot, hadUsablePrevious)
             throw ce
         } catch (t: Throwable) {
-            stagingFile.delete()
-            markFailedAndReturn("Failed to import local model: ${t.message?.take(180) ?: t.javaClass.simpleName}")
+            rollbackFailedSwap(stagingFile, targetFile, backupFile, movedOldToBackup)
+            restorePreviousSnapshotOnImportError(
+                previousSnapshot = previousSnapshot,
+                hadUsablePrevious = hadUsablePrevious,
+                reason = "Failed to import local model: ${t.message?.take(180) ?: t.javaClass.simpleName}",
+                incompatibleWhenNoPrevious = false
+            )
         }
+    }
+
+    private fun rollbackFailedSwap(
+        stagingFile: File,
+        targetFile: File,
+        backupFile: File,
+        movedOldToBackup: Boolean
+    ) {
+        runCatching { if (stagingFile.exists()) stagingFile.delete() }
+        if (movedOldToBackup && backupFile.exists()) {
+            runCatching {
+                if (targetFile.exists()) targetFile.delete()
+                backupFile.renameTo(targetFile)
+            }
+        }
+    }
+
+    private fun restorePreviousSnapshotAfterCancel(
+        previousSnapshot: LocalModelStatusSnapshot,
+        hadUsablePrevious: Boolean
+    ) {
+        val restoredState = when {
+            hadUsablePrevious && engine.isLoaded -> LocalModelState.READY
+            hadUsablePrevious -> LocalModelState.INSTALLED
+            else -> LocalModelState.NOT_INSTALLED
+        }
+        _status.value = previousSnapshot.copy(
+            state = restoredState,
+            importProgressPercent = null,
+            errorMessage = null,
+            loadedBackend = if (engine.isLoaded) previousSnapshot.loadedBackend else null,
+            loadedMaxContextTokens = if (engine.isLoaded) previousSnapshot.loadedMaxContextTokens else null
+        )
+    }
+
+    private fun restorePreviousSnapshotOnImportError(
+        previousSnapshot: LocalModelStatusSnapshot,
+        hadUsablePrevious: Boolean,
+        reason: String,
+        incompatibleWhenNoPrevious: Boolean
+    ): LocalModelOperationResult {
+        val nextState = when {
+            hadUsablePrevious && engine.isLoaded -> LocalModelState.READY
+            hadUsablePrevious -> LocalModelState.INSTALLED
+            incompatibleWhenNoPrevious -> LocalModelState.INCOMPATIBLE
+            else -> LocalModelState.FAILED
+        }
+        val finalMsg = if (hadUsablePrevious) {
+            "$reason Previous local model '${previousSnapshot.metadata?.displayName}' remains usable."
+        } else {
+            reason
+        }
+        _status.value = previousSnapshot.copy(
+            state = nextState,
+            importProgressPercent = null,
+            errorMessage = finalMsg,
+            loadedBackend = if (engine.isLoaded) previousSnapshot.loadedBackend else null,
+            loadedMaxContextTokens = if (engine.isLoaded) previousSnapshot.loadedMaxContextTokens else null
+        )
+        return LocalModelOperationResult(
+            success = false,
+            message = finalMsg,
+            keptPreviousModel = hadUsablePrevious
+        )
     }
 
     /**
      * Loads the imported model into the LiteRT-LM native engine off the main thread.
+     * Shares the exact same unified [ensureLoadedLocked] lifecycle path as auto-loading in [runInference].
      */
     suspend fun loadModel(): LocalModelOperationResult = engineMutex.withLock {
+        ensureLoadedLocked(forceReload = false)
+    }
+
+    /**
+     * Explicitly unloads and reloads the currently installed model using the latest saved
+     * [LocalModelConfig.backend] and [LocalModelConfig.maxContextTokens].
+     */
+    suspend fun reloadModel(): LocalModelOperationResult = engineMutex.withLock {
+        ensureLoadedLocked(forceReload = true)
+    }
+
+    /**
+     * Single unified loading implementation called under [engineMutex] by BOTH manual [loadModel],
+     * [reloadModel], and automatic loading inside [runInference] (Phase 3.7.1 Section 5).
+     *
+     * Guarantees:
+     * - Never leaves state permanently in [LocalModelState.LOADING].
+     * - Releases any partially initialized native resources on failure or cancellation.
+     * - Detects backend/context config drift and reloads cleanly so engine matches displayed config.
+     * - Allows clean retry after previous [LocalModelState.FAILED].
+     */
+    private suspend fun ensureLoadedLocked(forceReload: Boolean): LocalModelOperationResult {
         val current = _status.value
         val metadata = current.metadata
             ?: return LocalModelOperationResult(false, "No local model installed.")
         val modelFile = resolveModelFile(metadata)
         if (!modelFile.exists() || modelFile.length() < minValidModelBytes) {
+            runCatching { engine.unload() }
             settingsStore.saveMetadata(null)
             _status.value = current.copy(
                 state = LocalModelState.NOT_INSTALLED,
                 metadata = null,
-                errorMessage = "Installed model file is missing."
+                errorMessage = "Installed model file is missing.",
+                loadedBackend = null,
+                loadedMaxContextTokens = null
             )
             return LocalModelOperationResult(false, "Installed model file is missing.")
         }
-        if (engine.isLoaded && current.state == LocalModelState.READY) {
+
+        val configMatchesLoaded = current.loadedBackend == current.config.backend &&
+            current.loadedMaxContextTokens == current.config.maxContextTokens
+
+        if (!forceReload && engine.isLoaded && current.state == LocalModelState.READY && configMatchesLoaded) {
             return LocalModelOperationResult(true, "Local model is already loaded.", current.metrics)
         }
+
         if (isLowMemoryDeviceOrState()) {
-            _status.value = current.copy(
-                state = LocalModelState.FAILED,
-                errorMessage = "Device memory is currently low. Close background apps before loading local model."
-            )
+            if (!engine.isLoaded) {
+                _status.value = current.copy(
+                    state = LocalModelState.FAILED,
+                    errorMessage = "Device memory is currently low. Close background apps before loading local model.",
+                    loadedBackend = null,
+                    loadedMaxContextTokens = null
+                )
+            }
             return LocalModelOperationResult(false, "Device memory is currently low.")
         }
+
+        val targetBackend = current.config.backend
+        val targetMaxContext = current.config.maxContextTokens
 
         _status.value = current.copy(
             state = LocalModelState.LOADING,
             errorMessage = null
         )
 
-        try {
+        return try {
             val loadMs = engine.load(
                 modelFile = modelFile,
                 cacheDir = cacheDir,
-                backend = current.config.backend,
-                maxContextTokens = current.config.maxContextTokens
+                backend = targetBackend,
+                maxContextTokens = targetMaxContext
             )
             val pssMb = readCurrentProcessPssMb()
             val updatedMetrics = _status.value.metrics.copy(
@@ -334,14 +609,25 @@ class LocalModelManager(
             _status.value = _status.value.copy(
                 state = LocalModelState.READY,
                 errorMessage = null,
-                metrics = updatedMetrics
+                metrics = updatedMetrics,
+                loadedBackend = targetBackend,
+                loadedMaxContextTokens = targetMaxContext
             )
             LocalModelOperationResult(
                 success = true,
-                message = "Loaded '${metadata.displayName}' in ${loadMs} ms (PSS ${pssMb} MB).",
+                message = "Loaded '${metadata.displayName}' (${targetBackend.name}, ctx=$targetMaxContext) in ${loadMs} ms (PSS ${pssMb} MB).",
                 metrics = updatedMetrics
             )
+        } catch (ce: CancellationException) {
+            runCatching { engine.unload() }
+            _status.value = _status.value.copy(
+                state = if (_status.value.metadata != null) LocalModelState.INSTALLED else LocalModelState.NOT_INSTALLED,
+                loadedBackend = null,
+                loadedMaxContextTokens = null
+            )
+            throw ce
         } catch (e: LocalEngineException) {
+            runCatching { engine.unload() }
             val nextState = if (e.code == LocalEngineErrorCode.INCOMPATIBLE) {
                 LocalModelState.INCOMPATIBLE
             } else {
@@ -349,18 +635,29 @@ class LocalModelManager(
             }
             _status.value = _status.value.copy(
                 state = nextState,
-                errorMessage = e.message
+                errorMessage = e.message,
+                loadedBackend = null,
+                loadedMaxContextTokens = null
             )
             LocalModelOperationResult(false, e.message)
-        } catch (ce: CancellationException) {
-            engine.unload()
-            _status.value = _status.value.copy(state = LocalModelState.INSTALLED)
-            throw ce
+        } catch (oom: OutOfMemoryError) {
+            runCatching { engine.unload() }
+            val msg = "Insufficient memory while loading local model. You can retry after freeing memory."
+            _status.value = _status.value.copy(
+                state = LocalModelState.FAILED,
+                errorMessage = msg,
+                loadedBackend = null,
+                loadedMaxContextTokens = null
+            )
+            LocalModelOperationResult(false, msg)
         } catch (t: Throwable) {
+            runCatching { engine.unload() }
             val msg = "Failed to load local model: ${t.message?.take(180) ?: t.javaClass.simpleName}"
             _status.value = _status.value.copy(
                 state = LocalModelState.FAILED,
-                errorMessage = msg
+                errorMessage = msg,
+                loadedBackend = null,
+                loadedMaxContextTokens = null
             )
             LocalModelOperationResult(false, msg)
         }
@@ -368,39 +665,40 @@ class LocalModelManager(
 
     /**
      * Executes one serialized inference request on the loaded local engine.
-     * Automatically loads an installed model if not yet loaded.
+     * Automatically loads (or reloads on backend/context drift) via unified [ensureLoadedLocked].
      */
     suspend fun runInference(
         systemPrompt: String?,
         userPrompt: String,
         maxOutputTokens: Int,
         temperature: Double = 0.2,
+        generationId: Long = allocateGenerationId(),
         onTokenDelta: (String) -> Unit
     ): LocalGenerationResult = engineMutex.withLock {
         val current = _status.value
-        val metadata = current.metadata
-            ?: throw LocalEngineException(LocalEngineErrorCode.NOT_LOADED, "No local model installed.")
-        if (!engine.isLoaded) {
-            val modelFile = resolveModelFile(metadata)
-            if (!modelFile.exists()) {
-                throw LocalEngineException(LocalEngineErrorCode.NOT_LOADED, "Local model file missing.")
+        if (current.metadata == null) {
+            throw LocalEngineException(LocalEngineErrorCode.NOT_LOADED, "No local model installed.")
+        }
+        val needsLoadOrReload = !engine.isLoaded ||
+            current.state != LocalModelState.READY ||
+            current.requiresReload
+        if (needsLoadOrReload) {
+            val loadRes = ensureLoadedLocked(forceReload = current.requiresReload)
+            if (!loadRes.success) {
+                val errCode = when (_status.value.state) {
+                    LocalModelState.INCOMPATIBLE -> LocalEngineErrorCode.INCOMPATIBLE
+                    LocalModelState.NOT_INSTALLED -> LocalEngineErrorCode.NOT_LOADED
+                    else -> if (loadRes.message.contains("memory", ignoreCase = true)) {
+                        LocalEngineErrorCode.OUT_OF_MEMORY
+                    } else {
+                        LocalEngineErrorCode.LOAD_FAILED
+                    }
+                }
+                throw LocalEngineException(errCode, loadRes.message)
             }
-            _status.value = current.copy(state = LocalModelState.LOADING, errorMessage = null)
-            val loadMs = engine.load(
-                modelFile = modelFile,
-                cacheDir = cacheDir,
-                backend = current.config.backend,
-                maxContextTokens = current.config.maxContextTokens
-            )
-            _status.value = _status.value.copy(
-                state = LocalModelState.READY,
-                metrics = _status.value.metrics.copy(
-                    lastLoadDurationMs = loadMs,
-                    lastMemoryPssMb = readCurrentProcessPssMb()
-                )
-            )
         }
 
+        activeGenerationId.set(generationId)
         _status.value = _status.value.copy(state = LocalModelState.GENERATING, errorMessage = null)
         try {
             val effectiveMaxTokens = maxOutputTokens.coerceAtMost(_status.value.config.maxOutputTokens)
@@ -410,6 +708,7 @@ class LocalModelManager(
                 userPrompt = userPrompt,
                 maxOutputTokens = effectiveMaxTokens,
                 temperature = temperature,
+                generationId = generationId,
                 onTokenDelta = onTokenDelta
             )
             val pssMb = readCurrentProcessPssMb()
@@ -417,9 +716,13 @@ class LocalModelManager(
                 state = if (engine.isLoaded) LocalModelState.READY else LocalModelState.INSTALLED,
                 metrics = _status.value.metrics.copy(
                     lastTtftMs = result.ttftMs,
-                    lastDecodeTokensPerSec = result.decodeTokensPerSec,
-                    lastDecodeTokenCount = result.decodeTokenCount,
-                    lastPrefillTokenCount = result.prefillTokenCount,
+                    lastStreamedChunks = result.streamedChunks,
+                    lastDecodeChunksPerSec = result.decodeChunksPerSec,
+                    lastEstimatedPromptTokens = result.estimatedPromptTokens,
+                    lastEstimatedOutputTokens = result.estimatedOutputTokens,
+                    lastActualPromptTokens = result.actualPromptTokens,
+                    lastActualOutputTokens = result.actualOutputTokens,
+                    lastActualDecodeTokensPerSec = result.actualDecodeTokensPerSec,
                     lastTotalLatencyMs = result.totalLatencyMs,
                     lastMemoryPssMb = pssMb
                 )
@@ -432,7 +735,10 @@ class LocalModelManager(
             throw ce
         } catch (e: LocalEngineException) {
             val nextState = when (e.code) {
-                LocalEngineErrorCode.INCOMPATIBLE -> LocalModelState.INCOMPATIBLE
+                LocalEngineErrorCode.INCOMPATIBLE -> {
+                    runCatching { engine.unload() }
+                    LocalModelState.INCOMPATIBLE
+                }
                 LocalEngineErrorCode.OUT_OF_MEMORY -> {
                     runCatching { engine.unload() }
                     LocalModelState.FAILED
@@ -441,30 +747,66 @@ class LocalModelManager(
             }
             _status.value = _status.value.copy(
                 state = nextState,
-                errorMessage = e.message
+                errorMessage = e.message,
+                loadedBackend = if (engine.isLoaded) _status.value.loadedBackend else null,
+                loadedMaxContextTokens = if (engine.isLoaded) _status.value.loadedMaxContextTokens else null
             )
             throw e
+        } catch (oom: OutOfMemoryError) {
+            runCatching { engine.unload() }
+            val err = LocalEngineException(LocalEngineErrorCode.OUT_OF_MEMORY, "Out of memory during local inference.", oom)
+            _status.value = _status.value.copy(
+                state = LocalModelState.FAILED,
+                errorMessage = err.message,
+                loadedBackend = null,
+                loadedMaxContextTokens = null
+            )
+            throw err
         } catch (t: Throwable) {
             _status.value = _status.value.copy(
                 state = if (engine.isLoaded) LocalModelState.READY else LocalModelState.FAILED,
-                errorMessage = t.message?.take(180)
+                errorMessage = t.message?.take(180),
+                loadedBackend = if (engine.isLoaded) _status.value.loadedBackend else null,
+                loadedMaxContextTokens = if (engine.isLoaded) _status.value.loadedMaxContextTokens else null
             )
             throw t
+        } finally {
+            activeGenerationId.compareAndSet(generationId, 0L)
+            // Final safety guarantee: never leave state stuck in GENERATING or LOADING!
+            val st = _status.value.state
+            if (st == LocalModelState.GENERATING || st == LocalModelState.LOADING) {
+                _status.value = _status.value.copy(
+                    state = when {
+                        engine.isLoaded -> LocalModelState.READY
+                        _status.value.metadata != null -> LocalModelState.INSTALLED
+                        else -> LocalModelState.NOT_INSTALLED
+                    }
+                )
+            }
         }
     }
 
-    fun cancelActiveGeneration() {
-        engine.cancelActiveGeneration()
+    /**
+     * Cancels active generation. Passing [expectedGenerationId] ensures a stale timeout/cancel from an
+     * earlier request NEVER cancels a newer queued generation.
+     */
+    fun cancelActiveGeneration(expectedGenerationId: Long? = null) {
+        if (expectedGenerationId != null && activeGenerationId.get() != expectedGenerationId) {
+            return
+        }
+        engine.cancelActiveGeneration(expectedGenerationId)
     }
 
     suspend fun unloadModel(): LocalModelOperationResult = engineMutex.withLock {
-        engine.unload()
+        runCatching { engine.unload() }
         val hasModel = _status.value.metadata != null
         val pssMb = readCurrentProcessPssMb()
         _status.value = _status.value.copy(
             state = if (hasModel) LocalModelState.INSTALLED else LocalModelState.NOT_INSTALLED,
             errorMessage = null,
-            metrics = _status.value.metrics.copy(lastMemoryPssMb = pssMb)
+            metrics = _status.value.metrics.copy(lastMemoryPssMb = pssMb),
+            loadedBackend = null,
+            loadedMaxContextTokens = null
         )
         LocalModelOperationResult(
             success = true,
@@ -474,7 +816,7 @@ class LocalModelManager(
     }
 
     suspend fun deleteModel(): LocalModelOperationResult = engineMutex.withLock {
-        engine.unload()
+        runCatching { engine.unload() }
         val existing = _status.value.metadata
         if (existing != null) {
             resolveModelFile(existing).delete()
@@ -487,13 +829,15 @@ class LocalModelManager(
             metadata = null,
             importProgressPercent = null,
             errorMessage = null,
-            metrics = LocalModelPerformanceMetrics()
+            metrics = LocalModelPerformanceMetrics(),
+            loadedBackend = null,
+            loadedMaxContextTokens = null
         )
         LocalModelOperationResult(true, "Local model deleted.")
     }
 
     /**
-     * Runs a short deterministic on-device self-test (load if needed + short inference).
+     * Runs a short deterministic on-device self-test (load/reload if needed + short inference).
      */
     suspend fun testModel(): LocalModelOperationResult {
         if (_status.value.metadata == null) {
@@ -542,38 +886,37 @@ class LocalModelManager(
 
     private fun resolveModelFile(metadata: LocalModelMetadata): File = File(modelsDir, metadata.fileName)
 
-    private fun markIncompatibleAndReturn(reason: String): LocalModelOperationResult {
+    private fun preserveOldAndReturnFailure(
+        reason: String,
+        incompatibleWhenNoPrevious: Boolean = false
+    ): LocalModelOperationResult {
         val current = _status.value
-        _status.value = current.copy(
-            state = if (current.metadata != null) LocalModelState.INSTALLED else LocalModelState.INCOMPATIBLE,
-            importProgressPercent = null,
-            errorMessage = reason
+        val hasPrevious = current.metadata != null && resolveModelFile(current.metadata).let {
+            it.exists() && it.length() >= minValidModelBytes
+        }
+        return restorePreviousSnapshotOnImportError(
+            previousSnapshot = current,
+            hadUsablePrevious = hasPrevious,
+            reason = reason,
+            incompatibleWhenNoPrevious = incompatibleWhenNoPrevious
         )
-        return LocalModelOperationResult(false, reason)
-    }
-
-    private fun markFailedAndReturn(reason: String): LocalModelOperationResult {
-        val current = _status.value
-        _status.value = current.copy(
-            state = if (current.metadata != null) LocalModelState.INSTALLED else LocalModelState.FAILED,
-            importProgressPercent = null,
-            errorMessage = reason
-        )
-        return LocalModelOperationResult(false, reason)
     }
 
     private fun hasSufficientDiskSpace(requiredBytes: Long): Boolean {
+        availableDiskBytesProvider?.let { provider ->
+            return provider() >= requiredBytes + DISK_HEADROOM_BYTES
+        }
         return runCatching {
             val stat = StatFs(modelsDir.absolutePath)
             stat.availableBytes >= requiredBytes + DISK_HEADROOM_BYTES
         }.getOrDefault(true)
     }
 
-    private fun queryUriDisplayNameAndSize(uri: Uri): Pair<String?, Long?> {
+    private fun queryUriDisplayNameAndSize(ctx: Context, uri: Uri): Pair<String?, Long?> {
         var name: String? = null
         var size: Long? = null
         runCatching {
-            val cursor: Cursor? = context.contentResolver.query(uri, null, null, null, null)
+            val cursor: Cursor? = ctx.contentResolver.query(uri, null, null, null, null)
             cursor?.use { c ->
                 if (c.moveToFirst()) {
                     val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -592,6 +935,8 @@ class LocalModelManager(
     companion object {
         const val DEFAULT_MIN_MODEL_BYTES: Long = 1_048_576L // 1 MB minimum sanity floor
         private const val DISK_HEADROOM_BYTES: Long = 128L * 1024L * 1024L // 128 MB free headroom
+        internal const val IMPORTING_SUFFIX = ".importing"
+        internal const val BACKUP_SUFFIX = ".backup"
 
         internal fun extractSupportedExtension(fileName: String): String? {
             val lower = fileName.trim().lowercase(Locale.US)
@@ -619,7 +964,6 @@ class LocalModelManager(
                     return "Invalid .litertlm header magic (file may be corrupted or wrong format)."
                 }
             } else if (extension == "task") {
-                // MediaPipe .task bundles are ZIP archives starting with PK\x03\x04
                 if (header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
                     return "Invalid .task archive header (file may be corrupted or wrong format)."
                 }

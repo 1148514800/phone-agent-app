@@ -1064,7 +1064,9 @@ class AgentRuntime(
                                             )
                                         )
                                         currentCoroutineContext().ensureActive()
-                                        if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE) {
+                                        if (executionPolicy.livePolicyRecheck?.invoke() != null) {
+                                            false
+                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE) {
                                             runUsedOneTimeEgress = true
                                             true
                                         } else {
@@ -1180,7 +1182,9 @@ class AgentRuntime(
                                             )
                                         )
                                         currentCoroutineContext().ensureActive()
-                                        if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE) {
+                                        if (executionPolicy.livePolicyRecheck?.invoke() != null) {
+                                            false
+                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE) {
                                             runUsedOneTimeEgress = true
                                             true
                                         } else {

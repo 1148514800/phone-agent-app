@@ -571,4 +571,15 @@
     <string name="chat_banner_hybrid_mode">%1$s · Local: %2$s · Cloud: %3$s</string>
     <string name="chat_banner_status_ready">Ready</string>
     <string name="chat_banner_status_not_set">Not Set</string>
+
+    <!-- Phase 3.7.1: Hybrid Security, Lifecycle & Metrics Hardening -->
+    <string name="session_notice_cloud_auth_revoked">Cloud model authorization was revoked (%1$s). Active cloud request stopped.</string>
+    <string name="session_notice_cloud_blocked_by_mode">Current model routing mode prohibits cloud access (%1$s).</string>
+    <string name="session_notice_local_task_unsupported">On-device model does not currently support this task (%1$s). No write or cloud call was performed.</string>
+    <string name="proactive_skipped_by_model_policy">Background AI task skipped due to active model routing policy (%1$s).</string>
+    <string name="local_model_load_failed_retry">Local model failed to load. You can tap Load to retry after freeing memory.</string>
+    <string name="local_model_reload_required">Active engine uses %1$s / ctx=%2$d; saved config is %3$s / ctx=%4$d. Reload model to apply immediately.</string>
+    <string name="local_model_btn_reload">Reload Model</string>
+    <string name="local_model_import_failed_old_kept">Model import failed; your previously installed local model remains usable.</string>
+    <string name="local_model_tool_args_invalid">On-device tool arguments failed schema validation (%1$s).</string>
 </resources>

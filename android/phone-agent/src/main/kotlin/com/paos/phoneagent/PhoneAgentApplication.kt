@@ -5,6 +5,7 @@ import com.paos.agent.core.AgentRuntime
 import com.paos.agent.core.CloudEgressPrompt
 import com.paos.agent.core.CloudEgressPromptDecision
 import com.paos.agent.core.CloudEgressPromptRequest
+import com.paos.agent.core.DefaultModelRoutingPolicy
 import com.paos.agent.core.HybridModelRouter
 import com.paos.agent.core.SecureToolExecutor
 import com.paos.phoneagent.localmodel.LiteRtLocalModelProvider
@@ -66,7 +67,17 @@ class PhoneAgentApplication : Application() {
     }
 
     val secretStore: KeystoreSecretStore by lazy { KeystoreSecretStore(this) }
-    val modelConfigStore: ModelConfigStore by lazy { ModelConfigStore(this, secretStore) }
+    val localModelSettingsStore: LocalModelSettingsStore by lazy { LocalModelSettingsStore(this) }
+    val modelRoutingPolicy: DefaultModelRoutingPolicy by lazy {
+        val initialCfg = localModelSettingsStore.loadConfig()
+        DefaultModelRoutingPolicy(
+            initialRoutingMode = initialCfg.routingMode,
+            initialAllowCloudFallbackInLocalFirst = initialCfg.allowCloudFallbackInLocalFirst,
+            initialPrivacyRequiresLocalOnly = false,
+            initialCloudProviderFingerprint = null
+        )
+    }
+    val modelConfigStore: ModelConfigStore by lazy { ModelConfigStore(this, secretStore, modelRoutingPolicy) }
     val transientApiKeyDraftStore: TransientApiKeyDraftStore by lazy { TransientApiKeyDraftStore() }
     val cloudEgressStore: SharedPrefsCloudEgressStore by lazy { SharedPrefsCloudEgressStore(this) }
     val pendingWriteJournal: SharedPrefsPendingWriteJournal by lazy { SharedPrefsPendingWriteJournal(this) }
@@ -138,10 +149,9 @@ class PhoneAgentApplication : Application() {
     private val appLifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var localModelManagerInitialized = false
-    val localModelSettingsStore: LocalModelSettingsStore by lazy { LocalModelSettingsStore(this) }
     val localModelManager: LocalModelManager by lazy {
         localModelManagerInitialized = true
-        LocalModelManager(this, localModelSettingsStore)
+        LocalModelManager(this, localModelSettingsStore, routingPolicy = modelRoutingPolicy)
     }
     val localModelProvider: LiteRtLocalModelProvider by lazy { LiteRtLocalModelProvider(localModelManager) }
     val networkConnectivityChecker: NetworkConnectivityChecker by lazy { NetworkConnectivityChecker(this) }
@@ -180,7 +190,8 @@ class PhoneAgentApplication : Application() {
             hybridModelRouter = hybridModelRouter,
             isZhLocaleProvider = {
                 AppLocaleManager.createLocalizedContext(this).resources.configuration.locales[0]?.language == "zh"
-            }
+            },
+            modelRoutingPolicy = modelRoutingPolicy
         )
     }
 
@@ -208,7 +219,8 @@ class PhoneAgentApplication : Application() {
             modelConfigStore = modelConfigStore,
             memoryManager = memoryLifecycleManager,
             memorySettingsStore = memorySettingsStore,
-            localModelManager = localModelManager
+            localModelManager = localModelManager,
+            modelRoutingPolicy = modelRoutingPolicy
         )
     }
 

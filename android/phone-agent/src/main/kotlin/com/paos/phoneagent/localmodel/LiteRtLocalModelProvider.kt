@@ -2,12 +2,13 @@ package com.paos.phoneagent.localmodel
 
 import com.paos.agent.core.ChatRole
 import com.paos.agent.core.ConnectionTestReport
+import com.paos.agent.core.LocalContextBudgetManager
+import com.paos.agent.core.LocalContextBudgetResult
 import com.paos.agent.core.LocalStructuredToolCallParser
 import com.paos.agent.core.ModelAvailabilityState
 import com.paos.agent.core.ModelCapabilities
 import com.paos.agent.core.ModelError
 import com.paos.agent.core.ModelErrorType
-import com.paos.agent.core.ModelMessage
 import com.paos.agent.core.ModelProvider
 import com.paos.agent.core.ModelProviderKind
 import com.paos.agent.core.ModelRequest
@@ -22,20 +23,26 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Unified [ModelProvider] backed by the real on-device LiteRT-LM runtime via [LocalModelManager].
  *
- * Security & Architecture invariants:
+ * Security & Architecture invariants (Phase 3.7 & Phase 3.7.1):
  * - Zero network calls; all inference happens strictly on-device.
- * - Declares [ToolCallingSupport.STRUCTURED_JSON] and `supportsWriteTools = false` in Phase 3.7.
- * - Parses and strictly validates structured tool calls before returning them to [com.paos.agent.core.AgentRuntime],
- *   which then runs [com.paos.agent.core.JsonSchemaValidator] and [com.paos.agent.core.SecureToolExecutor].
- * - Never executes arbitrary model text as commands.
+ * - Declares [ToolCallingSupport.STRUCTURED_JSON] and `supportsWriteTools = false`.
+ * - Uses priority-based [LocalContextBudgetManager] so essential system rules, current user prompt,
+ *   and active atomic tool exchanges are never silently truncated.
+ * - Filters candidate tools strictly within the already-authorized `request.tools` list and allows
+ *   bounded validation-error correction retries (max 2 turns via AgentRuntime + 1 malformed-JSON retry)
+ *   without ever bypassing `JsonSchemaValidator` or `SecureToolExecutor`.
+ * - Generation-scoped cancellation guarantees cancelling an old request never aborts a newer request.
  */
 class LiteRtLocalModelProvider(
     private val localModelManager: LocalModelManager
 ) : ModelProvider {
+
+    private val currentGenerationId = AtomicLong(0L)
 
     override val providerName: String
         get() = localModelManager.status.value.backendName
@@ -57,7 +64,7 @@ class LiteRtLocalModelProvider(
                 kind = ModelProviderKind.LOCAL,
                 toolCallingSupport = ToolCallingSupport.STRUCTURED_JSON,
                 supportsStreaming = true,
-                supportsWriteTools = false, // Phase 3.7 restricts on-device tool calling to READ_ONLY tools
+                supportsWriteTools = false,
                 maxContextTokens = cfg.maxContextTokens,
                 maxOutputTokens = cfg.maxOutputTokens,
                 backendName = localModelManager.status.value.backendName
@@ -94,115 +101,52 @@ class LiteRtLocalModelProvider(
             )
         }
 
-        val (systemPrompt, userPrompt) = buildCompactPrompts(request)
-        val hasTools = request.tools.isNotEmpty()
-        val effectiveTimeoutMs = request.timeoutMs.coerceIn(10_000L, 120_000L)
+        val latestUserText = request.messages.lastOrNull { it.role == ChatRole.USER }?.content.orEmpty()
+        val candidateTools = LocalStructuredToolCallParser.selectCandidateTools(
+            userMessage = latestUserText,
+            authorizedTools = request.tools
+        )
 
-        // When tools are offered, buffer the tiny initial prefix so raw JSON tool calls
-        // are NOT streamed directly into the chat bubble before parsing.
-        val prefixBuffer = StringBuilder()
-        var streamModeDecided = !hasTools
-        var suppressStreamingForToolJson = false
+        val budgetResult = LocalContextBudgetManager.buildBudgetedPrompt(
+            request = request,
+            maxContextTokens = snap.config.maxContextTokens,
+            maxOutputTokensCap = snap.config.maxOutputTokens,
+            offeredTools = candidateTools
+        )
+        val fitted = when (budgetResult) {
+            is LocalContextBudgetResult.Exceeded -> {
+                return ModelResult.Failure(
+                    ModelError(
+                        type = ModelErrorType.CONTEXT_LIMIT_EXCEEDED,
+                        message = "Prompt exceeds on-device model context budget " +
+                            "(estimated ${budgetResult.requiredEssentialTokens} > ${budgetResult.availablePromptTokens} prompt tokens, " +
+                            "maxContext=${budgetResult.maxContextTokens}, reservedOutput=${budgetResult.reservedOutputTokens}).",
+                        retryable = false
+                    )
+                )
+            }
+            is LocalContextBudgetResult.Fitted -> budgetResult
+        }
+
+        val hasOfferedTools = candidateTools.isNotEmpty() && !fitted.isPostToolSummaryTurn
+        val effectiveTimeoutMs = request.timeoutMs.coerceIn(10_000L, 120_000L)
+        val genId = localModelManager.allocateGenerationId()
+        currentGenerationId.set(genId)
 
         return try {
-            val genResult = withTimeout(effectiveTimeoutMs) {
-                localModelManager.runInference(
-                    systemPrompt = systemPrompt,
-                    userPrompt = userPrompt,
-                    maxOutputTokens = request.maxOutputTokens.coerceAtMost(snap.config.maxOutputTokens),
-                    temperature = if (hasTools) 0.1 else 0.3
-                ) { delta ->
-                    if (!hasTools) {
-                        onTextDelta(delta)
-                    } else if (!streamModeDecided) {
-                        prefixBuffer.append(delta)
-                        val trimmed = prefixBuffer.toString().trimStart()
-                        if (trimmed.isNotEmpty()) {
-                            if (trimmed.startsWith("{") || trimmed.startsWith("```")) {
-                                suppressStreamingForToolJson = true
-                                streamModeDecided = true
-                            } else if (trimmed.length >= 6 || trimmed.contains('\n')) {
-                                suppressStreamingForToolJson = false
-                                streamModeDecided = true
-                                onTextDelta(prefixBuffer.toString())
-                                prefixBuffer.setLength(0)
-                            }
-                        }
-                    } else if (!suppressStreamingForToolJson) {
-                        onTextDelta(delta)
-                    }
-                }
-            }
-
-            val fullText = genResult.text.trim()
-            if (hasTools) {
-                when (val parsed = LocalStructuredToolCallParser.parse(fullText, request.tools)) {
-                    is ParsedLocalModelOutput.ToolCall -> {
-                        return ModelResult.Success(
-                            assistantText = null,
-                            toolCalls = listOf(parsed.spec),
-                            finishReason = "tool_calls",
-                            usage = TokenUsage(
-                                promptTokens = genResult.prefillTokenCount,
-                                completionTokens = genResult.decodeTokenCount,
-                                totalTokens = if (genResult.prefillTokenCount != null && genResult.decodeTokenCount != null) {
-                                    genResult.prefillTokenCount + genResult.decodeTokenCount
-                                } else {
-                                    null
-                                }
-                            )
-                        )
-                    }
-                    is ParsedLocalModelOutput.InvalidToolCall -> {
-                        return ModelResult.Failure(
-                            ModelError(
-                                type = ModelErrorType.INVALID_RESPONSE,
-                                message = "${parsed.reasonCode}: ${parsed.safeMessage}",
-                                retryable = false
-                            )
-                        )
-                    }
-                    is ParsedLocalModelOutput.PlainText -> {
-                        // If we held back a short buffer that turned out to be plain text, emit it now.
-                        if (!streamModeDecided && prefixBuffer.isNotEmpty()) {
-                            onTextDelta(prefixBuffer.toString())
-                        } else if (suppressStreamingForToolJson && parsed.text.isNotEmpty()) {
-                            onTextDelta(parsed.text)
-                        }
-                        return ModelResult.Success(
-                            assistantText = parsed.text,
-                            toolCalls = emptyList(),
-                            finishReason = "stop",
-                            usage = TokenUsage(
-                                promptTokens = genResult.prefillTokenCount,
-                                completionTokens = genResult.decodeTokenCount,
-                                totalTokens = if (genResult.prefillTokenCount != null && genResult.decodeTokenCount != null) {
-                                    genResult.prefillTokenCount + genResult.decodeTokenCount
-                                } else {
-                                    null
-                                }
-                            )
-                        )
-                    }
-                }
-            }
-
-            ModelResult.Success(
-                assistantText = fullText,
-                toolCalls = emptyList(),
-                finishReason = "stop",
-                usage = TokenUsage(
-                    promptTokens = genResult.prefillTokenCount,
-                    completionTokens = genResult.decodeTokenCount,
-                    totalTokens = if (genResult.prefillTokenCount != null && genResult.decodeTokenCount != null) {
-                        genResult.prefillTokenCount + genResult.decodeTokenCount
-                    } else {
-                        null
-                    }
+            withTimeout(effectiveTimeoutMs) {
+                executeAttemptWithOptionalJsonRepair(
+                    systemPrompt = fitted.systemPrompt,
+                    userPrompt = fitted.userPrompt,
+                    maxOutputTokens = fitted.reservedOutputTokens,
+                    hasOfferedTools = hasOfferedTools,
+                    allAuthorizedTools = request.tools,
+                    generationId = genId,
+                    onTextDelta = onTextDelta
                 )
-            )
-        } catch (to: TimeoutCancellationException) {
-            localModelManager.cancelActiveGeneration()
+            }
+        } catch (_: TimeoutCancellationException) {
+            localModelManager.cancelActiveGeneration(genId)
             ModelResult.Failure(
                 ModelError(
                     type = ModelErrorType.TIMEOUT,
@@ -211,7 +155,7 @@ class LiteRtLocalModelProvider(
                 )
             )
         } catch (ce: CancellationException) {
-            localModelManager.cancelActiveGeneration()
+            localModelManager.cancelActiveGeneration(genId)
             throw ce
         } catch (e: LocalEngineException) {
             val errorType = when (e.code) {
@@ -235,13 +179,139 @@ class LiteRtLocalModelProvider(
                     retryable = false
                 )
             )
+        } finally {
+            currentGenerationId.compareAndSet(genId, 0L)
         }
+    }
+
+    private suspend fun executeAttemptWithOptionalJsonRepair(
+        systemPrompt: String,
+        userPrompt: String,
+        maxOutputTokens: Int,
+        hasOfferedTools: Boolean,
+        allAuthorizedTools: List<com.paos.agent.core.ModelToolDefinition>,
+        generationId: Long,
+        onTextDelta: (String) -> Unit
+    ): ModelResult {
+        var currentUserPrompt = userPrompt
+        var emittedVisibleText = false
+
+        // Up to 1 bounded repair retry ONLY if the model produced a malformed JSON tool call
+        // (and ZERO visible text was streamed to the user yet).
+        for (attempt in 0..1) {
+            val prefixBuffer = StringBuilder()
+            var streamModeDecided = !hasOfferedTools
+            var suppressStreamingForToolJson = false
+
+            val genResult = localModelManager.runInference(
+                systemPrompt = systemPrompt,
+                userPrompt = currentUserPrompt,
+                maxOutputTokens = maxOutputTokens,
+                temperature = if (hasOfferedTools) 0.05 else 0.3,
+                generationId = generationId
+            ) { delta ->
+                if (!hasOfferedTools) {
+                    emittedVisibleText = true
+                    onTextDelta(delta)
+                } else if (!streamModeDecided) {
+                    prefixBuffer.append(delta)
+                    val trimmed = prefixBuffer.toString().trimStart()
+                    if (trimmed.isNotEmpty()) {
+                        if (LocalStructuredToolCallParser.looksLikePotentialToolCallPrefix(trimmed)) {
+                            suppressStreamingForToolJson = true
+                            streamModeDecided = true
+                        } else if (trimmed.length >= 6 || trimmed.contains('\n')) {
+                            suppressStreamingForToolJson = false
+                            streamModeDecided = true
+                            emittedVisibleText = true
+                            onTextDelta(prefixBuffer.toString())
+                            prefixBuffer.setLength(0)
+                        }
+                    }
+                } else if (!suppressStreamingForToolJson) {
+                    emittedVisibleText = true
+                    onTextDelta(delta)
+                }
+            }
+
+            // Only report actual token counts when provided by the native engine (never fabricate!)
+            val honestUsage = if (genResult.actualPromptTokens != null || genResult.actualOutputTokens != null) {
+                TokenUsage(
+                    promptTokens = genResult.actualPromptTokens,
+                    completionTokens = genResult.actualOutputTokens,
+                    totalTokens = if (genResult.actualPromptTokens != null && genResult.actualOutputTokens != null) {
+                        genResult.actualPromptTokens + genResult.actualOutputTokens
+                    } else {
+                        null
+                    }
+                )
+            } else {
+                null
+            }
+
+            val fullText = genResult.text.trim()
+            if (!hasOfferedTools) {
+                return ModelResult.Success(
+                    assistantText = fullText,
+                    toolCalls = emptyList(),
+                    finishReason = "stop",
+                    usage = honestUsage
+                )
+            }
+
+            when (val parsed = LocalStructuredToolCallParser.parse(fullText, allAuthorizedTools)) {
+                is ParsedLocalModelOutput.ToolCall -> {
+                    return ModelResult.Success(
+                        assistantText = null,
+                        toolCalls = listOf(parsed.spec),
+                        finishReason = "tool_calls",
+                        usage = honestUsage
+                    )
+                }
+                is ParsedLocalModelOutput.InvalidToolCall -> {
+                    if (attempt == 0 && !emittedVisibleText && parsed.reasonCode != "LOCAL_TOOL_NOT_ALLOWED") {
+                        currentUserPrompt = "$userPrompt\n\n" +
+                            "[FORMAT_CORRECTION] Previous output failed JSON tool format (${parsed.reasonCode}: ${parsed.safeMessage}). " +
+                            "Output ONLY a single valid JSON object {\"tool_call\":{\"name\":\"<exact_tool_name>\",\"arguments\":{...}}} with exact schema fields, or reply in plain text."
+                        continue
+                    }
+                    return ModelResult.Failure(
+                        ModelError(
+                            type = ModelErrorType.INVALID_RESPONSE,
+                            message = "${parsed.reasonCode}: ${parsed.safeMessage}",
+                            retryable = false
+                        )
+                    )
+                }
+                is ParsedLocalModelOutput.PlainText -> {
+                    if (!streamModeDecided && prefixBuffer.isNotEmpty()) {
+                        onTextDelta(prefixBuffer.toString())
+                    } else if (suppressStreamingForToolJson && parsed.text.isNotEmpty()) {
+                        onTextDelta(parsed.text)
+                    }
+                    return ModelResult.Success(
+                        assistantText = parsed.text,
+                        toolCalls = emptyList(),
+                        finishReason = "stop",
+                        usage = honestUsage
+                    )
+                }
+            }
+        }
+
+        return ModelResult.Failure(
+            ModelError(
+                type = ModelErrorType.INVALID_RESPONSE,
+                message = "LOCAL_TOOL_FORMAT_FAILED: Unable to parse valid tool call after bounded retry.",
+                retryable = false
+            )
+        )
     }
 
     override suspend fun testConnection(): ConnectionTestReport {
         val result = localModelManager.testModel()
         return ConnectionTestReport(
-            networkReachable = true, // On-device does not depend on network
+            networkReachable = true,
             authValid = true,
             toolCallingSupported = result.success,
             summary = result.message,
@@ -252,79 +322,13 @@ class LiteRtLocalModelProvider(
     private val releaseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun cancelActiveRequest() {
-        localModelManager.cancelActiveGeneration()
+        val id = currentGenerationId.get()
+        localModelManager.cancelActiveGeneration(if (id > 0L) id else null)
     }
 
     override fun releaseResources() {
         releaseScope.launch {
             runCatching { localModelManager.releaseResources() }
         }
-    }
-
-    /**
-     * Converts an AgentRuntime [ModelRequest] into a compact, context-bounded (systemPrompt, userPrompt)
-     * pair tailored for 0.5B–2B on-device models (keeping total prompt well under maxContextTokens).
-     */
-    internal fun buildCompactPrompts(request: ModelRequest): Pair<String, String> {
-        val maxPromptChars = (capabilities.maxContextTokens * 2).coerceIn(1400, 4800)
-        val nonSystem = request.messages.filter { it.role != ChatRole.SYSTEM }
-        val isPostToolSummaryTurn = nonSystem.lastOrNull()?.role == ChatRole.TOOL
-
-        val systemParts = request.messages
-            .filter { it.role == ChatRole.SYSTEM && !it.content.isNullOrBlank() }
-            .map { it.content!!.trim() }
-        val baseSystem = buildString {
-            val primarySystem = systemParts.firstOrNull().orEmpty()
-            val runtimeContextBlocks = systemParts.drop(1)
-            append(
-                "You are PAOS on-device phone assistant. Be accurate, concise, and reply in the user's language. " +
-                    "Never invent tool outputs or claim actions you did not perform."
-            )
-            primarySystem.lines().firstOrNull { it.contains("Current local date/time", ignoreCase = true) }?.let {
-                append("\n").append(it.trim())
-            }
-            for (block in runtimeContextBlocks) {
-                append("\n\n").append(block.take(800))
-            }
-            // Omit bulky tool schema appendix on the final post-tool summarization turn to stay well inside 2048 KV-cache
-            if (request.tools.isNotEmpty() && !isPostToolSummaryTurn) {
-                append("\n\n")
-                append(LocalStructuredToolCallParser.buildToolPromptAppendix(request.tools))
-            }
-        }
-
-        // Format non-system turns cleanly (keeping recent turns bounded for 0.5B–2B KV-cache budgets)
-        val userPrompt = if (nonSystem.size == 1 && nonSystem.first().role == ChatRole.USER) {
-            nonSystem.first().content.orEmpty().take(maxPromptChars)
-        } else {
-            val sb = StringBuilder()
-            val recent = nonSystem.takeLast(6)
-            for (msg in recent) {
-                when (msg.role) {
-                    ChatRole.USER -> sb.append("User: ").append(msg.content.orEmpty().trim()).append("\n\n")
-                    ChatRole.ASSISTANT -> {
-                        if (msg.toolCalls.isNotEmpty()) {
-                            val calls = msg.toolCalls.joinToString(", ") { "${it.name}(${it.argumentsJson})" }
-                            sb.append("Assistant requested tool: ").append(calls).append("\n\n")
-                        } else if (!msg.content.isNullOrBlank()) {
-                            sb.append("Assistant: ").append(msg.content!!.trim().take(500)).append("\n\n")
-                        }
-                    }
-                    ChatRole.TOOL -> {
-                        val toolLabel = msg.toolName ?: "tool"
-                        sb.append("Tool result [").append(toolLabel).append("]: ")
-                            .append(msg.content.orEmpty().trim().take(1100))
-                            .append("\n\n")
-                    }
-                    ChatRole.SYSTEM -> Unit
-                }
-            }
-            if (isPostToolSummaryTurn) {
-                sb.append("Now answer the user concisely in the user's language based ONLY on the tool result above. Do not output JSON.")
-            }
-            sb.toString().trim().take(maxPromptChars)
-        }
-
-        return baseSystem to userPrompt
     }
 }

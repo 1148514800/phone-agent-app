@@ -33,6 +33,7 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
@@ -130,8 +131,11 @@ data class ModelProviderConfig(
  */
 class OpenAiCompatibleModelProvider(
     val config: ModelProviderConfig,
-    private val apiKeyProvider: () -> String
+    private val apiKeyProvider: () -> String,
+    private val preRequestAuthorizationGate: (() -> String?)? = null
 ) : ModelProvider {
+
+    private val activeConnections = CopyOnWriteArrayList<HttpURLConnection>()
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -159,6 +163,13 @@ class OpenAiCompatibleModelProvider(
             ModelAvailabilityState.READY
         } else {
             ModelAvailabilityState.NOT_INSTALLED
+        }
+    }
+
+    override fun cancelActiveRequest() {
+        val snapshot = activeConnections.toList()
+        for (conn in snapshot) {
+            runCatching { conn.disconnect() }
         }
     }
 
@@ -459,12 +470,24 @@ class OpenAiCompatibleModelProvider(
         toolsWereRequested: Boolean,
         onTextDelta: (String) -> Unit
     ): StreamHttpOutcome = withContext(Dispatchers.IO) {
+        preRequestAuthorizationGate?.invoke()?.let { denialReason ->
+            return@withContext StreamHttpOutcome.Completed(
+                ModelResult.Failure(
+                    ModelError(
+                        type = ModelErrorType.AUTHORIZATION_REVOKED,
+                        message = "Cloud model request blocked by live policy: $denialReason",
+                        retryable = false
+                    )
+                )
+            )
+        }
         val conn = (URL(url).openConnection() as HttpURLConnection)
         if (url.startsWith("https://") && conn !is HttpsURLConnection) {
             return@withContext StreamHttpOutcome.Completed(
                 ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, "Expected HttpsURLConnection for HTTPS endpoint."))
             )
         }
+        activeConnections.add(conn)
 
         suspendCancellableCoroutine<StreamHttpOutcome> { cont ->
             cont.invokeOnCancellation {
@@ -473,6 +496,22 @@ class OpenAiCompatibleModelProvider(
 
             var emittedAnyOutput = false
             try {
+                preRequestAuthorizationGate?.invoke()?.let { denialReason ->
+                    if (cont.isActive) {
+                        cont.resume(
+                            StreamHttpOutcome.Completed(
+                                ModelResult.Failure(
+                                    ModelError(
+                                        type = ModelErrorType.AUTHORIZATION_REVOKED,
+                                        message = "Cloud model request blocked by live policy: $denialReason",
+                                        retryable = false
+                                    )
+                                )
+                            )
+                        )
+                    }
+                    return@suspendCancellableCoroutine
+                }
                 conn.instanceFollowRedirects = false
                 conn.requestMethod = "POST"
                 conn.connectTimeout = timeoutMs.toInt()
@@ -546,6 +585,22 @@ class OpenAiCompatibleModelProvider(
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                     while (true) {
                         if (!cont.isActive) {
+                            return@suspendCancellableCoroutine
+                        }
+                        preRequestAuthorizationGate?.invoke()?.let { denialReason ->
+                            if (cont.isActive) {
+                                cont.resume(
+                                    StreamHttpOutcome.Completed(
+                                        ModelResult.Failure(
+                                            ModelError(
+                                                type = ModelErrorType.AUTHORIZATION_REVOKED,
+                                                message = "Streaming cloud request aborted by live policy: $denialReason",
+                                                retryable = false
+                                            )
+                                        )
+                                    )
+                                )
+                            }
                             return@suspendCancellableCoroutine
                         }
                         val line = reader.readLine() ?: break
@@ -904,6 +959,7 @@ class OpenAiCompatibleModelProvider(
                     )
                 }
             } finally {
+                activeConnections.remove(conn)
                 runCatching { conn.disconnect() }
             }
         }
@@ -943,12 +999,22 @@ class OpenAiCompatibleModelProvider(
         bodyJson: String,
         timeoutMs: Long
     ): HttpOutcome = withContext(Dispatchers.IO) {
+        preRequestAuthorizationGate?.invoke()?.let { denialReason ->
+            return@withContext HttpOutcome.TransportError(
+                ModelError(
+                    type = ModelErrorType.AUTHORIZATION_REVOKED,
+                    message = "Cloud model request blocked by live policy: $denialReason",
+                    retryable = false
+                )
+            )
+        }
         val conn = (URL(url).openConnection() as HttpURLConnection)
         if (url.startsWith("https://") && conn !is HttpsURLConnection) {
             return@withContext HttpOutcome.TransportError(
                 ModelError(ModelErrorType.NETWORK_ERROR, "Expected HttpsURLConnection for HTTPS endpoint.")
             )
         }
+        activeConnections.add(conn)
 
         suspendCancellableCoroutine<HttpOutcome> { cont ->
             cont.invokeOnCancellation {
@@ -956,6 +1022,20 @@ class OpenAiCompatibleModelProvider(
             }
 
             try {
+                preRequestAuthorizationGate?.invoke()?.let { denialReason ->
+                    if (cont.isActive) {
+                        cont.resume(
+                            HttpOutcome.TransportError(
+                                ModelError(
+                                    type = ModelErrorType.AUTHORIZATION_REVOKED,
+                                    message = "Cloud model request blocked by live policy: $denialReason",
+                                    retryable = false
+                                )
+                            )
+                        )
+                    }
+                    return@suspendCancellableCoroutine
+                }
                 // CRITICAL SECURITY SETTING: Never auto-follow HTTP redirects!
                 // Prevents leaking Authorization Bearer tokens or private data to redirected hosts/paths.
                 conn.instanceFollowRedirects = false
@@ -1044,6 +1124,7 @@ class OpenAiCompatibleModelProvider(
                     )
                 }
             } finally {
+                activeConnections.remove(conn)
                 runCatching { conn.disconnect() }
             }
         }

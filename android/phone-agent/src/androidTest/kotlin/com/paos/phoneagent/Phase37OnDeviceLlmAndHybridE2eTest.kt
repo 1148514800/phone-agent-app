@@ -263,8 +263,9 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
             "PAOS_PHASE37_BENCHMARK",
             "model=${installedSnap.metadata!!.displayName} sizeBytes=${installedSnap.metadata!!.sizeBytes} " +
                 "importMs=$importMs loadMs=$loadMs ttftMs=${metricsAfterChat.lastTtftMs} " +
-                "decodeTps=${metricsAfterChat.lastDecodeTokensPerSec} decodeTokens=${metricsAfterChat.lastDecodeTokenCount} " +
-                "prefillTokens=${metricsAfterChat.lastPrefillTokenCount} totalLatencyMs=${metricsAfterChat.lastTotalLatencyMs} " +
+                "decodeChunksPerSec=${metricsAfterChat.lastDecodeChunksPerSec} streamedChunks=${metricsAfterChat.lastStreamedChunks} " +
+                "estimatedPromptTokens=${metricsAfterChat.lastEstimatedPromptTokens} estimatedOutputTokens=${metricsAfterChat.lastEstimatedOutputTokens} " +
+                "actualOutputTokens=${metricsAfterChat.lastActualOutputTokens} totalLatencyMs=${metricsAfterChat.lastTotalLatencyMs} " +
                 "streamChunks=${streamedChunks.size} pssBaselineMb=$pssBaselineMb pssAfterLoadMb=$pssAfterLoadMb " +
                 "pssAfterInferMb=$pssAfterInferMb pssAfterUnloadMb=$pssAfterUnloadMb replySample=${replyText.take(60)}"
         )
@@ -490,7 +491,7 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
                 app.sessionController.sendMessage("请调用待办工具查询今天的待办事项列表")
                 waitForChatIdle()
                 val todoMsg = app.sessionController.messages.value.last()
-                Log.i("PAOS_PHASE37_TOOL", "Todo local tool records=${todoMsg.toolRecords.map { "${it.aapToolName}:${it.status}" }} reply=${todoMsg.text.take(120)}")
+                Log.i("PAOS_PHASE37_TOOL", "Todo local tool records=${todoMsg.toolRecords.map { "${it.aapToolName}:${it.status}" }} replyLen=${todoMsg.text.length}")
                 assertEquals(ExecutionRouteTarget.LOCAL_LLM, todoMsg.modelSourceTarget)
                 assertEquals(0, cloudHits.get())
 
@@ -498,7 +499,7 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
                 app.sessionController.sendMessage("请调用笔记工具搜索本地笔记列表")
                 waitForChatIdle()
                 val notesMsg = app.sessionController.messages.value.last()
-                Log.i("PAOS_PHASE37_TOOL", "Notes local tool records=${notesMsg.toolRecords.map { "${it.aapToolName}:${it.status}" }} reply=${notesMsg.text.take(120)}")
+                Log.i("PAOS_PHASE37_TOOL", "Notes local tool records=${notesMsg.toolRecords.map { "${it.aapToolName}:${it.status}" }} replyLen=${notesMsg.text.length}")
                 assertEquals(ExecutionRouteTarget.LOCAL_LLM, notesMsg.modelSourceTarget)
                 assertEquals(0, cloudHits.get())
 
@@ -506,7 +507,7 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
                 app.sessionController.sendMessage("请调用日历工具查询今天的日程")
                 waitForChatIdle()
                 val calMsg = app.sessionController.messages.value.last()
-                Log.i("PAOS_PHASE37_TOOL", "Calendar local tool records=${calMsg.toolRecords.map { "${it.aapToolName}:${it.status}" }} reply=${calMsg.text.take(120)}")
+                Log.i("PAOS_PHASE37_TOOL", "Calendar local tool records=${calMsg.toolRecords.map { "${it.aapToolName}:${it.status}" }} replyLen=${calMsg.text.length}")
                 assertEquals(ExecutionRouteTarget.LOCAL_LLM, calMsg.modelSourceTarget)
                 assertEquals(0, cloudHits.get())
 
@@ -594,13 +595,15 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
             assertEquals(ExecutionRouteTarget.CLOUD_LLM, app.sessionController.messages.value.last().modelSourceTarget)
             assertEquals(2, cloudHits.get())
 
-            // 3. LOCAL_FIRST mode -> unauthorized fallback keeps on-device (0 cloud hits); authorized fallback routes to Cloud (+1 cloud hit)
+            // 3. LOCAL_FIRST mode -> unauthorized fallback blocks unsupported write (0 cloud hits, zero write);
+            //    authorized fallback routes to Cloud (+1 cloud hit)!
             app.localModelManager.updateRoutingMode(ModelRoutingMode.LOCAL_FIRST)
             app.localModelManager.updateConfig { it.copy(allowCloudFallbackInLocalFirst = false) }
             app.sessionController.startNewChat()
             app.sessionController.sendMessage("帮我新建一条笔记记录会议纪要")
             waitForChatIdle()
-            assertEquals(ExecutionRouteTarget.LOCAL_LLM, app.sessionController.lastRoutingDecision.value?.target)
+            assertEquals(ExecutionRouteTarget.BLOCKED, app.sessionController.lastRoutingDecision.value?.target)
+            assertEquals("CLOUD_FALLBACK_NOT_AUTHORIZED", app.sessionController.lastRoutingDecision.value?.reasonCode)
             assertEquals(2, cloudHits.get())
 
             app.localModelManager.updateConfig { it.copy(allowCloudFallbackInLocalFirst = true) }

@@ -568,4 +568,15 @@
     <string name="chat_banner_hybrid_mode">%1$s · 端侧：%2$s · 云端：%3$s</string>
     <string name="chat_banner_status_ready">已就绪</string>
     <string name="chat_banner_status_not_set">未配置</string>
+
+    <!-- Phase 3.7.1: Hybrid Security, Lifecycle & Metrics Hardening -->
+    <string name="session_notice_cloud_auth_revoked">云端模型授权已撤销（%1$s），已停止当前云端请求。</string>
+    <string name="session_notice_cloud_blocked_by_mode">当前模型运行模式禁止访问云端模型（%1$s）。</string>
+    <string name="session_notice_local_task_unsupported">端侧模型暂不支持当前任务（%1$s），未执行写入也未调用云端模型。</string>
+    <string name="proactive_skipped_by_model_policy">后台 AI 任务因当前模型路由策略已跳过（%1$s）。</string>
+    <string name="local_model_load_failed_retry">本地模型加载失败，可释放内存后点击「加载模型」重试。</string>
+    <string name="local_model_reload_required">当前运行中引擎为 %1$s / 上下文 %2$d，已保存配置为 %3$s / 上下文 %4$d，请重新加载模型以立即生效。</string>
+    <string name="local_model_btn_reload">重新加载模型</string>
+    <string name="local_model_import_failed_old_kept">本地模型文件导入失败，原有已安装模型仍可正常使用。</string>
+    <string name="local_model_tool_args_invalid">端侧工具调用参数未通过 Schema 校验（%1$s）。</string>
 </resources>

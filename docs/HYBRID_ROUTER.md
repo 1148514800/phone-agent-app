@@ -1,14 +1,17 @@
 # PAOS Hybrid Model Router (`docs/HYBRID_ROUTER.md`)
 
-Phase 3.7 (`v0.4.7`) introduces a deterministic, explainable, pure-JVM **`HybridModelRouter`** (`android/agent-core/src/main/kotlin/com/paos/agent/core/HybridModelRouter.kt`) that unifies PAOS's three-tier intelligence stack inside the single existing `AgentRuntime`:
+Phase 3.7 (`v0.4.7`) and Phase 3.7.1 (`v0.4.7.1`) establish a clean separation between:
+- **`HybridModelRouter`** (`android/agent-core/.../HybridModelRouter.kt`): decides which execution target is best suited for the current task.
+- **`ModelRoutingPolicy`** (`android/agent-core/.../ModelRoutingPolicy.kt`): enforces whether an execution target (especially any outbound Cloud LLM call) is **currently authorized**, tracks a monotonic `revision`, and aborts in-flight cloud requests upon runtime revocation.
 
 ```text
-User Request
+User Request / Background Task / Connection Test
+  ├──► HybridModelRouter (suitability) + ModelRoutingPolicy (authorization + live revision)
   ├──► Tier 1: Deterministic Local Rules (zero LLM, zero network)
   │            e.g., local memory listing, explicit memory capture, offline Rule proactive tasks
   ├──► Tier 2: On-Device LLM (LiteRT-LM / Qwen2.5-1.5B-Instruct, zero network)
   │            e.g., simple chat, summarize/translate, single-APP READ_ONLY tool queries
-  └──► Tier 3: Cloud LLM (OpenAI-compatible HTTPS + SSE)
+  └──► Tier 3: Guarded Cloud LLM (PolicyEnforcingCloudModelProvider -> OpenAI-compatible HTTPS/SSE)
                e.g., complex planning, multi-APP collaboration, WRITE tools (with ApprovalGate)
                       │
                       ▼
@@ -29,15 +32,19 @@ User Request
 
 ---
 
-## 2. Explainable Complexity Classification & Structured Routing Audit
+## 2. Explainable Feature Extraction, Complexity Classification & Structured Audit (Phase 3.7.1)
 
-`HybridModelRouter.classifyTaskComplexity(...)` classifies requests deterministically into 5 buckets using structural signals (APP domain counts, text-transform framing, write/planning cues, and estimated context length vs. `localModelMaxContextChars`) rather than naive single-keyword matching:
+`HybridModelRouter.extractFeatures(...)` and `classifyTaskComplexity(...)` extract structured signals (`referencedDomains`, `hasDestructiveOrDeleteIntent`, `hasMutatingWriteIntent`, `hasAnalyticalOrPlanningIntent`, `hasReadQueryIntent`, `hasTextTransformIntent`, `isEllipticalFollowUp`, `requiresWriteOrDestructiveCapability`, `exceedsLocalContextBudget`) combining current input, registered tool capabilities, and recent multi-turn context into 7 deterministic buckets:
 
 - `SIMPLE_CHAT`
 - `SUMMARIZE_OR_TRANSLATE`
-- `SIMPLE_READ_TOOL`
-- `COMPLEX_PLANNING_OR_WRITE`
+- `SIMPLE_READ_TOOL` (e.g., single-APP read queries, including Chinese nouns such as `"查询我今天的日程安排"`)
+- `MULTI_APP_READ` (e.g., `"列出我的待办和日程"`)
+- `COMPLEX_PLANNING_OR_WRITE` (e.g., create, modify, reschedule, cancel, clear, delete, or analytical progress reviews)
 - `MULTI_APP_COLLABORATION`
+- `AMBIGUOUS_OR_ELLIPTICAL` (short multi-turn follow-ups referencing prior turns without explicit read-only clarity)
+
+In strict **`LOCAL`** mode (when `localModelSupportsWriteTools == false`), write/delete/high-risk tasks are conservatively blocked upfront (`LOCAL_WRITE_UNSUPPORTED`) with an explicit explanation — preventing compact local models from hallucinating completed writes. Routing never replaces `SecureToolExecutor` permission/schema/approval enforcement.
 
 Every routing decision emits a privacy-safe `RoutingDecision`:
 - `requestedMode`, `target` (`LOCAL_RULE` / `LOCAL_LLM` / `CLOUD_LLM` / `BLOCKED`)
@@ -47,7 +54,18 @@ Every routing decision emits a privacy-safe `RoutingDecision`:
 
 ---
 
-## 3. Safe Post-Failure Fallback Gate (Section 9.1)
+## 3. Unified `ModelRoutingPolicy` & Live Runtime Revocation (Phase 3.7.1)
+
+All 4 external-model request origins (`FOREGROUND_CHAT`, `FOREGROUND_FALLBACK`, `BACKGROUND_PROACTIVE_AI`, `CONNECTION_TEST`) are guarded uniformly by `DefaultModelRoutingPolicy` and `PolicyEnforcingCloudModelProvider` + `OpenAiCompatibleModelProvider.preRequestAuthorizationGate`:
+
+- Modifying `routingMode`, `allowCloudFallbackInLocalFirst`, `privacyRequiresLocalOnly`, or `cloudProviderFingerprint` atomically increments `ModelAuthorizationSnapshot.revision` under a single lock and notifies active cloud callers/transports.
+- Live re-checks execute at 6 critical checkpoints: (1) before foreground cloud dispatch, (2) before background proactive AI dispatch, (3) before local->cloud fallback (re-reading LIVE mode/fallback/network/provider state — never stale start-of-run snapshots), (4) before each subsequent multi-turn `AgentRuntime` cloud request, (5) immediately after async memory/egress confirmation dialogs return, and (6) on Cloud Connection Tests (`testConnection()` cannot bypass `LOCAL` or unauthorized `LOCAL_FIRST`).
+- On runtime revocation, active cloud sockets/SSE streams are immediately disconnected via `cancelActiveRequest()`, subsequent tools and turns are halted, and the task never auto-resumes. Data already transmitted to an external API prior to revocation cannot be recalled by the client.
+- Deterministic local rules and active on-device LLM inferences are unaffected by unrelated cloud configuration changes.
+
+---
+
+## 4. Safe Post-Failure Fallback Gate (Section 9.1)
 
 When an on-device run fails at runtime, `HybridModelRouter.evaluateFallbackAfterLocalFailure(...)` enforces a hard safety gate before any automatic retry on Cloud:
 
@@ -66,4 +84,7 @@ When an on-device run fails at runtime, `HybridModelRouter.evaluateFallbackAfter
   - Switching between Local and Cloud providers changes `providerFingerprint`, automatically isolating in-memory conversation history so private local context cannot silently cross into a cloud request.
 - **Proactive Scheduled Tasks (`ProactiveTaskEngine`)**:
   - Deterministic **`RULE`** tasks continue running 100% offline in all modes (zero model HTTP requests).
-  - Background **`AI`** tasks explicitly check the user's active `ModelRoutingMode`: when **`LOCAL`** mode is selected, background AI tasks are **strictly blocked from calling Cloud** and recorded as `TaskRunStatus.SKIPPED` (`STRICT_LOCAL_BACKGROUND_DEFERRED`), because PAOS does not keep a 1.5 GB on-device LLM permanently resident in Android background workers and never silently bypasses strict Local Mode via Cloud.
+  - Background **`AI`** tasks enforce the unified **`ModelRoutingPolicy`** (`ModelRequestOrigin.BACKGROUND_PROACTIVE_AI`):
+    - In **`LOCAL`** mode: blocked and recorded as `TaskRunStatus.SKIPPED` (`STRICT_LOCAL_BACKGROUND_DEFERRED`).
+    - In **`LOCAL_FIRST`** mode with `allowCloudFallbackInLocalFirst == false`: blocked and recorded as `TaskRunStatus.SKIPPED` (`LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED`) — zero silent cloud bypass.
+    - If cloud authorization is revoked mid-run during a multi-turn background AI task, the active cloud socket and subsequent turns are immediately cancelled.

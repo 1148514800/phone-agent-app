@@ -26,6 +26,8 @@ done
 cleanup() {
   ./scripts/desktop.sh stop >/dev/null 2>&1 || true
   if [ -n "${SERIAL:-}" ]; then
+    adb -s "$SERIAL" shell svc wifi enable >/dev/null 2>&1 || true
+    adb -s "$SERIAL" shell svc data enable >/dev/null 2>&1 || true
     adb -s "$SERIAL" forward --remove tcp:18444 >/dev/null 2>&1 || true
   fi
   if [ "$KEEP_EMULATOR" != "1" ]; then
@@ -807,9 +809,37 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
   echo "[PASS] Captured Phase 3.7 English Local Model Settings screenshot (settings-local-en.png)."
 
   adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales ""
+
+  echo ""
+  echo "=== [Phase 3.7.1 P1 Policy/Revocation, Real 3-APP On-Device Tool Calling & Genuine OS Offline E2E] ==="
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase371HardeningAndRealToolE2eTest#test1_p1UnifiedPolicyAndLiveRevocationAcrossAllEntryPoints \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase371HardeningAndRealToolE2eTest#test2_realOnDeviceQwenToolCallingSeparatelyForNotesTodoAndCalendar \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  echo "--- Disabling Android OS Wi-Fi & Mobile Data for genuine offline verification (NO test override!) ---"
+  adb -s "$SERIAL" shell svc wifi disable || true
+  adb -s "$SERIAL" shell svc data disable || true
+  sleep 3
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase371HardeningAndRealToolE2eTest#test3_realOsOfflineWithoutTestOverrideRunsLocalChatAndToolCalling \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  echo "--- Re-enabling Android OS Wi-Fi & Mobile Data ---"
+  adb -s "$SERIAL" shell svc wifi enable || true
+  adb -s "$SERIAL" shell svc data enable || true
+  sleep 2
+
+  echo "--- Phase 3.7.1 Security, Per-APP Tool Audit & Genuine Offline Logs ---"
+  adb -s "$SERIAL" logcat -d -s PAOS_PHASE371_SECURITY:I PAOS_PHASE371_TOOL_AUDIT:I PAOS_PHASE371_OFFLINE:I || true
+
   adb -s "$SERIAL" shell rm -f /data/local/tmp/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm || true
 else
-  echo "WARNING: Real model not found at $LOCAL_MODEL_HOST; skipping Phase 3.7 real on-device E2E!"
+  echo "WARNING: Real model not found at $LOCAL_MODEL_HOST; skipping Phase 3.7 / 3.7.1 real on-device E2E!"
 fi
 
 echo ""
@@ -857,6 +887,8 @@ for secret in \
   "sk-phase37-offline-trap-key" \
   "sk-p37-tool-trap" \
   "sk-p37-hybrid-key" \
+  "sk-p371-trap-secret-key" \
+  "sk-p371-tool-trap" \
   "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
@@ -866,4 +898,4 @@ done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 + PHASE 3.7 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 + PHASE 3.7 + PHASE 3.7.1 E2E VERIFICATION CHECKS PASSED ==="
