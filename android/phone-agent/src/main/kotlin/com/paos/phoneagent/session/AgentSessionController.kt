@@ -30,6 +30,7 @@ import com.paos.agent.core.RunState
 import com.paos.agent.core.SecureToolExecutionOutcome
 import com.paos.agent.core.SecureToolExecutionRequest
 import com.paos.agent.core.SecureToolExecutor
+import com.paos.agent.core.TaskAuthorizationHandle
 import com.paos.agent.core.TaskComplexity
 import com.paos.agent.core.ToolCallingSupport
 import com.paos.agent.core.ToolExecutionRecord
@@ -271,7 +272,7 @@ class AgentSessionController(
     private var activeCloudOrigin: ModelRequestOrigin? = null
 
     @Volatile
-    private var activeCloudPolicyRevision: Long? = null
+    private var activeTaskAuth: TaskAuthorizationHandle? = null
 
     @Volatile
     private var activeCloudRevokedReason: String? = null
@@ -375,36 +376,48 @@ class AgentSessionController(
             }
         }
 
-        // Phase 3.7.1 Section 4: Observe live ModelRoutingPolicy; immediately abort any in-flight CLOUD run
-        // (including pending cloud memory/egress dialogs and active HTTP/SSE sockets) when cloud authorization
-        // is revoked. Local LLM and Local Rule runs are NOT aborted by unrelated cloud setting changes!
+        // Phase 3.7.1 & 3.7.2 Section 4: Observe live ModelRoutingPolicy;
+        // - Latch permanent revocation on any active TaskAuthorizationHandle whose cloud/fallback authority
+        //   was invalidated (so re-enabling later NEVER resurrects an old task's revoked cloud authority!).
+        // - Immediately abort active CLOUD runs & cancel their request permits (without aborting LOCAL runs!).
         modelRoutingPolicy?.let { routingPol ->
             var lastObservedPolicyRev = routingPol.currentRevision()
             scope.launch {
                 routingPol.snapshot.collect { snap ->
                     if (snap.revision != lastObservedPolicyRev) {
                         lastObservedPolicyRev = snap.revision
+                        val taskAuth = activeTaskAuth
                         val cloudProv = activeCloudProvider
-                        if (cloudProv != null && activeJob?.isActive == true) {
-                            val check = snap.isCloudAllowedFor(
-                                origin = activeCloudOrigin ?: ModelRequestOrigin.FOREGROUND_CHAT,
-                                expectedProviderFingerprint = cloudProv.providerFingerprint,
-                                expectedRevision = activeCloudPolicyRevision
+                        if (taskAuth != null && activeJob?.isActive == true) {
+                            val checkOrigin = if (cloudProv != null) {
+                                activeCloudOrigin ?: ModelRequestOrigin.FOREGROUND_CHAT
+                            } else {
+                                ModelRequestOrigin.FOREGROUND_FALLBACK
+                            }
+                            val check = taskAuth.evaluateAgainst(
+                                liveSnapshot = snap,
+                                requestOrigin = checkOrigin,
+                                expectedProviderFingerprint = cloudProv?.providerFingerprint ?: taskAuth.context.boundProviderFingerprint
                             )
                             if (!check.allowed) {
-                                activeCloudRevokedReason = check.reasonCode
-                                cloudProv.cancelActiveRequest()
-                                _pendingMemoryEgress.value?.let { pending ->
-                                    pending.deferred.complete(MemoryCloudEgressDecision.DENY)
-                                    _pendingMemoryEgress.value = null
+                                // Permanently latch revocation on this task handle (Scenario D guard!)
+                                taskAuth.markRevoked(check.reasonCode)
+                                if (cloudProv != null) {
+                                    activeCloudRevokedReason = check.reasonCode
+                                    routingPol.cancelPermitsForTask(taskAuth.context.taskRunId, check.reasonCode)
+                                    cloudProv.cancelActiveRequest()
+                                    _pendingMemoryEgress.value?.let { pending ->
+                                        pending.deferred.complete(MemoryCloudEgressDecision.DENY)
+                                        _pendingMemoryEgress.value = null
+                                    }
+                                    _pendingEgress.value?.let { pending ->
+                                        pending.deferred.complete(CloudEgressPromptDecision.DENY)
+                                        _pendingEgress.value = null
+                                    }
+                                    _lastError.value = "Cloud authorization revoked (${check.reasonCode}). Active cloud request stopped."
+                                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.CLOUD_AUTH_REVOKED, check.reasonCode)
+                                    stopActiveRunInternal(redactedByRevocation = false)
                                 }
-                                _pendingEgress.value?.let { pending ->
-                                    pending.deferred.complete(CloudEgressPromptDecision.DENY)
-                                    _pendingEgress.value = null
-                                }
-                                _lastError.value = "Cloud authorization revoked (${check.reasonCode}). Active cloud request stopped."
-                                _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.CLOUD_AUTH_REVOKED, check.reasonCode)
-                                stopActiveRunInternal(redactedByRevocation = false)
                             }
                         }
                     }
@@ -923,10 +936,17 @@ class AgentSessionController(
             }
         }
 
-        // Phase 3.7 & 3.7.1: Route through unified HybridModelRouter + ModelRoutingPolicy (Cloud / Local / Auto / Local First)
+        // Phase 3.7.2 Section 4.2: Capture immutable TaskAuthorizationContext AT TASK CREATION TIME!
+        // Runtime policy updates may ONLY restrict/revoke this task's cloud authority — NEVER expand it retroactively!
+        val taskRunId = "chat-${UUID.randomUUID().toString().take(10)}"
+        val taskAuth: TaskAuthorizationHandle? = modelRoutingPolicy?.createTaskAuthorization(
+            taskRunId = taskRunId,
+            origin = ModelRequestOrigin.FOREGROUND_CHAT
+        )
         val initialPolicySnap = modelRoutingPolicy?.currentSnapshot()
         val localSnap = localModelManager?.status?.value
-        val activeRoutingMode = initialPolicySnap?.routingMode
+        val activeRoutingMode = taskAuth?.context?.createdRoutingMode
+            ?: initialPolicySnap?.routingMode
             ?: localSnap?.config?.routingMode
             ?: ModelRoutingMode.CLOUD
         val allowCloudFallbackAtStart = initialPolicySnap?.allowCloudFallbackInLocalFirst
@@ -935,8 +955,9 @@ class AgentSessionController(
             ?: (activeRoutingMode == ModelRoutingMode.LOCAL)
         val cloudProviderCandidate = modelConfigStore.buildProvider(
             origin = ModelRequestOrigin.FOREGROUND_CHAT,
-            expectedRevision = initialPolicySnap?.revision,
-            policyOverride = modelRoutingPolicy
+            expectedRevision = taskAuth?.context?.createdPolicyRevision ?: initialPolicySnap?.revision,
+            policyOverride = modelRoutingPolicy,
+            taskAuthorization = taskAuth
         )
         val networkAvailable = networkConnectivityChecker?.isNetworkAvailable() ?: true
         val estimatedCtxChars = text.length + synchronized(sessionHistory) {
@@ -1096,11 +1117,6 @@ class AgentSessionController(
         }
         var provider: ModelProvider = selectedProvider
         var effectiveDecision: RoutingDecision = initialDecision
-        var boundCloudPolicyRev: Long? = if (provider.capabilities.kind == ModelProviderKind.CLOUD) {
-            initialPolicySnap?.revision
-        } else {
-            null
-        }
 
         // If user was viewing read-only history, start a clean new conversation so old persisted history
         // NEVER leaks into model context automatically (Phase 3.4 Section 6.1).
@@ -1221,16 +1237,15 @@ class AgentSessionController(
                 }
             }
 
-            // Phase 3.6, 3.7 & 3.7.1: Track active cloud provider for live revocation + re-check right after async memory prompt!
+            // Phase 3.7.2: Bind immutable taskAuth for this entire run (both local & cloud phases)!
             activeCloudRevokedReason = null
+            activeTaskAuth = taskAuth
             if (provider.capabilities.kind == ModelProviderKind.CLOUD) {
                 activeCloudProvider = provider
                 activeCloudOrigin = ModelRequestOrigin.FOREGROUND_CHAT
-                activeCloudPolicyRevision = boundCloudPolicyRev
             } else {
                 activeCloudProvider = null
                 activeCloudOrigin = null
-                activeCloudPolicyRevision = null
             }
 
             var memoryPayload = if (provider.capabilities.kind == ModelProviderKind.LOCAL) {
@@ -1245,12 +1260,12 @@ class AgentSessionController(
             activeRunMemoryIds = memoryPayload.usedMemories.map { it.memoryId }.toSet()
             val runOneTimeMemoryIds = if (memoryPayload.usedOneTimeGrant) activeRunMemoryIds else emptySet()
 
-            // Phase 3.7.1 Section 4.2 Point #5: Re-verify cloud policy RIGHT AFTER async user confirmation before sending!
-            val preRunCloudCheck = if (provider.capabilities.kind == ModelProviderKind.CLOUD) {
-                modelRoutingPolicy?.evaluateCloudRequest(
-                    origin = ModelRequestOrigin.FOREGROUND_CHAT,
-                    expectedProviderFingerprint = provider.providerFingerprint,
-                    expectedRevision = boundCloudPolicyRev
+            // Phase 3.7.1 & 3.7.2: Re-verify taskAuth + live policy RIGHT AFTER async confirmation before sending!
+            val preRunCloudCheck = if (provider.capabilities.kind == ModelProviderKind.CLOUD && modelRoutingPolicy != null && taskAuth != null) {
+                taskAuth.evaluateAgainst(
+                    liveSnapshot = modelRoutingPolicy.currentSnapshot(),
+                    requestOrigin = ModelRequestOrigin.FOREGROUND_CHAT,
+                    expectedProviderFingerprint = provider.providerFingerprint
                 )
             } else {
                 null
@@ -1258,19 +1273,18 @@ class AgentSessionController(
 
             val combinedLivePolicyRecheck: (() -> String?)? = run {
                 val isCloudProv = provider.capabilities.kind == ModelProviderKind.CLOUD
-                val capturedRev = boundCloudPolicyRev
                 val capturedFp = provider.providerFingerprint
                 val memEntries = memoryPayload.usedMemories
                 if (!isCloudProv && memEntries.isEmpty()) {
                     null
                 } else {
                     {
-                        val cloudDenial = if (isCloudProv) {
-                            modelRoutingPolicy?.evaluateCloudRequest(
-                                origin = ModelRequestOrigin.FOREGROUND_CHAT,
-                                expectedProviderFingerprint = capturedFp,
-                                expectedRevision = capturedRev
-                            )?.takeIf { !it.allowed }?.reasonCode
+                        val cloudDenial = if (isCloudProv && modelRoutingPolicy != null && taskAuth != null) {
+                            taskAuth.evaluateAgainst(
+                                liveSnapshot = modelRoutingPolicy.currentSnapshot(),
+                                requestOrigin = ModelRequestOrigin.FOREGROUND_CHAT,
+                                expectedProviderFingerprint = capturedFp
+                            ).takeIf { !it.allowed }?.reasonCode
                         } else {
                             null
                         }
@@ -1315,8 +1329,10 @@ class AgentSessionController(
                 )
             }
 
-            // Phase 3.7.1 Section 4.2 Point #3: Safe On-Device -> Cloud fallback using STRICTLY LIVE policy & config!
-            // NEVER uses stale routingMode / allowCloudFallback / networkAvailable / cloudProvider from run start!
+            // Phase 3.7.2 Section 4 (P1-02): Safe On-Device -> Cloud fallback MUST satisfy BOTH:
+            //   1. Immutable creation-time TaskAuthorizationContext ceiling (NO retroactive privilege expansion,
+            //      NO post-revocation resurrection, NO silent provider/credential switch!)
+            //   2. Current live ModelRoutingPolicy & network/side-effect gates!
             if (provider.capabilities.kind == ModelProviderKind.LOCAL &&
                 result.finalState == RunState.FAILED &&
                 sessionGeneration.get() == myGen
@@ -1331,11 +1347,29 @@ class AgentSessionController(
                 val livePrivacyLocalOnly = livePolicySnap?.privacyRequiresLocalOnly
                     ?: (liveRoutingMode == ModelRoutingMode.LOCAL)
                 val liveNetworkAvailable = networkConnectivityChecker?.isNetworkAvailable() ?: true
-                val liveCloudProvider = modelConfigStore.buildProvider(
-                    origin = ModelRequestOrigin.FOREGROUND_FALLBACK,
-                    expectedRevision = livePolicySnap?.revision,
-                    policyOverride = modelRoutingPolicy
-                )
+
+                // Step A: Enforce immutable creation-time task ceiling & sticky revocation FIRST!
+                val taskCeilingCheck = if (taskAuth != null && livePolicySnap != null) {
+                    taskAuth.evaluateAgainst(
+                        liveSnapshot = livePolicySnap,
+                        requestOrigin = ModelRequestOrigin.FOREGROUND_FALLBACK,
+                        expectedProviderFingerprint = taskAuth.context.boundProviderFingerprint
+                    )
+                } else {
+                    null
+                }
+                val taskCeilingAllowsFallback = taskCeilingCheck == null || taskCeilingCheck.allowed
+
+                val liveCloudProvider = if (taskCeilingAllowsFallback) {
+                    modelConfigStore.buildProvider(
+                        origin = ModelRequestOrigin.FOREGROUND_FALLBACK,
+                        expectedRevision = taskAuth?.context?.createdPolicyRevision ?: livePolicySnap?.revision,
+                        policyOverride = modelRoutingPolicy,
+                        taskAuthorization = taskAuth
+                    )
+                } else {
+                    null
+                }
 
                 val fallbackEval = hybridModelRouter.evaluateFallbackAfterLocalFailure(
                     mode = liveRoutingMode,
@@ -1347,16 +1381,16 @@ class AgentSessionController(
                     cloudConfigured = liveCloudProvider != null,
                     networkAvailable = liveNetworkAvailable
                 )
-                val liveFallbackPolicyCheck = if (fallbackEval.allowCloudFallback && liveCloudProvider != null) {
-                    modelRoutingPolicy?.evaluateCloudRequest(
-                        origin = ModelRequestOrigin.FOREGROUND_FALLBACK,
-                        expectedProviderFingerprint = liveCloudProvider.providerFingerprint,
-                        expectedRevision = livePolicySnap?.revision
+                val finalTaskCheck = if (taskCeilingAllowsFallback && fallbackEval.allowCloudFallback && liveCloudProvider != null && taskAuth != null && livePolicySnap != null) {
+                    taskAuth.evaluateAgainst(
+                        liveSnapshot = livePolicySnap,
+                        requestOrigin = ModelRequestOrigin.FOREGROUND_FALLBACK,
+                        expectedProviderFingerprint = liveCloudProvider.providerFingerprint
                     )
                 } else {
-                    null
+                    taskCeilingCheck
                 }
-                val policyPermitsFallback = liveFallbackPolicyCheck == null || liveFallbackPolicyCheck.allowed
+                val policyPermitsFallback = taskCeilingAllowsFallback && (finalTaskCheck == null || finalTaskCheck.allowed)
 
                 if (fallbackEval.allowCloudFallback && policyPermitsFallback && liveCloudProvider != null) {
                     val fallbackDecision = effectiveDecision.copy(
@@ -1369,10 +1403,8 @@ class AgentSessionController(
                     effectiveDecision = fallbackDecision
                     _lastRoutingDecision.value = fallbackDecision
                     provider = liveCloudProvider
-                    boundCloudPolicyRev = livePolicySnap?.revision
                     activeCloudProvider = liveCloudProvider
                     activeCloudOrigin = ModelRequestOrigin.FOREGROUND_FALLBACK
-                    activeCloudPolicyRevision = livePolicySnap?.revision
                     synchronized(streamBufferLock) { streamTextBuffer.setLength(0) }
                     _liveToolSteps.value = emptyList()
                     activeEventRunId = null
@@ -1386,12 +1418,16 @@ class AgentSessionController(
                     activeRunMemoryIds = memoryPayload.usedMemories.map { it.memoryId }.toSet()
                     val cloudOneTimeIds = if (memoryPayload.usedOneTimeGrant) activeRunMemoryIds else emptySet()
 
-                    // Re-check live cloud policy RIGHT AFTER async memory confirmation before calling Cloud!
-                    val postPromptFallbackCheck = modelRoutingPolicy?.evaluateCloudRequest(
-                        origin = ModelRequestOrigin.FOREGROUND_FALLBACK,
-                        expectedProviderFingerprint = provider.providerFingerprint,
-                        expectedRevision = boundCloudPolicyRev
-                    )
+                    // Re-check taskAuth + live policy RIGHT AFTER async memory confirmation before calling Cloud!
+                    val postPromptFallbackCheck = if (modelRoutingPolicy != null && taskAuth != null) {
+                        taskAuth.evaluateAgainst(
+                            liveSnapshot = modelRoutingPolicy.currentSnapshot(),
+                            requestOrigin = ModelRequestOrigin.FOREGROUND_FALLBACK,
+                            expectedProviderFingerprint = provider.providerFingerprint
+                        )
+                    } else {
+                        null
+                    }
                     if (postPromptFallbackCheck != null && !postPromptFallbackCheck.allowed) {
                         activeCloudRevokedReason = postPromptFallbackCheck.reasonCode
                         result = com.paos.agent.core.AgentRunResult(
@@ -1403,14 +1439,17 @@ class AgentSessionController(
                         )
                     } else {
                         val fbFp = provider.providerFingerprint
-                        val fbRev = boundCloudPolicyRev
                         val fbMemEntries = memoryPayload.usedMemories
                         val cloudCombinedRecheck: () -> String? = {
-                            val cloudDenial = modelRoutingPolicy?.evaluateCloudRequest(
-                                origin = ModelRequestOrigin.FOREGROUND_FALLBACK,
-                                expectedProviderFingerprint = fbFp,
-                                expectedRevision = fbRev
-                            )?.takeIf { !it.allowed }?.reasonCode
+                            val cloudDenial = if (modelRoutingPolicy != null && taskAuth != null) {
+                                taskAuth.evaluateAgainst(
+                                    liveSnapshot = modelRoutingPolicy.currentSnapshot(),
+                                    requestOrigin = ModelRequestOrigin.FOREGROUND_FALLBACK,
+                                    expectedProviderFingerprint = fbFp
+                                ).takeIf { !it.allowed }?.reasonCode
+                            } else {
+                                null
+                            }
                             cloudDenial ?: if (fbMemEntries.isEmpty()) {
                                 null
                             } else {
@@ -1440,10 +1479,19 @@ class AgentSessionController(
                         )
                     }
                 } else {
-                    val deniedFallbackReason = liveFallbackPolicyCheck?.takeIf { !it.allowed }?.reasonCode
+                    val deniedFallbackReason = finalTaskCheck?.takeIf { !it.allowed }?.reasonCode
                         ?: fallbackEval.reasonCode
                     effectiveDecision = effectiveDecision.copy(fallbackReasonCode = deniedFallbackReason)
                     _lastRoutingDecision.value = effectiveDecision
+                    if (finalTaskCheck != null && !finalTaskCheck.allowed) {
+                        val isZh = isZhLocaleProvider()
+                        val explanation = if (isZh) {
+                            "当前任务的云端授权已失效，或该任务最初创建时未获得云端降级授权（$deniedFallbackReason）。为保护隐私未自动上传至云端，如需使用新设置请重新发起对话。"
+                        } else {
+                            "Cloud fallback denied: this task's cloud authorization expired/was revoked or was not granted when the task was created ($deniedFallbackReason). Start a new message to use updated settings."
+                        }
+                        result = result.copy(errorMessage = "${result.errorMessage.orEmpty()} | $explanation".trim(' ', '|'))
+                    }
                 }
             }
 
@@ -1648,9 +1696,10 @@ class AgentSessionController(
             }
             } finally {
                 withContext(NonCancellable) {
+                    activeTaskAuth?.let { modelRoutingPolicy?.cancelPermitsForTask(it.context.taskRunId, "RUN_FINISHED") }
                     activeCloudProvider = null
                     activeCloudOrigin = null
-                    activeCloudPolicyRevision = null
+                    activeTaskAuth = null
                     activeRunMemoryIds = emptySet()
                     _pendingMemoryEgress.value?.let { pending ->
                         pending.deferred.complete(MemoryCloudEgressDecision.DENY)

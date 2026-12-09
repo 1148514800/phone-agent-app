@@ -837,6 +837,19 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
   echo "--- Phase 3.7.1 Security, Per-APP Tool Audit & Genuine Offline Logs ---"
   adb -s "$SERIAL" logcat -d -s PAOS_PHASE371_SECURITY:I PAOS_PHASE371_TOOL_AUDIT:I PAOS_PHASE371_OFFLINE:I || true
 
+  echo ""
+  echo "=== [Phase 3.7.2 Request-Level Permit, Retroactive Privilege Denial, Keystore Key Rotation & Fixed/Open-Ended Real Tool Regression] ==="
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase372SecurityAndToolRegressionE2eTest#test1_e2eRetroactivePrivilegeDenialNonResurrectionAndKeystoreCredentialRotation \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase372SecurityAndToolRegressionE2eTest#test2_e2eRealOnDeviceToolCallingFixedBenchmarkAndOpenEndedRegression \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  echo "--- Phase 3.7.2 Security & Fixed vs Open-Ended Real On-Device Tool Audit Logs ---"
+  adb -s "$SERIAL" logcat -d -s PAOS_PHASE372_SECURITY:I PAOS_PHASE372_TOOL_AUDIT:I || true
+
   adb -s "$SERIAL" shell rm -f /data/local/tmp/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm || true
 else
   echo "WARNING: Real model not found at $LOCAL_MODEL_HOST; skipping Phase 3.7 / 3.7.1 real on-device E2E!"
@@ -889,6 +902,9 @@ for secret in \
   "sk-p37-hybrid-key" \
   "sk-p371-trap-secret-key" \
   "sk-p371-tool-trap" \
+  "sk-p372-e2e-v1" \
+  "sk-p372-e2e-v2" \
+  "sk-p372-tool-trap" \
   "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
@@ -898,4 +914,4 @@ done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 + PHASE 3.7 + PHASE 3.7.1 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 + PHASE 3.7 + PHASE 3.7.1 + PHASE 3.7.2 E2E VERIFICATION CHECKS PASSED ==="

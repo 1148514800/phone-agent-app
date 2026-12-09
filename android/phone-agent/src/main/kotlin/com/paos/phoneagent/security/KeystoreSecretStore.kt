@@ -18,12 +18,28 @@ import javax.crypto.spec.GCMParameterSpec
  * - Encryption key lives inside AndroidKeyStore and is never exported.
  * - API Key is cryptographically bound to a normalized `boundBaseUrl`; changing API Base URL
  *   or provider invalidates automatic reuse of the previous key.
+ * - Maintains an opaque, monotonic [credentialRevision] incremented on every save, replace,
+ *   re-bind, or clear (NEVER exposing key plaintext or a reversible digest!).
  * - API Key is never written to plaintext SharedPreferences, logs, or exceptions.
  */
-class KeystoreSecretStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+open class KeystoreSecretStore(context: Context?) {
+    private val prefs = context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val revLock = Any()
 
-    fun saveApiKey(apiKey: String, boundBaseUrl: String) {
+    open fun credentialRevision(): Long = synchronized(revLock) {
+        val p = prefs ?: return 0L
+        if (p.contains(KEY_CREDENTIAL_REVISION)) {
+            p.getLong(KEY_CREDENTIAL_REVISION, 0L)
+        } else {
+            // Safe upgrade migration from pre-v0.4.7.2 installs:
+            // assign revision 1 if a bound ciphertext already exists, else 0.
+            val migrated = if (!p.getString(KEY_CIPHERTEXT, null).isNullOrBlank()) 1L else 0L
+            p.edit().putLong(KEY_CREDENTIAL_REVISION, migrated).commit()
+            migrated
+        }
+    }
+
+    open fun saveApiKey(apiKey: String, boundBaseUrl: String) {
         val cleanKey = apiKey.trim()
         val normUrl = normalizeUrl(boundBaseUrl)
         require(cleanKey.isNotEmpty()) { "API key must not be empty" }
@@ -38,16 +54,21 @@ class KeystoreSecretStore(context: Context) {
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
 
-        prefs.edit()
-            .putString(KEY_CIPHERTEXT, Base64.encodeToString(combined, Base64.NO_WRAP))
-            .putString(KEY_BOUND_URL, normUrl)
-            .commit()
+        synchronized(revLock) {
+            val nextRev = credentialRevision() + 1L
+            prefs?.edit()
+                ?.putString(KEY_CIPHERTEXT, Base64.encodeToString(combined, Base64.NO_WRAP))
+                ?.putString(KEY_BOUND_URL, normUrl)
+                ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
+                ?.commit()
+        }
     }
 
-    fun getApiKeyForBaseUrl(baseUrl: String): String? {
-        val boundUrl = prefs.getString(KEY_BOUND_URL, null) ?: return null
+    open fun getApiKeyForBaseUrl(baseUrl: String): String? {
+        val p = prefs ?: return null
+        val boundUrl = p.getString(KEY_BOUND_URL, null) ?: return null
         if (boundUrl != normalizeUrl(baseUrl)) return null
-        val encoded = prefs.getString(KEY_CIPHERTEXT, null) ?: return null
+        val encoded = p.getString(KEY_CIPHERTEXT, null) ?: return null
 
         return runCatching {
             val combined = Base64.decode(encoded, Base64.NO_WRAP)
@@ -60,19 +81,24 @@ class KeystoreSecretStore(context: Context) {
         }.getOrNull()
     }
 
-    fun hasApiKeyBoundTo(baseUrl: String): Boolean {
-        val boundUrl = prefs.getString(KEY_BOUND_URL, null) ?: return false
-        val encoded = prefs.getString(KEY_CIPHERTEXT, null) ?: return false
+    open fun hasApiKeyBoundTo(baseUrl: String): Boolean {
+        val p = prefs ?: return false
+        val boundUrl = p.getString(KEY_BOUND_URL, null) ?: return false
+        val encoded = p.getString(KEY_CIPHERTEXT, null) ?: return false
         return boundUrl == normalizeUrl(baseUrl) && encoded.isNotBlank()
     }
 
-    fun boundBaseUrl(): String? = prefs.getString(KEY_BOUND_URL, null)
+    open fun boundBaseUrl(): String? = prefs?.getString(KEY_BOUND_URL, null)
 
-    fun clearApiKey() {
-        prefs.edit()
-            .remove(KEY_CIPHERTEXT)
-            .remove(KEY_BOUND_URL)
-            .commit()
+    open fun clearApiKey() {
+        synchronized(revLock) {
+            val nextRev = credentialRevision() + 1L
+            prefs?.edit()
+                ?.remove(KEY_CIPHERTEXT)
+                ?.remove(KEY_BOUND_URL)
+                ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
+                ?.commit()
+        }
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -104,5 +130,6 @@ class KeystoreSecretStore(context: Context) {
         private const val PREFS_NAME = "paos_secure_model_secrets_v1"
         private const val KEY_CIPHERTEXT = "api_key_gcm"
         private const val KEY_BOUND_URL = "api_key_bound_url"
+        private const val KEY_CREDENTIAL_REVISION = "api_key_credential_revision_v1"
     }
 }

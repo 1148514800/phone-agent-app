@@ -1,6 +1,7 @@
 package com.paos.phoneagent.security
 
 import android.content.Context
+import com.paos.agent.core.CloudDispatchTestHooks
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressGrantKey
 import com.paos.agent.core.CloudEgressStore
@@ -11,6 +12,7 @@ import com.paos.agent.core.ModelRoutingPolicy
 import com.paos.agent.core.PendingWriteJournal
 import com.paos.agent.core.PersistedPendingWriteSummary
 import com.paos.agent.core.PolicyEnforcingCloudModelProvider
+import com.paos.agent.core.TaskAuthorizationHandle
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.model.openai.OpenAiCompatibleModelProvider
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +23,8 @@ import kotlinx.serialization.json.Json
 
 data class ModelConfigState(
     val config: ModelProviderConfig? = null,
-    val hasBoundApiKey: Boolean = false
+    val hasBoundApiKey: Boolean = false,
+    val credentialRevision: Long = 0L
 ) {
     val isReady: Boolean
         get() = config != null && config.validateEndpointSecurity() == null &&
@@ -29,24 +32,31 @@ data class ModelConfigState(
 }
 
 /**
- * Persists non-secret ModelProviderConfig alongside Keystore-protected API key binding.
- * Switching baseUrl (case-preserving path) or providerName invalidates old API key binding until re-confirmed.
+ * Persists non-secret ModelProviderConfig alongside Keystore-protected API key binding and opaque
+ * [ModelConfigState.credentialRevision].
+ *
+ * Security properties (Phase 3.7.2 Section 5):
+ * - Switching baseUrl (case-preserving path) or providerName clears & bumps credentialRevision.
+ * - Rotating, saving, or clearing ONLY the API key bumps credentialRevision and immediately
+ *   invalidates all prior cloud authorizations & active request permits via [routingPolicy].
  */
 class ModelConfigStore(
-    context: Context,
+    context: Context?,
     private val secretStore: KeystoreSecretStore,
     private val routingPolicy: DefaultModelRoutingPolicy? = null
 ) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private val _state = MutableStateFlow(loadState())
     val state: StateFlow<ModelConfigState> = _state.asStateFlow()
 
     init {
+        val cur = _state.value
         routingPolicy?.update(
-            cloudProviderFingerprint = _state.value.config?.computeFingerprint(),
-            updateProviderFingerprint = true
+            cloudProviderFingerprint = cur.config?.computeFingerprint(),
+            updateProviderFingerprint = true,
+            credentialRevision = cur.credentialRevision
         )
     }
 
@@ -70,8 +80,16 @@ class ModelConfigStore(
         if (trimmedKey.isNotEmpty()) {
             secretStore.saveApiKey(trimmedKey, canonicalConfig.normalizedBaseUrl())
         } else if (endpointChanged) {
-            // Security requirement: never carry an old API key to a different provider or Base URL
+            // Security requirement: never carry an old API key to a different provider or Base URL;
+            // also immediately notify routingPolicy so active requests using the cleared key abort!
             secretStore.clearApiKey()
+            val clearedState = loadState()
+            _state.value = clearedState
+            routingPolicy?.update(
+                cloudProviderFingerprint = null,
+                updateProviderFingerprint = true,
+                credentialRevision = clearedState.credentialRevision
+            )
             return Result.failure(
                 IllegalArgumentException(
                     "Provider or API Base URL changed. Please re-enter the API Key to confirm credential binding for the new endpoint."
@@ -79,66 +97,94 @@ class ModelConfigStore(
             )
         }
 
-        prefs.edit().putString(KEY_CONFIG, json.encodeToString(canonicalConfig)).commit()
-        val updated = loadState()
+        prefs?.edit()?.putString(KEY_CONFIG, json.encodeToString(canonicalConfig))?.commit()
+        val updated = if (prefs != null) {
+            loadState()
+        } else {
+            ModelConfigState(
+                config = canonicalConfig,
+                hasBoundApiKey = secretStore.hasApiKeyBoundTo(canonicalConfig.normalizedBaseUrl()),
+                credentialRevision = secretStore.credentialRevision()
+            )
+        }
         _state.value = updated
         routingPolicy?.update(
             cloudProviderFingerprint = updated.config?.computeFingerprint(),
-            updateProviderFingerprint = true
+            updateProviderFingerprint = true,
+            credentialRevision = updated.credentialRevision
         )
         return Result.success(updated)
     }
 
+    /** Clears only the stored API key while bumping credentialRevision and invalidating active cloud permits. */
+    fun clearApiKey() {
+        secretStore.clearApiKey()
+        val updated = _state.value.copy(
+            hasBoundApiKey = false,
+            credentialRevision = secretStore.credentialRevision()
+        )
+        _state.value = updated
+        routingPolicy?.update(
+            credentialRevision = updated.credentialRevision
+        )
+    }
+
     fun clearAll() {
         secretStore.clearApiKey()
-        prefs.edit().remove(KEY_CONFIG).commit()
-        _state.value = ModelConfigState()
+        prefs?.edit()?.remove(KEY_CONFIG)?.commit()
+        val nextCredRev = secretStore.credentialRevision()
+        _state.value = ModelConfigState(credentialRevision = nextCredRev)
         routingPolicy?.update(
             cloudProviderFingerprint = null,
-            updateProviderFingerprint = true
+            updateProviderFingerprint = true,
+            credentialRevision = nextCredRev
         )
     }
 
     /**
-     * Builds a cloud [ModelProvider] guarded by [ModelRoutingPolicy] at both the wrapper layer
-     * AND the raw HTTP transport pre-flight gate.
+     * Builds a cloud [ModelProvider] governed by [ModelRoutingPolicy], immutable [TaskAuthorizationHandle],
+     * linearized per-request [com.paos.agent.core.CloudRequestPermit]s, and strict [credentialRevision] binding.
      *
      * Every caller (foreground chat, fallback, background proactive AI task, connection test)
-     * goes through this unified guarded builder so no external model request can bypass policy.
+     * goes through this unified guarded builder so no external model request can bypass policy or use rotated keys.
      */
     fun buildProvider(
         origin: ModelRequestOrigin = ModelRequestOrigin.FOREGROUND_CHAT,
         expectedRevision: Long? = null,
-        policyOverride: ModelRoutingPolicy? = routingPolicy
+        policyOverride: ModelRoutingPolicy? = routingPolicy,
+        taskAuthorization: TaskAuthorizationHandle? = null,
+        dispatchTestHooks: CloudDispatchTestHooks? = null
     ): ModelProvider? {
         val cur = _state.value
         val cfg = cur.config ?: return null
         if (!cur.hasBoundApiKey) return null
         val fp = cfg.computeFingerprint()
         val activePolicy = policyOverride
-        val preGate: (() -> String?)? = if (activePolicy != null) {
-            {
-                val dec = activePolicy.evaluateCloudRequest(
-                    origin = origin,
-                    expectedProviderFingerprint = fp,
-                    expectedRevision = expectedRevision
-                )
-                if (dec.allowed) null else dec.reasonCode
+        val boundCredRev = taskAuthorization?.context?.boundCredentialRevision ?: cur.credentialRevision
+
+        // Defense-in-depth: refuse to hand out a newly rotated API key to an older task/permit!
+        val scopedApiKeyProvider: () -> String = {
+            if (secretStore.credentialRevision() == boundCredRev) {
+                secretStore.getApiKeyForBaseUrl(cfg.normalizedBaseUrl()).orEmpty()
+            } else {
+                ""
             }
-        } else {
-            null
         }
+
         val raw = OpenAiCompatibleModelProvider(
             config = cfg,
-            apiKeyProvider = { secretStore.getApiKeyForBaseUrl(cfg.normalizedBaseUrl()).orEmpty() },
-            preRequestAuthorizationGate = preGate
+            apiKeyProvider = scopedApiKeyProvider,
+            routingPolicy = activePolicy,
+            dispatchTestHooks = dispatchTestHooks
         )
         return if (activePolicy != null) {
             PolicyEnforcingCloudModelProvider(
                 delegate = raw,
                 policy = activePolicy,
                 origin = origin,
-                boundRevision = expectedRevision
+                boundRevision = expectedRevision,
+                taskAuthorization = taskAuthorization,
+                testHooks = dispatchTestHooks
             )
         } else {
             raw
@@ -146,11 +192,12 @@ class ModelConfigStore(
     }
 
     private fun loadState(): ModelConfigState {
-        val raw = prefs.getString(KEY_CONFIG, null) ?: return ModelConfigState()
+        val credRev = secretStore.credentialRevision()
+        val raw = prefs?.getString(KEY_CONFIG, null) ?: return ModelConfigState(credentialRevision = credRev)
         val cfg = runCatching { json.decodeFromString<ModelProviderConfig>(raw) }.getOrNull()
-            ?: return ModelConfigState()
+            ?: return ModelConfigState(credentialRevision = credRev)
         val hasKey = secretStore.hasApiKeyBoundTo(cfg.normalizedBaseUrl())
-        return ModelConfigState(config = cfg, hasBoundApiKey = hasKey)
+        return ModelConfigState(config = cfg, hasBoundApiKey = hasKey, credentialRevision = credRev)
     }
 
     companion object {

@@ -3,6 +3,7 @@ package com.paos.agent.core
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 
@@ -18,34 +19,65 @@ enum class ModelRequestOrigin {
 }
 
 /**
- * Immutable snapshot of live cloud-routing authorization state paired with a monotonic [revision].
+ * Explicit request-level permit lifecycle states (Phase 3.7.2 Section 3.2).
+ *
+ * Strictly distinguishes:
+ * - [DENIED]: never obtained permission to send.
+ * - [REGISTERED]: authorized & registered with cancel hook, but NOT YET entered network send.
+ * - [IN_FLIGHT]: passed the linearized commit-to-send point (`tryEnterNetworkSend()`) and entered network I/O.
+ * - [CANCELLED]: revoked or cancelled either before send (0 bytes sent) or during in-flight I/O (socket aborted).
+ * - [COMPLETED]: finished and cleaned up from the active permit registry.
+ */
+enum class CloudRequestPermitState {
+    DENIED,
+    REGISTERED,
+    IN_FLIGHT,
+    CANCELLED,
+    COMPLETED
+}
+
+/**
+ * Immutable snapshot of live cloud-routing authorization state paired with monotonic [revision]
+ * and [credentialRevision] (Phase 3.7.1 & Phase 3.7.2 Section 5).
+ *
  * Any mutation to [routingMode], [allowCloudFallbackInLocalFirst], [privacyRequiresLocalOnly],
- * or [cloudProviderFingerprint] increments [revision] immediately.
+ * [cloudProviderFingerprint], or [credentialRevision] increments [revision] immediately.
+ * NEVER stores API keys or reversible credential material.
  */
 data class ModelAuthorizationSnapshot(
     val revision: Long = 1L,
     val routingMode: ModelRoutingMode = ModelRoutingMode.CLOUD,
     val allowCloudFallbackInLocalFirst: Boolean = false,
     val privacyRequiresLocalOnly: Boolean = false,
-    val cloudProviderFingerprint: String? = null
+    val cloudProviderFingerprint: String? = null,
+    val credentialRevision: Long = 0L
 ) {
     fun isCloudAllowedFor(
         origin: ModelRequestOrigin,
         expectedProviderFingerprint: String? = null,
-        expectedRevision: Long? = null
+        expectedRevision: Long? = null,
+        expectedCredentialRevision: Long? = null
     ): ModelPolicyDecision {
-        if (expectedRevision != null && revision != expectedRevision) {
-            return ModelPolicyDecision(
-                allowed = false,
-                reasonCode = "CLOUD_AUTH_REVOKED_OR_CHANGED",
-                revoked = true,
-                snapshot = this
-            )
-        }
         if (expectedProviderFingerprint != null && cloudProviderFingerprint != expectedProviderFingerprint) {
             return ModelPolicyDecision(
                 allowed = false,
                 reasonCode = "CLOUD_PROVIDER_IDENTITY_CHANGED",
+                revoked = true,
+                snapshot = this
+            )
+        }
+        if (expectedCredentialRevision != null && credentialRevision != expectedCredentialRevision) {
+            return ModelPolicyDecision(
+                allowed = false,
+                reasonCode = "CLOUD_CREDENTIAL_CHANGED",
+                revoked = true,
+                snapshot = this
+            )
+        }
+        if (expectedRevision != null && revision != expectedRevision) {
+            return ModelPolicyDecision(
+                allowed = false,
+                reasonCode = "CLOUD_AUTH_REVOKED_OR_CHANGED",
                 revoked = true,
                 snapshot = this
             )
@@ -109,13 +141,165 @@ data class ModelPolicyDecision(
 )
 
 /**
- * Unified, single source of truth governing whether an execution target is PERMITTED.
+ * Immutable upper-bound cloud authorization ceiling captured at task creation time (Phase 3.7.2 Section 4.2).
  *
- * Architectural separation (Phase 3.7.1 Section 3 & 4):
- * - [HybridModelRouter] decides which target is best suited for a task.
- * - [ModelRoutingPolicy] decides whether a target (especially any external Cloud LLM request)
- *   is currently AUTHORIZED, tracks monotonic authorization revisions, and notifies active
- *   callers/transports immediately upon revocation.
+ * Security invariants:
+ * - Runtime policy updates may ONLY restrict or revoke a task's cloud permission — NEVER expand it retroactively!
+ * - Never stores plaintext API keys or reversible credential representations (only opaque [boundCredentialRevision]).
+ * - Does NOT replace existing APP permissions, Tool schema checks, Memory egress, or Cloud Data Egress rules.
+ */
+data class TaskAuthorizationContext(
+    val taskRunId: String,
+    val origin: ModelRequestOrigin,
+    val createdRoutingMode: ModelRoutingMode,
+    val cloudAllowedAtCreation: Boolean,
+    val cloudFallbackAllowedAtCreation: Boolean,
+    val createdPolicyRevision: Long,
+    val boundProviderFingerprint: String?,
+    val boundCredentialRevision: Long,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+) {
+    fun permitsOriginAtCreation(requestOrigin: ModelRequestOrigin): Boolean = when (requestOrigin) {
+        ModelRequestOrigin.FOREGROUND_FALLBACK -> cloudFallbackAllowedAtCreation
+        ModelRequestOrigin.FOREGROUND_CHAT -> cloudAllowedAtCreation
+        ModelRequestOrigin.BACKGROUND_PROACTIVE_AI ->
+            origin == ModelRequestOrigin.BACKGROUND_PROACTIVE_AI && cloudAllowedAtCreation
+        ModelRequestOrigin.CONNECTION_TEST ->
+            origin == ModelRequestOrigin.CONNECTION_TEST && cloudAllowedAtCreation
+    }
+
+    fun denialReasonForOriginAtCreation(requestOrigin: ModelRequestOrigin): String = when (requestOrigin) {
+        ModelRequestOrigin.FOREGROUND_FALLBACK -> when (createdRoutingMode) {
+            ModelRoutingMode.LOCAL -> "TASK_CREATED_IN_LOCAL_MODE_NO_CLOUD_FALLBACK"
+            ModelRoutingMode.LOCAL_FIRST -> "TASK_CREATED_WITHOUT_CLOUD_FALLBACK_AUTH"
+            else -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
+        }
+        ModelRequestOrigin.BACKGROUND_PROACTIVE_AI -> when (createdRoutingMode) {
+            ModelRoutingMode.LOCAL -> "STRICT_LOCAL_BACKGROUND_DEFERRED"
+            ModelRoutingMode.LOCAL_FIRST -> "LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED"
+            else -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
+        }
+        ModelRequestOrigin.CONNECTION_TEST -> when (createdRoutingMode) {
+            ModelRoutingMode.LOCAL -> "STRICT_LOCAL_BLOCKS_CONNECTION_TEST"
+            ModelRoutingMode.LOCAL_FIRST -> "LOCAL_FIRST_BLOCKS_CONNECTION_TEST"
+            else -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
+        }
+        else -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
+    }
+}
+
+/**
+ * Sticky runtime authorization handle wrapping an immutable [TaskAuthorizationContext].
+ * Once [markRevoked] latches a revocation reason (e.g. mode change, fallback disabled, credential changed),
+ * the task can NEVER regain cloud access even if the user later re-enables cloud mode (Section 4.3 Scenario D).
+ */
+class TaskAuthorizationHandle(
+    val context: TaskAuthorizationContext
+) {
+    private val revokedReasonRef = AtomicReference<String?>(null)
+
+    val revokedReason: String? get() = revokedReasonRef.get()
+    val isRevoked: Boolean get() = revokedReasonRef.get() != null
+
+    fun markRevoked(reasonCode: String) {
+        revokedReasonRef.compareAndSet(null, reasonCode)
+    }
+
+    fun evaluateAgainst(
+        liveSnapshot: ModelAuthorizationSnapshot,
+        requestOrigin: ModelRequestOrigin = context.origin,
+        expectedProviderFingerprint: String? = context.boundProviderFingerprint
+    ): ModelPolicyDecision {
+        val alreadyRevoked = revokedReasonRef.get()
+        if (alreadyRevoked != null) {
+            return ModelPolicyDecision(
+                allowed = false,
+                reasonCode = "TASK_CLOUD_AUTH_PERMANENTLY_REVOKED:$alreadyRevoked",
+                revoked = true,
+                snapshot = liveSnapshot
+            )
+        }
+        if (!context.permitsOriginAtCreation(requestOrigin)) {
+            return ModelPolicyDecision(
+                allowed = false,
+                reasonCode = context.denialReasonForOriginAtCreation(requestOrigin),
+                revoked = false,
+                snapshot = liveSnapshot
+            )
+        }
+        val fpToCheck = expectedProviderFingerprint ?: context.boundProviderFingerprint
+        val liveDecision = liveSnapshot.isCloudAllowedFor(
+            origin = requestOrigin,
+            expectedProviderFingerprint = fpToCheck,
+            expectedRevision = context.createdPolicyRevision,
+            expectedCredentialRevision = context.boundCredentialRevision
+        )
+        if (!liveDecision.allowed) {
+            if (liveDecision.revoked || liveSnapshot.revision != context.createdPolicyRevision) {
+                markRevoked(liveDecision.reasonCode)
+            }
+            return liveDecision
+        }
+        return liveDecision
+    }
+}
+
+/**
+ * Request-level permit returned by [ModelRoutingPolicy.acquireRequestPermit].
+ * Provides a linearized commit-to-send transition ([tryEnterNetworkSend]), asynchronous cancellation
+ * attachment ([attachCancelAction]), and leak-free cleanup ([completeOrRelease]).
+ */
+interface CloudRequestPermit {
+    val requestId: String
+    val taskRunId: String
+    val origin: ModelRequestOrigin
+    val policyRevision: Long
+    val providerFingerprint: String?
+    val credentialRevision: Long
+    val state: CloudRequestPermitState
+    val denialOrCancelReason: String?
+
+    /** Attaches a non-blocking cancel hook (e.g., disconnecting an HttpURLConnection). */
+    fun attachCancelAction(action: () -> Unit)
+
+    /**
+     * Exact linearization point between policy revocation and network transmission (Section 3.2).
+     * Atomically transitions [CloudRequestPermitState.REGISTERED] -> [CloudRequestPermitState.IN_FLIGHT]
+     * under the policy state lock ONLY if the permit and live policy remain valid.
+     * Returns `false` if revoked/invalid (caller MUST NOT initiate network I/O).
+     */
+    fun tryEnterNetworkSend(): Boolean
+
+    /** Checks whether this permit is still valid and not cancelled (non-blocking). */
+    fun isStillValid(): Boolean
+
+    /** Marks this permit cancelled (e.g. coroutine cancel/timeout) and triggers its cancel hook. */
+    fun cancel(reasonCode: String)
+
+    /** Finalizes and removes this permit from the active coordinator registry (idempotent). */
+    fun completeOrRelease()
+}
+
+sealed class CloudRequestPermitResult {
+    data class Granted(val permit: CloudRequestPermit) : CloudRequestPermitResult()
+    data class Denied(val decision: ModelPolicyDecision) : CloudRequestPermitResult()
+}
+
+/**
+ * Optional deterministic synchronization hooks for concurrency tests (null in production, zero overhead).
+ * Allows tests to pause with latches/barriers at exact points between check, permit registration,
+ * and the [CloudRequestPermit.tryEnterNetworkSend] linearization point (Phase 3.7.2 Section 7).
+ */
+data class CloudDispatchTestHooks(
+    val onAfterInitialCheckBeforeRegister: (() -> Unit)? = null,
+    val onAfterPermitRegisteredBeforeSend: ((CloudRequestPermit) -> Unit)? = null,
+    val onBeforeEnterNetworkSend: ((CloudRequestPermit) -> Unit)? = null,
+    val onAfterEnterNetworkSend: ((CloudRequestPermit) -> Unit)? = null
+)
+
+/**
+ * Unified, single source of truth governing whether an execution target is PERMITTED,
+ * minting immutable [TaskAuthorizationHandle]s and linearized [CloudRequestPermit]s.
  */
 interface ModelRoutingPolicy {
     val snapshot: StateFlow<ModelAuthorizationSnapshot>
@@ -124,19 +308,50 @@ interface ModelRoutingPolicy {
 
     fun currentRevision(): Long = snapshot.value.revision
 
+    fun currentCredentialRevision(): Long = snapshot.value.credentialRevision
+
     fun evaluateCloudRequest(
         origin: ModelRequestOrigin,
         expectedProviderFingerprint: String? = null,
-        expectedRevision: Long? = null
+        expectedRevision: Long? = null,
+        expectedCredentialRevision: Long? = null
     ): ModelPolicyDecision = snapshot.value.isCloudAllowedFor(
         origin = origin,
         expectedProviderFingerprint = expectedProviderFingerprint,
-        expectedRevision = expectedRevision
+        expectedRevision = expectedRevision,
+        expectedCredentialRevision = expectedCredentialRevision
     )
 
     /**
-     * Atomically evaluates cloud authorization under the policy state lock and executes [onAuthorized]
-     * only if authorized. Eliminates check-then-act races between configuration revocation and request dispatch.
+     * Atomically captures an immutable [TaskAuthorizationHandle] from the live policy state.
+     * Represents the MAXIMUM cloud authority this task may ever exercise.
+     */
+    fun createTaskAuthorization(
+        taskRunId: String = "task-${UUID.randomUUID().toString().take(10)}",
+        origin: ModelRequestOrigin,
+        providerFingerprintOverride: String? = null
+    ): TaskAuthorizationHandle
+
+    /**
+     * Step 1 & 2 of the linearized request lifecycle:
+     * Validates both [taskAuth] and live policy under the coordinator lock, and if authorized,
+     * registers a [CloudRequestPermit] in [CloudRequestPermitState.REGISTERED].
+     */
+    fun acquireRequestPermit(
+        taskAuth: TaskAuthorizationHandle,
+        requestOrigin: ModelRequestOrigin = taskAuth.context.origin,
+        expectedProviderFingerprint: String? = taskAuth.context.boundProviderFingerprint,
+        requestId: String = "req-${UUID.randomUUID().toString().take(12)}"
+    ): CloudRequestPermitResult
+
+    /** Cancels ONLY active permits belonging to [taskRunId] (never touches unrelated tasks!). */
+    fun cancelPermitsForTask(taskRunId: String, reasonCode: String = "TASK_CANCELLED")
+
+    /** Returns count of currently registered/in-flight permits (used to verify zero permit leaks). */
+    fun activePermitCount(): Int
+
+    /**
+     * Backward-compatible gate helper delegating to the synchronized policy snapshot check.
      */
     fun <T> withCloudAuthorizationGate(
         origin: ModelRequestOrigin,
@@ -154,18 +369,26 @@ interface ModelRoutingPolicy {
 }
 
 /**
- * Thread-safe default [ModelRoutingPolicy] implementation synchronized around a single lock
- * so policy mutations and cloud-dispatch authorization gates serialize cleanly without TOCTOU races.
+ * Thread-safe default [ModelRoutingPolicy] implementation coordinating policy updates,
+ * task authorization ceilings, and request-level [CloudRequestPermit]s around a single
+ * non-blocking [stateLock].
+ *
+ * CRITICAL CONCURRENCY INVARIANT:
+ * - [stateLock] protects ONLY fast in-memory state transitions (never held across network I/O!).
+ * - Socket disconnection / cancel callbacks and listeners always execute strictly OUTSIDE [stateLock],
+ *   so user revocation is NEVER blocked by slow connections or SSE reads.
  */
 class DefaultModelRoutingPolicy(
     initialRoutingMode: ModelRoutingMode = ModelRoutingMode.CLOUD,
     initialAllowCloudFallbackInLocalFirst: Boolean = false,
     initialPrivacyRequiresLocalOnly: Boolean = false,
-    initialCloudProviderFingerprint: String? = null
+    initialCloudProviderFingerprint: String? = null,
+    initialCredentialRevision: Long = 0L
 ) : ModelRoutingPolicy {
 
     private val stateLock = Any()
     private val listeners = CopyOnWriteArrayList<(ModelAuthorizationSnapshot) -> Unit>()
+    private val activePermits = LinkedHashMap<String, ManagedCloudRequestPermit>()
 
     private val _snapshot = MutableStateFlow(
         ModelAuthorizationSnapshot(
@@ -173,7 +396,8 @@ class DefaultModelRoutingPolicy(
             routingMode = initialRoutingMode,
             allowCloudFallbackInLocalFirst = initialAllowCloudFallbackInLocalFirst,
             privacyRequiresLocalOnly = initialPrivacyRequiresLocalOnly,
-            cloudProviderFingerprint = initialCloudProviderFingerprint
+            cloudProviderFingerprint = initialCloudProviderFingerprint,
+            credentialRevision = initialCredentialRevision
         )
     )
     override val snapshot: StateFlow<ModelAuthorizationSnapshot> = _snapshot.asStateFlow()
@@ -183,19 +407,23 @@ class DefaultModelRoutingPolicy(
         allowCloudFallbackInLocalFirst: Boolean? = null,
         privacyRequiresLocalOnly: Boolean? = null,
         cloudProviderFingerprint: String? = null,
-        updateProviderFingerprint: Boolean = false
+        updateProviderFingerprint: Boolean = false,
+        credentialRevision: Long? = null
     ): ModelAuthorizationSnapshot {
+        val cancelActionsToRun = mutableListOf<() -> Unit>()
         val updated: ModelAuthorizationSnapshot? = synchronized(stateLock) {
             val cur = _snapshot.value
             val nextMode = routingMode ?: cur.routingMode
             val nextFallback = allowCloudFallbackInLocalFirst ?: cur.allowCloudFallbackInLocalFirst
             val nextPrivacy = privacyRequiresLocalOnly ?: cur.privacyRequiresLocalOnly
             val nextFp = if (updateProviderFingerprint) cloudProviderFingerprint else cur.cloudProviderFingerprint
+            val nextCredRev = credentialRevision ?: cur.credentialRevision
 
             if (nextMode == cur.routingMode &&
                 nextFallback == cur.allowCloudFallbackInLocalFirst &&
                 nextPrivacy == cur.privacyRequiresLocalOnly &&
-                nextFp == cur.cloudProviderFingerprint
+                nextFp == cur.cloudProviderFingerprint &&
+                nextCredRev == cur.credentialRevision
             ) {
                 null
             } else {
@@ -204,12 +432,38 @@ class DefaultModelRoutingPolicy(
                     routingMode = nextMode,
                     allowCloudFallbackInLocalFirst = nextFallback,
                     privacyRequiresLocalOnly = nextPrivacy,
-                    cloudProviderFingerprint = nextFp
+                    cloudProviderFingerprint = nextFp,
+                    credentialRevision = nextCredRev
                 )
                 _snapshot.value = next
+
+                // Linearized revocation: invalidate & detach any active permit whose authorization
+                // is no longer satisfied by `next`, collecting cancel hooks to run OUTSIDE stateLock!
+                val iter = activePermits.entries.iterator()
+                while (iter.hasNext()) {
+                    val permit = iter.next().value
+                    val check = permit.taskAuth.evaluateAgainst(
+                        liveSnapshot = next,
+                        requestOrigin = permit.origin,
+                        expectedProviderFingerprint = permit.providerFingerprint
+                    )
+                    if (!check.allowed) {
+                        val hook = permit.markCancelledLocked(check.reasonCode)
+                        if (hook != null) {
+                            cancelActionsToRun.add(hook)
+                        }
+                        iter.remove()
+                    }
+                }
                 next
             }
         }
+
+        // Execute socket/transport cancellations strictly OUTSIDE stateLock so revocation never blocks!
+        for (action in cancelActionsToRun) {
+            runCatching { action() }
+        }
+
         if (updated != null) {
             for (listener in listeners) {
                 runCatching { listener(updated) }
@@ -218,6 +472,80 @@ class DefaultModelRoutingPolicy(
         }
         return _snapshot.value
     }
+
+    override fun createTaskAuthorization(
+        taskRunId: String,
+        origin: ModelRequestOrigin,
+        providerFingerprintOverride: String?
+    ): TaskAuthorizationHandle = synchronized(stateLock) {
+        val snap = _snapshot.value
+        val boundFp = providerFingerprintOverride ?: snap.cloudProviderFingerprint
+        val cloudAllowed = snap.isCloudAllowedFor(origin, expectedProviderFingerprint = boundFp).allowed
+        val fallbackAllowed = origin != ModelRequestOrigin.BACKGROUND_PROACTIVE_AI &&
+            origin != ModelRequestOrigin.CONNECTION_TEST &&
+            !snap.privacyRequiresLocalOnly &&
+            (snap.routingMode == ModelRoutingMode.AUTO ||
+                (snap.routingMode == ModelRoutingMode.LOCAL_FIRST && snap.allowCloudFallbackInLocalFirst))
+        TaskAuthorizationHandle(
+            TaskAuthorizationContext(
+                taskRunId = taskRunId,
+                origin = origin,
+                createdRoutingMode = snap.routingMode,
+                cloudAllowedAtCreation = cloudAllowed,
+                cloudFallbackAllowedAtCreation = fallbackAllowed,
+                createdPolicyRevision = snap.revision,
+                boundProviderFingerprint = boundFp,
+                boundCredentialRevision = snap.credentialRevision
+            )
+        )
+    }
+
+    override fun acquireRequestPermit(
+        taskAuth: TaskAuthorizationHandle,
+        requestOrigin: ModelRequestOrigin,
+        expectedProviderFingerprint: String?,
+        requestId: String
+    ): CloudRequestPermitResult = synchronized(stateLock) {
+        val live = _snapshot.value
+        val decision = taskAuth.evaluateAgainst(
+            liveSnapshot = live,
+            requestOrigin = requestOrigin,
+            expectedProviderFingerprint = expectedProviderFingerprint
+        )
+        if (!decision.allowed) {
+            return@synchronized CloudRequestPermitResult.Denied(decision)
+        }
+        val permit = ManagedCloudRequestPermit(
+            requestId = requestId,
+            taskAuth = taskAuth,
+            origin = requestOrigin,
+            policyRevision = live.revision,
+            providerFingerprint = expectedProviderFingerprint ?: taskAuth.context.boundProviderFingerprint,
+            credentialRevision = live.credentialRevision
+        )
+        activePermits[requestId] = permit
+        CloudRequestPermitResult.Granted(permit)
+    }
+
+    override fun cancelPermitsForTask(taskRunId: String, reasonCode: String) {
+        val hooks = mutableListOf<() -> Unit>()
+        synchronized(stateLock) {
+            val iter = activePermits.entries.iterator()
+            while (iter.hasNext()) {
+                val permit = iter.next().value
+                if (permit.taskRunId == taskRunId) {
+                    val hook = permit.markCancelledLocked(reasonCode)
+                    if (hook != null) hooks.add(hook)
+                    iter.remove()
+                }
+            }
+        }
+        for (h in hooks) {
+            runCatching { h() }
+        }
+    }
+
+    override fun activePermitCount(): Int = synchronized(stateLock) { activePermits.size }
 
     override fun <T> withCloudAuthorizationGate(
         origin: ModelRequestOrigin,
@@ -240,26 +568,180 @@ class DefaultModelRoutingPolicy(
         listeners.add(listener)
         return { listeners.remove(listener) }
     }
+
+    private inner class ManagedCloudRequestPermit(
+        override val requestId: String,
+        val taskAuth: TaskAuthorizationHandle,
+        override val origin: ModelRequestOrigin,
+        override val policyRevision: Long,
+        override val providerFingerprint: String?,
+        override val credentialRevision: Long
+    ) : CloudRequestPermit {
+
+        override val taskRunId: String get() = taskAuth.context.taskRunId
+
+        @Volatile
+        private var currentState: CloudRequestPermitState = CloudRequestPermitState.REGISTERED
+
+        @Volatile
+        private var cancelReason: String? = null
+
+        private var cancelHook: (() -> Unit)? = null
+        private var cancelHookInvoked: Boolean = false
+
+        override val state: CloudRequestPermitState get() = currentState
+        override val denialOrCancelReason: String? get() = cancelReason
+
+        fun markCancelledLocked(reasonCode: String): (() -> Unit)? {
+            if (currentState == CloudRequestPermitState.COMPLETED) return null
+            currentState = CloudRequestPermitState.CANCELLED
+            if (cancelReason == null) cancelReason = reasonCode
+            val hook = cancelHook
+            return if (hook != null && !cancelHookInvoked) {
+                cancelHookInvoked = true
+                hook
+            } else {
+                null
+            }
+        }
+
+        override fun attachCancelAction(action: () -> Unit) {
+            val invokeImmediately = synchronized(stateLock) {
+                cancelHook = action
+                if (currentState == CloudRequestPermitState.CANCELLED && !cancelHookInvoked) {
+                    cancelHookInvoked = true
+                    true
+                } else {
+                    false
+                }
+            }
+            if (invokeImmediately) {
+                runCatching { action() }
+            }
+        }
+
+        override fun tryEnterNetworkSend(): Boolean {
+            val hookToCancel: (() -> Unit)? = synchronized(stateLock) {
+                if (currentState != CloudRequestPermitState.REGISTERED) {
+                    return@synchronized null
+                }
+                val live = _snapshot.value
+                val check = taskAuth.evaluateAgainst(
+                    liveSnapshot = live,
+                    requestOrigin = origin,
+                    expectedProviderFingerprint = providerFingerprint
+                )
+                if (!check.allowed || live.revision != policyRevision || live.credentialRevision != credentialRevision) {
+                    val reason = if (!check.allowed) check.reasonCode else "CLOUD_AUTH_REVOKED_OR_CHANGED"
+                    taskAuth.markRevoked(reason)
+                    val h = markCancelledLocked(reason)
+                    activePermits.remove(requestId)
+                    return@synchronized h ?: NOOP_CANCEL_SENTINEL
+                }
+                currentState = CloudRequestPermitState.IN_FLIGHT
+                return true
+            }
+            if (hookToCancel != null && hookToCancel !== NOOP_CANCEL_SENTINEL) {
+                runCatching { hookToCancel() }
+            }
+            return false
+        }
+
+        override fun isStillValid(): Boolean = synchronized(stateLock) {
+            if (currentState != CloudRequestPermitState.REGISTERED && currentState != CloudRequestPermitState.IN_FLIGHT) {
+                return@synchronized false
+            }
+            val live = _snapshot.value
+            val check = taskAuth.evaluateAgainst(
+                liveSnapshot = live,
+                requestOrigin = origin,
+                expectedProviderFingerprint = providerFingerprint
+            )
+            check.allowed && live.revision == policyRevision && live.credentialRevision == credentialRevision
+        }
+
+        override fun cancel(reasonCode: String) {
+            val hook = synchronized(stateLock) {
+                val h = markCancelledLocked(reasonCode)
+                activePermits.remove(requestId)
+                h
+            }
+            if (hook != null) {
+                runCatching { hook() }
+            }
+        }
+
+        override fun completeOrRelease() {
+            synchronized(stateLock) {
+                if (currentState == CloudRequestPermitState.REGISTERED || currentState == CloudRequestPermitState.IN_FLIGHT) {
+                    currentState = CloudRequestPermitState.COMPLETED
+                }
+                activePermits.remove(requestId)
+                cancelHook = null
+            }
+        }
+    }
+
+    companion object {
+        private val NOOP_CANCEL_SENTINEL: () -> Unit = {}
+    }
 }
 
 /**
- * Mandatory unified cloud-egress wrapper around ANY cloud [ModelProvider] (Phase 3.7.1 Section 3 & 4).
+ * Mandatory unified cloud-egress wrapper around ANY cloud [ModelProvider] (Phase 3.7.1 & Phase 3.7.2).
  *
  * Guarantees:
- * - Every `complete`, `completeStream`, and `testConnection` call is re-checked atomically against
- *   live [ModelRoutingPolicy] BEFORE touching the delegate transport.
- * - While a cloud request is in flight, any policy revocation immediately invokes
- *   [ModelProvider.cancelActiveRequest] on the delegate to abort active sockets/streams ASAP.
- * - Cannot be bypassed by foreground chat, fallback, background proactive tasks, or connection tests.
+ * - Binds every request to an immutable [TaskAuthorizationHandle] (preventing retroactive permission
+ *   expansion and post-revocation resurrection).
+ * - When wrapping a delegate that does NOT natively acquire [CloudRequestPermit]s (e.g. a Fake/Test provider),
+ *   acquires, linearizes (`tryEnterNetworkSend`), cancels on revocation, and releases a request permit around
+ *   every `complete`, `completeStream`, and `testConnection` invocation!
+ * - When wrapping a permit-aware transport (such as `OpenAiCompatibleModelProvider`), delegates per-HTTP-request
+ *   permit acquisition (including Stage 1, Stage 3, and non-streaming fallback!) directly to the transport so
+ *   the linearization point sits immediately before socket transmission!
  */
+interface PermitAwareCloudModelProvider : ModelProvider {
+    suspend fun completeWithPermit(
+        request: ModelRequest,
+        taskAuth: TaskAuthorizationHandle,
+        requestOrigin: ModelRequestOrigin,
+        policy: ModelRoutingPolicy? = null,
+        testHooks: CloudDispatchTestHooks? = null
+    ): ModelResult
+    suspend fun completeStreamWithPermit(
+        request: ModelRequest,
+        taskAuth: TaskAuthorizationHandle,
+        requestOrigin: ModelRequestOrigin,
+        onTextDelta: (String) -> Unit,
+        policy: ModelRoutingPolicy? = null,
+        testHooks: CloudDispatchTestHooks? = null
+    ): ModelResult
+    suspend fun testConnectionWithPermit(
+        taskAuth: TaskAuthorizationHandle,
+        policy: ModelRoutingPolicy? = null,
+        testHooks: CloudDispatchTestHooks? = null
+    ): ConnectionTestReport
+}
+
 class PolicyEnforcingCloudModelProvider(
     private val delegate: ModelProvider,
     private val policy: ModelRoutingPolicy,
     private val origin: ModelRequestOrigin,
-    private val boundRevision: Long? = null
+    private val boundRevision: Long? = null,
+    taskAuthorization: TaskAuthorizationHandle? = null,
+    private val testHooks: CloudDispatchTestHooks? = null
 ) : ModelProvider {
 
-    private val activeRevocationReason = AtomicReference<String?>(null)
+    val taskAuth: TaskAuthorizationHandle = taskAuthorization ?: policy.createTaskAuthorization(
+        origin = origin,
+        providerFingerprintOverride = delegate.providerFingerprint
+    ).let { created ->
+        if (boundRevision != null && created.context.createdPolicyRevision != boundRevision) {
+            TaskAuthorizationHandle(created.context.copy(createdPolicyRevision = boundRevision))
+        } else {
+            created
+        }
+    }
 
     override val providerName: String get() = delegate.providerName
     override val modelId: String get() = delegate.modelId
@@ -277,14 +759,17 @@ class PolicyEnforcingCloudModelProvider(
         }
     }
 
-    fun evaluateLive(): ModelPolicyDecision = policy.evaluateCloudRequest(
-        origin = origin,
-        expectedProviderFingerprint = delegate.providerFingerprint,
-        expectedRevision = boundRevision
+    fun evaluateLive(): ModelPolicyDecision = taskAuth.evaluateAgainst(
+        liveSnapshot = policy.currentSnapshot(),
+        requestOrigin = origin,
+        expectedProviderFingerprint = delegate.providerFingerprint
     )
 
     override suspend fun complete(request: ModelRequest): ModelResult {
-        return runGuarded {
+        if (delegate is PermitAwareCloudModelProvider) {
+            return delegate.completeWithPermit(request, taskAuth, origin, policy, testHooks)
+        }
+        return runWithDelegatePermit { permit ->
             delegate.complete(request)
         }
     }
@@ -293,12 +778,13 @@ class PolicyEnforcingCloudModelProvider(
         request: ModelRequest,
         onTextDelta: (String) -> Unit
     ): ModelResult {
-        return runGuarded {
+        if (delegate is PermitAwareCloudModelProvider) {
+            return delegate.completeStreamWithPermit(request, taskAuth, origin, onTextDelta, policy, testHooks)
+        }
+        return runWithDelegatePermit { permit ->
             delegate.completeStream(request) { delta ->
-                val live = evaluateLive()
-                if (!live.allowed) {
-                    activeRevocationReason.compareAndSet(null, live.reasonCode)
-                    delegate.cancelActiveRequest()
+                if (!permit.isStillValid()) {
+                    permit.cancel("CLOUD_AUTH_REVOKED_MID_STREAM")
                 } else {
                     onTextDelta(delta)
                 }
@@ -307,46 +793,75 @@ class PolicyEnforcingCloudModelProvider(
     }
 
     override suspend fun testConnection(): ConnectionTestReport {
-        val preDecision = policy.withCloudAuthorizationGate(
-            origin = ModelRequestOrigin.CONNECTION_TEST,
-            expectedProviderFingerprint = delegate.providerFingerprint,
-            expectedRevision = boundRevision,
-            onDenied = { it },
-            onAuthorized = { it }
+        if (delegate is PermitAwareCloudModelProvider) {
+            return delegate.testConnectionWithPermit(taskAuth, policy, testHooks)
+        }
+        val testTaskAuth = if (taskAuth.context.origin == ModelRequestOrigin.CONNECTION_TEST) {
+            taskAuth
+        } else {
+            policy.createTaskAuthorization(
+                taskRunId = taskAuth.context.taskRunId,
+                origin = ModelRequestOrigin.CONNECTION_TEST,
+                providerFingerprintOverride = delegate.providerFingerprint
+            )
+        }
+        val preCheck = testTaskAuth.evaluateAgainst(
+            liveSnapshot = policy.currentSnapshot(),
+            requestOrigin = ModelRequestOrigin.CONNECTION_TEST,
+            expectedProviderFingerprint = delegate.providerFingerprint
         )
-        if (!preDecision.allowed) {
+        if (!preCheck.allowed) {
             return ConnectionTestReport(
                 networkReachable = false,
                 authValid = false,
                 toolCallingSupported = false,
-                summary = "Blocked by model routing policy (${preDecision.reasonCode}).",
+                summary = "Blocked by model routing policy (${preCheck.reasonCode}).",
                 error = ModelError(
-                    type = if (preDecision.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
-                    message = "Cloud connection test blocked: ${preDecision.reasonCode}"
+                    type = if (preCheck.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
+                    message = "Cloud connection test blocked: ${preCheck.reasonCode}"
                 )
             )
         }
-        val unregister = policy.addChangeListener { updated ->
-            val check = updated.isCloudAllowedFor(
-                origin = ModelRequestOrigin.CONNECTION_TEST,
-                expectedProviderFingerprint = delegate.providerFingerprint,
-                expectedRevision = boundRevision
+        testHooks?.onAfterInitialCheckBeforeRegister?.invoke()
+        val permitRes = policy.acquireRequestPermit(
+            taskAuth = testTaskAuth,
+            requestOrigin = ModelRequestOrigin.CONNECTION_TEST,
+            expectedProviderFingerprint = delegate.providerFingerprint
+        )
+        if (permitRes is CloudRequestPermitResult.Denied) {
+            return ConnectionTestReport(
+                networkReachable = false,
+                authValid = false,
+                toolCallingSupported = false,
+                summary = "Blocked by model routing policy (${permitRes.decision.reasonCode}).",
+                error = ModelError(
+                    type = if (permitRes.decision.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
+                    message = "Cloud connection test blocked: ${permitRes.decision.reasonCode}"
+                )
             )
-            if (!check.allowed) {
-                activeRevocationReason.compareAndSet(null, check.reasonCode)
-                delegate.cancelActiveRequest()
-            }
         }
+        val permit = (permitRes as CloudRequestPermitResult.Granted).permit
         return try {
+            permit.attachCancelAction { delegate.cancelActiveRequest() }
+            testHooks?.onAfterPermitRegisteredBeforeSend?.invoke(permit)
+            testHooks?.onBeforeEnterNetworkSend?.invoke(permit)
+            if (!permit.tryEnterNetworkSend()) {
+                val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_OR_CHANGED"
+                return ConnectionTestReport(
+                    networkReachable = false,
+                    authValid = false,
+                    toolCallingSupported = false,
+                    summary = "Cloud connection test aborted before send ($reason).",
+                    error = ModelError(
+                        type = ModelErrorType.AUTHORIZATION_REVOKED,
+                        message = "Cloud connection test aborted: $reason"
+                    )
+                )
+            }
+            testHooks?.onAfterEnterNetworkSend?.invoke(permit)
             val report = delegate.testConnection()
-            val revokedReason = activeRevocationReason.get()
-            val postCheck = policy.evaluateCloudRequest(
-                origin = ModelRequestOrigin.CONNECTION_TEST,
-                expectedProviderFingerprint = delegate.providerFingerprint,
-                expectedRevision = boundRevision
-            )
-            if (revokedReason != null || !postCheck.allowed) {
-                val reason = revokedReason ?: postCheck.reasonCode
+            if (permit.state == CloudRequestPermitState.CANCELLED || !permit.isStillValid()) {
+                val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_OR_CHANGED"
                 ConnectionTestReport(
                     networkReachable = false,
                     authValid = false,
@@ -361,68 +876,77 @@ class PolicyEnforcingCloudModelProvider(
                 report
             }
         } finally {
-            unregister()
-            activeRevocationReason.set(null)
+            permit.completeOrRelease()
         }
     }
 
     override fun cancelActiveRequest() {
+        policy.cancelPermitsForTask(taskAuth.context.taskRunId, "REQUEST_CANCELLED_BY_CALLER")
         delegate.cancelActiveRequest()
     }
 
     override fun releaseResources() {
+        policy.cancelPermitsForTask(taskAuth.context.taskRunId, "PROVIDER_RELEASED")
         delegate.releaseResources()
     }
 
-    private suspend fun runGuarded(block: suspend () -> ModelResult): ModelResult {
-        activeRevocationReason.set(null)
-        // Register revocation listener BEFORE checking gate so concurrent revocation right after
-        // gate evaluation is NEVER missed!
-        val unregister = policy.addChangeListener { updated ->
-            val check = updated.isCloudAllowedFor(
-                origin = origin,
-                expectedProviderFingerprint = delegate.providerFingerprint,
-                expectedRevision = boundRevision
+    private suspend fun runWithDelegatePermit(block: suspend (CloudRequestPermit) -> ModelResult): ModelResult {
+        val preCheck = evaluateLive()
+        if (!preCheck.allowed) {
+            return ModelResult.Failure(
+                ModelError(
+                    type = if (preCheck.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
+                    message = "Cloud model request blocked by policy: ${preCheck.reasonCode}",
+                    retryable = false
+                )
             )
-            if (!check.allowed) {
-                activeRevocationReason.compareAndSet(null, check.reasonCode)
-                delegate.cancelActiveRequest()
-            }
         }
-        return try {
-            val gateDenied: ModelResult? = policy.withCloudAuthorizationGate(
-                origin = origin,
-                expectedProviderFingerprint = delegate.providerFingerprint,
-                expectedRevision = boundRevision,
-                onDenied = { dec ->
-                    ModelResult.Failure(
-                        ModelError(
-                            type = if (dec.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
-                            message = "Cloud model request blocked by policy: ${dec.reasonCode}",
-                            retryable = false
-                        )
-                    )
-                },
-                onAuthorized = { null }
+        testHooks?.onAfterInitialCheckBeforeRegister?.invoke()
+        val permitRes = policy.acquireRequestPermit(
+            taskAuth = taskAuth,
+            requestOrigin = origin,
+            expectedProviderFingerprint = delegate.providerFingerprint
+        )
+        if (permitRes is CloudRequestPermitResult.Denied) {
+            val dec = permitRes.decision
+            return ModelResult.Failure(
+                ModelError(
+                    type = if (dec.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
+                    message = "Cloud model request blocked by policy: ${dec.reasonCode}",
+                    retryable = false
+                )
             )
-            if (gateDenied != null) {
-                return gateDenied
-            }
-            val result = block()
-            val revokedReason = activeRevocationReason.get()
-            if (revokedReason != null) {
+        }
+        val permit = (permitRes as CloudRequestPermitResult.Granted).permit
+        return try {
+            permit.attachCancelAction { delegate.cancelActiveRequest() }
+            testHooks?.onAfterPermitRegisteredBeforeSend?.invoke(permit)
+            testHooks?.onBeforeEnterNetworkSend?.invoke(permit)
+            if (!permit.tryEnterNetworkSend()) {
+                val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_OR_CHANGED"
                 return ModelResult.Failure(
                     ModelError(
                         type = ModelErrorType.AUTHORIZATION_REVOKED,
-                        message = "Cloud model request aborted because authorization changed: $revokedReason",
+                        message = "Cloud model request blocked before send: $reason",
+                        retryable = false
+                    )
+                )
+            }
+            testHooks?.onAfterEnterNetworkSend?.invoke(permit)
+            val result = block(permit)
+            if (permit.state == CloudRequestPermitState.CANCELLED || !permit.isStillValid()) {
+                val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_OR_CHANGED"
+                return ModelResult.Failure(
+                    ModelError(
+                        type = ModelErrorType.AUTHORIZATION_REVOKED,
+                        message = "Cloud model request aborted because authorization changed: $reason",
                         retryable = false
                     )
                 )
             }
             result
         } finally {
-            unregister()
-            activeRevocationReason.set(null)
+            permit.completeOrRelease()
         }
     }
 }

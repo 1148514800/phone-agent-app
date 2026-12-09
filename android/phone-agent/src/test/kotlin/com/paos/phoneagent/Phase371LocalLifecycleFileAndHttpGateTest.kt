@@ -454,7 +454,7 @@ class Phase371LocalLifecycleFileAndHttpGateTest {
             assertTrue(badHeaderRes.keptPreviousModel)
             assertEquals(shaA, manager.status.value.metadata?.sha256Hex)
             assertEquals(LocalModelState.READY, manager.status.value.state)
-            assertTrue(File(modelsDir, "model_a.litertlm").exists())
+            assertTrue(File(modelsDir, manager.status.value.metadata!!.fileName).exists())
 
             // 3. Attempt replacing with mismatched expected size -> MUST fail & preserve Model A!
             val sizeMismatch = manager.importFromLocalFile(modelA, expectedSizeBytesOverride = 4096L)
@@ -476,26 +476,29 @@ class Phase371LocalLifecycleFileAndHttpGateTest {
             assertEquals(shaA, manager.status.value.metadata?.sha256Hex)
             fakeFreeDiskBytes = 512L * 1024L * 1024L
 
-            // 6. Attempt replacing with same filename when metadata commit fails -> rolls back .backup -> Model A preserved!
+            // 6. Attempt replacing with same filename when metadata commit fails -> deletes uncommitted immutable file -> Model A preserved!
+            val modelAFileName = manager.status.value.metadata!!.fileName
             val modelB = createValidLiteRtFile(srcDir, "model_a.litertlm", bodyFill = 0x22, sizeBytes = 2048)
             val shaB = sha256Of(modelB)
             store.failNextMetadataCommit = true
             val commitFailRes = manager.importFromLocalFile(modelB, expectedSha256Hex = shaB)
             assertFalse(commitFailRes.success)
             assertTrue(commitFailRes.keptPreviousModel)
-            assertEquals("Original Model A file bytes must be restored from backup", shaA, sha256Of(File(modelsDir, "model_a.litertlm")))
+            assertEquals("Original Model A file bytes must remain untouched", shaA, sha256Of(File(modelsDir, modelAFileName)))
             assertEquals(shaA, manager.status.value.metadata?.sha256Hex)
 
-            // 7. Valid replacement with matching expected SHA-256 -> succeeds with EXPECTED_SHA256_MATCHED!
+            // 7. Valid replacement with matching expected SHA-256 -> succeeds with EXPECTED_SHA256_MATCHED on a new immutable path!
             val okReplace = manager.importFromLocalFile(modelB, expectedSha256Hex = shaB)
             assertTrue(okReplace.success)
             assertEquals(shaB, manager.status.value.metadata?.sha256Hex)
             assertEquals(LocalModelVerificationLevel.EXPECTED_SHA256_MATCHED, manager.status.value.metadata?.verificationLevel)
+            val modelBFileName = manager.status.value.metadata!!.fileName
+            assertTrue("Immutable filename must differ from old model filename", modelBFileName != modelAFileName)
 
-            // 8. Startup crash recovery: orphaned .importing removed & missing target restored from .backup!
+            // 8. Startup crash recovery: orphaned .importing removed & missing target restored from verified legacy .backup!
             val orphanImporting = File(modelsDir, "crashed.litertlm.abcd.importing").apply { writeText("partial") }
-            val liveTarget = File(modelsDir, "model_a.litertlm")
-            val simulatedBackup = File(modelsDir, "model_a.litertlm.backup")
+            val liveTarget = File(modelsDir, modelBFileName)
+            val simulatedBackup = File(modelsDir, "$modelBFileName.backup")
             assertTrue(liveTarget.renameTo(simulatedBackup))
             assertFalse(liveTarget.exists())
 

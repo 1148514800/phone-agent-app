@@ -125,6 +125,19 @@ Goal: Close all P1 security and P2 stability/accuracy audit findings from Phase 
 
 ---
 
+## Phase 3.7.2 (`v0.4.7.2`) — Request-Level Authorization & Transaction Safety Final Closure — CONDITIONAL PASS (Automated Concurrency, Crash Recovery, Real 3-APP Tool Regression & Genuine OS Offline 100% PASS)
+
+Goal: Close the remaining check-vs-send TOCTOU race, retroactive cloud privilege expansion, API-key-only rotation invalidation, and same-size model import crash window identified in Phase 3.7.1 review.
+
+- **P1-01 Linearized `CloudRequestPermit`**: Replaced loose pre-flight gates with a coordinated request-level permit lifecycle (`DENIED` / `REGISTERED` / `IN_FLIGHT` / `CANCELLED` / `COMPLETED`) binding Request ID, Run/Task ID, origin, task ceiling, policy revision, provider fingerprint, and credential revision. Under a fast in-memory lock (`stateLock`, never held across blocking socket I/O), `tryEnterNetworkSend()` serves as the exact linearization point immediately before `conn.outputStream` write across `complete`, `completeStream` (+ non-streaming fallback), and two-stage `testConnection`.
+- **P1-02 Immutable `TaskAuthorizationContext` & Sticky Revocation**: Task creation captures an immutable maximum cloud/fallback ceiling (`TaskAuthorizationHandle`); runtime policy updates can only restrict or permanently revoke an existing task — never retroactively grant cloud access to a task created under `LOCAL` or unauthorized `LOCAL_FIRST`, and never resurrect a previously revoked task if cloud mode is later re-enabled.
+- **P2-1 Independent Opaque `credentialRevision`**: `KeystoreSecretStore` persists an opaque monotonic `credentialRevision` (zero plaintext or reversible key material exposed in task auth, logs, UI, or reports) incremented on every save, replace, re-bind, or clear and synchronized to `DefaultModelRoutingPolicy`, immediately invalidating prior tasks and permits on API-key-only rotation.
+- **P2-2 Immutable Versioned Model Files & Authoritative Crash Recovery**: `LocalModelManager` imports verified models into unique immutable formal filenames (`<base>_<shaPrefix>_<nonce>.<ext>`) and atomically commits metadata via synchronous `SharedPreferences.commit()` before deleting obsolete files; startup recovery uses committed metadata + exact size + header + full SHA-256 (including legacy `v0.4.7.1` `.backup` recovery on same-size/different-SHA-256 crashes, marking unprovable consistency as `FAILED` instead of loading the wrong file).
+- **Deterministic Concurrency & Real Model Regression**: Added `CountDownLatch`/`CyclicBarrier` concurrency suite (`Scenarios A–I`, zero permit leaks, multi-task isolation) + all 10 crash-recovery tests + real `Qwen2.5-1.5B-Instruct` Fixed Benchmark (`6/6`, exact seeded markers `6/6`) vs. Open-Ended Natural Language (`2/3`, exact seeded markers `2/3`, conservative router refusal on `"我今天下午有什么安排吗？"`, `cloudHits == 0`).
+- **Gate Status**: **`CONDITIONAL PASS`** — **234 distinct / 236 total automated test executions PASS** (`163` JVM + `71` distinct / `73` executed Android Emulator E2E + Logcat zero-leak audit). Physical Android phone verification, live third-party Cloud API credentials, Android <= 12 locale persistence, and the 3 carried-forward Phase 3.1 remote P1 security gates remain explicitly open (see [`docs/PHASE3_7_2_REPORT.md`](PHASE3_7_2_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

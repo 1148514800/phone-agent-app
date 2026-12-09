@@ -1,6 +1,10 @@
 package com.paos.model.openai
 
 import com.paos.agent.core.ChatRole
+import com.paos.agent.core.CloudDispatchTestHooks
+import com.paos.agent.core.CloudRequestPermit
+import com.paos.agent.core.CloudRequestPermitResult
+import com.paos.agent.core.CloudRequestPermitState
 import com.paos.agent.core.ConnectionTestReport
 import com.paos.agent.core.ModelAvailabilityState
 import com.paos.agent.core.ModelCapabilities
@@ -9,7 +13,11 @@ import com.paos.agent.core.ModelErrorType
 import com.paos.agent.core.ModelProvider
 import com.paos.agent.core.ModelProviderKind
 import com.paos.agent.core.ModelRequest
+import com.paos.agent.core.ModelRequestOrigin
 import com.paos.agent.core.ModelResult
+import com.paos.agent.core.ModelRoutingPolicy
+import com.paos.agent.core.PermitAwareCloudModelProvider
+import com.paos.agent.core.TaskAuthorizationHandle
 import com.paos.agent.core.TokenUsage
 import com.paos.agent.core.ToolCallSpec
 import com.paos.agent.core.ToolCallingSupport
@@ -132,8 +140,17 @@ data class ModelProviderConfig(
 class OpenAiCompatibleModelProvider(
     val config: ModelProviderConfig,
     private val apiKeyProvider: () -> String,
-    private val preRequestAuthorizationGate: (() -> String?)? = null
-) : ModelProvider {
+    private val preRequestAuthorizationGate: (() -> String?)? = null,
+    private val routingPolicy: ModelRoutingPolicy? = null,
+    private val dispatchTestHooks: CloudDispatchTestHooks? = null
+) : PermitAwareCloudModelProvider {
+
+    private data class PermitRequestSpec(
+        val taskAuth: TaskAuthorizationHandle,
+        val requestOrigin: ModelRequestOrigin,
+        val policy: ModelRoutingPolicy?,
+        val testHooks: CloudDispatchTestHooks?
+    )
 
     private val activeConnections = CopyOnWriteArrayList<HttpURLConnection>()
 
@@ -174,14 +191,52 @@ class OpenAiCompatibleModelProvider(
     }
 
     override suspend fun complete(request: ModelRequest): ModelResult {
+        return completeInternal(request = request, permitSpec = null)
+    }
+
+    override suspend fun completeWithPermit(
+        request: ModelRequest,
+        taskAuth: TaskAuthorizationHandle,
+        requestOrigin: ModelRequestOrigin,
+        policy: ModelRoutingPolicy?,
+        testHooks: CloudDispatchTestHooks?
+    ): ModelResult {
+        return completeInternal(
+            request = request,
+            permitSpec = PermitRequestSpec(taskAuth, requestOrigin, policy ?: routingPolicy, testHooks ?: dispatchTestHooks)
+        )
+    }
+
+    private suspend fun completeInternal(
+        request: ModelRequest,
+        permitSpec: PermitRequestSpec?
+    ): ModelResult {
         val secError = config.validateEndpointSecurity()
         if (secError != null) {
             return ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, secError))
         }
+        // Check authorization BEFORE reading API key if permit-governed
+        val effectivePolicy = permitSpec?.policy ?: routingPolicy
+        if (permitSpec != null && effectivePolicy != null) {
+            val preCheck = permitSpec.taskAuth.evaluateAgainst(
+                liveSnapshot = effectivePolicy.currentSnapshot(),
+                requestOrigin = permitSpec.requestOrigin,
+                expectedProviderFingerprint = providerFingerprint
+            )
+            if (!preCheck.allowed) {
+                return ModelResult.Failure(
+                    ModelError(
+                        type = if (preCheck.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
+                        message = "Cloud model request blocked by policy: ${preCheck.reasonCode}",
+                        retryable = false
+                    )
+                )
+            }
+        }
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isBlank()) {
             return ModelResult.Failure(
-                ModelError(ModelErrorType.AUTH_ERROR, "API Key is not configured for '$providerName'.")
+                ModelError(ModelErrorType.AUTH_ERROR, "API Key is not configured or credential changed for '$providerName'.")
             )
         }
         if (modelId.isBlank()) {
@@ -197,7 +252,8 @@ class OpenAiCompatibleModelProvider(
             url = buildCompletionsUrl(),
             apiKey = apiKey,
             bodyJson = payloadJson,
-            timeoutMs = effectiveTimeoutMs
+            timeoutMs = effectiveTimeoutMs,
+            permitSpec = permitSpec
         )
 
         return when (httpOutcome) {
@@ -222,17 +278,57 @@ class OpenAiCompatibleModelProvider(
         request: ModelRequest,
         onTextDelta: (String) -> Unit
     ): ModelResult {
+        return completeStreamInternal(request = request, permitSpec = null, onTextDelta = onTextDelta)
+    }
+
+    override suspend fun completeStreamWithPermit(
+        request: ModelRequest,
+        taskAuth: TaskAuthorizationHandle,
+        requestOrigin: ModelRequestOrigin,
+        onTextDelta: (String) -> Unit,
+        policy: ModelRoutingPolicy?,
+        testHooks: CloudDispatchTestHooks?
+    ): ModelResult {
+        return completeStreamInternal(
+            request = request,
+            permitSpec = PermitRequestSpec(taskAuth, requestOrigin, policy ?: routingPolicy, testHooks ?: dispatchTestHooks),
+            onTextDelta = onTextDelta
+        )
+    }
+
+    private suspend fun completeStreamInternal(
+        request: ModelRequest,
+        permitSpec: PermitRequestSpec?,
+        onTextDelta: (String) -> Unit
+    ): ModelResult {
         if (!config.streamingEnabled) {
-            return complete(request)
+            return completeInternal(request, permitSpec)
         }
         val secError = config.validateEndpointSecurity()
         if (secError != null) {
             return ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, secError))
         }
+        val effectivePolicy = permitSpec?.policy ?: routingPolicy
+        if (permitSpec != null && effectivePolicy != null) {
+            val preCheck = permitSpec.taskAuth.evaluateAgainst(
+                liveSnapshot = effectivePolicy.currentSnapshot(),
+                requestOrigin = permitSpec.requestOrigin,
+                expectedProviderFingerprint = providerFingerprint
+            )
+            if (!preCheck.allowed) {
+                return ModelResult.Failure(
+                    ModelError(
+                        type = if (preCheck.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
+                        message = "Cloud model request blocked by policy: ${preCheck.reasonCode}",
+                        retryable = false
+                    )
+                )
+            }
+        }
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isBlank()) {
             return ModelResult.Failure(
-                ModelError(ModelErrorType.AUTH_ERROR, "API Key is not configured for '$providerName'.")
+                ModelError(ModelErrorType.AUTH_ERROR, "API Key is not configured or credential changed for '$providerName'.")
             )
         }
         if (modelId.isBlank()) {
@@ -250,14 +346,16 @@ class OpenAiCompatibleModelProvider(
             bodyJson = payloadJson,
             timeoutMs = effectiveTimeoutMs,
             toolsWereRequested = request.tools.isNotEmpty(),
+            permitSpec = permitSpec,
             onTextDelta = onTextDelta
         )
 
         return when (streamOutcome) {
             is StreamHttpOutcome.Completed -> streamOutcome.result
             is StreamHttpOutcome.FallbackToNonStreaming -> {
-                // Safe fallback ONLY allowed when zero output & zero tool chunks were emitted!
-                complete(request)
+                // Safe fallback ONLY allowed when zero output & zero tool chunks were emitted;
+                // MUST acquire a brand-new CloudRequestPermit via completeInternal!
+                completeInternal(request, permitSpec)
             }
         }
     }
@@ -269,6 +367,30 @@ class OpenAiCompatibleModelProvider(
      * 3. Native Tool Calling capability verification
      */
     override suspend fun testConnection(): ConnectionTestReport {
+        return testConnectionInternal(permitSpec = null)
+    }
+
+    override suspend fun testConnectionWithPermit(
+        taskAuth: TaskAuthorizationHandle,
+        policy: ModelRoutingPolicy?,
+        testHooks: CloudDispatchTestHooks?
+    ): ConnectionTestReport {
+        val effectivePolicy = policy ?: routingPolicy
+        val testAuth = if (taskAuth.context.origin == ModelRequestOrigin.CONNECTION_TEST) {
+            taskAuth
+        } else {
+            effectivePolicy?.createTaskAuthorization(
+                taskRunId = taskAuth.context.taskRunId,
+                origin = ModelRequestOrigin.CONNECTION_TEST,
+                providerFingerprintOverride = providerFingerprint
+            ) ?: taskAuth
+        }
+        return testConnectionInternal(
+            permitSpec = PermitRequestSpec(testAuth, ModelRequestOrigin.CONNECTION_TEST, effectivePolicy, testHooks ?: dispatchTestHooks)
+        )
+    }
+
+    private suspend fun testConnectionInternal(permitSpec: PermitRequestSpec?): ConnectionTestReport {
         val secError = config.validateEndpointSecurity()
         if (secError != null) {
             return ConnectionTestReport(
@@ -278,6 +400,26 @@ class OpenAiCompatibleModelProvider(
                 summary = secError,
                 error = ModelError(ModelErrorType.NETWORK_ERROR, secError)
             )
+        }
+        val effectivePolicy = permitSpec?.policy ?: routingPolicy
+        if (permitSpec != null && effectivePolicy != null) {
+            val preCheck = permitSpec.taskAuth.evaluateAgainst(
+                liveSnapshot = effectivePolicy.currentSnapshot(),
+                requestOrigin = ModelRequestOrigin.CONNECTION_TEST,
+                expectedProviderFingerprint = providerFingerprint
+            )
+            if (!preCheck.allowed) {
+                return ConnectionTestReport(
+                    networkReachable = false,
+                    authValid = false,
+                    toolCallingSupported = false,
+                    summary = "Blocked by model routing policy (${preCheck.reasonCode}).",
+                    error = ModelError(
+                        type = if (preCheck.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
+                        message = "Cloud connection test blocked: ${preCheck.reasonCode}"
+                    )
+                )
+            }
         }
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isBlank()) {
@@ -290,7 +432,7 @@ class OpenAiCompatibleModelProvider(
             )
         }
 
-        // Stage 1 & 2: Basic chat completion without tools
+        // Stage 1 & 2: Basic chat completion without tools (acquires fresh Permit #1)
         val basicReq = ModelRequest(
             messages = listOf(
                 com.paos.agent.core.ModelMessage(role = ChatRole.USER, content = "Reply with OK.")
@@ -299,7 +441,7 @@ class OpenAiCompatibleModelProvider(
             maxOutputTokens = 16,
             timeoutMs = config.timeoutMs.coerceAtMost(15_000L)
         )
-        when (val basicRes = complete(basicReq)) {
+        when (val basicRes = completeInternal(basicReq, permitSpec)) {
             is ModelResult.Failure -> {
                 val err = basicRes.error
                 val networkOk = err.httpStatus != null && err.httpStatus !in 300..399
@@ -309,6 +451,8 @@ class OpenAiCompatibleModelProvider(
                     authValid = authOk,
                     toolCallingSupported = false,
                     summary = when (err.type) {
+                        ModelErrorType.POLICY_BLOCKED, ModelErrorType.AUTHORIZATION_REVOKED ->
+                            "Blocked by model routing policy: ${err.message}"
                         ModelErrorType.AUTH_ERROR -> "Network reachable, but authentication failed (HTTP ${err.httpStatus}). Check API Key."
                         ModelErrorType.NETWORK_ERROR, ModelErrorType.TIMEOUT -> "Network connection failed: ${err.message}"
                         else -> "Provider returned error (${err.type}): ${err.message}"
@@ -319,7 +463,7 @@ class OpenAiCompatibleModelProvider(
             is ModelResult.Success -> Unit
         }
 
-        // Stage 3: Native Tool Calling capability probe
+        // Stage 3: Native Tool Calling capability probe (acquires fresh Permit #2!)
         val probeTool = com.paos.agent.core.ModelToolDefinition(
             name = "paos_capability_probe",
             description = "Connectivity capability probe. Call this tool with ping='ok'.",
@@ -348,7 +492,7 @@ class OpenAiCompatibleModelProvider(
             timeoutMs = config.timeoutMs.coerceAtMost(20_000L)
         )
 
-        return when (val probeRes = complete(probeReq)) {
+        return when (val probeRes = completeInternal(probeReq, permitSpec)) {
             is ModelResult.Failure -> {
                 ConnectionTestReport(
                     networkReachable = true,
@@ -468,6 +612,7 @@ class OpenAiCompatibleModelProvider(
         bodyJson: String,
         timeoutMs: Long,
         toolsWereRequested: Boolean,
+        permitSpec: PermitRequestSpec? = null,
         onTextDelta: (String) -> Unit
     ): StreamHttpOutcome = withContext(Dispatchers.IO) {
         preRequestAuthorizationGate?.invoke()?.let { denialReason ->
@@ -481,37 +626,62 @@ class OpenAiCompatibleModelProvider(
                 )
             )
         }
-        val conn = (URL(url).openConnection() as HttpURLConnection)
+
+        var permit: CloudRequestPermit? = null
+        val effectivePolicy = permitSpec?.policy ?: routingPolicy
+        val effectiveHooks = permitSpec?.testHooks ?: dispatchTestHooks
+        if (permitSpec != null && effectivePolicy != null) {
+            effectiveHooks?.onAfterInitialCheckBeforeRegister?.invoke()
+            when (
+                val res = effectivePolicy.acquireRequestPermit(
+                    taskAuth = permitSpec.taskAuth,
+                    requestOrigin = permitSpec.requestOrigin,
+                    expectedProviderFingerprint = providerFingerprint
+                )
+            ) {
+                is CloudRequestPermitResult.Denied -> {
+                    return@withContext StreamHttpOutcome.Completed(
+                        ModelResult.Failure(
+                            ModelError(
+                                type = if (res.decision.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
+                                message = "Cloud model request blocked before registration: ${res.decision.reasonCode}",
+                                retryable = false
+                            )
+                        )
+                    )
+                }
+                is CloudRequestPermitResult.Granted -> {
+                    permit = res.permit
+                }
+            }
+        }
+
+        val conn = try {
+            (URL(url).openConnection() as HttpURLConnection)
+        } catch (t: Throwable) {
+            permit?.completeOrRelease()
+            return@withContext StreamHttpOutcome.Completed(
+                ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, "Failed to prepare HTTP connection: ${t.javaClass.simpleName}"))
+            )
+        }
         if (url.startsWith("https://") && conn !is HttpsURLConnection) {
+            permit?.completeOrRelease()
             return@withContext StreamHttpOutcome.Completed(
                 ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, "Expected HttpsURLConnection for HTTPS endpoint."))
             )
         }
         activeConnections.add(conn)
+        permit?.attachCancelAction { runCatching { conn.disconnect() } }
 
         suspendCancellableCoroutine<StreamHttpOutcome> { cont ->
             cont.invokeOnCancellation {
+                permit?.cancel("COROUTINE_CANCELLED")
                 runCatching { conn.disconnect() }
             }
 
             var emittedAnyOutput = false
             try {
-                preRequestAuthorizationGate?.invoke()?.let { denialReason ->
-                    if (cont.isActive) {
-                        cont.resume(
-                            StreamHttpOutcome.Completed(
-                                ModelResult.Failure(
-                                    ModelError(
-                                        type = ModelErrorType.AUTHORIZATION_REVOKED,
-                                        message = "Cloud model request blocked by live policy: $denialReason",
-                                        retryable = false
-                                    )
-                                )
-                            )
-                        )
-                    }
-                    return@suspendCancellableCoroutine
-                }
+                // Configure HTTP properties in memory BEFORE linearized network send!
                 conn.instanceFollowRedirects = false
                 conn.requestMethod = "POST"
                 conn.connectTimeout = timeoutMs.toInt()
@@ -521,6 +691,46 @@ class OpenAiCompatibleModelProvider(
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 conn.setRequestProperty("Accept", "text/event-stream, application/json")
                 conn.setRequestProperty("Authorization", "Bearer $apiKey")
+
+                if (permit != null) {
+                    effectiveHooks?.onAfterPermitRegisteredBeforeSend?.invoke(permit)
+                    effectiveHooks?.onBeforeEnterNetworkSend?.invoke(permit)
+                    if (!permit.tryEnterNetworkSend()) {
+                        val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_OR_CHANGED"
+                        if (cont.isActive) {
+                            cont.resume(
+                                StreamHttpOutcome.Completed(
+                                    ModelResult.Failure(
+                                        ModelError(
+                                            type = ModelErrorType.AUTHORIZATION_REVOKED,
+                                            message = "Streaming cloud request blocked before send: $reason",
+                                            retryable = false
+                                        )
+                                    )
+                                )
+                            )
+                        }
+                        return@suspendCancellableCoroutine
+                    }
+                    effectiveHooks?.onAfterEnterNetworkSend?.invoke(permit)
+                } else {
+                    preRequestAuthorizationGate?.invoke()?.let { denialReason ->
+                        if (cont.isActive) {
+                            cont.resume(
+                                StreamHttpOutcome.Completed(
+                                    ModelResult.Failure(
+                                        ModelError(
+                                            type = ModelErrorType.AUTHORIZATION_REVOKED,
+                                            message = "Cloud model request blocked by live policy: $denialReason",
+                                            retryable = false
+                                        )
+                                    )
+                                )
+                            )
+                        }
+                        return@suspendCancellableCoroutine
+                    }
+                }
 
                 conn.outputStream.use { out ->
                     out.write(bodyJson.toByteArray(Charsets.UTF_8))
@@ -585,6 +795,23 @@ class OpenAiCompatibleModelProvider(
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                     while (true) {
                         if (!cont.isActive) {
+                            return@suspendCancellableCoroutine
+                        }
+                        if (permit != null && !permit.isStillValid()) {
+                            val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_MID_STREAM"
+                            if (cont.isActive) {
+                                cont.resume(
+                                    StreamHttpOutcome.Completed(
+                                        ModelResult.Failure(
+                                            ModelError(
+                                                type = ModelErrorType.AUTHORIZATION_REVOKED,
+                                                message = "Streaming cloud request aborted by live policy: $reason",
+                                                retryable = false
+                                            )
+                                        )
+                                    )
+                                )
+                            }
                             return@suspendCancellableCoroutine
                         }
                         preRequestAuthorizationGate?.invoke()?.let { denialReason ->
@@ -936,29 +1163,68 @@ class OpenAiCompatibleModelProvider(
                 }
             } catch (e: IOException) {
                 if (cont.isActive) {
-                    cont.resume(
-                        StreamHttpOutcome.Completed(
-                            ModelResult.Failure(
-                                ModelError(
-                                    ModelErrorType.NETWORK_ERROR,
-                                    "Streaming network I/O error: ${sanitizeErrorMessage(e.message)}",
-                                    retryable = !emittedAnyOutput
+                    val revokedReason = if (permit?.state == CloudRequestPermitState.CANCELLED) {
+                        permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_DURING_STREAM"
+                    } else {
+                        null
+                    }
+                    if (revokedReason != null) {
+                        cont.resume(
+                            StreamHttpOutcome.Completed(
+                                ModelResult.Failure(
+                                    ModelError(
+                                        ModelErrorType.AUTHORIZATION_REVOKED,
+                                        "Streaming cloud request cancelled due to authorization revocation: $revokedReason",
+                                        retryable = false
+                                    )
                                 )
                             )
                         )
-                    )
+                    } else {
+                        cont.resume(
+                            StreamHttpOutcome.Completed(
+                                ModelResult.Failure(
+                                    ModelError(
+                                        ModelErrorType.NETWORK_ERROR,
+                                        "Streaming network I/O error: ${sanitizeErrorMessage(e.message)}",
+                                        retryable = !emittedAnyOutput
+                                    )
+                                )
+                            )
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 if (cont.isActive) {
-                    cont.resume(
-                        StreamHttpOutcome.Completed(
-                            ModelResult.Failure(
-                                ModelError(ModelErrorType.PROVIDER_ERROR, "Unexpected streaming client failure: ${e::class.simpleName}")
+                    val revokedReason = if (permit?.state == CloudRequestPermitState.CANCELLED || permit?.isStillValid() == false) {
+                        permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_DURING_STREAM"
+                    } else {
+                        null
+                    }
+                    if (revokedReason != null) {
+                        cont.resume(
+                            StreamHttpOutcome.Completed(
+                                ModelResult.Failure(
+                                    ModelError(
+                                        ModelErrorType.AUTHORIZATION_REVOKED,
+                                        "Streaming cloud request cancelled due to authorization revocation: $revokedReason",
+                                        retryable = false
+                                    )
+                                )
                             )
                         )
-                    )
+                    } else {
+                        cont.resume(
+                            StreamHttpOutcome.Completed(
+                                ModelResult.Failure(
+                                    ModelError(ModelErrorType.PROVIDER_ERROR, "Unexpected streaming client failure: ${e::class.simpleName}")
+                                )
+                            )
+                        )
+                    }
                 }
             } finally {
+                permit?.completeOrRelease()
                 activeConnections.remove(conn)
                 runCatching { conn.disconnect() }
             }
@@ -997,7 +1263,8 @@ class OpenAiCompatibleModelProvider(
         url: String,
         apiKey: String,
         bodyJson: String,
-        timeoutMs: Long
+        timeoutMs: Long,
+        permitSpec: PermitRequestSpec? = null
     ): HttpOutcome = withContext(Dispatchers.IO) {
         preRequestAuthorizationGate?.invoke()?.let { denialReason ->
             return@withContext HttpOutcome.TransportError(
@@ -1008,36 +1275,60 @@ class OpenAiCompatibleModelProvider(
                 )
             )
         }
-        val conn = (URL(url).openConnection() as HttpURLConnection)
+
+        var permit: CloudRequestPermit? = null
+        val effectivePolicy = permitSpec?.policy ?: routingPolicy
+        val effectiveHooks = permitSpec?.testHooks ?: dispatchTestHooks
+        if (permitSpec != null && effectivePolicy != null) {
+            effectiveHooks?.onAfterInitialCheckBeforeRegister?.invoke()
+            when (
+                val res = effectivePolicy.acquireRequestPermit(
+                    taskAuth = permitSpec.taskAuth,
+                    requestOrigin = permitSpec.requestOrigin,
+                    expectedProviderFingerprint = providerFingerprint
+                )
+            ) {
+                is CloudRequestPermitResult.Denied -> {
+                    return@withContext HttpOutcome.TransportError(
+                        ModelError(
+                            type = if (res.decision.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
+                            message = "Cloud model request blocked before registration: ${res.decision.reasonCode}",
+                            retryable = false
+                        )
+                    )
+                }
+                is CloudRequestPermitResult.Granted -> {
+                    permit = res.permit
+                }
+            }
+        }
+
+        val conn = try {
+            (URL(url).openConnection() as HttpURLConnection)
+        } catch (t: Throwable) {
+            permit?.completeOrRelease()
+            return@withContext HttpOutcome.TransportError(
+                ModelError(ModelErrorType.NETWORK_ERROR, "Failed to prepare HTTP connection: ${t.javaClass.simpleName}")
+            )
+        }
         if (url.startsWith("https://") && conn !is HttpsURLConnection) {
+            permit?.completeOrRelease()
             return@withContext HttpOutcome.TransportError(
                 ModelError(ModelErrorType.NETWORK_ERROR, "Expected HttpsURLConnection for HTTPS endpoint.")
             )
         }
         activeConnections.add(conn)
+        permit?.attachCancelAction { runCatching { conn.disconnect() } }
 
         suspendCancellableCoroutine<HttpOutcome> { cont ->
             cont.invokeOnCancellation {
+                permit?.cancel("COROUTINE_CANCELLED")
                 runCatching { conn.disconnect() }
             }
 
             try {
-                preRequestAuthorizationGate?.invoke()?.let { denialReason ->
-                    if (cont.isActive) {
-                        cont.resume(
-                            HttpOutcome.TransportError(
-                                ModelError(
-                                    type = ModelErrorType.AUTHORIZATION_REVOKED,
-                                    message = "Cloud model request blocked by live policy: $denialReason",
-                                    retryable = false
-                                )
-                            )
-                        )
-                    }
-                    return@suspendCancellableCoroutine
-                }
                 // CRITICAL SECURITY SETTING: Never auto-follow HTTP redirects!
-                // Prevents leaking Authorization Bearer tokens or private data to redirected hosts/paths.
+                // Configure HTTP properties in memory BEFORE linearized network send!
                 conn.instanceFollowRedirects = false
                 conn.requestMethod = "POST"
                 conn.connectTimeout = timeoutMs.toInt()
@@ -1047,6 +1338,42 @@ class OpenAiCompatibleModelProvider(
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 conn.setRequestProperty("Accept", "application/json")
                 conn.setRequestProperty("Authorization", "Bearer $apiKey")
+
+                if (permit != null) {
+                    effectiveHooks?.onAfterPermitRegisteredBeforeSend?.invoke(permit)
+                    effectiveHooks?.onBeforeEnterNetworkSend?.invoke(permit)
+                    if (!permit.tryEnterNetworkSend()) {
+                        val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_OR_CHANGED"
+                        if (cont.isActive) {
+                            cont.resume(
+                                HttpOutcome.TransportError(
+                                    ModelError(
+                                        type = ModelErrorType.AUTHORIZATION_REVOKED,
+                                        message = "Cloud model request blocked before send: $reason",
+                                        retryable = false
+                                    )
+                                )
+                            )
+                        }
+                        return@suspendCancellableCoroutine
+                    }
+                    effectiveHooks?.onAfterEnterNetworkSend?.invoke(permit)
+                } else {
+                    preRequestAuthorizationGate?.invoke()?.let { denialReason ->
+                        if (cont.isActive) {
+                            cont.resume(
+                                HttpOutcome.TransportError(
+                                    ModelError(
+                                        type = ModelErrorType.AUTHORIZATION_REVOKED,
+                                        message = "Cloud model request blocked by live policy: $denialReason",
+                                        retryable = false
+                                    )
+                                )
+                            )
+                        }
+                        return@suspendCancellableCoroutine
+                    }
+                }
 
                 conn.outputStream.use { out ->
                     out.write(bodyJson.toByteArray(Charsets.UTF_8))
@@ -1087,7 +1414,20 @@ class OpenAiCompatibleModelProvider(
                 }.orEmpty()
 
                 if (cont.isActive) {
-                    cont.resume(HttpOutcome.HttpResponse(status, respBody))
+                    if (permit != null && (permit.state == CloudRequestPermitState.CANCELLED || !permit.isStillValid())) {
+                        val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_DURING_REQUEST"
+                        cont.resume(
+                            HttpOutcome.TransportError(
+                                ModelError(
+                                    type = ModelErrorType.AUTHORIZATION_REVOKED,
+                                    message = "Cloud HTTP request aborted due to authorization change: $reason",
+                                    retryable = false
+                                )
+                            )
+                        )
+                    } else {
+                        cont.resume(HttpOutcome.HttpResponse(status, respBody))
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1109,21 +1449,44 @@ class OpenAiCompatibleModelProvider(
                 }
             } catch (e: IOException) {
                 if (cont.isActive) {
-                    cont.resume(
-                        HttpOutcome.TransportError(
-                            ModelError(ModelErrorType.NETWORK_ERROR, "Network I/O error: ${sanitizeErrorMessage(e.message)}", retryable = true)
+                    if (permit?.state == CloudRequestPermitState.CANCELLED) {
+                        val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_DURING_REQUEST"
+                        cont.resume(
+                            HttpOutcome.TransportError(
+                                ModelError(ModelErrorType.AUTHORIZATION_REVOKED, "Cloud HTTP request cancelled: $reason", retryable = false)
+                            )
                         )
-                    )
+                    } else {
+                        cont.resume(
+                            HttpOutcome.TransportError(
+                                ModelError(ModelErrorType.NETWORK_ERROR, "Network I/O error: ${sanitizeErrorMessage(e.message)}", retryable = true)
+                            )
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 if (cont.isActive) {
-                    cont.resume(
-                        HttpOutcome.TransportError(
-                            ModelError(ModelErrorType.PROVIDER_ERROR, "Unexpected HTTP client failure: ${e::class.simpleName}")
+                    val revokedReason = if (permit?.state == CloudRequestPermitState.CANCELLED || permit?.isStillValid() == false) {
+                        permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_DURING_REQUEST"
+                    } else {
+                        null
+                    }
+                    if (revokedReason != null) {
+                        cont.resume(
+                            HttpOutcome.TransportError(
+                                ModelError(ModelErrorType.AUTHORIZATION_REVOKED, "Cloud HTTP request cancelled: $revokedReason", retryable = false)
+                            )
                         )
-                    )
+                    } else {
+                        cont.resume(
+                            HttpOutcome.TransportError(
+                                ModelError(ModelErrorType.PROVIDER_ERROR, "Unexpected HTTP client failure: ${e::class.simpleName}")
+                            )
+                        )
+                    }
                 }
             } finally {
+                permit?.completeOrRelease()
                 activeConnections.remove(conn)
                 runCatching { conn.disconnect() }
             }

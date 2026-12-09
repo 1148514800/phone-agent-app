@@ -34,16 +34,16 @@ Phase 3.7 (`v0.4.7`) integrates real, offline on-device LLM inference directly i
 | **Recommended Hardware** | Android 10+ (minSdk 26), `arm64-v8a` SoC, **>= 6 GB RAM** recommended (`>= 4 GB` minimum for CPU inference), **>= 2.5 GB** free internal storage |
 | **Supported Formats** | `.litertlm` (magic header `LITERTLM`), `.task` (MediaPipe task archive `PK\x03\x04`) |
 
-### Local Storage, Transactional Import & Integrity Distinction (Phase 3.7.1)
+### Local Storage, Immutable-File Transactional Import & Authoritative Crash Recovery (Phase 3.7.1 -> 3.7.2)
 - **Development host**: Download models strictly into `$PAOS_ENV_ROOT/models/` (default `.dev-env/models/`, ignored by `.gitignore`). Never commit `.litertlm`, `.task`, or `.gguf` files to Git.
-- **On Android device**: Users import a model via **Settings -> On-Device Local Model -> Import Model** (Android Storage Access Framework `ActivityResultContracts.OpenDocument`). `LocalModelManager` performs a **transactional import** off the main thread into app-private `context.filesDir/local_models/`:
+- **On Android device**: Users import a model via **Settings -> On-Device Local Model -> Import Model** (Android Storage Access Framework `ActivityResultContracts.OpenDocument`). `LocalModelManager` performs a **crash-safe immutable-file transaction** off the main thread into app-private `context.filesDir/local_models/`:
   - Zero broad external storage permissions (`READ_EXTERNAL_STORAGE` / `MANAGE_EXTERNAL_STORAGE` are NOT requested).
   - Pre-copy `StatFs` free-space check (`max(actual, expected) + 128 MB` headroom) so disk exhaustion never destroys an existing model.
-  - Copies into a unique `*.<nonce>.importing` staging file while keeping any existing model intact; supports coroutine cancellation cleanly.
+  - Copies into a unique `staging_<nonce>.importing` temp file while keeping any existing model completely untouched on disk; supports coroutine cancellation cleanly.
   - Validates minimum size (`>= 1 MB`), exact expected size (when known), binary magic header (`LITERTLM` / `PK`), and full 64-character SHA-256 digest.
   - **Fingerprint vs. Integrity vs. Authenticity**: `LocalModelMetadata.verificationLevel` explicitly distinguishes `FINGERPRINT_AND_HEADER_ONLY` (local SHA-256 fingerprint + header/size checks only) from `EXPECTED_SHA256_MATCHED` (matched a caller-supplied trusted expected SHA-256 digest).
-  - Only AFTER validation passes does `LocalModelManager` unload the previous engine, move any same-named existing file to `.backup`, rename staging -> target, commit metadata synchronously via `SharedPreferences.commit()`, and then delete `.backup`/obsolete files. On ANY error or commit failure, `.backup` is rolled back so the previous model remains usable.
-  - On startup (`recoverIncompleteImportsOnStartup`), orphaned `*.importing` temp files are deleted and any crashed swap with a valid `.backup` is automatically restored.
+  - **Immutable Versioned Formal Path + Atomic Metadata Pointer (`v0.4.7.2`)**: Moves the verified staging file to a unique immutable filename (`<base>_<shaPrefix>_<nonce>.<ext>`) so same-name or same-size re-imports NEVER overwrite the active model file in place. After unloading the old engine, `LocalModelManager` synchronously commits the new metadata pointer (`SharedPreferences.commit()`), and **only after commit succeeds** deletes older unreferenced model files. On any error, cancellation, or commit failure, the uncommitted staging/immutable file is deleted and the prior model + metadata remain 100% intact.
+  - **Authoritative Startup Recovery**: Committed metadata is the sole source of truth (never trusting file existence or minimum size alone). Startup deletes `*.importing` staging files and unreferenced orphan immutable files (rolling back uncommitted imports and finishing post-commit cleanup), recovers legacy `v0.4.7.1` `.backup` swaps by verifying exact size + header + full SHA-256 (resolving even same-size/different-SHA-256 crashes), and transitions to `LocalModelState.FAILED` with an explicit consistency error — refusing to load — whenever file consistency cannot be proven.
 
 ---
 

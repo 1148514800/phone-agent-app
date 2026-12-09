@@ -29,11 +29,26 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
+enum class ImportTxStage {
+    DURING_STAGING_WRITE,
+    AFTER_VALIDATION_BEFORE_RENAME,
+    AFTER_RENAME_BEFORE_METADATA_COMMIT,
+    AFTER_METADATA_COMMIT_BEFORE_CLEANUP
+}
+
+internal class SimulatedImportCrashError(val stage: ImportTxStage) : Error("Simulated process crash at $stage")
+
 data class LocalModelOperationResult(
     val success: Boolean,
     val message: String,
     val metrics: LocalModelPerformanceMetrics? = null,
     val keptPreviousModel: Boolean = false
+)
+
+private data class StartupRecoveryOutcome(
+    val metadata: LocalModelMetadata?,
+    val state: LocalModelState,
+    val errorMessage: String?
 )
 
 /**
@@ -64,6 +79,10 @@ class LocalModelManager(
     private val generationSeq = AtomicLong(0L)
     private val activeGenerationId = AtomicLong(0L)
 
+    /** Deterministic test hook for simulating abrupt process termination (SIGKILL) at each import stage. */
+    @Volatile
+    internal var importCrashHookForTests: ((ImportTxStage) -> Unit)? = null
+
     private val _status = MutableStateFlow(buildInitialSnapshot())
     val status: StateFlow<LocalModelStatusSnapshot> = _status.asStateFlow()
 
@@ -76,63 +95,156 @@ class LocalModelManager(
     }
 
     /**
-     * Startup crash recovery (Phase 3.7.1 Section 9):
+     * Authoritative startup crash recovery (Phase 3.7.2 Section 6):
+     * - Committed metadata in [settingsStore] is the SOLE source of truth.
      * - Removes any unfinished `*.importing` staging files.
-     * - Restores `<file>.backup` if a crash occurred between moving the old model aside and committing metadata.
-     * - Removes orphaned `*.backup` files once the committed target file is verified present.
+     * - Handles legacy v0.4.7.1 `.backup` recovery using exact size + header + full SHA-256 verification
+     *   (never relying on file existence or minimum file size alone).
+     * - Cleans up unreferenced orphan immutable model files (both uncommitted new files and superseded old files).
+     * - Marks [LocalModelState.FAILED] with an explicit consistency error if the referenced file cannot be
+     *   verified against committed metadata — never silently loading the wrong or corrupted model file.
      */
     private fun buildInitialSnapshot(): LocalModelStatusSnapshot {
-        recoverIncompleteImportsOnStartup()
+        val outcome = recoverIncompleteImportsOnStartup()
         val config = settingsStore.loadConfig()
-        val metadata = settingsStore.loadMetadata()
-        val fileExists = metadata != null && resolveModelFile(metadata).let { it.exists() && it.length() >= minValidModelBytes }
-        val initialState = when {
-            metadata == null -> LocalModelState.NOT_INSTALLED
-            fileExists -> LocalModelState.INSTALLED
-            else -> {
-                settingsStore.saveMetadata(null)
-                LocalModelState.NOT_INSTALLED
-            }
-        }
         return LocalModelStatusSnapshot(
-            state = initialState,
-            metadata = if (fileExists) metadata else null,
+            state = outcome.state,
+            metadata = outcome.metadata,
             config = config,
+            errorMessage = outcome.errorMessage,
             backendName = engine.backendDisplayName,
             loadedBackend = null,
             loadedMaxContextTokens = null
         )
     }
 
-    private fun recoverIncompleteImportsOnStartup() {
-        runCatching {
-            val files = modelsDir.listFiles() ?: return
-            // 1. Delete all incomplete staging files
-            for (f in files) {
-                if (f.name.endsWith(IMPORTING_SUFFIX)) {
-                    runCatching { f.delete() }
-                }
-            }
-            // 2. Check persisted metadata against target & backup files
+    private fun recoverIncompleteImportsOnStartup(): StartupRecoveryOutcome {
+        return runCatching {
             val committedMeta = settingsStore.loadMetadata()
-            if (committedMeta != null) {
-                val target = File(modelsDir, committedMeta.fileName)
-                val backup = File(modelsDir, "${committedMeta.fileName}$BACKUP_SUFFIX")
-                if ((!target.exists() || target.length() < minValidModelBytes) &&
-                    backup.exists() && backup.length() >= minValidModelBytes
-                ) {
-                    backup.renameTo(target)
-                } else if (target.exists() && target.length() >= minValidModelBytes && backup.exists()) {
-                    backup.delete()
-                }
-            }
-            // 3. Clean up any remaining orphaned backups
-            modelsDir.listFiles()?.forEach { f ->
-                if (f.name.endsWith(BACKUP_SUFFIX)) {
+            val initialFiles = modelsDir.listFiles()?.toList().orEmpty()
+            var hadInterruptedArtifacts = false
+
+            // 1. Delete all incomplete staging files
+            for (f in initialFiles) {
+                if (f.name.endsWith(IMPORTING_SUFFIX)) {
+                    hadInterruptedArtifacts = true
                     runCatching { f.delete() }
                 }
+            }
+
+            if (committedMeta == null) {
+                // No committed metadata -> delete any orphaned model / backup files
+                modelsDir.listFiles()?.forEach { runCatching { it.delete() } }
+                return@runCatching StartupRecoveryOutcome(
+                    metadata = null,
+                    state = LocalModelState.NOT_INSTALLED,
+                    errorMessage = null
+                )
+            }
+
+            val target = File(modelsDir, committedMeta.fileName)
+            val legacyBackup = File(modelsDir, "${committedMeta.fileName}$BACKUP_SUFFIX")
+            var consistencyUnprovableReason: String? = null
+
+            // 2. Legacy v0.4.7.1 `.backup` crash recovery using exact size + header + full SHA-256
+            if (legacyBackup.exists()) {
+                hadInterruptedArtifacts = true
+                val targetVerified = verifyFileMatchesMetadata(target, committedMeta, verifyFullHash = true) == null
+                if (targetVerified) {
+                    runCatching { legacyBackup.delete() }
+                } else {
+                    val backupVerified = verifyFileMatchesMetadata(legacyBackup, committedMeta, verifyFullHash = true) == null
+                    if (backupVerified) {
+                        if (target.exists()) runCatching { target.delete() }
+                        val restored = legacyBackup.renameTo(target)
+                        if (!restored) {
+                            consistencyUnprovableReason = "Failed to restore verified legacy backup file."
+                        }
+                    } else {
+                        runCatching { legacyBackup.delete() }
+                        consistencyUnprovableReason = "Neither current file nor legacy backup matches committed SHA-256 metadata."
+                    }
+                }
+            }
+
+            // 3. Delete any remaining unreferenced orphan files (uncommitted new immutable files,
+            //    obsolete old immutable files after commit, or stray legacy backups)
+            modelsDir.listFiles()?.forEach { f ->
+                if (f.name != committedMeta.fileName) {
+                    hadInterruptedArtifacts = true
+                    runCatching { f.delete() }
+                }
+            }
+
+            if (consistencyUnprovableReason != null) {
+                return@runCatching StartupRecoveryOutcome(
+                    metadata = committedMeta,
+                    state = LocalModelState.FAILED,
+                    errorMessage = "Model consistency verification failed: $consistencyUnprovableReason Re-import or delete the model."
+                )
+            }
+
+            if (!target.exists()) {
+                settingsStore.saveMetadata(null)
+                return@runCatching StartupRecoveryOutcome(
+                    metadata = null,
+                    state = LocalModelState.NOT_INSTALLED,
+                    errorMessage = null
+                )
+            }
+
+            // 4. Verify authoritative consistency of committed target file.
+            //    Always run full SHA-256 when interrupted transaction artifacts were found or for smaller files;
+            //    always run exact size + header check on every startup.
+            val shouldHashNow = hadInterruptedArtifacts || committedMeta.sizeBytes <= FULL_HASH_STARTUP_THRESHOLD_BYTES
+            val verifyErr = verifyFileMatchesMetadata(target, committedMeta, verifyFullHash = shouldHashNow)
+            if (verifyErr != null) {
+                return@runCatching StartupRecoveryOutcome(
+                    metadata = committedMeta,
+                    state = LocalModelState.FAILED,
+                    errorMessage = "Model consistency verification failed: $verifyErr Re-import or delete the model."
+                )
+            }
+
+            StartupRecoveryOutcome(
+                metadata = committedMeta,
+                state = LocalModelState.INSTALLED,
+                errorMessage = null
+            )
+        }.getOrElse { err ->
+            val meta = runCatching { settingsStore.loadMetadata() }.getOrNull()
+            StartupRecoveryOutcome(
+                metadata = meta,
+                state = if (meta != null) LocalModelState.FAILED else LocalModelState.NOT_INSTALLED,
+                errorMessage = "Model startup recovery error: ${err.message?.take(140) ?: err.javaClass.simpleName}"
+            )
+        }
+    }
+
+    private fun verifyFileMatchesMetadata(
+        file: File,
+        metadata: LocalModelMetadata,
+        verifyFullHash: Boolean
+    ): String? {
+        if (!file.exists() || !file.isFile) {
+            return "Referenced model file is missing."
+        }
+        val actualSize = file.length()
+        if (actualSize < minValidModelBytes || actualSize != metadata.sizeBytes) {
+            return "Model file size mismatch (expected ${metadata.sizeBytes} bytes, found $actualSize bytes)."
+        }
+        val headerErr = validateModelHeaderFromFile(file, metadata.format)
+        if (headerErr != null) {
+            return headerErr
+        }
+        if (verifyFullHash) {
+            val actualHash = runCatching { computeFileSha256(file) }.getOrNull()
+                ?: return "Unable to compute SHA-256 of model file."
+            if (!matchesCommittedMetadataHash(actualHash, metadata)) {
+                return "Model SHA-256 digest does not match committed metadata."
             }
         }
+        return null
     }
 
     fun currentConfig(): LocalModelConfig = _status.value.config
@@ -272,12 +384,18 @@ class LocalModelManager(
     }
 
     /**
-     * Transactional stream import (Phase 3.7.1 Section 9):
-     * - Copies into a unique temporary `.importing` file FIRST without touching or unloading the existing model.
-     * - Validates exact size (when known), minimum size, binary header magic, full SHA-256, and optional expected SHA-256.
-     * - Only AFTER full validation succeeds does it swap files safely (moving any same-named old file to `.backup`,
-     *   renaming staging -> target, committing metadata synchronously via `commit()`), then deleting the backup/old file.
-     * - On ANY error or cancellation, staging is deleted, `.backup` is restored if needed, and the old model stays usable!
+     * Crash-safe transactional stream import using immutable versioned filenames + atomic metadata pointer
+     * (Phase 3.7.2 Section 6):
+     * 1. Streams into a unique temporary `.importing` file without touching or unloading the existing model.
+     * 2. Validates minimum size, exact expected size (when known), binary header magic, full SHA-256, and
+     *    optional expected SHA-256.
+     * 3. Moves the verified staging file to a UNIQUE immutable formal filename (`<base>_<shaPrefix>_<nonce>.<ext>`)
+     *    so the existing committed model file is NEVER moved or overwritten in place.
+     * 4. Synchronously commits metadata (`SharedPreferences.Editor.commit()`) pointing to the new immutable file.
+     * 5. ONLY AFTER metadata commit succeeds does it delete obsolete older model files.
+     *
+     * On ANY error, metadata-commit failure, or cancellation, the uncommitted staging/immutable file is deleted
+     * and the previously committed model + metadata remain 100% intact and usable!
      */
     internal suspend fun importFromStream(
         sourceName: String,
@@ -288,9 +406,8 @@ class LocalModelManager(
     ): LocalModelOperationResult = engineMutex.withLock {
         val previousSnapshot = _status.value
         val previousMetadata = previousSnapshot.metadata
-        val hadUsablePrevious = previousMetadata != null && resolveModelFile(previousMetadata).let {
-            it.exists() && it.length() >= minValidModelBytes
-        }
+        val hadUsablePrevious = previousMetadata != null &&
+            verifyFileMatchesMetadata(resolveModelFile(previousMetadata), previousMetadata, verifyFullHash = false) == null
 
         _status.value = previousSnapshot.copy(
             state = LocalModelState.IMPORTING,
@@ -298,16 +415,15 @@ class LocalModelManager(
             errorMessage = null
         )
 
-        val safeFileName = sanitizeFileName(sourceName, extension)
-        val txNonce = UUID.randomUUID().toString().take(8)
-        val stagingFile = File(modelsDir, "$safeFileName.$txNonce$IMPORTING_SUFFIX")
-        val targetFile = File(modelsDir, safeFileName)
-        val backupFile = File(modelsDir, "$safeFileName$BACKUP_SUFFIX")
-        var movedOldToBackup = false
+        val txNonce = UUID.randomUUID().toString().replace("-", "").take(10)
+        val stagingFile = File(modelsDir, "staging_$txNonce$IMPORTING_SUFFIX")
+        var immutableTargetFile: File? = null
+        var metadataCommitted = false
         var bytesCopied = 0L
         val digest = MessageDigest.getInstance("SHA-256")
         val headerSample = ByteArray(64)
         var headerRead = 0
+        var firedStagingCrashHook = false
 
         try {
             FileOutputStream(stagingFile).use { out ->
@@ -325,6 +441,11 @@ class LocalModelManager(
                     digest.update(buffer, 0, read)
                     out.write(buffer, 0, read)
                     bytesCopied += read
+                    if (!firedStagingCrashHook) {
+                        firedStagingCrashHook = true
+                        out.flush()
+                        importCrashHookForTests?.invoke(ImportTxStage.DURING_STAGING_WRITE)
+                    }
                     if (expectedSizeBytes != null && expectedSizeBytes > 0L) {
                         val pct = ((bytesCopied * 100L) / expectedSizeBytes).toInt().coerceIn(0, 99)
                         if (pct != lastProgress) {
@@ -385,13 +506,20 @@ class LocalModelManager(
                 LocalModelVerificationLevel.FINGERPRINT_AND_HEADER_ONLY
             }
 
-            // Re-check disk space before final commit if replacing in place
             val shaPrefix = fullSha256Hex.take(16)
             val displayName = deriveDisplayName(sourceName)
+            var uniqueFileName = buildImmutableFileName(sourceName, extension, shaPrefix, txNonce)
+            var candidateFile = File(modelsDir, uniqueFileName)
+            if (candidateFile.exists()) {
+                val extraNonce = UUID.randomUUID().toString().replace("-", "").take(6)
+                uniqueFileName = buildImmutableFileName(sourceName, extension, shaPrefix, "${txNonce}_$extraNonce")
+                candidateFile = File(modelsDir, uniqueFileName)
+            }
+
             val newMetadata = LocalModelMetadata(
                 modelId = "local:${displayName.lowercase(Locale.US)}:$shaPrefix",
                 displayName = displayName,
-                fileName = safeFileName,
+                fileName = uniqueFileName,
                 format = extension,
                 sizeBytes = bytesCopied,
                 sha256Prefix = shaPrefix,
@@ -400,36 +528,38 @@ class LocalModelManager(
                 verificationLevel = verificationLevel
             )
 
-            // Validation completely passed! Now safely unload active engine before swapping files.
+            // Crash point 2: Staging validated completely, old model untouched
+            importCrashHookForTests?.invoke(ImportTxStage.AFTER_VALIDATION_BEFORE_RENAME)
+
+            // Move verified staging file to its unique immutable formal path (old model untouched on disk!)
+            if (!stagingFile.renameTo(candidateFile)) {
+                throw IllegalStateException("Failed to move verified staging model into immutable storage path.")
+            }
+            immutableTargetFile = candidateFile
+
+            // Crash point 3: Immutable new file exists on disk, old file untouched, metadata NOT YET committed!
+            importCrashHookForTests?.invoke(ImportTxStage.AFTER_RENAME_BEFORE_METADATA_COMMIT)
+
+            // Unload previous engine before committing pointer to the new model
             if (engine.isLoaded) {
                 runCatching { engine.unload() }
             }
 
-            // If target already exists, move it aside to .backup BEFORE renaming staging -> target!
-            if (targetFile.exists()) {
-                if (backupFile.exists()) backupFile.delete()
-                if (!targetFile.renameTo(backupFile)) {
-                    throw IllegalStateException("Failed to preserve existing model file as backup prior to swap.")
-                }
-                movedOldToBackup = true
-            }
-
-            if (!stagingFile.renameTo(targetFile)) {
-                throw IllegalStateException("Failed to atomically commit staged model file.")
-            }
-
-            // Persist metadata synchronously BEFORE deleting old/backup model file!
+            // Atomically commit authoritative metadata pointer pointing to the new immutable file
             val committed = settingsStore.saveMetadata(newMetadata)
             if (!committed) {
                 throw IllegalStateException("Failed to persist new local model metadata.")
             }
+            metadataCommitted = true
 
-            // Metadata committed cleanly -> safe to remove backup & obsolete file with different filename
-            if (movedOldToBackup && backupFile.exists()) {
-                backupFile.delete()
-            }
-            if (previousMetadata != null && previousMetadata.fileName != safeFileName) {
-                runCatching { resolveModelFile(previousMetadata).delete() }
+            // Crash point 4: New metadata committed durably, old file not yet deleted!
+            importCrashHookForTests?.invoke(ImportTxStage.AFTER_METADATA_COMMIT_BEFORE_CLEANUP)
+
+            // ONLY AFTER metadata commit succeeded: delete obsolete older model files
+            modelsDir.listFiles()?.forEach { f ->
+                if (f.name != uniqueFileName) {
+                    runCatching { f.delete() }
+                }
             }
 
             _status.value = _status.value.copy(
@@ -444,12 +574,19 @@ class LocalModelManager(
                 success = true,
                 message = "Imported local model '${newMetadata.displayName}' (${bytesCopied / (1024 * 1024)} MB, SHA-256 ${shaPrefix}…)."
             )
+        } catch (simCrash: SimulatedImportCrashError) {
+            // Simulate hard process kill (SIGKILL): intentionally skip in-process cleanup so startup recovery is tested!
+            throw simCrash
         } catch (ce: CancellationException) {
-            rollbackFailedSwap(stagingFile, targetFile, backupFile, movedOldToBackup)
+            if (!metadataCommitted) {
+                cleanupUncommittedImportFiles(stagingFile, immutableTargetFile)
+            }
             restorePreviousSnapshotAfterCancel(previousSnapshot, hadUsablePrevious)
             throw ce
         } catch (t: Throwable) {
-            rollbackFailedSwap(stagingFile, targetFile, backupFile, movedOldToBackup)
+            if (!metadataCommitted) {
+                cleanupUncommittedImportFiles(stagingFile, immutableTargetFile)
+            }
             restorePreviousSnapshotOnImportError(
                 previousSnapshot = previousSnapshot,
                 hadUsablePrevious = hadUsablePrevious,
@@ -459,19 +596,12 @@ class LocalModelManager(
         }
     }
 
-    private fun rollbackFailedSwap(
+    private fun cleanupUncommittedImportFiles(
         stagingFile: File,
-        targetFile: File,
-        backupFile: File,
-        movedOldToBackup: Boolean
+        immutableTargetFile: File?
     ) {
         runCatching { if (stagingFile.exists()) stagingFile.delete() }
-        if (movedOldToBackup && backupFile.exists()) {
-            runCatching {
-                if (targetFile.exists()) targetFile.delete()
-                backupFile.renameTo(targetFile)
-            }
-        }
+        runCatching { if (immutableTargetFile != null && immutableTargetFile.exists()) immutableTargetFile.delete() }
     }
 
     private fun restorePreviousSnapshotAfterCancel(
@@ -554,7 +684,7 @@ class LocalModelManager(
         val metadata = current.metadata
             ?: return LocalModelOperationResult(false, "No local model installed.")
         val modelFile = resolveModelFile(metadata)
-        if (!modelFile.exists() || modelFile.length() < minValidModelBytes) {
+        if (!modelFile.exists()) {
             runCatching { engine.unload() }
             settingsStore.saveMetadata(null)
             _status.value = current.copy(
@@ -565,6 +695,20 @@ class LocalModelManager(
                 loadedMaxContextTokens = null
             )
             return LocalModelOperationResult(false, "Installed model file is missing.")
+        }
+        val needHashRecheck = current.errorMessage?.contains("consistency", ignoreCase = true) == true ||
+            metadata.sizeBytes <= FULL_HASH_STARTUP_THRESHOLD_BYTES
+        val consistencyErr = verifyFileMatchesMetadata(modelFile, metadata, verifyFullHash = needHashRecheck)
+        if (consistencyErr != null) {
+            runCatching { engine.unload() }
+            val msg = "Model consistency verification failed: $consistencyErr Re-import or delete the model."
+            _status.value = current.copy(
+                state = LocalModelState.FAILED,
+                errorMessage = msg,
+                loadedBackend = null,
+                loadedMaxContextTokens = null
+            )
+            return LocalModelOperationResult(false, msg)
         }
 
         val configMatchesLoaded = current.loadedBackend == current.config.backend &&
@@ -935,8 +1079,55 @@ class LocalModelManager(
     companion object {
         const val DEFAULT_MIN_MODEL_BYTES: Long = 1_048_576L // 1 MB minimum sanity floor
         private const val DISK_HEADROOM_BYTES: Long = 128L * 1024L * 1024L // 128 MB free headroom
+        private const val FULL_HASH_STARTUP_THRESHOLD_BYTES: Long = 32L * 1024L * 1024L
         internal const val IMPORTING_SUFFIX = ".importing"
         internal const val BACKUP_SUFFIX = ".backup"
+
+        internal fun buildImmutableFileName(
+            rawName: String,
+            extension: String,
+            shaPrefix: String,
+            txNonce: String
+        ): String {
+            val cleanBase = rawName.substringAfterLast('/')
+                .removeSuffix(".$extension")
+                .removeSuffix(".${extension.uppercase(Locale.US)}")
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .take(48)
+                .ifBlank { "model" }
+            return "${cleanBase}_${shaPrefix}_${txNonce}.$extension"
+        }
+
+        internal fun computeFileSha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun validateModelHeaderFromFile(file: File, extension: String): String? {
+            val header = ByteArray(64)
+            val read = runCatching {
+                FileInputStream(file).use { it.read(header) }
+            }.getOrDefault(-1)
+            return validateModelHeader(header, read.coerceAtLeast(0), extension)
+        }
+
+        internal fun matchesCommittedMetadataHash(actualSha256Hex: String, meta: LocalModelMetadata): Boolean {
+            if (meta.sha256Hex.isNotBlank()) {
+                return actualSha256Hex.equals(meta.sha256Hex, ignoreCase = true)
+            }
+            if (meta.sha256Prefix.isNotBlank()) {
+                return actualSha256Hex.startsWith(meta.sha256Prefix, ignoreCase = true)
+            }
+            return false
+        }
 
         internal fun extractSupportedExtension(fileName: String): String? {
             val lower = fileName.trim().lowercase(Locale.US)

@@ -9,6 +9,7 @@ import com.paos.agent.core.ModelRoutingMode
 import com.paos.agent.core.ModelRoutingPolicy
 import com.paos.agent.core.RunState
 import com.paos.agent.core.SecureToolExecutor
+import com.paos.agent.core.TaskAuthorizationHandle
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.gateway.PhoneGateway
 import com.paos.locale.AppLocaleManager
@@ -69,6 +70,7 @@ class ProactiveTaskEngine(
     private val processStartEpochMs: Long = calculator.nowEpochMs()
     private val policyRevocationEpoch = AtomicLong(0L)
     private val activeCloudProviderRef = AtomicReference<ModelProvider?>(null)
+    private val activeBgTaskAuthRef = AtomicReference<TaskAuthorizationHandle?>(null)
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
@@ -83,6 +85,9 @@ class ProactiveTaskEngine(
 
     @Volatile
     private var lastObservedProviderFp: String? = modelConfigStore.state.value.config?.computeFingerprint()
+
+    @Volatile
+    private var lastObservedCredentialRev: Long = modelConfigStore.state.value.credentialRevision
 
     init {
         // Startup crash recovery & schedule reconciliation (Phase 3.6 Section 2.3:
@@ -113,25 +118,34 @@ class ProactiveTaskEngine(
             }
         }
 
-        // Changing cloud model provider immediately cancels any active background AI task
+        // Changing cloud model provider OR rotating/clearing API key immediately cancels any active background AI task
         scope.launch {
             modelConfigStore.state.collect { state ->
                 val nextFp = state.config?.computeFingerprint()
-                if (lastObservedProviderFp != null && nextFp != lastObservedProviderFp) {
-                    lastObservedProviderFp = nextFp
+                val nextCredRev = state.credentialRevision
+                val fpChanged = lastObservedProviderFp != null && nextFp != lastObservedProviderFp
+                val credChanged = nextCredRev != lastObservedCredentialRev
+                lastObservedProviderFp = nextFp
+                lastObservedCredentialRev = nextCredRev
+                if (fpChanged || credChanged) {
                     policyRevocationEpoch.incrementAndGet()
+                    val reason = if (credChanged && !fpChanged) "CLOUD_CREDENTIAL_CHANGED" else "CLOUD_PROVIDER_CHANGED"
+                    val bgAuth = activeBgTaskAuthRef.get()
+                    if (bgAuth != null) {
+                        bgAuth.markRevoked(reason)
+                        modelRoutingPolicy?.cancelPermitsForTask(bgAuth.context.taskRunId, reason)
+                    }
                     val cur = runCoordinator.activeRun.value
                     if (cur != null && cur.kind == CoordinatedRunKind.PROACTIVE_AI) {
+                        activeCloudProviderRef.get()?.cancelActiveRequest()
                         runCoordinator.cancelActiveBackgroundTask()
                     }
-                } else {
-                    lastObservedProviderFp = nextFp
                 }
             }
         }
 
-        // Phase 3.7.1 Section 3 & 4: Observe unified ModelRoutingPolicy; immediately abort active background AI task
-        // when cloud authorization is revoked (LOCAL mode, LOCAL_FIRST without fallback, privacy change, or provider change).
+        // Phase 3.7.1 & 3.7.2: Observe unified ModelRoutingPolicy; latch sticky revocation on active background AI task
+        // and cancel its request permits immediately when cloud authorization, provider, or API key credential changes.
         // Local RULE tasks are NEVER affected by cloud routing policy changes!
         modelRoutingPolicy?.let { routingPol ->
             var lastObservedPolicyRev = routingPol.currentRevision()
@@ -139,11 +153,22 @@ class ProactiveTaskEngine(
                 routingPol.snapshot.collect { snap ->
                     if (snap.revision != lastObservedPolicyRev) {
                         lastObservedPolicyRev = snap.revision
-                        val decision = snap.isCloudAllowedFor(ModelRequestOrigin.BACKGROUND_PROACTIVE_AI)
+                        val bgAuth = activeBgTaskAuthRef.get()
+                        val decision = if (bgAuth != null) {
+                            bgAuth.evaluateAgainst(snap, ModelRequestOrigin.BACKGROUND_PROACTIVE_AI)
+                        } else {
+                            snap.isCloudAllowedFor(ModelRequestOrigin.BACKGROUND_PROACTIVE_AI)
+                        }
                         val cur = runCoordinator.activeRun.value
-                        if (cur != null && cur.kind == CoordinatedRunKind.PROACTIVE_AI && !decision.allowed) {
-                            activeCloudProviderRef.get()?.cancelActiveRequest()
-                            runCoordinator.cancelActiveBackgroundTask()
+                        if (!decision.allowed) {
+                            bgAuth?.markRevoked(decision.reasonCode)
+                            if (bgAuth != null) {
+                                routingPol.cancelPermitsForTask(bgAuth.context.taskRunId, decision.reasonCode)
+                            }
+                            if (cur != null && cur.kind == CoordinatedRunKind.PROACTIVE_AI) {
+                                activeCloudProviderRef.get()?.cancelActiveRequest()
+                                runCoordinator.cancelActiveBackgroundTask()
+                            }
                         }
                     }
                 }
@@ -647,11 +672,23 @@ class ProactiveTaskEngine(
                                 finalError = ruleOutcome.errorCode
                                 finalTools = ruleOutcome.toolRecords
                             } else {
-                                // Phase 3.7.1 Section 3 & 4: Unified ModelRoutingPolicy enforcement for background AI tasks!
-                                // Covers STRICT LOCAL, LOCAL_FIRST without cloud fallback authorization, and privacy-local-only.
-                                val cloudPolicyDecision = modelRoutingPolicy?.evaluateCloudRequest(
+                                // Phase 3.7.1 & 3.7.2: Immutable TaskAuthorizationHandle + Unified ModelRoutingPolicy enforcement!
+                                // Covers STRICT LOCAL, LOCAL_FIRST without cloud fallback authorization, privacy-local-only,
+                                // provider switches, and API key credential rotation.
+                                val bgTaskAuth = modelRoutingPolicy?.createTaskAuthorization(
+                                    taskRunId = runId,
                                     origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI
                                 )
+                                val cloudPolicyDecision = if (bgTaskAuth != null) {
+                                    bgTaskAuth.evaluateAgainst(
+                                        liveSnapshot = modelRoutingPolicy.currentSnapshot(),
+                                        requestOrigin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI
+                                    )
+                                } else {
+                                    modelRoutingPolicy?.evaluateCloudRequest(
+                                        origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI
+                                    )
+                                }
                                 val fallbackCfg = localModelManager?.currentConfig()
                                 val blockedReason: String? = when {
                                     cloudPolicyDecision != null && !cloudPolicyDecision.allowed -> cloudPolicyDecision.reasonCode
@@ -684,11 +721,13 @@ class ProactiveTaskEngine(
                                         }
                                     }
                                 } else {
-                                val capturedPolicyRev = cloudPolicyDecision?.snapshot?.revision
+                                val capturedPolicyRev = bgTaskAuth?.context?.createdPolicyRevision
+                                    ?: cloudPolicyDecision?.snapshot?.revision
                                 val provider = modelConfigStore.buildProvider(
                                     origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI,
                                     expectedRevision = capturedPolicyRev,
-                                    policyOverride = modelRoutingPolicy
+                                    policyOverride = modelRoutingPolicy,
+                                    taskAuthorization = bgTaskAuth
                                 )
                                 if (provider == null) {
                                     finalStatus = TaskRunStatus.NEEDS_AUTHORIZATION
@@ -706,11 +745,18 @@ class ProactiveTaskEngine(
                                     usedMemoryProvenance = taskMemPayload.provenanceTokens
 
                                     val combinedLiveRecheck: () -> String? = {
-                                        val routingDenial = modelRoutingPolicy?.evaluateCloudRequest(
-                                            origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI,
-                                            expectedProviderFingerprint = provider.providerFingerprint,
-                                            expectedRevision = capturedPolicyRev
-                                        )?.takeIf { !it.allowed }?.reasonCode
+                                        val routingDenial = if (bgTaskAuth != null && modelRoutingPolicy != null) {
+                                            bgTaskAuth.evaluateAgainst(
+                                                liveSnapshot = modelRoutingPolicy.currentSnapshot(),
+                                                requestOrigin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI
+                                            ).takeIf { !it.allowed }?.reasonCode
+                                        } else {
+                                            modelRoutingPolicy?.evaluateCloudRequest(
+                                                origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI,
+                                                expectedProviderFingerprint = provider.providerFingerprint,
+                                                expectedRevision = capturedPolicyRev
+                                            )?.takeIf { !it.allowed }?.reasonCode
+                                        }
                                         routingDenial ?: liveRecheck() ?: if (usedMemoryEntries.isEmpty()) {
                                             null
                                         } else {
@@ -738,6 +784,7 @@ class ProactiveTaskEngine(
                                         memoryProvenanceTokens = taskMemPayload.provenanceTokens,
                                         usedOneTimeMemoryGrant = false
                                     )
+                                    activeBgTaskAuthRef.set(bgTaskAuth)
                                     activeCloudProviderRef.set(provider)
                                     val agentRes = try {
                                         agentRuntime.executeRun(
@@ -748,6 +795,8 @@ class ProactiveTaskEngine(
                                         )
                                     } finally {
                                         activeCloudProviderRef.compareAndSet(provider, null)
+                                        activeBgTaskAuthRef.compareAndSet(bgTaskAuth, null)
+                                        modelRoutingPolicy?.cancelPermitsForTask(runId, "BG_RUN_FINISHED")
                                     }
                                     actualRunId = agentRes.runId
                                     finalTools = agentRes.toolRecords
@@ -774,11 +823,18 @@ class ProactiveTaskEngine(
                                             }
                                         }
                                         RunState.CANCELLED -> {
-                                            val postPolicyRevoked = modelRoutingPolicy?.evaluateCloudRequest(
-                                                origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI,
-                                                expectedProviderFingerprint = provider.providerFingerprint,
-                                                expectedRevision = capturedPolicyRev
-                                            )?.takeIf { !it.allowed }?.reasonCode
+                                            val postPolicyRevoked = if (bgTaskAuth != null && modelRoutingPolicy != null) {
+                                                bgTaskAuth.evaluateAgainst(
+                                                    liveSnapshot = modelRoutingPolicy.currentSnapshot(),
+                                                    requestOrigin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI
+                                                ).takeIf { !it.allowed }?.reasonCode
+                                            } else {
+                                                modelRoutingPolicy?.evaluateCloudRequest(
+                                                    origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI,
+                                                    expectedProviderFingerprint = provider.providerFingerprint,
+                                                    expectedRevision = capturedPolicyRev
+                                                )?.takeIf { !it.allowed }?.reasonCode
+                                            }
                                             if (postPolicyRevoked != null) {
                                                 finalStatus = TaskRunStatus.CANCELLED
                                                 finalError = "CLOUD_AUTH_REVOKED:$postPolicyRevoked"

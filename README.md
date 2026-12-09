@@ -1,6 +1,6 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3.7.1 (`v0.4.7.1`): Hybrid Intelligence Security & Stability Hardening (Unified `ModelRoutingPolicy` & Live Cloud Revocation Gate, Transactional Local Model Import, Priority Context Budget Manager, 3-APP `Notes/Todo/Calendar` Offline Tool Calling `6/6` PASS, Genuine OS-Offline Verification & Honest `chunks/s` Metrics), On-Device LLM (`LiteRT-LM 0.8.0` + `Qwen2.5-1.5B-Instruct`), Long-Term Memory Engine (`v0.4.6`), Proactive Scheduled Tasks (`WorkManager` + `RunCoordinator`), SSE Streaming, Encrypted Local History, Voice Input, Three-APP Collaboration (`Notes + Todo + Calendar`), Multi-Language Support (`zh-CN` / `en`), and Mac <-> Android mTLS Interconnect**
+**Phase 3.7.2 (`v0.4.7.2`): Request-Level Authorization & Transaction Safety Closure (Linearized `CloudRequestPermit`, Immutable `TaskAuthorizationContext`, Opaque `credentialRevision`, Immutable Versioned Model Files + Authoritative SHA-256 Crash Recovery, Deterministic Barrier Concurrency Suite A–I, Fixed `6/6` + Open-Ended `2/3` Real On-Device Tool Regression), On-Device LLM (`LiteRT-LM 0.8.0` + `Qwen2.5-1.5B-Instruct`), Long-Term Memory Engine (`v0.4.6`), Proactive Scheduled Tasks (`WorkManager` + `RunCoordinator`), SSE Streaming, Encrypted Local History, Voice Input, Three-APP Collaboration (`Notes + Todo + Calendar`), Multi-Language Support (`zh-CN` / `en`), and Mac <-> Android mTLS Interconnect**
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -13,7 +13,7 @@ Phase 3 extends PAOS across **Mac and Android** over **Mutual TLS (mTLS) HTTPS w
 6. **Phone Agent Daily Interaction Upgrade (`v0.4.4`)** — OpenAI-compatible SSE streaming (`stream=true`, multi-chunk `tool_calls`, stop/cancel), real-time `AgentRunEvent` updates, pure static Compose Markdown, AndroidKeyStore AES-256-GCM encrypted local history (`paos_sessions.db`, provenance-tracked revocation redaction, read-only viewing), on-device-first voice input (lifecycle-cancelled, composer-only, never auto-sends), and generic `BUSINESS_REJECTED` (`-32009`) write-outcome semantics.
 7. **Proactive Scheduled Tasks (`v0.4.5` -> `v0.4.6`)** — User-configured **Local Rule (Offline, paginated)** and **Read-Only AI** scheduled tasks via AndroidX `WorkManager`, deterministic IANA/DST `ScheduleCalculator`, encrypted `paos_proactive.db` (`v2`) with `@Upsert` history retention and conditional stale-worker guards, unified `RunCoordinator`, independent revision-bound task authorization, and privacy-safe notifications (`POST_NOTIFICATIONS`, title & generic status only).
 8. **Long-Term Memory & Personal Knowledge System (`v0.4.6`)** — Decoupled pure-JVM `:android:memory-core` engine + dedicated AndroidKeyStore AES-256-GCM encrypted `paos_memory.db` (zero plaintext index, `MemorySecretGuard` rejecting API keys/passwords/OTPs/cards), explicit confirmation & conflict resolution (`r1 -> r2` revoking old grants), deterministic zh-CN/en local retrieval, strict independent foreground-cloud & background-task memory grants (default DENY), untrusted reference framing (`UNTRUSTED_USER_MEMORY_REFERENCE_ONLY`), Settings -> **Memory / 长期记忆** UI, and live revocation provenance redaction across `paos_sessions.db` (`v3`) and `paos_proactive.db` (`v2`).
-9. **On-Device LLM & Hybrid Intelligence (`v0.4.7` -> `v0.4.7.1`)** — Real on-device inference powered by **Google LiteRT-LM (`0.8.0`)** running `Qwen2.5-1.5B-Instruct` (`q8_ekv4096`, Apache-2.0, transactional Android SAF import into app-private storage with backup rollback & crash recovery, zero weights bundled in APK), unified `ModelProvider` + `ModelRoutingPolicy` (`PolicyEnforcingCloudModelProvider` + HTTP pre-flight gate & live mid-run revocation across foreground chat, fallback, background proactive AI, and connection tests), upgraded `HybridModelRouter` + `LocalContextBudgetManager`, 3-APP offline read-only Binder tool calling (`Notes` / `Todo` / `Calendar` all verified), honest `chunks/s` vs. `actualTokens` metrics, and full `zh-CN`/`en` Settings & Chat UI.
+9. **On-Device LLM & Hybrid Intelligence (`v0.4.7` -> `v0.4.7.2`)** — Real on-device inference powered by **Google LiteRT-LM (`0.8.0`)** running `Qwen2.5-1.5B-Instruct` (`q8_ekv4096`, Apache-2.0, crash-safe Android SAF import using immutable versioned filenames + atomic metadata pointer commits + authoritative SHA-256 startup recovery, zero weights bundled in APK), unified `ModelProvider` + `ModelRoutingPolicy` + linearized request-level `CloudRequestPermit` (`REGISTERED -> IN_FLIGHT -> COMPLETED/CANCELLED`), immutable `TaskAuthorizationContext` preventing retroactive cloud privilege expansion and post-revocation resurrection, opaque monotonic `credentialRevision` for API-key-only rotation invalidation, upgraded `HybridModelRouter` + `LocalContextBudgetManager`, 3-APP offline read-only Binder tool calling (`Notes` / `Todo` / `Calendar` fixed `6/6` + open-ended `2/3`), honest `chunks/s` vs. `actualTokens` metrics, and full `zh-CN`/`en` Settings & Chat UI.
 
 ---
 
@@ -36,7 +36,7 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.7.1, Chat/Tasks/Apps/Devices/Settings+LocalModel+Memory)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.7.2, Chat/Tasks/Apps/Devices/Settings+LocalModel+Memory)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, zero INTERNET)
@@ -72,7 +72,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.4.7.1`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.4.7.2`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.2`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.1`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.1`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
@@ -82,10 +82,10 @@ Built artifacts:
 ### 3. Run Automated Tests
 
 ```bash
-# Pure-JVM protocol, memory-core, ModelRoutingPolicy, HybridModelRouter, LocalContextBudgetManager, SecureToolExecutor, Agent Runtime, SSE streaming, proactive scheduler/DST/policy, real mTLS HTTPS, Desktop Gateway/CLI, Calendar time/DST, localization integrity & Android unit tests (153 tests)
+# Pure-JVM protocol, memory-core, linearized CloudRequestPermit / TaskAuthorizationHandle / credentialRevision, HybridModelRouter, LocalContextBudgetManager, immutable model-file crash recovery, SecureToolExecutor, Agent Runtime, SSE streaming, proactive scheduler/DST/policy, real mTLS HTTPS, Desktop Gateway/CLI, Calendar time/DST, localization integrity & Android unit tests (163 tests)
 ./scripts/test.sh --jvm-only
 
-# Full automated E2E suite on dedicated Android 35 emulator + real Qwen2.5-1.5B-Instruct LiteRT-LM + genuine OS offline check + real macOS Desktop Gateway/CLI + real WorkManager auto-trigger: Phase 0–3.7.1 (69 distinct / 71 executed passes)
+# Full automated E2E suite on dedicated Android 35 emulator + real Qwen2.5-1.5B-Instruct LiteRT-LM + genuine OS offline check + real macOS Desktop Gateway/CLI + real WorkManager auto-trigger: Phase 0–3.7.2 (71 distinct / 73 executed passes)
 ./scripts/e2e-verify.sh
 
 # Mac Desktop Gateway & CLI shortcuts
@@ -156,7 +156,8 @@ Interactive Phase 1 walkthrough:
 - [Phase 3.4 (`v0.4.4`) Phone Agent UX Upgrade Acceptance Report](docs/PHASE3_4_REPORT.md)
 - [Phase 3.5 (`v0.4.5`) Scheduled Tasks & Proactive Agent Acceptance Report](docs/PHASE3_5_REPORT.md)
 - [Phase 3.6 (`v0.4.6`) Long-Term Memory & Personal Knowledge System Acceptance Report](docs/PHASE3_6_REPORT.md)
-- [On-Device LLM Runtime (`v0.4.7.1`)](docs/ON_DEVICE_LLM.md)
-- [Hybrid Model Router & Routing Policy (`v0.4.7.1`)](docs/HYBRID_ROUTER.md)
+- [On-Device LLM Runtime (`v0.4.7.2`)](docs/ON_DEVICE_LLM.md)
+- [Hybrid Model Router & Request-Level Routing Policy (`v0.4.7.2`)](docs/HYBRID_ROUTER.md)
 - [Phase 3.7 (`v0.4.7`) On-Device LLM & Hybrid Intelligence Acceptance Report](docs/PHASE3_7_REPORT.md)
 - [Phase 3.7.1 (`v0.4.7.1`) Hybrid Security & Stability Closure Report](docs/PHASE3_7_1_REPORT.md)
+- [Phase 3.7.2 (`v0.4.7.2`) Request-Level Authorization & Transaction Safety Closure Report](docs/PHASE3_7_2_REPORT.md)

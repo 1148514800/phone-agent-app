@@ -1,8 +1,8 @@
 # PAOS Hybrid Model Router (`docs/HYBRID_ROUTER.md`)
 
-Phase 3.7 (`v0.4.7`) and Phase 3.7.1 (`v0.4.7.1`) establish a clean separation between:
+Phase 3.7 (`v0.4.7`), Phase 3.7.1 (`v0.4.7.1`), and Phase 3.7.2 (`v0.4.7.2`) establish a clean separation between:
 - **`HybridModelRouter`** (`android/agent-core/.../HybridModelRouter.kt`): decides which execution target is best suited for the current task.
-- **`ModelRoutingPolicy`** (`android/agent-core/.../ModelRoutingPolicy.kt`): enforces whether an execution target (especially any outbound Cloud LLM call) is **currently authorized**, tracks a monotonic `revision`, and aborts in-flight cloud requests upon runtime revocation.
+- **`ModelRoutingPolicy`** (`android/agent-core/.../ModelRoutingPolicy.kt`): enforces whether an execution target (especially any outbound Cloud LLM call) is **currently authorized**, mints immutable **`TaskAuthorizationHandle`** ceilings, coordinates linearized request-level **`CloudRequestPermit`** lifecycles, tracks both policy `revision` and opaque **`credentialRevision`**, and aborts in-flight cloud requests upon runtime revocation.
 
 ```text
 User Request / Background Task / Connection Test
@@ -54,14 +54,20 @@ Every routing decision emits a privacy-safe `RoutingDecision`:
 
 ---
 
-## 3. Unified `ModelRoutingPolicy` & Live Runtime Revocation (Phase 3.7.1)
+## 3. Unified `ModelRoutingPolicy`, Linearized `CloudRequestPermit` & Immutable Task Ceiling (Phase 3.7.1 -> 3.7.2)
 
-All 4 external-model request origins (`FOREGROUND_CHAT`, `FOREGROUND_FALLBACK`, `BACKGROUND_PROACTIVE_AI`, `CONNECTION_TEST`) are guarded uniformly by `DefaultModelRoutingPolicy` and `PolicyEnforcingCloudModelProvider` + `OpenAiCompatibleModelProvider.preRequestAuthorizationGate`:
+All 4 external-model request origins (`FOREGROUND_CHAT`, `FOREGROUND_FALLBACK`, `BACKGROUND_PROACTIVE_AI`, `CONNECTION_TEST`) are guarded uniformly by `DefaultModelRoutingPolicy`, `PolicyEnforcingCloudModelProvider`, and `PermitAwareCloudModelProvider` (`OpenAiCompatibleModelProvider`):
 
-- Modifying `routingMode`, `allowCloudFallbackInLocalFirst`, `privacyRequiresLocalOnly`, or `cloudProviderFingerprint` atomically increments `ModelAuthorizationSnapshot.revision` under a single lock and notifies active cloud callers/transports.
-- Live re-checks execute at 6 critical checkpoints: (1) before foreground cloud dispatch, (2) before background proactive AI dispatch, (3) before local->cloud fallback (re-reading LIVE mode/fallback/network/provider state — never stale start-of-run snapshots), (4) before each subsequent multi-turn `AgentRuntime` cloud request, (5) immediately after async memory/egress confirmation dialogs return, and (6) on Cloud Connection Tests (`testConnection()` cannot bypass `LOCAL` or unauthorized `LOCAL_FIRST`).
-- On runtime revocation, active cloud sockets/SSE streams are immediately disconnected via `cancelActiveRequest()`, subsequent tools and turns are halted, and the task never auto-resumes. Data already transmitted to an external API prior to revocation cannot be recalled by the client.
-- Deterministic local rules and active on-device LLM inferences are unaffected by unrelated cloud configuration changes.
+- **Immutable Task Authorization Ceiling (`TaskAuthorizationContext` / `TaskAuthorizationHandle`)**: Captured once at task creation with `createdRoutingMode`, `cloudAllowedAtCreation`, `cloudFallbackAllowedAtCreation`, `createdPolicyRevision`, `boundProviderFingerprint`, and opaque `boundCredentialRevision`. Runtime updates can **ONLY restrict or permanently revoke** a running task — never retroactively grant cloud access to a task created under `LOCAL` or unauthorized `LOCAL_FIRST`, and never resurrect an old task if cloud mode is later re-enabled after revocation. Users can explicitly start a new message/task under the new settings.
+- **Linearized Request-Level Permit (`CloudRequestPermit`)**: Every outbound HTTP/SSE request (including Stage 1 & Stage 3 of `testConnection` and pre-output streaming fallbacks) acquires a unique permit binding `requestId`, `taskRunId`, `origin`, `policyRevision`, `providerFingerprint`, and `credentialRevision` through explicit states (`DENIED`, `REGISTERED`, `IN_FLIGHT`, `CANCELLED`, `COMPLETED`):
+  1. Acquire permit under fast in-memory `stateLock` (`REGISTERED`).
+  2. Prepare `HttpURLConnection` in memory & attach asynchronous `conn.disconnect()` cancellation hook.
+  3. **Linearization Point (`permit.tryEnterNetworkSend()`)**: Atomically transitions `REGISTERED -> IN_FLIGHT` under `stateLock` immediately before opening `conn.outputStream` (never holding `stateLock` across blocking socket I/O). If revocation won the race, transitions fail with zero network bytes sent.
+  4. On revocation (`routingMode`, `allowCloudFallbackInLocalFirst`, `privacyRequiresLocalOnly`, `providerFingerprint`, or `credentialRevision` change), `DefaultModelRoutingPolicy` marks matching permits `CANCELLED` under `stateLock` and executes socket `disconnect()` hooks strictly outside the lock so user revocation is never blocked by slow network reads.
+  5. `finally` guarantees `permit.completeOrRelease()` across normal completion, HTTP errors, timeouts, revocations, and coroutine cancellations (zero permit leaks).
+- **Independent Opaque `credentialRevision`**: Rotating, replacing, or clearing ONLY the API Key (even with identical provider/URL/model) increments `KeystoreSecretStore.credentialRevision()` and notifies `DefaultModelRoutingPolicy`, immediately revoking old tasks (`CLOUD_CREDENTIAL_CHANGED`) and preventing silent reuse of the new key. Plaintext API keys are never embedded in task authorizations, logs, UI, or reports.
+- **Objective Network Limitation**: Once a request has linearized into `IN_FLIGHT` and transmitted payload bytes over TCP/TLS to an external API, cancellation aborts the local stream and blocks all subsequent turns/tools, but the client cannot recall data already received by the remote server.
+- Deterministic local rules and active on-device LLM inferences are unaffected by unrelated cloud configuration changes or single-task cancellations.
 
 ---
 
