@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -91,7 +92,9 @@ fun MemoryManagementScreen(
     memoryManager: MemoryLifecycleManager,
     memorySettingsStore: MemorySettingsStore,
     modelState: ModelConfigState,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    embeddedInTab: Boolean = false,
+    openCreateTrigger: Int = 0
 ) {
     val entries by memoryRepository.observeAllEntries().collectAsState(initial = emptyList())
     val grants by memoryRepository.observeAllGrants().collectAsState(initial = emptyList())
@@ -105,6 +108,12 @@ fun MemoryManagementScreen(
     var editingEntry by remember { mutableStateOf<MemoryEntry?>(null) }
     var detailEntryId by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openCreateTrigger) {
+        if (openCreateTrigger > 0) {
+            showCreateEditor = true
+        }
+    }
 
     val now = System.currentTimeMillis()
     val activeCount = entries.count { it.isActiveAt(now) }
@@ -121,42 +130,11 @@ fun MemoryManagementScreen(
     }
     val detailEntry = detailEntryId?.let { id -> entries.firstOrNull { it.memoryId == id } }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_memory_back")) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_close)
-                        )
-                    }
-                },
-                title = {
-                    Text(
-                        text = stringResource(R.string.memory_screen_title),
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                actions = {
-                    IconButton(
-                        onClick = { showCreateEditor = true },
-                        modifier = Modifier.testTag("btn_new_memory")
-                    ) {
-                        Icon(
-                            Icons.Default.Add,
-                            contentDescription = stringResource(R.string.memory_btn_new)
-                        )
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
+    val bodyContent: @Composable (Modifier) -> Unit = { containerMod ->
         LazyColumn(
-            modifier = Modifier
+            modifier = containerMod
                 .fillMaxSize()
-                .padding(innerPadding)
-                .background(Color(0xFFF8FAFC))
+                .background(MaterialTheme.colorScheme.surface)
                 .padding(horizontal = 16.dp)
                 .testTag("screen_memory"),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -167,7 +145,7 @@ fun MemoryManagementScreen(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color.White)
+                    colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -287,6 +265,12 @@ fun MemoryManagementScreen(
                 }
             } else {
                 items(filteredEntries, key = { it.memoryId }) { entry ->
+                    val fgCloudGrantCount = grants.count { g ->
+                        g.memoryId == entry.memoryId &&
+                            g.enabled &&
+                            g.scope == MemoryGrantScope.FOREGROUND_CLOUD &&
+                            g.memoryRevision == entry.revision
+                    }
                     val bgGrantCount = grants.count { g ->
                         g.memoryId == entry.memoryId &&
                             g.enabled &&
@@ -295,6 +279,7 @@ fun MemoryManagementScreen(
                     }
                     MemoryListCard(
                         entry = entry,
+                        fgCloudGrantCount = fgCloudGrantCount,
                         bgGrantCount = bgGrantCount,
                         onClick = { detailEntryId = entry.memoryId }
                     )
@@ -302,6 +287,44 @@ fun MemoryManagementScreen(
             }
 
             item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+
+    if (embeddedInTab) {
+        bodyContent(Modifier)
+    } else {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = onBack, modifier = Modifier.testTag("btn_memory_back")) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_close)
+                            )
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = stringResource(R.string.memory_screen_title),
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { showCreateEditor = true },
+                            modifier = Modifier.testTag("btn_new_memory")
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = stringResource(R.string.memory_btn_new)
+                            )
+                        }
+                    }
+                )
+            }
+        ) { innerPadding ->
+            bodyContent(Modifier.padding(innerPadding))
         }
     }
 
@@ -412,6 +435,7 @@ fun MemoryManagementScreen(
 @Composable
 private fun MemoryListCard(
     entry: MemoryEntry,
+    fgCloudGrantCount: Int,
     bgGrantCount: Int,
     onClick: () -> Unit
 ) {
@@ -420,7 +444,7 @@ private fun MemoryListCard(
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .testTag("card_memory_${entry.memoryId}"),
-        colors = CardDefaults.cardColors(containerColor = Color.White)
+        colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
@@ -429,22 +453,35 @@ private fun MemoryListCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = Color(0xFFE0E7FF), shape = RoundedCornerShape(6.dp)) {
+                    Surface(color = paosInfoContainerColor(), shape = RoundedCornerShape(6.dp)) {
                         Text(
                             text = localizedMemoryCategory(entry.category),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF1E40AF),
+                            color = paosInfoContentColor(),
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                     Surface(
-                        color = if (entry.status == MemoryStatus.ACTIVE) Color(0xFFDCFCE7) else Color(0xFFF1F5F9),
+                        color = if (entry.status == MemoryStatus.ACTIVE) paosSuccessContainerColor() else paosSubtleContainerColor(),
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
                             text = localizedMemoryStatus(entry.status),
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (entry.status == MemoryStatus.ACTIVE) Color(0xFF166534) else Color(0xFF475569),
+                            color = if (entry.status == MemoryStatus.ACTIVE) paosSuccessContentColor() else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        color = if (fgCloudGrantCount > 0) paosWarningContainerColor() else paosSubtleContainerColor(),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (fgCloudGrantCount > 0) R.string.memory_scope_cloud_authorized else R.string.memory_scope_local_only
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (fgCloudGrantCount > 0) paosWarningContentColor() else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }

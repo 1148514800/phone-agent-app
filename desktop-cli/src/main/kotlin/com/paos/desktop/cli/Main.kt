@@ -282,15 +282,16 @@ class DesktopCliApp(
                     err("Device '$devId' is not paired.")
                     return 1
                 }
-                // Bind grant strictly to full peer certificate SHA-256 + local app scope + live tool definition digest
+                // Bind grant strictly to full peer certificate SHA-256 + local targetDeviceId + local app scope + live tool definition digest
+                val localKm = DeviceCertificateGenerator.loadOrCreateFileIdentity(
+                    paths.identityDir,
+                    "PAOS Mac Desktop",
+                    DeviceType.MAC_DESKTOP
+                )
+                val targetDevId = localKm.identity.deviceId
                 var boundAppScopeKey = ""
                 var boundToolDefHash = ""
                 if (appId == DesktopDemoProvider.APP_ID) {
-                    val localKm = DeviceCertificateGenerator.loadOrCreateFileIdentity(
-                        paths.identityDir,
-                        "PAOS Mac Desktop",
-                        DeviceType.MAC_DESKTOP
-                    )
                     val demo = DesktopDemoProvider(paths.demoDataDir, identityProvider = { localKm.identity })
                     val callableTools = demo.toCallableTools()
                     boundAppScopeKey = callableTools.firstOrNull()?.trustRef?.grantScopeKey.orEmpty()
@@ -309,8 +310,9 @@ class DesktopCliApp(
                         appId = appId,
                         toolName = toolName,
                         peerCertSha256 = peer.certSha256,
-                        targetAppScopeKey = boundAppScopeKey,
-                        toolDefinitionHash = boundToolDefHash
+                        targetAppScopeKey = boundAppScopeKey.ifBlank { null },
+                        toolDefinitionHash = boundToolDefHash.ifBlank { null },
+                        targetDeviceId = targetDevId
                     )
                     out("Granted tool '$toolName' on '$appId' to device '$devId' (bound to cert ${peer.certSha256.take(12)}...).")
                 }
@@ -332,7 +334,8 @@ class DesktopCliApp(
                         appId = appId,
                         classification = cls,
                         peerCertSha256 = peer.certSha256,
-                        targetAppScopeKey = boundAppScopeKey
+                        targetAppScopeKey = boundAppScopeKey.ifBlank { null },
+                        targetDeviceId = targetDevId
                     )
                     out("Granted cross-device egress '${cls.name.lowercase()}' on '$appId' to device '$devId'.")
                 }

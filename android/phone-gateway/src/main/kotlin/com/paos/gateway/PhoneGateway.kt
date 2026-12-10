@@ -239,7 +239,8 @@ class PhoneGateway(
                                     status = AppConnectionStatus.CONNECTED,
                                     statusDetail = "Verified & pinned (${cand.toolsList.tools.size} tools)",
                                     tools = cand.toolsList.tools,
-                                    identity = cand.identity
+                                    identity = cand.identity,
+                                    instanceGeneration = cand.describe.instanceGeneration
                                 )
                             )
                         } else {
@@ -280,7 +281,8 @@ class PhoneGateway(
                             status = AppConnectionStatus.CONNECTED,
                             statusDetail = "Verified & connected (${only.toolsList.tools.size} tools)",
                             tools = only.toolsList.tools,
-                            identity = only.identity
+                            identity = only.identity,
+                            instanceGeneration = only.describe.instanceGeneration
                         )
                     )
                 } else {
@@ -309,6 +311,25 @@ class PhoneGateway(
             _apps.value = sorted
             sorted
         }
+
+    /**
+     * Queries the target APP's LIVE data-lifecycle generation UUID via `app/describe` over Binder
+     * (Phase 3.8 Section 3.2 Problem B). Detects `pm clear` / APP data wipe even within the same Gateway session!
+     */
+    suspend fun queryLiveAppInstanceGeneration(
+        appId: String,
+        timeoutMs: Long = 2_000L
+    ): String? {
+        val route = routesByAppId[appId] ?: return null
+        val client = AapClient(route.endpoint.transport)
+        val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = emptySet())
+        val env = runCatching { client.describe(caller, timeoutMs = timeoutMs) }.getOrNull()
+            ?: return null
+        if (!env.isSuccess) return null
+        val desc = runCatching { client.decodeDescribe(env) }.getOrNull() ?: return null
+        if (desc.appId != appId) return null
+        return desc.instanceGeneration
+    }
 
     /**
      * Sole production entry point for invoking an app tool.

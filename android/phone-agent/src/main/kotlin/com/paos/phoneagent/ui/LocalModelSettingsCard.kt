@@ -52,7 +52,7 @@ fun HybridRoutingModeCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().testTag("card_routing_mode"),
-        colors = CardDefaults.cardColors(containerColor = Color.White)
+        colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
@@ -102,6 +102,11 @@ fun HybridRoutingModeCard(
                     }
                 }
             }
+            Text(
+                text = stringResource(R.string.routing_mode_local_readonly_note),
+                style = MaterialTheme.typography.labelSmall,
+                color = paosInfoContentColor()
+            )
         }
     }
 }
@@ -149,7 +154,7 @@ fun LocalModelSettingsCard(
 
     Card(
         modifier = Modifier.fillMaxWidth().testTag("card_local_model"),
-        colors = CardDefaults.cardColors(containerColor = Color.White)
+        colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
@@ -448,6 +453,11 @@ fun LocalModelSettingsCard(
                     }
                 }
             }
+            Text(
+                text = stringResource(R.string.routing_mode_local_readonly_note),
+                style = MaterialTheme.typography.labelSmall,
+                color = paosInfoContentColor()
+            )
         }
     }
 }

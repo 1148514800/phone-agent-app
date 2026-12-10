@@ -94,3 +94,9 @@ When an on-device run fails at runtime, `HybridModelRouter.evaluateFallbackAfter
     - In **`LOCAL`** mode: blocked and recorded as `TaskRunStatus.SKIPPED` (`STRICT_LOCAL_BACKGROUND_DEFERRED`).
     - In **`LOCAL_FIRST`** mode with `allowCloudFallbackInLocalFirst == false`: blocked and recorded as `TaskRunStatus.SKIPPED` (`LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED`) — zero silent cloud bypass.
     - If cloud authorization is revoked mid-run during a multi-turn background AI task, the active cloud socket and subsequent turns are immediately cancelled.
+
+---
+
+## Phase 3.8 (`v0.4.8`) Router Refinement
+
+- **Interrogative Schedule Queries**: Added explicit interrogative read cues (`什么安排`, `哪些安排`, `有什么安排`, `有哪些安排`) and tightened `MUTATING_WRITE_PATTERNS` lookbehind so natural queries such as `"我今天下午有什么安排吗？"` classify as `SIMPLE_READ_TOOL` (`calendar`, routed to `LOCAL_LLM` in `LOCAL` / `LOCAL_FIRST` / `AUTO`), while mutating/destructive expressions (`"帮我安排今天下午的会议"`, `"把今天的日程改到明天"`, `"删除这个会议"`, `"取消下午的安排"`) continue to classify strictly as write/delete and remain `BLOCKED` (`LOCAL_WRITE_UNSUPPORTED`) in strict `LOCAL` mode.

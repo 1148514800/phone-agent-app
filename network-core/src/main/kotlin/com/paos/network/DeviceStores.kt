@@ -299,39 +299,48 @@ class FileDeviceTrustStore(
 }
 
 /**
- * Cryptographically bound Layer 2 tool grant (Phase 3.1 Section 3).
- * Binds peer deviceId + full 64-hex peer certificate SHA-256 + target appId (+ optional full targetAppScopeKey
- * and live toolDefinitionHash).
+ * Cryptographically bound Layer 2 tool grant (Phase 3.1 & Phase 3.8 Section 3.2 Problem A).
+ * Binds caller peerDeviceId + full 64-hex peerCertSha256 + targetDeviceId + target appId +
+ * toolName + targetAppScopeKey + live toolDefinitionHash + grantSchemaVersion + protocolVersion.
+ *
+ * Legacy v1 grants (or records missing required identity bindings) MUST NOT be auto-upgraded to valid;
+ * they fail closed (default DENY) and require explicit re-authorization!
  */
 @Serializable
 data class BoundToolGrant(
     val peerDeviceId: String,
     val peerCertSha256: String = "",
+    val targetDeviceId: String = "",
     val appId: String,
     val toolName: String,
     val targetAppScopeKey: String? = null,
-    val toolDefinitionHash: String? = null
+    val toolDefinitionHash: String? = null,
+    val grantSchemaVersion: Int = 1,
+    val protocolVersion: String = DeviceProtocol.PROTOCOL_VERSION
 )
 
 /**
- * Cryptographically bound Layer 3 cross-device data egress grant (Phase 3.1 Section 3).
+ * Cryptographically bound Layer 3 cross-device data egress grant (Phase 3.1 & Phase 3.8 Section 3.2 Problem A).
  */
 @Serializable
 data class BoundEgressGrant(
     val peerDeviceId: String,
     val peerCertSha256: String = "",
+    val targetDeviceId: String = "",
     val appId: String,
     val classification: DataClassification,
-    val targetAppScopeKey: String? = null
+    val targetAppScopeKey: String? = null,
+    val grantSchemaVersion: Int = 1,
+    val protocolVersion: String = DeviceProtocol.PROTOCOL_VERSION
 )
 
 @Serializable
 data class DevicePermissionSnapshot(
-    /** Legacy/display keys: "$peerDeviceId|$appId|$toolName" */
+    /** Display-only keys for UI indexing; NEVER used as an authorization bypass! */
     val toolGrants: Set<String> = emptySet(),
-    /** Legacy/display keys: "$peerDeviceId|$appId|${classification.name.lowercase()}" */
+    /** Display-only keys for UI indexing; NEVER used as an authorization bypass! */
     val egressGrants: Set<String> = emptySet(),
-    /** Authoritative Phase 3.1 bound grants carrying full cert SHA-256, target app scope, and tool definition digest. */
+    /** Authoritative bound grants carrying full identity & version bindings. */
     val boundToolGrants: List<BoundToolGrant> = emptyList(),
     val boundEgressGrants: List<BoundEgressGrant> = emptyList()
 )
@@ -340,8 +349,8 @@ interface DevicePermissionStore {
     val snapshot: StateFlow<DevicePermissionSnapshot>
 
     /**
-     * Authoritative Phase 3.1 verification binding full peer certificate SHA-256,
-     * target trusted app identity, and live tool definition digest.
+     * Authoritative verification binding full peer certificate SHA-256, target device ID,
+     * target trusted app identity, live tool definition digest, and grant schema version >= 2.
      */
     fun isToolAllowed(
         peerDeviceId: String,
@@ -349,7 +358,8 @@ interface DevicePermissionStore {
         toolName: String,
         peerCertSha256: String? = null,
         targetAppScopeKey: String? = null,
-        toolDefinitionHash: String? = null
+        toolDefinitionHash: String? = null,
+        targetDeviceId: String? = null
     ): Boolean
 
     fun grantTool(
@@ -358,7 +368,8 @@ interface DevicePermissionStore {
         toolName: String,
         peerCertSha256: String? = null,
         targetAppScopeKey: String? = null,
-        toolDefinitionHash: String? = null
+        toolDefinitionHash: String? = null,
+        targetDeviceId: String? = null
     )
 
     fun revokeTool(peerDeviceId: String, appId: String, toolName: String)
@@ -368,7 +379,8 @@ interface DevicePermissionStore {
         appId: String,
         classification: DataClassification,
         peerCertSha256: String? = null,
-        targetAppScopeKey: String? = null
+        targetAppScopeKey: String? = null,
+        targetDeviceId: String? = null
     ): Boolean
 
     fun grantDataEgress(
@@ -376,12 +388,19 @@ interface DevicePermissionStore {
         appId: String,
         classification: DataClassification,
         peerCertSha256: String? = null,
-        targetAppScopeKey: String? = null
+        targetAppScopeKey: String? = null,
+        targetDeviceId: String? = null
     )
 
     fun revokeDataEgress(peerDeviceId: String, appId: String, classification: DataClassification)
 
     fun revokeAllForDevice(peerDeviceId: String)
+
+    /** Counts legacy/ambiguous grants that fail strict v2 identity binding and require re-authorization. */
+    fun countInvalidatedLegacyGrants(): Int = 0
+
+    /** Purges legacy/ambiguous grants that cannot satisfy v2 identity binding. Returns count purged. */
+    fun purgeInvalidatedLegacyGrants(): Int = 0
 
     fun addToolRevocationListener(listener: (peerDeviceId: String, appId: String, toolName: String?) -> Unit)
 }
@@ -409,33 +428,40 @@ open class InMemoryDevicePermissionStore(
         toolName: String,
         peerCertSha256: String?,
         targetAppScopeKey: String?,
-        toolDefinitionHash: String?
+        toolDefinitionHash: String?,
+        targetDeviceId: String?
     ): Boolean {
+        if (peerDeviceId.isBlank() || appId.isBlank() || toolName.isBlank()) return false
         val snap = _snapshot.value
         val boundMatches = snap.boundToolGrants.filter {
             it.peerDeviceId == peerDeviceId && it.appId == appId && it.toolName == toolName
         }
-        if (boundMatches.isNotEmpty()) {
-            val normCert = peerCertSha256?.let { DeviceCertificateGenerator.normalizeFingerprint(it) }
-            return boundMatches.any { g ->
-                val certOk = when {
-                    normCert != null && g.peerCertSha256.isNotBlank() -> g.peerCertSha256 == normCert
-                    normCert == null -> true
-                    // Legacy grant without cert binding cannot satisfy strict cert-bound check unless migrated
-                    else -> g.peerCertSha256.isBlank()
-                }
-                val scopeOk = g.targetAppScopeKey == null || targetAppScopeKey == null || g.targetAppScopeKey == targetAppScopeKey
-                val defOk = g.toolDefinitionHash == null || toolDefinitionHash == null || g.toolDefinitionHash == toolDefinitionHash
-                certOk && scopeOk && defOk
+        // Phase 3.8 Section 3.2 Problem A: NEVER fall back to legacy unbound string-set `toolGrants`!
+        if (boundMatches.isEmpty()) return false
+
+        val normCert = peerCertSha256?.let { DeviceCertificateGenerator.normalizeFingerprint(it) }
+        return boundMatches.any { g ->
+            if (g.grantSchemaVersion < CURRENT_GRANT_SCHEMA_VERSION) return@any false
+            if (g.protocolVersion != DeviceProtocol.PROTOCOL_VERSION) return@any false
+            if (!isFullSha256Hex(g.peerCertSha256)) return@any false
+            val certOk = if (normCert != null) g.peerCertSha256 == normCert else true
+            val targetDevOk = if (targetDeviceId != null) {
+                g.targetDeviceId.isNotBlank() && g.targetDeviceId == targetDeviceId
+            } else {
+                true
             }
+            val scopeOk = if (targetAppScopeKey != null) {
+                !g.targetAppScopeKey.isNullOrBlank() && g.targetAppScopeKey == targetAppScopeKey
+            } else {
+                true
+            }
+            val defOk = if (toolDefinitionHash != null) {
+                !g.toolDefinitionHash.isNullOrBlank() && g.toolDefinitionHash == toolDefinitionHash
+            } else {
+                true
+            }
+            certOk && targetDevOk && scopeOk && defOk
         }
-        // Fallback strictly for unit tests using legacy key-only grants without cert binding
-        if (peerCertSha256 == null) {
-            return toolKey(peerDeviceId, appId, toolName) in snap.toolGrants
-        }
-        // If caller supplies a certSha256 (all production RPC paths do!), only accept legacy key if no bound grants exist
-        // AND only when no cert conflict exists (still strictly isolated per deviceId, and revoked on cert rotation).
-        return toolKey(peerDeviceId, appId, toolName) in snap.toolGrants
     }
 
     override fun grantTool(
@@ -444,10 +470,20 @@ open class InMemoryDevicePermissionStore(
         toolName: String,
         peerCertSha256: String?,
         targetAppScopeKey: String?,
-        toolDefinitionHash: String?
+        toolDefinitionHash: String?,
+        targetDeviceId: String?
     ) {
         synchronized(lock) {
-            val updated = applyGrantTool(_snapshot.value, peerDeviceId, appId, toolName, peerCertSha256, targetAppScopeKey, toolDefinitionHash)
+            val updated = applyGrantTool(
+                current = _snapshot.value,
+                peerDeviceId = peerDeviceId,
+                appId = appId,
+                toolName = toolName,
+                peerCertSha256 = peerCertSha256,
+                targetAppScopeKey = targetAppScopeKey,
+                toolDefinitionHash = toolDefinitionHash,
+                targetDeviceId = targetDeviceId
+            )
             persistUpdated(updated)
             _snapshot.value = updated
         }
@@ -467,25 +503,43 @@ open class InMemoryDevicePermissionStore(
         appId: String,
         classification: DataClassification,
         peerCertSha256: String?,
-        targetAppScopeKey: String?
+        targetAppScopeKey: String?,
+        targetDeviceId: String?
     ): Boolean = when (classification) {
         DataClassification.PUBLIC -> true
         // SENSITIVE data is NEVER persistently auto-exported across devices!
         DataClassification.SENSITIVE -> false
         DataClassification.METADATA, DataClassification.PRIVATE_CONTENT -> {
-            val snap = _snapshot.value
-            val boundMatches = snap.boundEgressGrants.filter {
-                it.peerDeviceId == peerDeviceId && it.appId == appId && it.classification == classification
-            }
-            if (boundMatches.isNotEmpty()) {
-                val normCert = peerCertSha256?.let { DeviceCertificateGenerator.normalizeFingerprint(it) }
-                boundMatches.any { g ->
-                    val certOk = normCert == null || g.peerCertSha256.isBlank() || g.peerCertSha256 == normCert
-                    val scopeOk = g.targetAppScopeKey == null || targetAppScopeKey == null || g.targetAppScopeKey == targetAppScopeKey
-                    certOk && scopeOk
-                }
+            if (peerDeviceId.isBlank() || appId.isBlank()) {
+                false
             } else {
-                egressKey(peerDeviceId, appId, classification) in snap.egressGrants
+                val snap = _snapshot.value
+                val boundMatches = snap.boundEgressGrants.filter {
+                    it.peerDeviceId == peerDeviceId && it.appId == appId && it.classification == classification
+                }
+                // Phase 3.8 Section 3.2 Problem A: NEVER fall back to legacy unbound string-set `egressGrants`!
+                if (boundMatches.isEmpty()) {
+                    false
+                } else {
+                    val normCert = peerCertSha256?.let { DeviceCertificateGenerator.normalizeFingerprint(it) }
+                    boundMatches.any { g ->
+                        if (g.grantSchemaVersion < CURRENT_GRANT_SCHEMA_VERSION) return@any false
+                        if (g.protocolVersion != DeviceProtocol.PROTOCOL_VERSION) return@any false
+                        if (!isFullSha256Hex(g.peerCertSha256)) return@any false
+                        val certOk = if (normCert != null) g.peerCertSha256 == normCert else true
+                        val targetDevOk = if (targetDeviceId != null) {
+                            g.targetDeviceId.isNotBlank() && g.targetDeviceId == targetDeviceId
+                        } else {
+                            true
+                        }
+                        val scopeOk = if (targetAppScopeKey != null) {
+                            !g.targetAppScopeKey.isNullOrBlank() && g.targetAppScopeKey == targetAppScopeKey
+                        } else {
+                            true
+                        }
+                        certOk && targetDevOk && scopeOk
+                    }
+                }
             }
         }
     }
@@ -495,13 +549,58 @@ open class InMemoryDevicePermissionStore(
         appId: String,
         classification: DataClassification,
         peerCertSha256: String?,
-        targetAppScopeKey: String?
+        targetAppScopeKey: String?,
+        targetDeviceId: String?
     ) {
         if (classification == DataClassification.SENSITIVE || classification == DataClassification.PUBLIC) return
         synchronized(lock) {
-            val updated = applyGrantEgress(_snapshot.value, peerDeviceId, appId, classification, peerCertSha256, targetAppScopeKey)
+            val updated = applyGrantEgress(
+                current = _snapshot.value,
+                peerDeviceId = peerDeviceId,
+                appId = appId,
+                classification = classification,
+                peerCertSha256 = peerCertSha256,
+                targetAppScopeKey = targetAppScopeKey,
+                targetDeviceId = targetDeviceId
+            )
             persistUpdated(updated)
             _snapshot.value = updated
+        }
+    }
+
+    override fun countInvalidatedLegacyGrants(): Int {
+        val snap = _snapshot.value
+        val validToolKeys = snap.boundToolGrants
+            .filter { isStrictlyValidBoundToolGrant(it) }
+            .map { toolKey(it.peerDeviceId, it.appId, it.toolName) }
+            .toSet()
+        val validEgressKeys = snap.boundEgressGrants
+            .filter { isStrictlyValidBoundEgressGrant(it) }
+            .map { egressKey(it.peerDeviceId, it.appId, it.classification) }
+            .toSet()
+        val badBoundTools = snap.boundToolGrants.count { !isStrictlyValidBoundToolGrant(it) }
+        val badBoundEgress = snap.boundEgressGrants.count { !isStrictlyValidBoundEgressGrant(it) }
+        val orphanLegacyTools = snap.toolGrants.count { it !in validToolKeys && snap.boundToolGrants.none { b -> toolKey(b.peerDeviceId, b.appId, b.toolName) == it } }
+        val orphanLegacyEgress = snap.egressGrants.count { it !in validEgressKeys && snap.boundEgressGrants.none { b -> egressKey(b.peerDeviceId, b.appId, b.classification) == it } }
+        return badBoundTools + badBoundEgress + orphanLegacyTools + orphanLegacyEgress
+    }
+
+    override fun purgeInvalidatedLegacyGrants(): Int {
+        return synchronized(lock) {
+            val beforeCount = countInvalidatedLegacyGrants()
+            if (beforeCount == 0) return@synchronized 0
+            val snap = _snapshot.value
+            val validTools = snap.boundToolGrants.filter { isStrictlyValidBoundToolGrant(it) }
+            val validEgress = snap.boundEgressGrants.filter { isStrictlyValidBoundEgressGrant(it) }
+            val cleaned = DevicePermissionSnapshot(
+                toolGrants = validTools.map { toolKey(it.peerDeviceId, it.appId, it.toolName) }.toSet(),
+                egressGrants = validEgress.map { egressKey(it.peerDeviceId, it.appId, it.classification) }.toSet(),
+                boundToolGrants = validTools,
+                boundEgressGrants = validEgress
+            )
+            persistUpdated(cleaned)
+            _snapshot.value = cleaned
+            beforeCount
         }
     }
 
@@ -536,19 +635,26 @@ open class InMemoryDevicePermissionStore(
         toolName: String,
         peerCertSha256: String?,
         targetAppScopeKey: String?,
-        toolDefinitionHash: String?
+        toolDefinitionHash: String?,
+        targetDeviceId: String? = null
     ): DevicePermissionSnapshot {
         val normCert = peerCertSha256?.let { DeviceCertificateGenerator.normalizeFingerprint(it) }.orEmpty()
+        require(isFullSha256Hex(normCert)) {
+            "Remote tool grant requires a valid 64-hex peer X.509 SHA-256 fingerprint."
+        }
         val filtered = current.boundToolGrants.filterNot {
             it.peerDeviceId == peerDeviceId && it.appId == appId && it.toolName == toolName
         }
         val newBound = BoundToolGrant(
             peerDeviceId = peerDeviceId,
             peerCertSha256 = normCert,
+            targetDeviceId = targetDeviceId.orEmpty(),
             appId = appId,
             toolName = toolName,
             targetAppScopeKey = targetAppScopeKey,
-            toolDefinitionHash = toolDefinitionHash
+            toolDefinitionHash = toolDefinitionHash,
+            grantSchemaVersion = CURRENT_GRANT_SCHEMA_VERSION,
+            protocolVersion = DeviceProtocol.PROTOCOL_VERSION
         )
         return current.copy(
             toolGrants = current.toolGrants + toolKey(peerDeviceId, appId, toolName),
@@ -574,18 +680,25 @@ open class InMemoryDevicePermissionStore(
         appId: String,
         classification: DataClassification,
         peerCertSha256: String?,
-        targetAppScopeKey: String?
+        targetAppScopeKey: String?,
+        targetDeviceId: String? = null
     ): DevicePermissionSnapshot {
         val normCert = peerCertSha256?.let { DeviceCertificateGenerator.normalizeFingerprint(it) }.orEmpty()
+        require(isFullSha256Hex(normCert)) {
+            "Cross-device data egress grant requires a valid 64-hex peer X.509 SHA-256 fingerprint."
+        }
         val filtered = current.boundEgressGrants.filterNot {
             it.peerDeviceId == peerDeviceId && it.appId == appId && it.classification == classification
         }
         val newBound = BoundEgressGrant(
             peerDeviceId = peerDeviceId,
             peerCertSha256 = normCert,
+            targetDeviceId = targetDeviceId.orEmpty(),
             appId = appId,
             classification = classification,
-            targetAppScopeKey = targetAppScopeKey
+            targetAppScopeKey = targetAppScopeKey,
+            grantSchemaVersion = CURRENT_GRANT_SCHEMA_VERSION,
+            protocolVersion = DeviceProtocol.PROTOCOL_VERSION
         )
         return current.copy(
             egressGrants = current.egressGrants + egressKey(peerDeviceId, appId, classification),
@@ -616,6 +729,27 @@ open class InMemoryDevicePermissionStore(
     }
 
     companion object {
+        const val CURRENT_GRANT_SCHEMA_VERSION = 2
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+
+        fun isFullSha256Hex(value: String?): Boolean =
+            !value.isNullOrBlank() && SHA256_HEX_REGEX.matches(value.lowercase())
+
+        fun isStrictlyValidBoundToolGrant(g: BoundToolGrant): Boolean =
+            g.grantSchemaVersion >= CURRENT_GRANT_SCHEMA_VERSION &&
+                g.protocolVersion == DeviceProtocol.PROTOCOL_VERSION &&
+                g.peerDeviceId.isNotBlank() &&
+                isFullSha256Hex(g.peerCertSha256) &&
+                g.appId.isNotBlank() &&
+                g.toolName.isNotBlank()
+
+        fun isStrictlyValidBoundEgressGrant(g: BoundEgressGrant): Boolean =
+            g.grantSchemaVersion >= CURRENT_GRANT_SCHEMA_VERSION &&
+                g.protocolVersion == DeviceProtocol.PROTOCOL_VERSION &&
+                g.peerDeviceId.isNotBlank() &&
+                isFullSha256Hex(g.peerCertSha256) &&
+                g.appId.isNotBlank()
+
         fun toolKey(peerDeviceId: String, appId: String, toolName: String): String =
             "$peerDeviceId|$appId|$toolName"
 
@@ -661,10 +795,11 @@ class FileDevicePermissionStore(
         toolName: String,
         peerCertSha256: String?,
         targetAppScopeKey: String?,
-        toolDefinitionHash: String?
+        toolDefinitionHash: String?,
+        targetDeviceId: String?
     ): Boolean {
         refreshFromDiskIfChanged()
-        return super.isToolAllowed(peerDeviceId, appId, toolName, peerCertSha256, targetAppScopeKey, toolDefinitionHash)
+        return super.isToolAllowed(peerDeviceId, appId, toolName, peerCertSha256, targetAppScopeKey, toolDefinitionHash, targetDeviceId)
     }
 
     override fun isDataEgressAllowed(
@@ -672,10 +807,11 @@ class FileDevicePermissionStore(
         appId: String,
         classification: DataClassification,
         peerCertSha256: String?,
-        targetAppScopeKey: String?
+        targetAppScopeKey: String?,
+        targetDeviceId: String?
     ): Boolean {
         refreshFromDiskIfChanged()
-        return super.isDataEgressAllowed(peerDeviceId, appId, classification, peerCertSha256, targetAppScopeKey)
+        return super.isDataEgressAllowed(peerDeviceId, appId, classification, peerCertSha256, targetAppScopeKey, targetDeviceId)
     }
 
     override fun grantTool(
@@ -684,11 +820,12 @@ class FileDevicePermissionStore(
         toolName: String,
         peerCertSha256: String?,
         targetAppScopeKey: String?,
-        toolDefinitionHash: String?
+        toolDefinitionHash: String?,
+        targetDeviceId: String?
     ) {
         val updated = AtomicLockedFile.updateAtomically(file) { raw ->
             val current = decodeSnapshotOrThrow(raw)
-            val next = applyGrantTool(current, peerDeviceId, appId, toolName, peerCertSha256, targetAppScopeKey, toolDefinitionHash)
+            val next = applyGrantTool(current, peerDeviceId, appId, toolName, peerCertSha256, targetAppScopeKey, toolDefinitionHash, targetDeviceId)
             next to AapCodec.json.encodeToString(DevicePermissionSnapshot.serializer(), next)
         }
         synchronized(lock) {
@@ -715,18 +852,43 @@ class FileDevicePermissionStore(
         appId: String,
         classification: DataClassification,
         peerCertSha256: String?,
-        targetAppScopeKey: String?
+        targetAppScopeKey: String?,
+        targetDeviceId: String?
     ) {
         if (classification == DataClassification.SENSITIVE || classification == DataClassification.PUBLIC) return
         val updated = AtomicLockedFile.updateAtomically(file) { raw ->
             val current = decodeSnapshotOrThrow(raw)
-            val next = applyGrantEgress(current, peerDeviceId, appId, classification, peerCertSha256, targetAppScopeKey)
+            val next = applyGrantEgress(current, peerDeviceId, appId, classification, peerCertSha256, targetAppScopeKey, targetDeviceId)
             next to AapCodec.json.encodeToString(DevicePermissionSnapshot.serializer(), next)
         }
         synchronized(lock) {
             replaceAllLocked(updated)
             lastLoadedSignature = fileSignature(file)
         }
+    }
+
+    override fun purgeInvalidatedLegacyGrants(): Int {
+        val (purged, updated) = AtomicLockedFile.updateAtomically(file) { raw ->
+            val current = decodeSnapshotOrThrow(raw)
+            val validTools = current.boundToolGrants.filter { isStrictlyValidBoundToolGrant(it) }
+            val validEgress = current.boundEgressGrants.filter { isStrictlyValidBoundEgressGrant(it) }
+            val cleaned = DevicePermissionSnapshot(
+                toolGrants = validTools.map { toolKey(it.peerDeviceId, it.appId, it.toolName) }.toSet(),
+                egressGrants = validEgress.map { egressKey(it.peerDeviceId, it.appId, it.classification) }.toSet(),
+                boundToolGrants = validTools,
+                boundEgressGrants = validEgress
+            )
+            val diff = (current.boundToolGrants.size - validTools.size) +
+                (current.boundEgressGrants.size - validEgress.size) +
+                (current.toolGrants.size - cleaned.toolGrants.size).coerceAtLeast(0) +
+                (current.egressGrants.size - cleaned.egressGrants.size).coerceAtLeast(0)
+            (diff to cleaned) to AapCodec.json.encodeToString(DevicePermissionSnapshot.serializer(), cleaned)
+        }
+        synchronized(lock) {
+            replaceAllLocked(updated)
+            lastLoadedSignature = fileSignature(file)
+        }
+        return purged
     }
 
     override fun revokeDataEgress(peerDeviceId: String, appId: String, classification: DataClassification) {

@@ -4,8 +4,10 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.paos.agent.core.BoundCredentialSnapshot
 import com.paos.model.openai.EndpointUrlNormalizer
 import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -25,21 +27,27 @@ import javax.crypto.spec.GCMParameterSpec
 open class KeystoreSecretStore(context: Context?) {
     private val prefs = context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val revLock = Any()
+    private val cachedRevision = AtomicLong(loadOrMigrateInitialRevision())
 
-    open fun credentialRevision(): Long = synchronized(revLock) {
+    private fun loadOrMigrateInitialRevision(): Long = synchronized(revLock) {
         val p = prefs ?: return 0L
         if (p.contains(KEY_CREDENTIAL_REVISION)) {
             p.getLong(KEY_CREDENTIAL_REVISION, 0L)
         } else {
-            // Safe upgrade migration from pre-v0.4.7.2 installs:
-            // assign revision 1 if a bound ciphertext already exists, else 0.
             val migrated = if (!p.getString(KEY_CIPHERTEXT, null).isNullOrBlank()) 1L else 0L
             p.edit().putLong(KEY_CREDENTIAL_REVISION, migrated).commit()
             migrated
         }
     }
 
-    open fun saveApiKey(apiKey: String, boundBaseUrl: String) {
+    /** Fast, lock-free read of the current persisted opaque monotonic credential revision. */
+    open fun credentialRevision(): Long = cachedRevision.get()
+
+    /**
+     * Atomically encrypts & commits API Key + boundBaseUrl + incremented [credentialRevision].
+     * Returns `false` on persistence failure without advancing [cachedRevision] or leaving stale partial state.
+     */
+    open fun saveApiKey(apiKey: String, boundBaseUrl: String): Boolean {
         val cleanKey = apiKey.trim()
         val normUrl = normalizeUrl(boundBaseUrl)
         require(cleanKey.isNotEmpty()) { "API key must not be empty" }
@@ -54,23 +62,32 @@ open class KeystoreSecretStore(context: Context?) {
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
 
-        synchronized(revLock) {
-            val nextRev = credentialRevision() + 1L
-            prefs?.edit()
+        return synchronized(revLock) {
+            val nextRev = cachedRevision.get() + 1L
+            val committed = prefs?.edit()
                 ?.putString(KEY_CIPHERTEXT, Base64.encodeToString(combined, Base64.NO_WRAP))
                 ?.putString(KEY_BOUND_URL, normUrl)
                 ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
-                ?.commit()
+                ?.commit() ?: true
+            if (committed) {
+                cachedRevision.set(nextRev)
+            }
+            committed
         }
     }
 
-    open fun getApiKeyForBaseUrl(baseUrl: String): String? {
+    /**
+     * Atomically reads `(apiKey, boundBaseUrl, credentialRevision)` under [revLock] so a caller can
+     * NEVER observe a newly rotated API key paired with an older revision.
+     */
+    open fun readCredentialSnapshot(baseUrl: String): BoundCredentialSnapshot? = synchronized(revLock) {
         val p = prefs ?: return null
         val boundUrl = p.getString(KEY_BOUND_URL, null) ?: return null
         if (boundUrl != normalizeUrl(baseUrl)) return null
         val encoded = p.getString(KEY_CIPHERTEXT, null) ?: return null
+        val rev = cachedRevision.get()
 
-        return runCatching {
+        val plaintext = runCatching {
             val combined = Base64.decode(encoded, Base64.NO_WRAP)
             if (combined.size <= GCM_IV_BYTES) return null
             val iv = combined.copyOfRange(0, GCM_IV_BYTES)
@@ -78,27 +95,50 @@ open class KeystoreSecretStore(context: Context?) {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        }.getOrNull()
+        }.getOrNull() ?: return null
+
+        BoundCredentialSnapshot(
+            apiKey = plaintext,
+            boundBaseUrl = boundUrl,
+            credentialRevision = rev
+        )
     }
 
-    open fun hasApiKeyBoundTo(baseUrl: String): Boolean {
+    /**
+     * Atomically reads the credential snapshot ONLY IF its persisted revision exactly equals [expectedRevision].
+     * Prevents an older task from ever reading a newly rotated API Key during concurrent rotation.
+     */
+    open fun readCredentialSnapshotForRevision(
+        baseUrl: String,
+        expectedRevision: Long
+    ): BoundCredentialSnapshot? = synchronized(revLock) {
+        if (cachedRevision.get() != expectedRevision) return null
+        val snap = readCredentialSnapshot(baseUrl) ?: return null
+        if (snap.credentialRevision != expectedRevision) null else snap
+    }
+
+    open fun getApiKeyForBaseUrl(baseUrl: String): String? = readCredentialSnapshot(baseUrl)?.apiKey
+
+    open fun hasApiKeyBoundTo(baseUrl: String): Boolean = synchronized(revLock) {
         val p = prefs ?: return false
         val boundUrl = p.getString(KEY_BOUND_URL, null) ?: return false
         val encoded = p.getString(KEY_CIPHERTEXT, null) ?: return false
-        return boundUrl == normalizeUrl(baseUrl) && encoded.isNotBlank()
+        boundUrl == normalizeUrl(baseUrl) && encoded.isNotBlank()
     }
 
-    open fun boundBaseUrl(): String? = prefs?.getString(KEY_BOUND_URL, null)
+    open fun boundBaseUrl(): String? = synchronized(revLock) { prefs?.getString(KEY_BOUND_URL, null) }
 
-    open fun clearApiKey() {
-        synchronized(revLock) {
-            val nextRev = credentialRevision() + 1L
-            prefs?.edit()
-                ?.remove(KEY_CIPHERTEXT)
-                ?.remove(KEY_BOUND_URL)
-                ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
-                ?.commit()
+    open fun clearApiKey(): Boolean = synchronized(revLock) {
+        val nextRev = cachedRevision.get() + 1L
+        val committed = prefs?.edit()
+            ?.remove(KEY_CIPHERTEXT)
+            ?.remove(KEY_BOUND_URL)
+            ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
+            ?.commit() ?: true
+        if (committed) {
+            cachedRevision.set(nextRev)
         }
+        committed
     }
 
     private fun getOrCreateSecretKey(): SecretKey {

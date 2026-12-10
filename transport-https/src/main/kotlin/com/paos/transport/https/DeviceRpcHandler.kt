@@ -83,7 +83,8 @@ data class LocalAppDescriptorSnapshot(
  */
 fun createLiveRemoteAuthorizationVerifier(
     trustStore: DeviceTrustStore,
-    permissionStore: DevicePermissionStore
+    permissionStore: DevicePermissionStore,
+    localDeviceIdProvider: () -> String? = { null }
 ): RemoteAuthorizationVerifier = RemoteAuthorizationVerifier { caller, trustRef, tool, stage ->
     val livePeer = trustStore.findByDeviceId(caller.deviceId)
         ?: return@RemoteAuthorizationVerifier RemoteAuthorizationCheckResult.denied(
@@ -107,7 +108,8 @@ fun createLiveRemoteAuthorizationVerifier(
         toolName = tool.aapToolName,
         peerCertSha256 = actualCert,
         targetAppScopeKey = trustRef.grantScopeKey,
-        toolDefinitionHash = toolDefHash
+        toolDefinitionHash = toolDefHash,
+        targetDeviceId = localDeviceIdProvider()
     )
     if (!toolAllowed) {
         return@RemoteAuthorizationVerifier RemoteAuthorizationCheckResult.denied(
@@ -144,7 +146,7 @@ class SecureDeviceRpcBackend(
     init {
         if (deviceTrustStore != null) {
             secureToolExecutor.remoteAuthorizationVerifier =
-                createLiveRemoteAuthorizationVerifier(deviceTrustStore, devicePermissionStore)
+                createLiveRemoteAuthorizationVerifier(deviceTrustStore, devicePermissionStore) { localIdentityProvider().deviceId }
             deviceTrustStore.addRevocationListener { peerDeviceId ->
                 secureToolExecutor.cancelPendingRequestsForDevice(peerDeviceId, "DEVICE_NOT_PAIRED")
             }
@@ -167,6 +169,7 @@ class SecureDeviceRpcBackend(
     }
 
     override suspend fun listAppsForPeer(peer: TrustedPeerDevice): List<RemoteAppSummary> {
+        val localDevId = localIdentityProvider().deviceId
         return localAppsProvider().map { app ->
             val grantedTools = app.tools
                 .filter { tool ->
@@ -176,7 +179,8 @@ class SecureDeviceRpcBackend(
                         toolName = tool.aapToolName,
                         peerCertSha256 = peer.certSha256,
                         targetAppScopeKey = tool.trustRef.grantScopeKey,
-                        toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(tool)
+                        toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(tool),
+                        targetDeviceId = localDevId
                     )
                 }
                 .map { it.aapToolName }
@@ -202,7 +206,8 @@ class SecureDeviceRpcBackend(
                     toolName = tool.aapToolName,
                     peerCertSha256 = peer.certSha256,
                     targetAppScopeKey = tool.trustRef.grantScopeKey,
-                    toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(tool)
+                    toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(tool),
+                    targetDeviceId = id.deviceId
                 )
             }
             .map { it.aapToolName }
@@ -258,7 +263,8 @@ class SecureDeviceRpcBackend(
                 toolName = params.toolName,
                 peerCertSha256 = peer.certSha256,
                 targetAppScopeKey = callableTool.trustRef.grantScopeKey,
-                toolDefinitionHash = toolDefHash
+                toolDefinitionHash = toolDefHash,
+                targetDeviceId = localId.deviceId
             )
         ) {
             return DeviceRpcCallOutcome.Error(
@@ -302,6 +308,7 @@ class SecureDeviceRpcBackend(
                 "CLIENT_DISCONNECTED" -> DeviceErrorType.CLIENT_DISCONNECTED
                 "SERVER_STOPPED" -> DeviceErrorType.SERVER_STOPPED
                 "TOOL_DEFINITION_CHANGED" -> DeviceErrorType.TOOL_DEFINITION_CHANGED
+                "APP_INSTANCE_CHANGED" -> DeviceErrorType.APP_INSTANCE_CHANGED
                 "MANUAL_VERIFICATION_REQUIRED" -> DeviceErrorType.MANUAL_VERIFICATION_REQUIRED
                 else -> DeviceErrorType.EXECUTION_FAILED
             }
@@ -316,12 +323,13 @@ class SecureDeviceRpcBackend(
         if (!res.isSuccess) {
             val errType = when (res.status) {
                 ToolExecutionStatus.BUSINESS_REJECTED -> DeviceErrorType.BUSINESS_REJECTED
-                ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN, ToolExecutionStatus.OUTCOME_UNKNOWN -> DeviceErrorType.OUTCOME_UNKNOWN
+                ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN -> DeviceErrorType.EXECUTION_TIMEOUT
+                ToolExecutionStatus.OUTCOME_UNKNOWN -> DeviceErrorType.OUTCOME_UNKNOWN
                 ToolExecutionStatus.IDEMPOTENCY_CONFLICT -> DeviceErrorType.IDEMPOTENCY_CONFLICT
                 ToolExecutionStatus.INVALID_ARGUMENTS -> DeviceErrorType.INVALID_ARGUMENTS
                 ToolExecutionStatus.DENIED_PERMISSION -> DeviceErrorType.DEVICE_PERMISSION_DENIED
                 ToolExecutionStatus.DENIED_UNAVAILABLE -> DeviceErrorType.APP_UNAVAILABLE
-                else -> DeviceErrorType.EXECUTION_FAILED
+                else -> if (res.errorType == "APP_INSTANCE_CHANGED") DeviceErrorType.APP_INSTANCE_CHANGED else DeviceErrorType.EXECUTION_FAILED
             }
             return DeviceRpcCallOutcome.Error(
                 errorType = errType,
@@ -341,7 +349,8 @@ class SecureDeviceRpcBackend(
                 appId = app.appId,
                 classification = effectiveClassification,
                 peerCertSha256 = peer.certSha256,
-                targetAppScopeKey = callableTool.trustRef.grantScopeKey
+                targetAppScopeKey = callableTool.trustRef.grantScopeKey,
+                targetDeviceId = localId.deviceId
             )
         ) {
             true

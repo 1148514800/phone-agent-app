@@ -80,11 +80,11 @@ class Phase32LocalizationE2eTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("应用语言").fetchSemanticsNodes().isNotEmpty()
         }
-        // Bottom nav and Settings card render natural Chinese terminology
+        // Bottom nav (Phase 3.8 5-tab IA) and Settings card render natural Chinese terminology
         composeRule.onNodeWithText("聊天").assertIsDisplayed()
         composeRule.onNodeWithText("应用").assertIsDisplayed()
-        composeRule.onNodeWithText("设备").assertIsDisplayed()
-        composeRule.onNodeWithText("应用语言").assertIsDisplayed()
+        composeRule.onNodeWithText("记忆").assertIsDisplayed()
+        composeRule.onNodeWithText("应用语言").performScrollTo().assertIsDisplayed()
 
         // 3. Switch to English -> UI updates immediately while remaining on Settings tab
         composeRule.onNodeWithTag("option_lang_en").performScrollTo().performClick()
@@ -93,7 +93,7 @@ class Phase32LocalizationE2eTest {
         }
         composeRule.onNodeWithText("Chat").assertIsDisplayed()
         composeRule.onNodeWithText("Apps").assertIsDisplayed()
-        composeRule.onNodeWithText("Devices").assertIsDisplayed()
+        composeRule.onNodeWithText("Memory").assertIsDisplayed()
 
         // 4. Restore Follow System
         composeRule.onNodeWithTag("option_lang_system").performScrollTo().performClick()

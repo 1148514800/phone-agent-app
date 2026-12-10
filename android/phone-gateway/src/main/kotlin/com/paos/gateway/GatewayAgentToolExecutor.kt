@@ -160,6 +160,15 @@ class GatewayAgentToolExecutor(
         }
     }
 
+    override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String? {
+        val liveApp = gateway.apps.value.firstOrNull {
+            it.status == AppConnectionStatus.CONNECTED &&
+                it.appId == trustRef.appId &&
+                it.identity.grantScopeKey == trustRef.grantScopeKey
+        } ?: return null
+        return gateway.queryLiveAppInstanceGeneration(liveApp.appId) ?: liveApp.instanceGeneration
+    }
+
     private fun DiscoveredApp.toTrustRef(): AgentAppTrustRef = AgentAppTrustRef(
         deviceId = identity.deviceId,
         transportKind = identity.transportKind,

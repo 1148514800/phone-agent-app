@@ -169,6 +169,14 @@ class CompositeDeviceToolExecutor(
         return IdempotencyRecordPresence.UNKNOWN
     }
 
+    override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String? {
+        val localDevId = localDeviceIdProvider()
+        if (trustRef.transportKind != "https-mtls" || trustRef.deviceId == localDevId) {
+            return localExecutor.queryAppInstanceGeneration(trustRef)
+        }
+        return null
+    }
+
     override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
         val localDevId = localDeviceIdProvider()
         if (request.trustRef.transportKind != "https-mtls" || request.trustRef.deviceId == localDevId) {
@@ -220,25 +228,39 @@ class CompositeDeviceToolExecutor(
             is RemoteRpcResult.Success -> {
                 trustStore.recordConnectionStatus(peer.deviceId, "ONLINE")
                 val r = rpcResult.value
-                val egressDenied = r.egressStatus == EgressStatus.DENIED
-                AgentToolCallResult(
-                    status = if (r.replayed) ToolExecutionStatus.REPLAYED else ToolExecutionStatus.SUCCESS,
-                    output = if (egressDenied) null else r.output,
-                    durationMs = durationMs,
-                    remoteEgressDenied = egressDenied,
-                    remoteEgressMessage = r.egressMessage
-                )
+                // Defense-in-depth (Phase 3.8 Section 3.2 Problem C): never map non-success/uncertain result as SUCCESS!
+                if (!r.executionSucceeded || r.outcomeUncertain || (r.status != "SUCCESS" && r.status != "REPLAYED")) {
+                    AgentToolCallResult(
+                        status = if (r.outcomeUncertain || isWrite) ToolExecutionStatus.OUTCOME_UNKNOWN else ToolExecutionStatus.FAILED,
+                        errorType = if (r.outcomeUncertain || isWrite) DeviceErrorType.OUTCOME_UNKNOWN.name else DeviceErrorType.EXECUTION_FAILED.name,
+                        safeErrorMessage = r.egressMessage ?: "Remote response did not confirm successful execution (status=${r.status}).",
+                        durationMs = durationMs
+                    )
+                } else {
+                    val egressDenied = r.egressStatus == EgressStatus.DENIED
+                    AgentToolCallResult(
+                        status = if (r.replayed) ToolExecutionStatus.REPLAYED else ToolExecutionStatus.SUCCESS,
+                        output = if (egressDenied) null else r.output,
+                        durationMs = durationMs,
+                        remoteEgressDenied = egressDenied,
+                        remoteEgressMessage = r.egressMessage
+                    )
+                }
             }
             is RemoteRpcResult.Failure -> {
                 if (rpcResult.preSendFailure) {
                     trustStore.recordConnectionStatus(peer.deviceId, "OFFLINE")
                 }
                 val mappedStatus = when {
-                    rpcResult.outcomeUncertain -> ToolExecutionStatus.OUTCOME_UNKNOWN
+                    rpcResult.errorType == DeviceErrorType.EXECUTION_TIMEOUT && (rpcResult.outcomeUncertain || isWrite) ->
+                        ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN
+                    rpcResult.outcomeUncertain || rpcResult.errorType == DeviceErrorType.OUTCOME_UNKNOWN ->
+                        ToolExecutionStatus.OUTCOME_UNKNOWN
                     rpcResult.errorType == DeviceErrorType.BUSINESS_REJECTED -> ToolExecutionStatus.BUSINESS_REJECTED
                     rpcResult.errorType == DeviceErrorType.DEVICE_PERMISSION_DENIED ||
                         rpcResult.errorType == DeviceErrorType.CROSS_DEVICE_EGRESS_DENIED ||
                         rpcResult.errorType == DeviceErrorType.DEVICE_NOT_PAIRED ||
+                        rpcResult.errorType == DeviceErrorType.DEVICE_IDENTITY_MISMATCH ||
                         rpcResult.errorType == DeviceErrorType.USER_APPROVAL_REJECTED ||
                         rpcResult.errorType == DeviceErrorType.USER_APPROVAL_EXPIRED -> ToolExecutionStatus.DENIED_PERMISSION
                     rpcResult.errorType == DeviceErrorType.IDEMPOTENCY_CONFLICT -> ToolExecutionStatus.IDEMPOTENCY_CONFLICT

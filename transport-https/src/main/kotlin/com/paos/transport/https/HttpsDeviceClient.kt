@@ -171,60 +171,130 @@ class HttpsDeviceClient(
         )
         if (rawRes !is RemoteRpcResult.Success) return rawRes
 
-        // Phase 3.1 Section 4: Strict tool identity, status, egress consistency, and outputSchema verification!
+        // Phase 3.1 & Phase 3.8 Section 3.2 Problem C:
+        // Strict tool identity, executionSucceeded, outcomeUncertain, status, egress consistency, and outputSchema verification!
+        // NEVER treat HTTP 200 JSON-RPC "result" with failure/uncertain/contradictory fields as execution success!
         val result = rawRes.value
-        val validationError = validateToolCallResult(
+        val failureOutcome = evaluateToolCallResultFailure(
             result = result,
             expectedDeviceId = peer.deviceId,
             expectedAppId = appId,
             expectedToolName = toolName,
-            expectedOutputSchema = expectedOutputSchema
+            expectedOutputSchema = expectedOutputSchema,
+            isWrite = isWrite
         )
-        if (validationError != null) {
-            return RemoteRpcResult.Failure(
-                errorType = if (isWrite) DeviceErrorType.OUTCOME_UNKNOWN else DeviceErrorType.PROTOCOL_RESPONSE_INVALID,
-                safeMessage = if (isWrite) {
-                    "Write response failed protocol/schema validation ($validationError); marking OUTCOME_UNKNOWN."
-                } else {
-                    "Remote tool response rejected: $validationError"
-                },
-                outcomeUncertain = isWrite
-            )
+        if (failureOutcome != null) {
+            return failureOutcome
         }
         return rawRes
     }
 
-    private fun validateToolCallResult(
+    private fun evaluateToolCallResultFailure(
         result: DeviceToolCallResult,
         expectedDeviceId: String,
         expectedAppId: String,
         expectedToolName: String,
-        expectedOutputSchema: JsonObject?
-    ): String? {
+        expectedOutputSchema: JsonObject?,
+        isWrite: Boolean
+    ): RemoteRpcResult.Failure? {
         if (result.protocolVersion != DeviceProtocol.PROTOCOL_VERSION) {
-            return "protocolVersion mismatch (expected=${DeviceProtocol.PROTOCOL_VERSION}, actual=${result.protocolVersion})"
+            return protocolInvalidFailure(
+                isWrite,
+                "protocolVersion mismatch (expected=${DeviceProtocol.PROTOCOL_VERSION}, actual=${result.protocolVersion})",
+                200
+            )
         }
         if (result.deviceId != expectedDeviceId) {
-            return "deviceId mismatch (expected=$expectedDeviceId, actual=${result.deviceId})"
+            return protocolInvalidFailure(
+                isWrite,
+                "deviceId mismatch (expected=$expectedDeviceId, actual=${result.deviceId})",
+                200
+            )
         }
         if (result.appId != expectedAppId) {
-            return "appId mismatch (expected=$expectedAppId, actual=${result.appId})"
+            return protocolInvalidFailure(
+                isWrite,
+                "appId mismatch (expected=$expectedAppId, actual=${result.appId})",
+                200
+            )
         }
         if (result.toolName != expectedToolName) {
-            return "toolName mismatch (expected=$expectedToolName, actual=${result.toolName})"
+            return protocolInvalidFailure(
+                isWrite,
+                "toolName mismatch (expected=$expectedToolName, actual=${result.toolName})",
+                200
+            )
         }
-        if (result.status !in VALID_TOOL_RESULT_STATUSES) {
-            return "invalid tool result status '${result.status}'"
+        // Explicitly reject non-success / uncertain execution results packed inside a 200 JSON-RPC result!
+        if (result.outcomeUncertain || result.status == "OUTCOME_UNKNOWN" || result.status == "TIMEOUT_OUTCOME_UNKNOWN") {
+            return RemoteRpcResult.Failure(
+                errorType = if (result.status == "TIMEOUT_OUTCOME_UNKNOWN") DeviceErrorType.EXECUTION_TIMEOUT else DeviceErrorType.OUTCOME_UNKNOWN,
+                safeMessage = SafeErrorSanitizer.sanitize(
+                    result.egressMessage,
+                    "Remote tool reported uncertain outcome (${result.status}); do not blindly repeat write."
+                ),
+                outcomeUncertain = true,
+                httpStatus = 200
+            )
+        }
+        if (!result.executionSucceeded) {
+            val mappedType = when (result.status) {
+                "BUSINESS_REJECTED" -> DeviceErrorType.BUSINESS_REJECTED
+                "INVALID_ARGUMENTS" -> DeviceErrorType.INVALID_ARGUMENTS
+                "DENIED_PERMISSION", "DEVICE_PERMISSION_DENIED" -> DeviceErrorType.DEVICE_PERMISSION_DENIED
+                "DENIED_UNAVAILABLE", "APP_UNAVAILABLE" -> DeviceErrorType.APP_UNAVAILABLE
+                "USER_CANCELLED", "CLIENT_DISCONNECTED" -> DeviceErrorType.USER_CANCELLED
+                "IDEMPOTENCY_CONFLICT" -> DeviceErrorType.IDEMPOTENCY_CONFLICT
+                else -> DeviceErrorType.EXECUTION_FAILED
+            }
+            return RemoteRpcResult.Failure(
+                errorType = mappedType,
+                safeMessage = SafeErrorSanitizer.sanitize(
+                    result.egressMessage,
+                    "Remote tool execution did not succeed (status=${result.status}, executionSucceeded=false)."
+                ),
+                outcomeUncertain = false,
+                httpStatus = 200
+            )
+        }
+        if (result.status !in VALID_SUCCESS_TOOL_STATUSES) {
+            return protocolInvalidFailure(
+                isWrite,
+                "contradictory tool result: executionSucceeded=true but status='${result.status}'",
+                200
+            )
+        }
+        if (result.replayed != (result.status == "REPLAYED")) {
+            return protocolInvalidFailure(
+                isWrite,
+                "contradictory replay flags: status='${result.status}' vs replayed=${result.replayed}",
+                200
+            )
         }
         val outObj = result.output
         if (result.egressStatus == EgressStatus.DENIED && outObj != null) {
-            return "protocol invariant violated: egressStatus=DENIED must have null output"
+            return protocolInvalidFailure(
+                isWrite,
+                "protocol invariant violated: egressStatus=DENIED must have null output",
+                200
+            )
+        }
+        if (result.egressStatus == EgressStatus.ALLOWED && outObj == null) {
+            return protocolInvalidFailure(
+                isWrite,
+                "protocol invariant violated: egressStatus=ALLOWED requires non-null JSON output",
+                200
+            )
         }
         if (expectedOutputSchema != null && result.egressStatus == EgressStatus.ALLOWED && outObj != null) {
             val violations = JsonSchemaValidator.validate(expectedOutputSchema, outObj)
             if (violations.isNotEmpty()) {
                 val first = violations.first()
-                return "outputSchema validation failed at ${first.path}: ${first.message}"
+                return protocolInvalidFailure(
+                    isWrite,
+                    "outputSchema validation failed at ${first.path}: ${first.message}",
+                    200
+                )
             }
         }
         return null
@@ -475,12 +545,23 @@ class HttpsDeviceClient(
 
             val detailsObj = errData["details"] as? JsonObject
             val detailsUnknown = detailsObj?.get("outcomeUnknown")?.jsonPrimitive?.booleanOrNull == true
-            val uncertain = mappedType == DeviceErrorType.OUTCOME_UNKNOWN || detailsUnknown
+            val uncertain = mappedType == DeviceErrorType.OUTCOME_UNKNOWN ||
+                (isWrite && mappedType == DeviceErrorType.EXECUTION_TIMEOUT) ||
+                detailsUnknown
             return RemoteRpcResult.Failure(
                 errorType = mappedType,
                 safeMessage = SafeErrorSanitizer.sanitize(errMsg, "Remote error (${mappedType.name})."),
                 outcomeUncertain = uncertain,
                 httpStatus = statusCode
+            )
+        }
+
+        // Phase 3.8 Section 3.2 Problem C: Non-2xx HTTP status can NEVER carry a trusted success result!
+        if (statusCode !in 200..299) {
+            return protocolInvalidFailure(
+                isWrite,
+                "Non-2xx HTTP status ($statusCode) returned a JSON-RPC result payload; refusing to treat as success.",
+                statusCode
             )
         }
 
@@ -559,7 +640,7 @@ class HttpsDeviceClient(
     }
 
     companion object {
-        private val VALID_TOOL_RESULT_STATUSES = setOf("SUCCESS", "REPLAYED", "FAILED", "OUTCOME_UNKNOWN")
+        private val VALID_SUCCESS_TOOL_STATUSES = setOf("SUCCESS", "REPLAYED")
         private val NULL_ID_ALLOWED_ERRORS = setOf(
             DeviceErrorType.PARSE_ERROR,
             DeviceErrorType.INVALID_REQUEST,

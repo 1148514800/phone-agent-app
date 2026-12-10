@@ -309,7 +309,8 @@ class Phase31SecurityClosureMtlsTest {
                 toolName = "todo.create",
                 peerCertSha256 = macKeys.identity.certSha256,
                 targetAppScopeKey = todoTrust.grantScopeKey,
-                toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(tool)
+                toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(tool),
+                targetDeviceId = phoneKeys.identity.deviceId
             )
             if (grantMetadataEgress) {
                 phonePerms.grantDataEgress(
@@ -317,7 +318,8 @@ class Phase31SecurityClosureMtlsTest {
                     appId = "paos.todo",
                     classification = DataClassification.METADATA,
                     peerCertSha256 = macKeys.identity.certSha256,
-                    targetAppScopeKey = todoTrust.grantScopeKey
+                    targetAppScopeKey = todoTrust.grantScopeKey,
+                    targetDeviceId = phoneKeys.identity.deviceId
                 )
             }
         }
@@ -776,7 +778,8 @@ class Phase31SecurityClosureMtlsTest {
                 toolName = "todo.create",
                 peerCertSha256 = sharedMacKeys.identity.certSha256,
                 targetAppScopeKey = h2.todoTrust.grantScopeKey,
-                toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(mutatedTool)
+                toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(mutatedTool),
+                targetDeviceId = h2.phoneKeys.identity.deviceId
             )
             val replayAfterDefChange = h2.macClient.callTool(
                 peer = h2.phonePeerForMac,
@@ -799,7 +802,8 @@ class Phase31SecurityClosureMtlsTest {
                 toolName = "todo.create",
                 peerCertSha256 = sharedMacKeys.identity.certSha256,
                 targetAppScopeKey = h2.todoTrust.grantScopeKey,
-                toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(origTool)
+                toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(origTool),
+                targetDeviceId = h2.phoneKeys.identity.deviceId
             )
 
             // --- Phase D: Target test app data cleared (MISSING) -> replay blocked with MANUAL_VERIFICATION_REQUIRED ---

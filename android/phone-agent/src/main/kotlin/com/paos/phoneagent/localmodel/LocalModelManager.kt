@@ -71,7 +71,8 @@ class LocalModelManager(
     cacheDirOverride: File? = null,
     private val availableDiskBytesProvider: (() -> Long)? = null,
     private val lowMemoryProvider: (() -> Boolean)? = null,
-    private val pssMbProvider: (() -> Int)? = null
+    private val pssMbProvider: (() -> Int)? = null,
+    private val legacyBackupRenameHook: ((File, File) -> Boolean)? = null
 ) {
     private val modelsDir: File = (modelsDirOverride ?: File(requireNotNull(context).filesDir, "local_models")).apply { mkdirs() }
     private val cacheDir: File = (cacheDirOverride ?: File(requireNotNull(context).cacheDir, "litert_lm_cache")).apply { mkdirs() }
@@ -82,6 +83,10 @@ class LocalModelManager(
     /** Deterministic test hook for simulating abrupt process termination (SIGKILL) at each import stage. */
     @Volatile
     internal var importCrashHookForTests: ((ImportTxStage) -> Unit)? = null
+
+    /** Deterministic test hook for injecting legacy `.backup` rename failure (Phase 3.8 Section 3.3). */
+    @Volatile
+    internal var legacyBackupRenameHookForTests: ((File, File) -> Boolean)? = null
 
     private val _status = MutableStateFlow(buildInitialSnapshot())
     val status: StateFlow<LocalModelStatusSnapshot> = _status.asStateFlow()
@@ -144,6 +149,7 @@ class LocalModelManager(
 
             val target = File(modelsDir, committedMeta.fileName)
             val legacyBackup = File(modelsDir, "${committedMeta.fileName}$BACKUP_SUFFIX")
+            val preservedFiles = mutableSetOf(committedMeta.fileName)
             var consistencyUnprovableReason: String? = null
 
             // 2. Legacy v0.4.7.1 `.backup` crash recovery using exact size + header + full SHA-256
@@ -155,10 +161,14 @@ class LocalModelManager(
                 } else {
                     val backupVerified = verifyFileMatchesMetadata(legacyBackup, committedMeta, verifyFullHash = true) == null
                     if (backupVerified) {
+                        // Phase 3.8 Section 3.3: NEVER delete a verified legacy backup if restoration fails!
+                        // Move bad target aside only temporarily or delete uncommitted bad target, then restore.
                         if (target.exists()) runCatching { target.delete() }
-                        val restored = legacyBackup.renameTo(target)
+                        val restored = (legacyBackupRenameHookForTests ?: legacyBackupRenameHook)?.invoke(legacyBackup, target)
+                            ?: legacyBackup.renameTo(target)
                         if (!restored) {
-                            consistencyUnprovableReason = "Failed to restore verified legacy backup file."
+                            preservedFiles.add(legacyBackup.name)
+                            consistencyUnprovableReason = "Failed to restore verified legacy backup file; verified backup was preserved for recovery."
                         }
                     } else {
                         runCatching { legacyBackup.delete() }
@@ -168,9 +178,9 @@ class LocalModelManager(
             }
 
             // 3. Delete any remaining unreferenced orphan files (uncommitted new immutable files,
-            //    obsolete old immutable files after commit, or stray legacy backups)
+            //    obsolete old immutable files after commit, or stray legacy backups), NEVER deleting [preservedFiles]!
             modelsDir.listFiles()?.forEach { f ->
-                if (f.name != committedMeta.fileName) {
+                if (f.name !in preservedFiles) {
                     hadInterruptedArtifacts = true
                     runCatching { f.delete() }
                 }
@@ -587,9 +597,16 @@ class LocalModelManager(
             if (!metadataCommitted) {
                 cleanupUncommittedImportFiles(stagingFile, immutableTargetFile)
             }
+            // Phase 3.8 Section 3.3: Reconcile in-memory state strictly against actual persisted metadata + disk!
+            val persistedMeta = runCatching { settingsStore.loadMetadata() }.getOrNull()
+            val persistedUsable = persistedMeta != null &&
+                verifyFileMatchesMetadata(resolveModelFile(persistedMeta), persistedMeta, verifyFullHash = false) == null
+            val reconciledPrevSnapshot = previousSnapshot.copy(
+                metadata = if (persistedUsable) persistedMeta else null
+            )
             restorePreviousSnapshotOnImportError(
-                previousSnapshot = previousSnapshot,
-                hadUsablePrevious = hadUsablePrevious,
+                previousSnapshot = reconciledPrevSnapshot,
+                hadUsablePrevious = persistedUsable,
                 reason = "Failed to import local model: ${t.message?.take(180) ?: t.javaClass.simpleName}",
                 incompatibleWhenNoPrevious = false
             )

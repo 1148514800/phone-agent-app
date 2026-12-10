@@ -1,5 +1,6 @@
 package com.paos.model.openai
 
+import com.paos.agent.core.BoundCredentialSnapshot
 import com.paos.agent.core.ChatRole
 import com.paos.agent.core.CloudDispatchTestHooks
 import com.paos.agent.core.CloudRequestPermit
@@ -142,7 +143,8 @@ class OpenAiCompatibleModelProvider(
     private val apiKeyProvider: () -> String,
     private val preRequestAuthorizationGate: (() -> String?)? = null,
     private val routingPolicy: ModelRoutingPolicy? = null,
-    private val dispatchTestHooks: CloudDispatchTestHooks? = null
+    private val dispatchTestHooks: CloudDispatchTestHooks? = null,
+    private val credentialSnapshotProvider: ((expectedRevision: Long?) -> BoundCredentialSnapshot?)? = null
 ) : PermitAwareCloudModelProvider {
 
     private data class PermitRequestSpec(
@@ -233,11 +235,10 @@ class OpenAiCompatibleModelProvider(
                 )
             }
         }
-        val apiKey = apiKeyProvider().trim()
-        if (apiKey.isBlank()) {
-            return ModelResult.Failure(
-                ModelError(ModelErrorType.AUTH_ERROR, "API Key is not configured or credential changed for '$providerName'.")
-            )
+        val resolvedKey = resolveAuthorizedApiKey(permitSpec)
+        val apiKey = when (resolvedKey) {
+            is ApiKeyResolution.Error -> return ModelResult.Failure(resolvedKey.error)
+            is ApiKeyResolution.Ok -> resolvedKey.apiKey
         }
         if (modelId.isBlank()) {
             return ModelResult.Failure(
@@ -325,11 +326,10 @@ class OpenAiCompatibleModelProvider(
                 )
             }
         }
-        val apiKey = apiKeyProvider().trim()
-        if (apiKey.isBlank()) {
-            return ModelResult.Failure(
-                ModelError(ModelErrorType.AUTH_ERROR, "API Key is not configured or credential changed for '$providerName'.")
-            )
+        val resolvedKey = resolveAuthorizedApiKey(permitSpec)
+        val apiKey = when (resolvedKey) {
+            is ApiKeyResolution.Error -> return ModelResult.Failure(resolvedKey.error)
+            is ApiKeyResolution.Ok -> resolvedKey.apiKey
         }
         if (modelId.isBlank()) {
             return ModelResult.Failure(
@@ -421,14 +421,14 @@ class OpenAiCompatibleModelProvider(
                 )
             }
         }
-        val apiKey = apiKeyProvider().trim()
-        if (apiKey.isBlank()) {
+        val resolvedKey = resolveAuthorizedApiKey(permitSpec)
+        if (resolvedKey is ApiKeyResolution.Error) {
             return ConnectionTestReport(
                 networkReachable = false,
                 authValid = false,
                 toolCallingSupported = false,
-                summary = "API Key is missing.",
-                error = ModelError(ModelErrorType.AUTH_ERROR, "API Key is missing.")
+                summary = resolvedKey.error.message,
+                error = resolvedKey.error
             )
         }
 
@@ -587,6 +587,62 @@ class OpenAiCompatibleModelProvider(
     internal fun buildCompletionsUrl(): String {
         val base = config.normalizedBaseUrl()
         return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+    }
+
+    private sealed class ApiKeyResolution {
+        data class Ok(val apiKey: String) : ApiKeyResolution()
+        data class Error(val error: ModelError) : ApiKeyResolution()
+    }
+
+    /**
+     * Atomically resolves the API Key bound to [PermitRequestSpec.taskAuth]'s exact `credentialRevision`
+     * (Phase 3.8 Section 3.1). Prevents an older task from ever reading a newly rotated key.
+     */
+    private fun resolveAuthorizedApiKey(permitSpec: PermitRequestSpec?): ApiKeyResolution {
+        val hooks = permitSpec?.testHooks ?: dispatchTestHooks
+        hooks?.onBeforeReadCredentialSnapshot?.invoke()
+
+        val snapProvider = credentialSnapshotProvider
+        if (snapProvider != null) {
+            val expectedRev = permitSpec?.taskAuth?.context?.boundCredentialRevision
+            val snap = snapProvider(expectedRev)
+            if (snap == null || snap.apiKey.isBlank()) {
+                return if (expectedRev != null) {
+                    permitSpec?.taskAuth?.markRevoked("CLOUD_CREDENTIAL_CHANGED")
+                    ApiKeyResolution.Error(
+                        ModelError(
+                            type = ModelErrorType.AUTHORIZATION_REVOKED,
+                            message = "Cloud credential changed or cleared for '$providerName' (CLOUD_CREDENTIAL_CHANGED).",
+                            retryable = false
+                        )
+                    )
+                } else {
+                    ApiKeyResolution.Error(
+                        ModelError(ModelErrorType.AUTH_ERROR, "API Key is not configured for '$providerName'.")
+                    )
+                }
+            }
+            if (expectedRev != null && snap.credentialRevision != expectedRev) {
+                permitSpec.taskAuth.markRevoked("CLOUD_CREDENTIAL_CHANGED")
+                return ApiKeyResolution.Error(
+                    ModelError(
+                        type = ModelErrorType.AUTHORIZATION_REVOKED,
+                        message = "Cloud credential revision mismatch for '$providerName' (CLOUD_CREDENTIAL_CHANGED).",
+                        retryable = false
+                    )
+                )
+            }
+            return ApiKeyResolution.Ok(snap.apiKey.trim())
+        }
+
+        val apiKey = apiKeyProvider().trim()
+        return if (apiKey.isBlank()) {
+            ApiKeyResolution.Error(
+                ModelError(ModelErrorType.AUTH_ERROR, "API Key is not configured or credential changed for '$providerName'.")
+            )
+        } else {
+            ApiKeyResolution.Ok(apiKey)
+        }
     }
 
     private sealed class HttpOutcome {

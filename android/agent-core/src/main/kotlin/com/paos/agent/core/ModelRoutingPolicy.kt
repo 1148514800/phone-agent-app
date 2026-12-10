@@ -286,11 +286,27 @@ sealed class CloudRequestPermitResult {
 }
 
 /**
+ * Atomic credential snapshot binding an API key, its canonical bound endpoint URL,
+ * and its opaque monotonic [credentialRevision].
+ *
+ * Security invariant: [toString] redacts [apiKey] so secret material can NEVER leak into logs or reports.
+ */
+data class BoundCredentialSnapshot(
+    val apiKey: String,
+    val boundBaseUrl: String,
+    val credentialRevision: Long
+) {
+    override fun toString(): String =
+        "BoundCredentialSnapshot(boundBaseUrl=$boundBaseUrl, credentialRevision=$credentialRevision, apiKey=[REDACTED])"
+}
+
+/**
  * Optional deterministic synchronization hooks for concurrency tests (null in production, zero overhead).
- * Allows tests to pause with latches/barriers at exact points between check, permit registration,
- * and the [CloudRequestPermit.tryEnterNetworkSend] linearization point (Phase 3.7.2 Section 7).
+ * Allows tests to pause with latches/barriers at exact points between check, credential snapshot read,
+ * permit registration, and the [CloudRequestPermit.tryEnterNetworkSend] linearization point.
  */
 data class CloudDispatchTestHooks(
+    val onBeforeReadCredentialSnapshot: (() -> Unit)? = null,
     val onAfterInitialCheckBeforeRegister: (() -> Unit)? = null,
     val onAfterPermitRegisteredBeforeSend: ((CloudRequestPermit) -> Unit)? = null,
     val onBeforeEnterNetworkSend: ((CloudRequestPermit) -> Unit)? = null,
@@ -390,6 +406,54 @@ class DefaultModelRoutingPolicy(
     private val listeners = CopyOnWriteArrayList<(ModelAuthorizationSnapshot) -> Unit>()
     private val activePermits = LinkedHashMap<String, ManagedCloudRequestPermit>()
 
+    /**
+     * Optional fast in-memory live credential revision supplier (e.g. `KeystoreSecretStore::credentialRevision`).
+     * Closes the window between encrypted credential persistence and policy snapshot update without holding
+     * [stateLock] across any disk or network I/O (Phase 3.8 Section 3.1).
+     */
+    @Volatile
+    private var liveCredentialRevisionProvider: (() -> Long)? = null
+
+    fun bindLiveCredentialRevisionProvider(provider: (() -> Long)?) {
+        liveCredentialRevisionProvider = provider
+    }
+
+    /** Cancels all active permits immediately (e.g., on credential persistence failure). */
+    fun cancelAllActivePermits(reasonCode: String) {
+        val hooks = mutableListOf<() -> Unit>()
+        synchronized(stateLock) {
+            val iter = activePermits.entries.iterator()
+            while (iter.hasNext()) {
+                val permit = iter.next().value
+                permit.taskAuth.markRevoked(reasonCode)
+                val hook = permit.markCancelledLocked(reasonCode)
+                if (hook != null) hooks.add(hook)
+                iter.remove()
+            }
+        }
+        for (h in hooks) {
+            runCatching { h() }
+        }
+    }
+
+    private fun effectiveSnapshotLocked(): ModelAuthorizationSnapshot {
+        val base = _snapshot.value
+        val liveCredRev = liveCredentialRevisionProvider?.invoke()
+        return if (liveCredRev != null && liveCredRev != base.credentialRevision) {
+            base.copy(credentialRevision = liveCredRev)
+        } else {
+            base
+        }
+    }
+
+    override fun currentSnapshot(): ModelAuthorizationSnapshot = synchronized(stateLock) {
+        effectiveSnapshotLocked()
+    }
+
+    override fun currentCredentialRevision(): Long = synchronized(stateLock) {
+        effectiveSnapshotLocked().credentialRevision
+    }
+
     private val _snapshot = MutableStateFlow(
         ModelAuthorizationSnapshot(
             revision = 1L,
@@ -478,7 +542,7 @@ class DefaultModelRoutingPolicy(
         origin: ModelRequestOrigin,
         providerFingerprintOverride: String?
     ): TaskAuthorizationHandle = synchronized(stateLock) {
-        val snap = _snapshot.value
+        val snap = effectiveSnapshotLocked()
         val boundFp = providerFingerprintOverride ?: snap.cloudProviderFingerprint
         val cloudAllowed = snap.isCloudAllowedFor(origin, expectedProviderFingerprint = boundFp).allowed
         val fallbackAllowed = origin != ModelRequestOrigin.BACKGROUND_PROACTIVE_AI &&
@@ -506,7 +570,7 @@ class DefaultModelRoutingPolicy(
         expectedProviderFingerprint: String?,
         requestId: String
     ): CloudRequestPermitResult = synchronized(stateLock) {
-        val live = _snapshot.value
+        val live = effectiveSnapshotLocked()
         val decision = taskAuth.evaluateAgainst(
             liveSnapshot = live,
             requestOrigin = requestOrigin,
@@ -625,14 +689,18 @@ class DefaultModelRoutingPolicy(
                 if (currentState != CloudRequestPermitState.REGISTERED) {
                     return@synchronized null
                 }
-                val live = _snapshot.value
+                val live = effectiveSnapshotLocked()
                 val check = taskAuth.evaluateAgainst(
                     liveSnapshot = live,
                     requestOrigin = origin,
                     expectedProviderFingerprint = providerFingerprint
                 )
                 if (!check.allowed || live.revision != policyRevision || live.credentialRevision != credentialRevision) {
-                    val reason = if (!check.allowed) check.reasonCode else "CLOUD_AUTH_REVOKED_OR_CHANGED"
+                    val reason = when {
+                        !check.allowed -> check.reasonCode
+                        live.credentialRevision != credentialRevision -> "CLOUD_CREDENTIAL_CHANGED"
+                        else -> "CLOUD_AUTH_REVOKED_OR_CHANGED"
+                    }
                     taskAuth.markRevoked(reason)
                     val h = markCancelledLocked(reason)
                     activePermits.remove(requestId)
@@ -651,7 +719,7 @@ class DefaultModelRoutingPolicy(
             if (currentState != CloudRequestPermitState.REGISTERED && currentState != CloudRequestPermitState.IN_FLIGHT) {
                 return@synchronized false
             }
-            val live = _snapshot.value
+            val live = effectiveSnapshotLocked()
             val check = taskAuth.evaluateAgainst(
                 liveSnapshot = live,
                 requestOrigin = origin,

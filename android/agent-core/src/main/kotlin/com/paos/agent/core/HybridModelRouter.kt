@@ -544,7 +544,10 @@ class HybridModelRouter {
     companion object {
         private val DOMAIN_NOTES_CUES = listOf("笔记", "备忘", "备忘录", "note", "notes", "memo")
         private val DOMAIN_TODO_CUES = listOf("待办", "任务", "清单", "todo", "todos", "to-do", "task", "tasks")
-        private val DOMAIN_CALENDAR_CUES = listOf("日程", "日历", "行程", "会议", "约会", "calendar", "schedule", "event", "events", "meeting", "meetings", "appointment")
+        private val DOMAIN_CALENDAR_CUES = listOf(
+            "日程", "日历", "行程", "会议", "约会", "什么安排", "哪些安排", "有什么安排", "有哪些安排",
+            "calendar", "schedule", "event", "events", "meeting", "meetings", "appointment"
+        )
 
         private val PURE_TEXT_TRANSFORM_PREFIXES = listOf(
             "帮我总结", "请总结", "总结一下", "总结这段", "概括这段",
@@ -558,7 +561,7 @@ class HybridModelRouter {
         )
 
         private val MUTATING_WRITE_PATTERNS = listOf(
-            Regex("(创建|新建|添加|新增|写入|保存|记一条|记录一下|(?<!日程|行程|时间|工作|会议)安排|预约|加入日历|修改|更改|改成|改到|调整|推迟|提前|挪到|移到|更新|编辑|完成待办|标记完成|标记为已完成|标记已完成|勾选)"),
+            Regex("(创建|新建|添加|新增|写入|保存|记一条|记录一下|(?<!日程|行程|时间|工作|会议|什么|哪些|啥|下午的|上午的|今天的|明天的)安排|预约|加入日历|修改|更改|改成|改到|调整|推迟|提前|挪到|移到|更新|编辑|完成待办|标记完成|标记为已完成|标记已完成|勾选)"),
             Regex("\\b(create|add|new\\s+(note|todo|task|event|meeting)|save|schedule|book|update|edit|modify|reschedule|postpone|move\\s+.*\\s+to|change\\s+.*\\s+to|complete\\s+(todo|task|it|this)|mark\\s+.*(done|completed))\\b")
         )
 

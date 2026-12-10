@@ -51,10 +51,26 @@ class DesktopCliTest {
             assertEquals(0, cli.run(listOf("--env-root", cliDir.absolutePath, "identity", "show", "--bundle-only")))
             val cliBundle = AapCodec.json.decodeFromString(PairingBundle.serializer(), outputs.last())
 
-            // Server trusts CLI and grants desktop.status + METADATA egress
+            // Server trusts CLI and grants desktop.status + METADATA egress with full v2 identity binding
             serverRuntime.trustStore.pairPeer(cliBundle.toTrustedPeer())
-            serverRuntime.permissionStore.grantTool(cliBundle.deviceId, "paos.desktop", "desktop.status")
-            serverRuntime.permissionStore.grantDataEgress(cliBundle.deviceId, "paos.desktop", DataClassification.METADATA)
+            val statusTool = serverRuntime.demoProvider.toCallableTools().first { it.aapToolName == "desktop.status" }
+            serverRuntime.permissionStore.grantTool(
+                peerDeviceId = cliBundle.deviceId,
+                appId = "paos.desktop",
+                toolName = "desktop.status",
+                peerCertSha256 = cliBundle.certSha256,
+                targetAppScopeKey = statusTool.trustRef.grantScopeKey,
+                toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(statusTool),
+                targetDeviceId = state.deviceId
+            )
+            serverRuntime.permissionStore.grantDataEgress(
+                peerDeviceId = cliBundle.deviceId,
+                appId = "paos.desktop",
+                classification = DataClassification.METADATA,
+                peerCertSha256 = cliBundle.certSha256,
+                targetAppScopeKey = statusTool.trustRef.grantScopeKey,
+                targetDeviceId = state.deviceId
+            )
 
             // 2. CLI pairs with server using fingerprint confirmation
             val srvBundleJson = AapCodec.json.encodeToString(
@@ -181,9 +197,17 @@ class DesktopCliTest {
             assertEquals(0, cli.run(listOf("--env-root", cliDir.absolutePath, "identity", "show", "--bundle-only")))
             val cliBundle = AapCodec.json.decodeFromString(PairingBundle.serializer(), outputs.last())
 
-            // Trust CLI and grant custom.submit tool, WITHOUT granting METADATA cross-device egress!
+            // Trust CLI and grant custom.submit tool (full v2 binding), WITHOUT granting METADATA cross-device egress!
             phoneTrust.pairPeer(cliBundle.toTrustedPeer())
-            phonePerms.grantTool(cliBundle.deviceId, "paos.custom", "custom.submit")
+            phonePerms.grantTool(
+                peerDeviceId = cliBundle.deviceId,
+                appId = "paos.custom",
+                toolName = "custom.submit",
+                peerCertSha256 = cliBundle.certSha256,
+                targetAppScopeKey = customTrustRef.grantScopeKey,
+                toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(customWriteTool),
+                targetDeviceId = phoneKeys.identity.deviceId
+            )
 
             val phoneBundleJson = AapCodec.json.encodeToString(
                 PairingBundle.serializer(),

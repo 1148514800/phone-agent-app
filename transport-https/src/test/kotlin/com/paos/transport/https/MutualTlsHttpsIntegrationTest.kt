@@ -113,6 +113,7 @@ class MutualTlsHttpsIntegrationTest {
 
         private val localExec = object : AgentToolExecutor {
             override suspend fun listAuthorizedTools(): List<AgentCallableTool> = listOf(listTool, createTool, sensitiveTool)
+            override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String = "inst-todo-harness-v1"
             override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
                 return when (request.aapToolName) {
                     "todo.list" -> AgentToolCallResult(
@@ -190,11 +191,33 @@ class MutualTlsHttpsIntegrationTest {
 
         fun pairMacWithFullPermissions() {
             phoneTrust.pairPeer(macPeerForPhone)
-            phonePerms.grantTool(macKeys.identity.deviceId, "paos.todo", "todo.list")
-            phonePerms.grantTool(macKeys.identity.deviceId, "paos.todo", "todo.create")
-            phonePerms.grantTool(macKeys.identity.deviceId, "paos.todo", "todo.secret")
-            phonePerms.grantDataEgress(macKeys.identity.deviceId, "paos.todo", DataClassification.METADATA)
-            phonePerms.grantDataEgress(macKeys.identity.deviceId, "paos.todo", DataClassification.PRIVATE_CONTENT)
+            listOf(listTool, createTool, sensitiveTool).forEach { tool ->
+                phonePerms.grantTool(
+                    peerDeviceId = macKeys.identity.deviceId,
+                    appId = "paos.todo",
+                    toolName = tool.aapToolName,
+                    peerCertSha256 = macKeys.identity.certSha256,
+                    targetAppScopeKey = todoTrust.grantScopeKey,
+                    toolDefinitionHash = SecureToolExecutor.computeToolDefinitionHash(tool),
+                    targetDeviceId = phoneKeys.identity.deviceId
+                )
+            }
+            phonePerms.grantDataEgress(
+                peerDeviceId = macKeys.identity.deviceId,
+                appId = "paos.todo",
+                classification = DataClassification.METADATA,
+                peerCertSha256 = macKeys.identity.certSha256,
+                targetAppScopeKey = todoTrust.grantScopeKey,
+                targetDeviceId = phoneKeys.identity.deviceId
+            )
+            phonePerms.grantDataEgress(
+                peerDeviceId = macKeys.identity.deviceId,
+                appId = "paos.todo",
+                classification = DataClassification.PRIVATE_CONTENT,
+                peerCertSha256 = macKeys.identity.certSha256,
+                targetAppScopeKey = todoTrust.grantScopeKey,
+                targetDeviceId = phoneKeys.identity.deviceId
+            )
         }
 
         fun close() = server.stop()

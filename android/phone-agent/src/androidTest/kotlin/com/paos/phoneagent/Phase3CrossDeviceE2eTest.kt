@@ -5,6 +5,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
@@ -69,9 +70,13 @@ class Phase3CrossDeviceE2eTest {
         app.deviceTrustStore.revoke(parsedMac.deviceId)
         app.devicePermissionStore.revokeAllForDevice(parsedMac.deviceId)
 
-        // Navigate to Devices tab and verify Phone Network Server is OFF by default!
+        // Navigate to Settings -> Device Management and verify Phone Network Server is OFF by default!
         assertFalse("Phone Network Server MUST be OFF by default", app.phoneNetworkServer.isRunning.value)
-        composeRule.onNodeWithTag("tab_devices").performClick()
+        composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("btn_open_devices").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("btn_open_devices").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("screen_devices").fetchSemanticsNodes().isNotEmpty()
         }
@@ -295,17 +300,35 @@ class Phase3CrossDeviceE2eTest {
         assertNotNull("Paired Mac peer must exist", macPeer)
         val macId = macPeer!!.deviceId
 
-        // Grant Layer 2 & Layer 3 permissions for Mac on Notes & Todo
-        listOf("notes.list", "notes.get", "notes.create").forEach {
-            app.devicePermissionStore.grantTool(macId, "paos.notes", it)
+        // Grant Layer 2 & Layer 3 permissions for Mac on Notes & Todo with full v2 identity binding
+        val phoneDevId = app.deviceIdentityStore.loadOrCreateKeyMaterial().identity.deviceId
+        val macCert = macPeer.certSha256
+        notesApp.tools.filter { it.name in setOf("notes.list", "notes.get", "notes.create") }.forEach { tool ->
+            app.devicePermissionStore.grantTool(
+                peerDeviceId = macId,
+                appId = "paos.notes",
+                toolName = tool.name,
+                peerCertSha256 = macCert,
+                targetAppScopeKey = notesApp.identity.grantScopeKey,
+                toolDefinitionHash = com.paos.network.ToolDefinitionDigest.compute(tool),
+                targetDeviceId = phoneDevId
+            )
         }
-        listOf("todo.list", "todo.get", "todo.create", "todo.complete").forEach {
-            app.devicePermissionStore.grantTool(macId, "paos.todo", it)
+        todoApp.tools.filter { it.name in setOf("todo.list", "todo.get", "todo.create", "todo.complete") }.forEach { tool ->
+            app.devicePermissionStore.grantTool(
+                peerDeviceId = macId,
+                appId = "paos.todo",
+                toolName = tool.name,
+                peerCertSha256 = macCert,
+                targetAppScopeKey = todoApp.identity.grantScopeKey,
+                toolDefinitionHash = com.paos.network.ToolDefinitionDigest.compute(tool),
+                targetDeviceId = phoneDevId
+            )
         }
-        app.devicePermissionStore.grantDataEgress(macId, "paos.notes", DataClassification.METADATA)
-        app.devicePermissionStore.grantDataEgress(macId, "paos.notes", DataClassification.PRIVATE_CONTENT)
-        app.devicePermissionStore.grantDataEgress(macId, "paos.todo", DataClassification.METADATA)
-        app.devicePermissionStore.grantDataEgress(macId, "paos.todo", DataClassification.PRIVATE_CONTENT)
+        app.devicePermissionStore.grantDataEgress(macId, "paos.notes", DataClassification.METADATA, macCert, notesApp.identity.grantScopeKey, phoneDevId)
+        app.devicePermissionStore.grantDataEgress(macId, "paos.notes", DataClassification.PRIVATE_CONTENT, macCert, notesApp.identity.grantScopeKey, phoneDevId)
+        app.devicePermissionStore.grantDataEgress(macId, "paos.todo", DataClassification.METADATA, macCert, todoApp.identity.grantScopeKey, phoneDevId)
+        app.devicePermissionStore.grantDataEgress(macId, "paos.todo", DataClassification.PRIVATE_CONTENT, macCert, todoApp.identity.grantScopeKey, phoneDevId)
 
         val boundPort = app.phoneNetworkServer.start("127.0.0.1", 18444)
         assertEquals(18444, boundPort)

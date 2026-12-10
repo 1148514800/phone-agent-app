@@ -126,7 +126,7 @@ fun DevicesTabScreen(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
+                colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -286,7 +286,7 @@ fun DevicesTabScreen(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color.White)
+                    colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
                 ) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -309,6 +309,7 @@ fun DevicesTabScreen(
             val connStatus = peerTelemetry[peer.deviceId]?.lastConnectionStatus
                 ?: trustStore.connectionStatusOf(peer.deviceId)
             PairedDeviceCard(
+                localDeviceId = keyMaterial.identity.deviceId,
                 peer = peer,
                 connectionStatus = connStatus,
                 remoteSnapshot = snap,
@@ -534,6 +535,7 @@ fun DevicesTabScreen(
 
 @Composable
 private fun PairedDeviceCard(
+    localDeviceId: String,
     peer: TrustedPeerDevice,
     connectionStatus: String,
     remoteSnapshot: com.paos.transport.https.DiscoveredRemoteDeviceSnapshot?,
@@ -556,7 +558,7 @@ private fun PairedDeviceCard(
 
     Card(
         modifier = Modifier.fillMaxWidth().testTag("card_peer_${peer.deviceId}"),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -708,7 +710,8 @@ private fun PairedDeviceCard(
                                 toolName = tool.name,
                                 peerCertSha256 = peer.certSha256,
                                 targetAppScopeKey = localApp.identity.grantScopeKey,
-                                toolDefinitionHash = toolHash
+                                toolDefinitionHash = toolHash,
+                                targetDeviceId = localDeviceId
                             )
                         }
                         Row(
@@ -731,7 +734,8 @@ private fun PairedDeviceCard(
                                             toolName = tool.name,
                                             peerCertSha256 = peer.certSha256,
                                             targetAppScopeKey = localApp.identity.grantScopeKey,
-                                            toolDefinitionHash = toolHash
+                                            toolDefinitionHash = toolHash,
+                                            targetDeviceId = localDeviceId
                                         )
                                     } else {
                                         permissionStore.revokeTool(peer.deviceId, localApp.appId, tool.name)
@@ -740,22 +744,24 @@ private fun PairedDeviceCard(
                             )
                         }
                     }
-                    val metaAllowed = remember(permSnapshot, peer.certSha256, localApp.identity.grantScopeKey) {
+                    val metaAllowed = remember(permSnapshot, peer.certSha256, localApp.identity.grantScopeKey, localDeviceId) {
                         permissionStore.isDataEgressAllowed(
                             peerDeviceId = peer.deviceId,
                             appId = localApp.appId,
                             classification = DataClassification.METADATA,
                             peerCertSha256 = peer.certSha256,
-                            targetAppScopeKey = localApp.identity.grantScopeKey
+                            targetAppScopeKey = localApp.identity.grantScopeKey,
+                            targetDeviceId = localDeviceId
                         )
                     }
-                    val privAllowed = remember(permSnapshot, peer.certSha256, localApp.identity.grantScopeKey) {
+                    val privAllowed = remember(permSnapshot, peer.certSha256, localApp.identity.grantScopeKey, localDeviceId) {
                         permissionStore.isDataEgressAllowed(
                             peerDeviceId = peer.deviceId,
                             appId = localApp.appId,
                             classification = DataClassification.PRIVATE_CONTENT,
                             peerCertSha256 = peer.certSha256,
-                            targetAppScopeKey = localApp.identity.grantScopeKey
+                            targetAppScopeKey = localApp.identity.grantScopeKey,
+                            targetDeviceId = localDeviceId
                         )
                     }
                     Row(
@@ -777,7 +783,8 @@ private fun PairedDeviceCard(
                                         appId = localApp.appId,
                                         classification = DataClassification.METADATA,
                                         peerCertSha256 = peer.certSha256,
-                                        targetAppScopeKey = localApp.identity.grantScopeKey
+                                        targetAppScopeKey = localApp.identity.grantScopeKey,
+                                        targetDeviceId = localDeviceId
                                     )
                                 } else {
                                     permissionStore.revokeDataEgress(peer.deviceId, localApp.appId, DataClassification.METADATA)
@@ -804,7 +811,8 @@ private fun PairedDeviceCard(
                                         appId = localApp.appId,
                                         classification = DataClassification.PRIVATE_CONTENT,
                                         peerCertSha256 = peer.certSha256,
-                                        targetAppScopeKey = localApp.identity.grantScopeKey
+                                        targetAppScopeKey = localApp.identity.grantScopeKey,
+                                        targetDeviceId = localDeviceId
                                     )
                                 } else {
                                     permissionStore.revokeDataEgress(peer.deviceId, localApp.appId, DataClassification.PRIVATE_CONTENT)

@@ -52,6 +52,8 @@ Security enforced automatically by `AgentAapService` on **every** Binder IPC cal
 - Verifies Android `Binder.getCallingUid()` resolves exclusively to `com.paos.phoneagent`.
 - Verifies the caller's signing certificate matches `pinnedCertSha256()`.
 - Ignores any caller identity claimed inside JSON request payloads.
+- Automatically persists a private per-APP `instanceGeneration` UUID (`paos_app_instance_lifecycle_v1`, exposed in `app/describe`) so `PhoneGateway` and `SecureToolExecutor` detect `pm clear` / reinstall and block unsafe same-session write replay (`APP_INSTANCE_CHANGED`) with zero extra code required in your APP.
+- Any newly installed signed AAP APP automatically appears in Phone Agent's dynamic **Apps Center** (including its Android launcher icon, read/write capability list, expandable raw JSON Schema, Open APP action, permissions, and per-APP call history) without modifying Phone Agent.
 
 ---
 

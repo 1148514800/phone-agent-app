@@ -87,7 +87,8 @@ data class PendingWriteRetry(
     val approvedOutputSchema: JsonObject? = null,
     val approvedDataClassification: DataClassification? = null,
     val idempotencyRequired: Boolean = true,
-    val callerNamespace: String = "local:agent"
+    val callerNamespace: String = "local:agent",
+    val appInstanceGeneration: String? = null
 ) {
     fun toPersistedSummary(): PersistedPendingWriteSummary = PersistedPendingWriteSummary(
         operationId = operationId,

@@ -467,25 +467,35 @@ class Phase372PermitConcurrencyCredentialAndCrashTest {
     // Section 5 & Section 7 — Scenario G: API Key rotation/clear, Model ID & Base URL mutation
     // =========================================================================
     private class InMemorySecretStore : KeystoreSecretStore(context = null) {
+        private val lock = Any()
         private var key: String? = null
         private var boundUrl: String? = null
         private val rev = AtomicLong(0L)
 
         override fun credentialRevision(): Long = rev.get()
-        override fun saveApiKey(apiKey: String, boundBaseUrl: String) {
+        override fun saveApiKey(apiKey: String, boundBaseUrl: String): Boolean = synchronized(lock) {
             key = apiKey.trim()
             boundUrl = com.paos.model.openai.EndpointUrlNormalizer.normalize(boundBaseUrl)
             rev.incrementAndGet()
+            true
         }
-        override fun getApiKeyForBaseUrl(baseUrl: String): String? {
+        override fun readCredentialSnapshot(baseUrl: String): com.paos.agent.core.BoundCredentialSnapshot? = synchronized(lock) {
             val norm = com.paos.model.openai.EndpointUrlNormalizer.normalize(baseUrl)
-            return if (boundUrl == norm) key else null
+            val k = key ?: return null
+            if (boundUrl != norm) return null
+            com.paos.agent.core.BoundCredentialSnapshot(k, norm, rev.get())
         }
-        override fun hasApiKeyBoundTo(baseUrl: String): Boolean = !getApiKeyForBaseUrl(baseUrl).isNullOrBlank()
-        override fun clearApiKey() {
+        override fun readCredentialSnapshotForRevision(baseUrl: String, expectedRevision: Long): com.paos.agent.core.BoundCredentialSnapshot? = synchronized(lock) {
+            if (rev.get() != expectedRevision) return null
+            readCredentialSnapshot(baseUrl)?.takeIf { it.credentialRevision == expectedRevision }
+        }
+        override fun getApiKeyForBaseUrl(baseUrl: String): String? = readCredentialSnapshot(baseUrl)?.apiKey
+        override fun hasApiKeyBoundTo(baseUrl: String): Boolean = readCredentialSnapshot(baseUrl) != null
+        override fun clearApiKey(): Boolean = synchronized(lock) {
             key = null
             boundUrl = null
             rev.incrementAndGet()
+            true
         }
     }
 

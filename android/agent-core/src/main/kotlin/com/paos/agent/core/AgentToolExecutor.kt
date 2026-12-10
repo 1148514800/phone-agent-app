@@ -147,4 +147,11 @@ interface AgentToolExecutor {
         aapToolName: String,
         idempotencyKey: String
     ): IdempotencyRecordPresence = IdempotencyRecordPresence.UNKNOWN
+
+    /**
+     * Queries the target APP's live persistent data-lifecycle generation UUID (Phase 3.8 Section 3.2 Problem B).
+     * Changes immediately whenever the target APP's data is cleared (`pm clear`) or reinstalled,
+     * allowing [SecureToolExecutor] to refuse unsafe same-session write replays against a wiped app instance.
+     */
+    suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String? = null
 }

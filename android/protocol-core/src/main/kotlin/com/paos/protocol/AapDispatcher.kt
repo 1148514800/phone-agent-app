@@ -34,7 +34,8 @@ interface AapToolHandler {
  */
 class AapDispatcher(
     private val appInfo: AppDescribeResult,
-    handlers: List<AapToolHandler>
+    handlers: List<AapToolHandler>,
+    private val instanceGenerationProvider: (() -> String?)? = null
 ) {
     private val toolsByName: Map<String, AapToolHandler> = handlers.associateBy { it.descriptor.name }
 
@@ -103,9 +104,19 @@ class AapDispatcher(
 
     private fun handleDescribe(request: ParsedAapRequest): AapResponseEnvelope {
         validateOptionalProtocolVersion(request.params)
-        val resultJson = AapCodec.json.encodeToJsonElement(appInfo).jsonObject
+        val liveGen = instanceGenerationProvider?.invoke() ?: appInfo.instanceGeneration
+        val effectiveInfo = if (liveGen != null && liveGen != appInfo.instanceGeneration) {
+            appInfo.copy(instanceGeneration = liveGen)
+        } else {
+            appInfo
+        }
+        val resultJson = AapCodec.json.encodeToJsonElement(effectiveInfo).jsonObject
         return AapResponseEnvelope.success(request.id, resultJson)
     }
+
+    /** Returns a copy of this dispatcher bound to a live per-app instance generation supplier. */
+    fun withInstanceGenerationProvider(provider: () -> String?): AapDispatcher =
+        AapDispatcher(appInfo = appInfo, handlers = toolsByName.values.toList(), instanceGenerationProvider = provider)
 
     private fun handleToolsList(request: ParsedAapRequest): AapResponseEnvelope {
         validateOptionalProtocolVersion(request.params)

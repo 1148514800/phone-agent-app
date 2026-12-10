@@ -582,4 +582,141 @@
     <string name="local_model_btn_reload">Reload Model</string>
     <string name="local_model_import_failed_old_kept">Model import failed; your previously installed local model remains usable.</string>
     <string name="local_model_tool_args_invalid">On-device tool arguments failed schema validation (%1$s).</string>
+
+    <!-- Phase 3.8: Productization, 5-Tab IA, Theme, Permission Center & Onboarding -->
+    <string name="nav_memory">Memory</string>
+    <string name="routing_mode_local_readonly_note">Note: The on-device model currently supports verified read-only tool calls. Write actions require user approval with a capable model.</string>
+
+    <!-- Chat Home Dashboard -->
+    <string name="home_status_line">Status: %1$s · Mode: %2$s</string>
+    <string name="home_cd_refresh">Refresh home summaries</string>
+    <string name="home_no_apps_chip">Discover APPs</string>
+    <string name="home_chip_configure_model">Configure AI Model</string>
+    <string name="home_card_todos_title">Today\'s Todos</string>
+    <string name="home_card_todos_empty">No pending todos right now.</string>
+    <string name="home_card_todos_count">%1$d pending</string>
+    <string name="home_card_calendar_title">Today\'s Schedule</string>
+    <string name="home_card_calendar_empty">No events scheduled for today.</string>
+    <string name="home_card_calendar_count">%1$d today</string>
+    <string name="home_card_notes_title">Recent Notes</string>
+    <string name="home_card_notes_empty">No notes yet.</string>
+    <string name="home_card_notes_count">%1$d total</string>
+    <string name="home_card_loading">Loading via AAP…</string>
+    <string name="home_card_not_installed">APP not installed or disconnected.</string>
+    <string name="home_card_permission_needed">Read permission not granted yet.</string>
+    <string name="home_card_unavailable">Temporarily unavailable.</string>
+    <string name="home_btn_authorize">Authorize</string>
+    <string name="home_examples_title">Try asking PAOS</string>
+    <string name="home_example_prompt_todo">What pending todos do I have?</string>
+    <string name="home_example_prompt_calendar">What is on my schedule this afternoon?</string>
+    <string name="home_example_prompt_notes">List my recent notes</string>
+    <string name="home_example_prompt_summary">Summarize my todos and schedule today</string>
+    <string name="chat_btn_safe_retry_read">Safe Retry</string>
+
+    <!-- Apps Center & Detail -->
+    <string name="apps_center_overview_title">%1$d connected APPs · %2$d capabilities</string>
+    <string name="apps_center_overview_hint">PAOS dynamically discovers any signed AAP-compatible APP installed on this device.</string>
+    <string name="apps_card_meta_summary">%1$d read · %2$d write · %3$s · %4$d calls</string>
+    <string name="apps_auth_full">Authorized</string>
+    <string name="apps_auth_partial">Partially Authorized</string>
+    <string name="apps_auth_none">Not Authorized</string>
+    <string name="apps_auth_none_needed">No Permissions Needed</string>
+    <string name="apps_btn_details">Details</string>
+    <string name="apps_btn_open_app">Open APP</string>
+    <string name="app_detail_diagnostics_line">Connection: %1$s · Device: %2$s · Instance: %3$s</string>
+    <string name="app_detail_read_tools_title">Read-Only Capabilities (%1$d)</string>
+    <string name="app_detail_write_tools_title">Write Capabilities (%1$d)</string>
+    <string name="app_detail_tools_empty">None declared by this APP.</string>
+    <string name="app_detail_toggle_schema">Toggle raw JSON Schema</string>
+    <string name="app_detail_recent_calls_title">Recent Tool Calls (%1$d)</string>
+    <string name="app_detail_recent_calls_empty">No recorded calls for this APP yet.</string>
+
+    <!-- Task Center 3 Sections -->
+    <string name="tasks_section_scheduled">Scheduled (%1$d)</string>
+    <string name="tasks_section_running">Running (%1$d)</string>
+    <string name="tasks_section_history">History (%1$d)</string>
+    <string name="tasks_running_title">Active Execution</string>
+    <string name="tasks_running_idle">No foreground or background task is currently running.</string>
+    <string name="tasks_running_detail_line">Stage: %1$s · Completed tools: %2$d · Elapsed: %3$ds</string>
+    <string name="tasks_running_apps_called">Called APPs: %1$s</string>
+    <string name="tasks_running_waiting_approval">Waiting for your approval: %1$s</string>
+    <string name="tasks_running_bg_elapsed">Background task running · Elapsed: %1$ds</string>
+    <string name="tasks_history_empty">No task execution history recorded yet.</string>
+
+    <!-- Memory Scope Badges -->
+    <string name="memory_scope_local_only">Local Only</string>
+    <string name="memory_scope_cloud_authorized">Cloud Authorized</string>
+
+    <!-- Settings Hierarchy & Theme -->
+    <string name="settings_section_ai_models">AI Models</string>
+    <string name="settings_section_privacy">Privacy &amp; Security</string>
+    <string name="settings_section_devices">Device Management</string>
+    <string name="settings_section_general">General</string>
+    <string name="settings_permission_center_short">Permissions</string>
+    <string name="settings_btn_open_permission_center">Open Unified Permission Center</string>
+    <string name="settings_btn_open_devices">Manage Paired Devices &amp; LAN Server</string>
+    <string name="settings_theme_title">Appearance</string>
+    <string name="settings_theme_system">Follow System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_about_title">About &amp; Help</string>
+    <string name="settings_btn_open_onboarding">Replay First-Launch Setup Guide</string>
+    <string name="settings_btn_user_guide">User Guide</string>
+    <string name="settings_btn_security_guide">Privacy &amp; Security</string>
+    <string name="settings_user_guide_body">1. Install Phone Agent first, then Notes, Todo, and Calendar.\n2. Open Apps to grant read/write permissions per APP.\n3. Choose Local, Cloud, Auto, or Local-First AI mode in Settings.\n4. Ask PAOS in Chat, automate read-only checks in Tasks, and manage personal preferences in Memory.</string>
+    <string name="settings_security_guide_body">• Every APP runs in its own Android process and private database.\n• APP permissions, cloud egress, memory cloud usage, proactive tasks, and remote device grants are strictly separated.\n• All write operations require explicit approval and idempotency keys.\n• Strict Local Mode blocks 100% of external cloud API calls.</string>
+
+    <!-- Unified Permission Center -->
+    <string name="perm_center_title">Unified Permission Center</string>
+    <string name="perm_center_isolation_notice">Each permission domain below remains strictly isolated. Revoking any item takes effect immediately in the underlying security store.</string>
+    <string name="perm_center_section_model">Model Routing &amp; Cloud Policy</string>
+    <string name="perm_center_model_status">Mode: %1$s · Local-First fallback: %2$s · Policy rev=%3$d · Credential rev=%4$d</string>
+    <string name="perm_center_btn_switch_strict_local">Switch to Strict Local Mode</string>
+    <string name="perm_center_section_app_tools">APP Local Tool Permissions</string>
+    <string name="perm_center_section_cloud_egress">APP Cloud Data Egress</string>
+    <string name="perm_center_section_memory_cloud">Memory Cloud Permissions</string>
+    <string name="perm_center_section_proactive">Proactive Task Authorizations</string>
+    <string name="perm_center_section_remote">Remote Device Permissions</string>
+    <string name="perm_center_none_granted">No active permissions granted.</string>
+    <string name="perm_center_no_active_tasks">No enabled scheduled tasks.</string>
+    <string name="perm_center_no_paired_devices">No paired remote devices.</string>
+    <string name="perm_center_btn_revoke">Revoke</string>
+    <string name="perm_center_btn_pause">Pause</string>
+    <string name="perm_center_remote_counts">Verified v2 grants: %1$d tools · %2$d egress scopes</string>
+    <string name="perm_center_legacy_grants_warning">%1$d legacy remote grants lacked full identity binding and were automatically invalidated. Re-authorize explicitly if needed.</string>
+    <string name="perm_center_btn_purge_legacy">Clean Invalidated Legacy Grants</string>
+
+    <!-- First-Launch Onboarding -->
+    <string name="onboarding_title">PAOS Setup (%1$d/%2$d)</string>
+    <string name="onboarding_btn_skip">Skip</string>
+    <string name="onboarding_btn_back">Back</string>
+    <string name="onboarding_btn_next">Next</string>
+    <string name="onboarding_btn_enter_chat">Enter PAOS</string>
+    <string name="onboarding_btn_configure_model_now">Configure AI Model Now</string>
+    <string name="onboarding_step1_title">Choose Your Language</string>
+    <string name="onboarding_step1_desc">You can switch between Follow System, English, and Simplified Chinese at any time.</string>
+    <string name="onboarding_step2_title">Welcome to PAOS</string>
+    <string name="onboarding_step2_desc">A privacy-first Personal Agent OS where standalone APPs expose capabilities through explicit permissions.</string>
+    <string name="onboarding_feature_apps">• Connects independently installed Notes, Todo, Calendar, and future AAP APPs.</string>
+    <string name="onboarding_feature_hybrid">• Supports On-Device AI, Cloud AI, and Deterministic Local Rules.</string>
+    <string name="onboarding_feature_security">• Every write action requires approval; cloud data egress is opt-in per APP and provider.</string>
+    <string name="onboarding_default_deny_note">Privacy Guarantee: Completing setup never grants default APP, cloud egress, memory, or remote device permissions.</string>
+    <string name="onboarding_step3_title">Discover Installed APPs</string>
+    <string name="onboarding_step3_desc">PAOS scans for verified AAP APPs installed on your phone.</string>
+    <string name="onboarding_apps_empty">No PAOS APPs detected yet. Install Notes, Todo, or Calendar and tap Rescan.</string>
+    <string name="onboarding_step4_title">Choose AI Mode (Optional)</string>
+    <string name="onboarding_step4_desc">You can skip model setup for now and configure a local or cloud model later in Settings.</string>
+    <string name="onboarding_mode_skip_title">Skip Model Setup for Now</string>
+    <string name="onboarding_mode_skip_desc">Use local rules, APP management, and configure AI models whenever you are ready.</string>
+    <string name="onboarding_step5_title">You\'re Ready</string>
+    <string name="onboarding_step5_desc">Review your setup summary and start using PAOS.</string>
+    <string name="onboarding_summary_apps">Connected APPs: %1$d</string>
+    <string name="onboarding_summary_mode">Active Model Mode: %1$s</string>
+    <string name="onboarding_summary_models_both">Both on-device and cloud models are configured.</string>
+    <string name="onboarding_summary_model_local">On-device local model is ready.</string>
+    <string name="onboarding_summary_model_cloud">Cloud model is configured.</string>
+    <string name="onboarding_summary_model_later">No AI model configured yet — you can import a local model or add a cloud API key anytime in Settings.</string>
+    <string name="home_onboarding_card_title">First-Time Setup Guide</string>
+    <string name="home_onboarding_card_desc">Set your language, check installed PAOS APPs, and optionally choose Local or Cloud AI mode. You can skip anytime.</string>
+    <string name="home_onboarding_btn_start">Start Setup</string>
 </resources>

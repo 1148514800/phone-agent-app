@@ -201,6 +201,9 @@ class ProactiveTaskEngine(
     fun observeRunsForTask(taskId: String): Flow<List<ScheduledTaskRun>> =
         repository.observeRunsForTask(taskId)
 
+    fun observeRecentRuns(limit: Int = 50): Flow<List<ScheduledTaskRun>> =
+        repository.observeRecentRuns(limit)
+
     fun clearError() {
         _lastError.value = null
     }

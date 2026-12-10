@@ -579,4 +579,141 @@
     <string name="local_model_btn_reload">重新加载模型</string>
     <string name="local_model_import_failed_old_kept">本地模型文件导入失败，原有已安装模型仍可正常使用。</string>
     <string name="local_model_tool_args_invalid">端侧工具调用参数未通过 Schema 校验（%1$s）。</string>
+
+    <!-- Phase 3.8: Productization, 5-Tab IA, Theme, Permission Center & Onboarding -->
+    <string name="nav_memory">记忆</string>
+    <string name="routing_mode_local_readonly_note">提示：端侧本地模型当前仅支持经过验证的只读工具调用；写操作需经用户审批并使用具备相应能力的模型执行。</string>
+
+    <!-- Chat Home Dashboard -->
+    <string name="home_status_line">状态：%1$s · 模式：%2$s</string>
+    <string name="home_cd_refresh">刷新首页摘要</string>
+    <string name="home_no_apps_chip">发现可用应用</string>
+    <string name="home_chip_configure_model">配置 AI 模型</string>
+    <string name="home_card_todos_title">今日待办</string>
+    <string name="home_card_todos_empty">当前没有待完成事项。</string>
+    <string name="home_card_todos_count">%1$d 项待完成</string>
+    <string name="home_card_calendar_title">今日日程</string>
+    <string name="home_card_calendar_empty">今天暂无日程安排。</string>
+    <string name="home_card_calendar_count">今日 %1$d 项</string>
+    <string name="home_card_notes_title">最近笔记</string>
+    <string name="home_card_notes_empty">暂无笔记。</string>
+    <string name="home_card_notes_count">共 %1$d 篇</string>
+    <string name="home_card_loading">正在通过 AAP 读取…</string>
+    <string name="home_card_not_installed">应用未安装或未连接。</string>
+    <string name="home_card_permission_needed">尚未授予该应用的只读权限。</string>
+    <string name="home_card_unavailable">暂时无法读取。</string>
+    <string name="home_btn_authorize">去授权</string>
+    <string name="home_examples_title">试试这样问 PAOS</string>
+    <string name="home_example_prompt_todo">我还有哪些未完成的待办事项？</string>
+    <string name="home_example_prompt_calendar">我今天下午有什么安排吗？</string>
+    <string name="home_example_prompt_notes">查看我最近的笔记</string>
+    <string name="home_example_prompt_summary">总结一下我今天的待办和日程</string>
+    <string name="chat_btn_safe_retry_read">安全重试</string>
+
+    <!-- Apps Center & Detail -->
+    <string name="apps_center_overview_title">已连接 %1$d 个应用 · 共 %2$d 项能力</string>
+    <string name="apps_center_overview_hint">PAOS 会自动发现本机已安装且通过签名校验的 AAP 能力应用。</string>
+    <string name="apps_card_meta_summary">只读 %1$d · 写入 %2$d · %3$s · 调用 %4$d 次</string>
+    <string name="apps_auth_full">已完整授权</string>
+    <string name="apps_auth_partial">部分授权</string>
+    <string name="apps_auth_none">未授权</string>
+    <string name="apps_auth_none_needed">无需权限</string>
+    <string name="apps_btn_details">查看详情</string>
+    <string name="apps_btn_open_app">打开应用</string>
+    <string name="app_detail_diagnostics_line">连接状态：%1$s · 所属设备：%2$s · 实例：%3$s</string>
+    <string name="app_detail_read_tools_title">只读能力（%1$d）</string>
+    <string name="app_detail_write_tools_title">写入能力（%1$d）</string>
+    <string name="app_detail_tools_empty">该应用未声明此类能力。</string>
+    <string name="app_detail_toggle_schema">展开或收起原始 JSON Schema</string>
+    <string name="app_detail_recent_calls_title">最近调用记录（%1$d）</string>
+    <string name="app_detail_recent_calls_empty">暂无该应用的工具调用记录。</string>
+
+    <!-- Task Center 3 Sections -->
+    <string name="tasks_section_scheduled">定时任务（%1$d）</string>
+    <string name="tasks_section_running">正在执行（%1$d）</string>
+    <string name="tasks_section_history">执行历史（%1$d）</string>
+    <string name="tasks_running_title">当前执行状态</string>
+    <string name="tasks_running_idle">当前没有正在运行的前台或后台任务。</string>
+    <string name="tasks_running_detail_line">阶段：%1$s · 已完成工具：%2$d · 已耗时：%3$d秒</string>
+    <string name="tasks_running_apps_called">已调用应用：%1$s</string>
+    <string name="tasks_running_waiting_approval">等待你的确认：%1$s</string>
+    <string name="tasks_running_bg_elapsed">后台任务运行中 · 已耗时：%1$d秒</string>
+    <string name="tasks_history_empty">暂无任务执行历史记录。</string>
+
+    <!-- Memory Scope Badges -->
+    <string name="memory_scope_local_only">仅限本机</string>
+    <string name="memory_scope_cloud_authorized">已授权云端</string>
+
+    <!-- Settings Hierarchy & Theme -->
+    <string name="settings_section_ai_models">AI 模型</string>
+    <string name="settings_section_privacy">隐私与安全</string>
+    <string name="settings_section_devices">设备管理</string>
+    <string name="settings_section_general">通用设置</string>
+    <string name="settings_permission_center_short">权限中心</string>
+    <string name="settings_btn_open_permission_center">打开统一权限中心</string>
+    <string name="settings_btn_open_devices">管理已配对设备与局域网服务</string>
+    <string name="settings_theme_title">外观设置</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_light">浅色模式</string>
+    <string name="settings_theme_dark">深色模式</string>
+    <string name="settings_about_title">关于与帮助</string>
+    <string name="settings_btn_open_onboarding">重新查看首次使用引导</string>
+    <string name="settings_btn_user_guide">使用说明</string>
+    <string name="settings_btn_security_guide">安全与隐私</string>
+    <string name="settings_user_guide_body">1. 建议先安装 PAOS Phone Agent，再安装笔记、待办和日历应用。\n2. 前往「应用」按需开启各应用的只读或写入权限。\n3. 在「设置」中选择本地、云端、自动或本地优先模型模式。\n4. 在「聊天」直接提问，在「任务」配置定时任务，在「记忆」管理个人偏好。</string>
+    <string name="settings_security_guide_body">• 各业务应用运行在独立进程与私有数据库中。\n• 应用权限、云端外传、记忆云端授权、主动任务授权与远程设备授权严格隔离。\n• 所有写操作均需明确确认并携带幂等键。\n• 严格本地模式 100% 禁止外部云端模型请求。</string>
+
+    <!-- Unified Permission Center -->
+    <string name="perm_center_title">统一权限中心</string>
+    <string name="perm_center_isolation_notice">下方六类权限保持独立安全边界，不会合并为宽泛开关。此处撤销将立即在底层安全存储中生效。</string>
+    <string name="perm_center_section_model">模型路由与云端策略</string>
+    <string name="perm_center_model_status">当前模式：%1$s · 本地优先允许降级：%2$s · 策略版本=%3$d · 凭证版本=%4$d</string>
+    <string name="perm_center_btn_switch_strict_local">切换为严格本地模式</string>
+    <string name="perm_center_section_app_tools">应用本地工具权限</string>
+    <string name="perm_center_section_cloud_egress">应用数据云端外传权限</string>
+    <string name="perm_center_section_memory_cloud">记忆云端使用权限</string>
+    <string name="perm_center_section_proactive">主动定时任务授权</string>
+    <string name="perm_center_section_remote">远程设备权限</string>
+    <string name="perm_center_none_granted">当前无已授予权限。</string>
+    <string name="perm_center_no_active_tasks">当前无已启用的定时任务。</string>
+    <string name="perm_center_no_paired_devices">当前无已配对的远程设备。</string>
+    <string name="perm_center_btn_revoke">撤销</string>
+    <string name="perm_center_btn_pause">暂停</string>
+    <string name="perm_center_remote_counts">已验证 v2 授权：%1$d 项工具 · %2$d 项数据出口</string>
+    <string name="perm_center_legacy_grants_warning">检测到 %1$d 条缺少完整身份绑定的旧版远程授权，已自动失效。如需继续使用请显式重新授权。</string>
+    <string name="perm_center_btn_purge_legacy">清理已失效的旧授权</string>
+
+    <!-- First-Launch Onboarding -->
+    <string name="onboarding_title">PAOS 初始引导（%1$d/%2$d）</string>
+    <string name="onboarding_btn_skip">跳过</string>
+    <string name="onboarding_btn_back">上一步</string>
+    <string name="onboarding_btn_next">下一步</string>
+    <string name="onboarding_btn_enter_chat">进入 PAOS</string>
+    <string name="onboarding_btn_configure_model_now">前往配置 AI 模型</string>
+    <string name="onboarding_step1_title">选择应用语言</string>
+    <string name="onboarding_step1_desc">你可以随时在设置中切换跟随系统、简体中文或 English。</string>
+    <string name="onboarding_step2_title">欢迎使用 PAOS</string>
+    <string name="onboarding_step2_desc">隐私优先的手机个人智能体系统：各业务应用独立运行，通过显式授权开放能力。</string>
+    <string name="onboarding_feature_apps">• 自动发现独立安装的笔记、待办、日历及未来更多 AAP 应用。</string>
+    <string name="onboarding_feature_hybrid">• 支持端侧本地模型、云端大模型与确定性本地规则协同。</string>
+    <string name="onboarding_feature_security">• 所有写操作均需人工确认，云端数据传输按应用和供应商独立授权。</string>
+    <string name="onboarding_default_deny_note">隐私承诺：完成引导不会默认扩大任何应用权限、云端传输、记忆或远程设备授权。</string>
+    <string name="onboarding_step3_title">发现已安装的业务应用</string>
+    <string name="onboarding_step3_desc">PAOS 正在扫描手机上已安装并通过签名校验的 AAP 应用。</string>
+    <string name="onboarding_apps_empty">暂未检测到已安装的 PAOS 应用。请先安装笔记、待办或日历应用后点击重新扫描。</string>
+    <string name="onboarding_step4_title">选择 AI 运行方式（可选）</string>
+    <string name="onboarding_step4_desc">你可以先跳过模型配置，稍后随时在设置中导入本地模型或配置云端 API。</string>
+    <string name="onboarding_mode_skip_title">暂时跳过模型配置</string>
+    <string name="onboarding_mode_skip_desc">先使用本地规则与应用管理功能，需要时再配置本地或云端模型。</string>
+    <string name="onboarding_step5_title">准备就绪</string>
+    <string name="onboarding_step5_desc">确认当前基础状态后即可进入聊天首页。</string>
+    <string name="onboarding_summary_apps">已连接应用：%1$d 个</string>
+    <string name="onboarding_summary_mode">当前模型模式：%1$s</string>
+    <string name="onboarding_summary_models_both">本地模型与云端模型均已配置就绪。</string>
+    <string name="onboarding_summary_model_local">端侧本地模型已就绪。</string>
+    <string name="onboarding_summary_model_cloud">云端模型已配置就绪。</string>
+    <string name="onboarding_summary_model_later">暂未配置 AI 模型——你可以随时在「设置」中导入本地模型或填写云端 API Key。</string>
+    <string name="home_onboarding_card_title">首次使用引导</string>
+    <string name="home_onboarding_card_desc">快速选择语言、查看已安装的 PAOS 业务应用，并按需选择本地或云端 AI 模式（可随时跳过）。</string>
+    <string name="home_onboarding_btn_start">开始引导</string>
 </resources>

@@ -850,6 +850,53 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
   echo "--- Phase 3.7.2 Security & Fixed vs Open-Ended Real On-Device Tool Audit Logs ---"
   adb -s "$SERIAL" logcat -d -s PAOS_PHASE372_SECURITY:I PAOS_PHASE372_TOOL_AUDIT:I || true
 
+  echo ""
+  echo "=== [Phase 3.8 Productization, 5-Tab IA, Unified Permission Center, Real pm clear Instance Generation, Afternoon Schedule Fix & In-Place Upgrade E2E] ==="
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase38ProductizationAndSecurityE2eTest#test1_onboardingSkipCompleteAndUpgradePreservation \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase38ProductizationAndSecurityE2eTest#test2_fiveTabsDashboardAppsDetailTasksMemoryPermissionCenterAndTheme \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase38ProductizationAndSecurityE2eTest#test3_realBinderInstanceGenerationBeforePmClear \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  echo "--- Running REAL Android OS 'pm clear com.paos.notes' to verify live Binder instanceGeneration rotation ---"
+  adb -s "$SERIAL" shell pm clear com.paos.notes
+  sleep 1
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase38ProductizationAndSecurityE2eTest#test4_afterRealPmClearVerifyLiveInstanceGenerationChanged \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase38ProductizationAndSecurityE2eTest#test5_afternoonScheduleQueryLocalReadAndWriteMutationsBlockedOnRealQwen \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  echo "--- Running REAL in-place upgrade via ./scripts/install.sh (adb install -r) + cold force-stop ---"
+  ./scripts/install.sh --serial "$SERIAL"
+  adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+  sleep 1
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase38ProductizationAndSecurityE2eTest#test6_verifyInPlaceUpgradePreservedUserDataAndSkippedOnboarding \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase38ProductizationAndSecurityE2eTest#test7_captureAllPhase38EmulatorScreenshots \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  SCREENSHOT_P38_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_8"
+  mkdir -p "$SCREENSHOT_P38_DIR"
+  adb -s "$SERIAL" pull /sdcard/Android/data/com.paos.phoneagent/files/p38_shots/. "$SCREENSHOT_P38_DIR/" || true
+  ls -lh "$SCREENSHOT_P38_DIR" || true
+
+  echo "--- Phase 3.8 Productization & Security E2E Logs ---"
+  adb -s "$SERIAL" logcat -d -s PAOS_PHASE38_E2E:I || true
+
   adb -s "$SERIAL" shell rm -f /data/local/tmp/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm || true
 else
   echo "WARNING: Real model not found at $LOCAL_MODEL_HOST; skipping Phase 3.7 / 3.7.1 real on-device E2E!"
@@ -905,6 +952,7 @@ for secret in \
   "sk-p372-e2e-v1" \
   "sk-p372-e2e-v2" \
   "sk-p372-tool-trap" \
+  "sk-p38-trap-key" \
   "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
@@ -914,4 +962,4 @@ done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 + PHASE 3.7 + PHASE 3.7.1 + PHASE 3.7.2 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 + PHASE 3.7 + PHASE 3.7.1 + PHASE 3.7.2 + PHASE 3.8 E2E VERIFICATION CHECKS PASSED ==="

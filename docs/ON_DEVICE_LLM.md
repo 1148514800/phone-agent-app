@@ -90,3 +90,10 @@ Because compact 0.5B–2B models on LiteRT-LM `0.8.0` do not emit native OpenAI 
 4. On completion, `LocalStructuredToolCallParser.parse(output, tools)` strictly validates a single `{"tool_call":{"name":"...","arguments":{...}}}` object (rejecting missing/non-object `arguments` and unregistered tool names; never executing arbitrary text).
 5. Every validated `ToolCallSpec` passes through the **exact same `AgentRuntime` -> `JsonSchemaValidator` -> `SecureToolExecutor` -> `PhoneGateway` -> Binder IPC** security pipeline.
 6. **Bounded Validation Correction (Max 1–2 Retries)**: When `JsonSchemaValidator` returns `INVALID_ARGUMENTS` (or malformed tool JSON occurs prior to visible output), `LocalContextBudgetManager` retains the tool schema appendix for up to 2 bounded correction turns (never bypassing `JsonSchemaValidator`, never inventing risky arguments, never looping infinitely). Once a tool succeeds or hits the retry cap, `isPostToolSummaryTurn` omits the tool schema appendix and summarizes real APP data concisely in the user's language.
+
+---
+
+## Phase 3.8 (`v0.4.8`) Residual Hardening
+
+- **Legacy Backup Retention on Restoration Failure**: During startup crash recovery, if a verified legacy `.backup` file fails `renameTo` restoration, `LocalModelManager` keeps it in `preservedFiles` so orphan cleanup never deletes the sole recoverable model artifact.
+- **In-Memory vs. Persisted Status Reconciliation**: On import or metadata commit failure, `_status` is reconciled directly against persisted `settingsStore.loadMetadata()` and verified disk state so UI status and storage never diverge.

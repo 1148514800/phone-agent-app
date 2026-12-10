@@ -138,14 +138,29 @@ Goal: Close the remaining check-vs-send TOCTOU race, retroactive cloud privilege
 
 ---
 
+## Phase 3.8 (`v0.4.8`) — Mobile Productization & Legacy Security Closure — CONDITIONAL PASS (All Security Gates Closed & 247 Distinct / 249 Executed Tests PASS)
+
+Goal: Close all remaining pre-Phase-4 security gates (atomic API key + `credentialRevision` snapshot consistency, all three carried-forward Phase 3.1 remote execution P1 issues, and `LocalModelManager` backup/commit consistency) and unify Phone Agent into an everyday 5-tab mobile product without merging independent APPs or weakening security boundaries.
+
+- **P0 Pre-Requisite Security Closure**:
+  - **Atomic Credential Snapshot Consistency**: Bound `(apiKey, boundBaseUrl, credentialRevision)` as a single atomic snapshot in `KeystoreSecretStore` + `ModelConfigStore` + `OpenAiCompatibleModelProvider`, linked directly to `DefaultModelRoutingPolicy`'s live credential revision provider so old tasks can never read rotated keys even between key save and policy update, with fail-closed permit cancellation on persistence failure.
+  - **Phase 3.1 Remote P1 Problem A (CLOSED)**: Removed all legacy string-set grant fallbacks in `DevicePermissionStore`; all remote tool & egress grants now require `grantSchemaVersion >= 2` binding `peerDeviceId`, full 64-hex `peerCertSha256`, `targetDeviceId`, `targetAppScopeKey`, `appId`, `toolName`/`classification`, `toolDefinitionHash`, and `protocolVersion`. Legacy grants default-deny and can be inspected/cleaned in the Unified Permission Center.
+  - **Phase 3.1 Remote P1 Problem B (CLOSED)**: `AgentAapService` persists a private per-APP `instanceGeneration` UUID (reset atomically on `pm clear`/reinstall), exposed via `app/describe` and queried live by `PhoneGateway.queryLiveAppInstanceGeneration(appId)`. `SecureToolExecutor` binds `appInstanceGeneration` in `RemoteOperationLedger` and `PendingWriteJournal` and blocks unsafe same-session replay after APP data clear (`APP_INSTANCE_CHANGED`).
+  - **Phase 3.1 Remote P1 Problem C (CLOSED)**: `HttpsDeviceClient` and `CompositeDeviceToolExecutor` reject non-2xx HTTP payloads carrying `"result"`, remove `"FAILED"` / `"OUTCOME_UNKNOWN"` from success statuses, reject `executionSucceeded == false` / `outcomeUncertain == true` / `ALLOWED && output == null`, and mark write timeouts/uncertainties conservatively without auto-retry.
+  - **`LocalModelManager` Residual Hardening**: Preserves verified legacy `.backup` on restore failure and reconciles in-memory status strictly against persisted metadata + disk on metadata commit failure.
+- **5-Tab Mobile Productization**:
+  - Consolidated bottom navigation into **Chat (`聊天`) / Apps (`应用`) / Tasks (`任务`) / Memory (`记忆`) / Settings (`设置`)** with Light/Dark/System Material 3 theming (`PaosTheme`), bilingual `zh-CN`/`en` UI, real AAP-sourced Chat Home Dashboard (zero direct DB reads, zero unapproved cloud calls), extensible APP Center + APP Detail view, 3-section Task Center (`Running` / `Scheduled` / `History`), 1st-level Memory Center with `Local Only` vs. `Cloud Authorized` scope badges, Settings -> **Unified Permission Center** (real revocation across all 6 independent domains without merging), Settings -> Device Management, and upgrade-safe skippable 5-step Onboarding.
+  - Fixed `"我今天下午有什么安排吗？"` router classification to route as Calendar read (`LOCAL_LLM`) while keeping write/reschedule/delete/cancel strictly blocked in `LOCAL` mode.
+  - Added [`scripts/install.sh`](../scripts/install.sh) and [`docs/USER_GUIDE.md`](USER_GUIDE.md).
+- **Gate Status**: **`CONDITIONAL PASS`** — **247 distinct / 249 total automated test executions PASS** (`169` JVM + `78` distinct / `80` executed Android Emulator E2E + static `aapt2` audits + 9 real Phase 3.8 emulator screenshots + Logcat zero-leak audit). All three carried-forward Phase 3.1 remote P1 security gates are **CLOSED**. Physical Android phone verification (Criterion O), live third-party Cloud API credentials, and Android <= 12 locale persistence remain **`BLOCKED`** pending external hardware/credentials (see [`docs/PHASE3_8_REPORT.md`](PHASE3_8_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:
-- Phase 3 user validation of Criteria **O** and **P** completed.
-- Closure of the three carried-forward Phase 3.1 audit P1 remote security items prior to remote Harness integration:
-  1. Legacy grants may bypass full identity binding (旧版授权可能绕过完整身份绑定).
-  2. Unsafe replay after clearing target APP data within the same Gateway session (Gateway 同一会话中清除目标 APP 数据后的不安全重放).
-  3. Certain remote failure responses may be erroneously mapped to success (部分远程失败响应可能被错误映射为成功).
+- Phase 3 user validation of Criteria **O** (physical Android Wi-Fi LAN) and live external Cloud API completed.
+- All three Phase 3.1 remote security P1 gates are now **CLOSED in Phase 3.8 (`v0.4.8`)** with real mTLS HTTPS and real Binder verification.
 
 - Stateless **MCP Adapter** exposing permitted tools to desktop MCP clients while preserving Gateway permissions, approval rules, and idempotency keys.
 - Mac Keychain / Secure Enclave private key backing, optional QR/mDNS assisted pairing UX, and additional Desktop/Phone capability providers.

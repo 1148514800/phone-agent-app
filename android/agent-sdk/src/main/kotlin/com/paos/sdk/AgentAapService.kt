@@ -1,10 +1,12 @@
 package com.paos.sdk
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
 import android.util.Log
+import java.util.UUID
 import com.paos.protocol.AapCodec
 import com.paos.protocol.AapDispatcher
 import com.paos.protocol.AapErrorType
@@ -31,7 +33,28 @@ import kotlinx.serialization.json.JsonNull
  */
 abstract class AgentAapService : Service() {
 
-    private val dispatcher: AapDispatcher by lazy { createDispatcher() }
+    private val instanceGenLock = Any()
+
+    /**
+     * Stable UUID persisted in this APP's private SharedPreferences.
+     * Automatically regenerated if the APP's private data is cleared (`pm clear`) or uninstalled/reinstalled,
+     * allowing Phone Gateway & SecureToolExecutor to reject unsafe same-session write replays (Phase 3.8 Section 3.2B).
+     */
+    protected fun readOrCreateAppInstanceGeneration(): String = synchronized(instanceGenLock) {
+        val prefs = applicationContext.getSharedPreferences(PREFS_INSTANCE_LIFECYCLE, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_INSTANCE_GENERATION, null)
+        if (!existing.isNullOrBlank()) {
+            existing
+        } else {
+            val fresh = "inst-${UUID.randomUUID()}"
+            prefs.edit().putString(KEY_INSTANCE_GENERATION, fresh).commit()
+            fresh
+        }
+    }
+
+    private val dispatcher: AapDispatcher by lazy {
+        createDispatcher().withInstanceGenerationProvider { readOrCreateAppInstanceGeneration() }
+    }
 
     protected abstract fun createDispatcher(): AapDispatcher
 
@@ -92,5 +115,7 @@ abstract class AgentAapService : Service() {
 
     companion object {
         private const val TAG = "PaosAgentService"
+        private const val PREFS_INSTANCE_LIFECYCLE = "paos_app_instance_lifecycle_v1"
+        private const val KEY_INSTANCE_GENERATION = "instance_generation_v1"
     }
 }

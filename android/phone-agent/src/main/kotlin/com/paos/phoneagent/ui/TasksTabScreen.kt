@@ -84,6 +84,7 @@ import com.paos.phoneagent.proactive.ScheduledTaskRun
 import com.paos.phoneagent.proactive.TaskAuthorizationConfig
 import com.paos.phoneagent.proactive.TaskRunStatus
 import com.paos.phoneagent.security.ModelConfigState
+import com.paos.phoneagent.session.AgentSessionController
 import com.paos.protocol.DataClassification
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -97,6 +98,7 @@ import java.util.UUID
 fun TasksTabScreen(
     engine: ProactiveTaskEngine,
     modelState: ModelConfigState,
+    sessionController: AgentSessionController? = null,
     activeMemories: List<MemoryEntry> = emptyList(),
     openEditorTrigger: Int,
     deepLinkTaskId: String?,
@@ -106,10 +108,16 @@ fun TasksTabScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tasks by engine.tasks.collectAsState(initial = emptyList())
+    val recentRuns by engine.observeRecentRuns(limit = 50).collectAsState(initial = emptyList())
     val globalPaused by engine.globalPaused.collectAsState()
     val activeRun by engine.activeRun.collectAsState()
     val lastError by engine.lastError.collectAsState()
+    val fgRunStatus = sessionController?.runStatus?.collectAsState()?.value
+    val fgLiveTools = sessionController?.liveToolSteps?.collectAsState()?.value.orEmpty()
+    val fgPendingApproval = sessionController?.pendingApproval?.collectAsState()?.value
 
+    // Phase 3.8 Section 7: 3-section Task Center (Scheduled default for full backward E2E compatibility)
+    var selectedSection by remember { mutableStateOf("SCHEDULED") } // RUNNING, SCHEDULED, HISTORY
     var editingTask by remember { mutableStateOf<ScheduledTask?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var historyTask by remember { mutableStateOf<ScheduledTask?>(null) }
@@ -151,10 +159,179 @@ fun TasksTabScreen(
     ) {
         Spacer(Modifier.height(4.dp))
 
+        // Phase 3.8 Section 7: Task Center 3-section switcher (Running / Scheduled / History)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val runningCount = if (activeRun != null) 1 else 0
+            FilterChip(
+                selected = selectedSection == "SCHEDULED",
+                onClick = { selectedSection = "SCHEDULED" },
+                label = { Text(stringResource(R.string.tasks_section_scheduled, tasks.size)) },
+                modifier = Modifier.testTag("chip_tasks_section_scheduled")
+            )
+            FilterChip(
+                selected = selectedSection == "RUNNING",
+                onClick = { selectedSection = "RUNNING" },
+                label = { Text(stringResource(R.string.tasks_section_running, runningCount)) },
+                modifier = Modifier.testTag("chip_tasks_section_running")
+            )
+            FilterChip(
+                selected = selectedSection == "HISTORY",
+                onClick = { selectedSection = "HISTORY" },
+                label = { Text(stringResource(R.string.tasks_section_history, recentRuns.size)) },
+                modifier = Modifier.testTag("chip_tasks_section_history")
+            )
+        }
+
+        if (selectedSection == "RUNNING") {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
+                modifier = Modifier.fillMaxWidth().testTag("section_tasks_running")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.tasks_running_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val cur = activeRun
+                    if (cur == null) {
+                        Text(
+                            text = stringResource(R.string.tasks_running_idle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        val elapsedSec = ((System.currentTimeMillis() - cur.startedAtEpochMs).coerceAtLeast(0L) / 1000L)
+                        Text(
+                            text = "${cur.label} (${cur.kind.name})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (fgRunStatus != null && cur.kind == CoordinatedRunKind.MANUAL_CHAT) {
+                            Text(
+                                text = stringResource(
+                                    R.string.tasks_running_detail_line,
+                                    LocalizedStatusFormatter.runStateLabel(fgRunStatus.state),
+                                    fgLiveTools.count { it.status !in setOf("PREPARED", "WAITING_APPROVAL", "EXECUTING", "WAITING_EGRESS") },
+                                    elapsedSec
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (fgLiveTools.isNotEmpty()) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.tasks_running_apps_called,
+                                        fgLiveTools.map { it.appName }.distinct().joinToString(", ")
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (fgPendingApproval != null) {
+                                Text(
+                                    text = stringResource(R.string.tasks_running_waiting_approval, fgPendingApproval.request.aapToolName),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = paosWarningContentColor(),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { sessionController?.stopActiveRun() },
+                                modifier = Modifier.testTag("btn_tasks_cancel_fg")
+                            ) {
+                                Text(stringResource(R.string.chat_btn_stop_generation))
+                            }
+                        } else {
+                            Text(
+                                text = stringResource(R.string.tasks_running_bg_elapsed, elapsedSec),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = { scope.launch(Dispatchers.IO) { engine.runCoordinator.cancelActiveBackgroundTask() } },
+                                modifier = Modifier.testTag("btn_tasks_cancel_running_bg")
+                            ) {
+                                Text(stringResource(R.string.chat_btn_cancel_bg_task))
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (selectedSection == "HISTORY") {
+            if (recentRuns.isEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
+                    modifier = Modifier.fillMaxWidth().testTag("section_tasks_history")
+                ) {
+                    Text(
+                        text = stringResource(R.string.tasks_history_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth().testTag("section_tasks_history"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(recentRuns, key = { it.occurrenceId }) { run ->
+                        val taskTitle = tasks.firstOrNull { it.taskId == run.taskId }?.title ?: run.taskId
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(taskTitle, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                    Text(
+                                        text = run.status.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = when (run.status) {
+                                            TaskRunStatus.COMPLETED -> paosSuccessContentColor()
+                                            TaskRunStatus.FAILED, TaskRunStatus.NEEDS_AUTHORIZATION, TaskRunStatus.INTERRUPTED -> paosDangerContentColor()
+                                            else -> paosWarningContentColor()
+                                        }
+                                    )
+                                }
+                                Text(
+                                    text = Instant.ofEpochMilli(run.completedAtEpochMs ?: run.startedAtEpochMs ?: run.scheduledAtEpochMs)
+                                        .atZone(ZoneId.systemDefault())
+                                        .toLocalDateTime()
+                                        .toString()
+                                        .replace('T', ' ')
+                                        .take(16),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!run.resultSummary.isNullOrBlank()) {
+                                    Text(
+                                        text = run.resultSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item { Spacer(Modifier.height(12.dp)) }
+                }
+            }
+        } else {
         // Global Pause Card
         Card(
             colors = CardDefaults.cardColors(
-                containerColor = if (globalPaused) Color(0xFFFEF3C7) else Color.White
+                containerColor = if (globalPaused) paosWarningContainerColor() else paosCardContainerColor()
             ),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -266,7 +443,7 @@ fun TasksTabScreen(
 
         if (tasks.isEmpty()) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color.White),
+                colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
                 modifier = Modifier.fillMaxWidth().testTag("card_tasks_empty")
             ) {
                 Column(
@@ -341,6 +518,7 @@ fun TasksTabScreen(
                 }
                 item { Spacer(Modifier.height(12.dp)) }
             }
+        }
         }
     }
 

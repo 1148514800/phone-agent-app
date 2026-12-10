@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +29,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
@@ -42,8 +45,10 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -63,6 +68,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -70,7 +76,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -104,6 +109,7 @@ import androidx.compose.ui.unit.dp
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressStore
 import com.paos.agent.core.ConnectionTestReport
+import com.paos.agent.core.DefaultModelRoutingPolicy
 import com.paos.agent.core.ExecutionRouteTarget
 import com.paos.agent.core.ModelErrorType
 import com.paos.agent.core.ModelRequestOrigin
@@ -153,16 +159,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
-private val AgentColorScheme = lightColorScheme(
-    primary = Color(0xFF1D4ED8),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF1E3A8A),
-    secondary = Color(0xFF0F766E),
-    surface = Color(0xFFF6F8FC),
-    surfaceVariant = Color(0xFFE7ECF5)
-)
-
 private val approvalPrettyJson = Json { prettyPrint = true }
 
 class MainActivity : AppCompatActivity() {
@@ -176,7 +172,8 @@ class MainActivity : AppCompatActivity() {
             PhoneNetworkForegroundService.refreshNotificationIfRunning(this)
         }
         setContent {
-            MaterialTheme(colorScheme = AgentColorScheme) {
+            val themePref by app.themeSettingsStore.preference.collectAsState()
+            PaosTheme(preference = themePref) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                     PhoneAgentAppRoot(
                         gateway = app.gateway,
@@ -194,6 +191,9 @@ class MainActivity : AppCompatActivity() {
                         memoryManager = app.memoryLifecycleManager,
                         memorySettingsStore = app.memorySettingsStore,
                         localModelManager = app.localModelManager,
+                        modelRoutingPolicy = app.modelRoutingPolicy,
+                        themeSettingsStore = app.themeSettingsStore,
+                        onboardingStore = app.onboardingStore,
                         deepLinkTarget = deepLinkTaskState.value,
                         onDeepLinkConsumed = { deepLinkTaskState.value = null }
                     )
@@ -254,12 +254,16 @@ private fun PhoneAgentAppRoot(
     memoryManager: MemoryLifecycleManager,
     memorySettingsStore: MemorySettingsStore,
     localModelManager: LocalModelManager,
+    modelRoutingPolicy: DefaultModelRoutingPolicy,
+    themeSettingsStore: ThemeSettingsStore,
+    onboardingStore: OnboardingStore,
     deepLinkTarget: Pair<String, String?>?,
     onDeepLinkConsumed: () -> Unit
 ) {
     val apps by gateway.apps.collectAsState()
     val rejected by gateway.rejectedEndpoints.collectAsState()
     val grants by gateway.permissionStore.grants.collectAsState()
+    val callHistory by gateway.historyStore.history.collectAsState()
     val egressGrants by cloudEgressStore.grants.collectAsState()
     val modelState by modelConfigStore.state.collectAsState()
     val localModelStatus by localModelManager.status.collectAsState()
@@ -275,28 +279,49 @@ private fun PhoneAgentAppRoot(
     val memoryEntries by memoryRepository.observeAllEntries().collectAsState(initial = emptyList())
     val proactiveTasks by proactiveTaskEngine.tasks.collectAsState(initial = emptyList())
     val proactiveGlobalPaused by proactiveTaskEngine.globalPaused.collectAsState()
+    val onboardingCompleted by onboardingStore.completed.collectAsState()
     val scope = rememberCoroutineScope()
 
+    // Upgrade detection (Phase 3.8 Section 10): never force upgraded users through onboarding
+    val hasExistingUserState = modelState.config != null ||
+        localModelStatus.isInstalled ||
+        grants.values.any { it.isNotEmpty() } ||
+        callHistory.isNotEmpty() ||
+        peers.isNotEmpty() ||
+        egressGrants.isNotEmpty() ||
+        proactiveTasks.isNotEmpty() ||
+        memoryEntries.isNotEmpty() ||
+        conversations.isNotEmpty()
+    if (!onboardingCompleted && hasExistingUserState) {
+        onboardingStore.autoCompleteIfUpgradedUser(true)
+    }
+
+    // 5 Official 1st-Level Tabs (Phase 3.8 Section 4): 0=Chat, 1=Apps, 2=Tasks, 3=Memory, 4=Settings
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var isScanning by remember { mutableStateOf(false) }
+    var forceShowOnboarding by rememberSaveable { mutableStateOf(false) }
     var showDebugConsole by rememberSaveable { mutableStateOf(false) }
-    var showMemoryScreen by rememberSaveable { mutableStateOf(false) }
+    var showPermissionCenter by rememberSaveable { mutableStateOf(false) }
+    var showDevicesScreen by rememberSaveable { mutableStateOf(false) }
+    var detailAppId by rememberSaveable { mutableStateOf<String?>(null) }
     var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
     var openTaskEditorTrigger by remember { mutableIntStateOf(0) }
+    var openMemoryCreateTrigger by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(deepLinkTarget) {
         if (deepLinkTarget != null) {
             showDebugConsole = false
+            showPermissionCenter = false
+            showDevicesScreen = false
+            detailAppId = null
             if (deepLinkTarget.first == MainActivity.MEMORY_DEEP_LINK_SENTINEL) {
-                showMemoryScreen = true
+                selectedTab = 3
                 onDeepLinkConsumed()
             } else if (deepLinkTarget.first == MainActivity.SETTINGS_DEEP_LINK_SENTINEL) {
-                showMemoryScreen = false
                 selectedTab = 4
                 onDeepLinkConsumed()
             } else {
-                showMemoryScreen = false
-                selectedTab = 1
+                selectedTab = 2
             }
         }
     }
@@ -311,13 +336,33 @@ private fun PhoneAgentAppRoot(
     }
 
     LaunchedEffect(Unit) {
-        // Avoid redundant rescans on Activity recreation (e.g., language switch) when apps are already populated
         if (apps.isEmpty()) {
             triggerRescan()
         }
     }
 
-    if (showDebugConsole) {
+    val selectedDetailApp = detailAppId?.let { id -> apps.firstOrNull { it.appId == id } }
+
+    if (forceShowOnboarding) {
+        OnboardingScreen(
+            apps = apps,
+            isScanning = isScanning,
+            modelState = modelState,
+            localModelManager = localModelManager,
+            localModelStatus = localModelStatus,
+            onRescanApps = { triggerRescan() },
+            onFinishToChat = {
+                forceShowOnboarding = false
+                onboardingStore.markCompleted()
+                selectedTab = 0
+            },
+            onFinishToModelSettings = {
+                forceShowOnboarding = false
+                onboardingStore.markCompleted()
+                selectedTab = 4
+            }
+        )
+    } else if (showDebugConsole) {
         val unresolvedSummary by sessionController.restoredPendingWrite.collectAsState()
         AdvancedDebugConsoleScreen(
             gateway = gateway,
@@ -326,13 +371,86 @@ private fun PhoneAgentAppRoot(
             onRescan = { triggerRescan() },
             onBack = { showDebugConsole = false }
         )
-    } else if (showMemoryScreen) {
-        MemoryManagementScreen(
+    } else if (showPermissionCenter) {
+        UnifiedPermissionCenterScreen(
+            gateway = gateway,
+            apps = apps,
+            cloudEgressStore = cloudEgressStore,
             memoryRepository = memoryRepository,
             memoryManager = memoryManager,
-            memorySettingsStore = memorySettingsStore,
+            proactiveTaskEngine = proactiveTaskEngine,
+            trustStore = trustStore,
+            devicePermissionStore = devicePermissionStore,
+            localModelManager = localModelManager,
+            localModelStatus = localModelStatus,
+            modelRoutingPolicy = modelRoutingPolicy,
+            onBack = { showPermissionCenter = false }
+        )
+    } else if (showDevicesScreen) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { showDevicesScreen = false },
+                            modifier = Modifier.testTag("btn_devices_back")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_close)
+                            )
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(
+                                text = stringResource(R.string.topbar_title_devices),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val pairedText = pluralStringResource(
+                                R.plurals.topbar_subtitle_paired_devices,
+                                peers.size,
+                                peers.size
+                            )
+                            val srvState = stringResource(if (serverRunning) R.string.state_on else R.string.state_off)
+                            Text(
+                                text = stringResource(R.string.topbar_subtitle_devices_format, pairedText, srvState),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+            }
+        ) { innerPad ->
+            Box(modifier = Modifier.fillMaxSize().padding(innerPad)) {
+                DevicesTabScreen(
+                    identityStore = identityStore,
+                    trustStore = trustStore,
+                    permissionStore = devicePermissionStore,
+                    networkServer = networkServer,
+                    compositeToolExecutor = compositeToolExecutor,
+                    localApps = apps,
+                    cloudEgressStore = cloudEgressStore,
+                    modelState = modelState
+                )
+            }
+        }
+    } else if (selectedDetailApp != null) {
+        AppDetailScreen(
+            app = selectedDetailApp,
+            appGrants = grants[selectedDetailApp.identity.grantScopeKey].orEmpty(),
+            egressGrants = egressGrants,
+            recentCalls = callHistory.filter { it.appId == selectedDetailApp.appId },
             modelState = modelState,
-            onBack = { showMemoryScreen = false }
+            cloudEgressStore = cloudEgressStore,
+            onRescan = { triggerRescan() },
+            onToggleLocalPerm = { identity, perm, enabled ->
+                if (enabled) gateway.permissionStore.grant(identity, perm)
+                else gateway.permissionStore.revoke(identity, perm)
+            },
+            onRevokeAllLocalPerms = { identity -> gateway.permissionStore.revokeAll(identity) },
+            onBack = { detailAppId = null }
         )
     } else {
         Scaffold(
@@ -357,9 +475,9 @@ private fun PhoneAgentAppRoot(
                                 text = when (selectedTab) {
                                     0 -> activeConversationTitle?.takeIf { it.isNotBlank() }
                                         ?: stringResource(R.string.topbar_title_chat)
-                                    1 -> stringResource(R.string.topbar_title_tasks)
-                                    2 -> stringResource(R.string.topbar_title_apps)
-                                    3 -> stringResource(R.string.topbar_title_devices)
+                                    1 -> stringResource(R.string.topbar_title_apps)
+                                    2 -> stringResource(R.string.topbar_title_tasks)
+                                    3 -> stringResource(R.string.memory_screen_title)
                                     else -> stringResource(R.string.topbar_title_settings)
                                 },
                                 fontWeight = FontWeight.SemiBold,
@@ -371,7 +489,11 @@ private fun PhoneAgentAppRoot(
                                 0 -> modelState.config?.let {
                                     stringResource(R.string.topbar_subtitle_model_active, it.providerName, it.modelId)
                                 } ?: stringResource(R.string.topbar_subtitle_model_unconfigured)
-                                1 -> if (proactiveGlobalPaused) {
+                                1 -> {
+                                    val count = apps.count { it.status == AppConnectionStatus.CONNECTED }
+                                    pluralStringResource(R.plurals.topbar_subtitle_connected_apps, count, count)
+                                }
+                                2 -> if (proactiveGlobalPaused) {
                                     stringResource(R.string.topbar_subtitle_tasks_paused)
                                 } else {
                                     val enabledCount = proactiveTasks.count { it.enabled }
@@ -381,18 +503,9 @@ private fun PhoneAgentAppRoot(
                                         TaskAuthorizationConfig.MAX_ENABLED_TASKS
                                     )
                                 }
-                                2 -> {
-                                    val count = apps.count { it.status == AppConnectionStatus.CONNECTED }
-                                    pluralStringResource(R.plurals.topbar_subtitle_connected_apps, count, count)
-                                }
                                 3 -> {
-                                    val pairedText = pluralStringResource(
-                                        R.plurals.topbar_subtitle_paired_devices,
-                                        peers.size,
-                                        peers.size
-                                    )
-                                    val srvState = stringResource(if (serverRunning) R.string.state_on else R.string.state_off)
-                                    stringResource(R.string.topbar_subtitle_devices_format, pairedText, srvState)
+                                    val activeMem = memoryEntries.count { it.isActiveAt(System.currentTimeMillis()) }
+                                    stringResource(R.string.memory_stats_active, activeMem, memoryEntries.size)
                                 }
                                 else -> stringResource(R.string.topbar_subtitle_settings)
                             }
@@ -418,17 +531,6 @@ private fun PhoneAgentAppRoot(
                                 }
                             }
                             1 -> {
-                                IconButton(
-                                    onClick = { openTaskEditorTrigger += 1 },
-                                    modifier = Modifier.testTag("btn_new_task")
-                                ) {
-                                    Icon(
-                                        Icons.Default.Add,
-                                        contentDescription = stringResource(R.string.cd_new_task)
-                                    )
-                                }
-                            }
-                            2 -> {
                                 if (isScanning) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.padding(end = 14.dp).size(20.dp),
@@ -444,6 +546,28 @@ private fun PhoneAgentAppRoot(
                                             contentDescription = stringResource(R.string.cd_rescan_apps)
                                         )
                                     }
+                                }
+                            }
+                            2 -> {
+                                IconButton(
+                                    onClick = { openTaskEditorTrigger += 1 },
+                                    modifier = Modifier.testTag("btn_new_task")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = stringResource(R.string.cd_new_task)
+                                    )
+                                }
+                            }
+                            3 -> {
+                                IconButton(
+                                    onClick = { openMemoryCreateTrigger += 1 },
+                                    modifier = Modifier.testTag("btn_new_memory")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = stringResource(R.string.memory_btn_new)
+                                    )
                                 }
                             }
                         }
@@ -463,23 +587,23 @@ private fun PhoneAgentAppRoot(
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        modifier = Modifier.testTag("tab_tasks"),
-                        icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_tasks)) }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
                         modifier = Modifier.testTag("tab_apps"),
                         icon = { Icon(Icons.Default.Apps, contentDescription = null) },
                         label = { Text(stringResource(R.string.nav_apps)) }
                     )
                     NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        modifier = Modifier.testTag("tab_tasks"),
+                        icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                        label = { Text(stringResource(R.string.nav_tasks)) }
+                    )
+                    NavigationBarItem(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
-                        modifier = Modifier.testTag("tab_devices"),
-                        icon = { Icon(Icons.Default.Devices, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_devices)) }
+                        modifier = Modifier.testTag("tab_memory"),
+                        icon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                        label = { Text(stringResource(R.string.nav_memory)) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 4,
@@ -494,25 +618,25 @@ private fun PhoneAgentAppRoot(
             Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                 when (selectedTab) {
                     0 -> ChatHomeTab(
+                        gateway = gateway,
+                        apps = apps,
+                        grants = grants,
                         sessionController = sessionController,
                         modelState = modelState,
                         localModelStatus = localModelStatus,
-                        onOpenSettings = { selectedTab = 4 }
+                        showFirstLaunchOnboardingCard = !onboardingCompleted && !hasExistingUserState,
+                        onStartOnboarding = { forceShowOnboarding = true },
+                        onSkipOnboarding = { onboardingStore.markCompleted() },
+                        onOpenApps = { selectedTab = 1 },
+                        onOpenSettings = { selectedTab = 4 },
+                        onOpenPermissions = { showPermissionCenter = true }
                     )
-                    1 -> TasksTabScreen(
-                        engine = proactiveTaskEngine,
-                        modelState = modelState,
-                        activeMemories = memoryEntries.filter { it.isActiveAt(System.currentTimeMillis()) },
-                        openEditorTrigger = openTaskEditorTrigger,
-                        deepLinkTaskId = deepLinkTarget?.first,
-                        deepLinkOccurrenceId = deepLinkTarget?.second,
-                        onDeepLinkConsumed = onDeepLinkConsumed
-                    )
-                    2 -> AppsManagementTab(
+                    1 -> AppsCenterTab(
                         apps = apps,
                         rejected = rejected,
                         grants = grants,
                         egressGrants = egressGrants,
+                        callHistory = callHistory,
                         modelState = modelState,
                         cloudEgressStore = cloudEgressStore,
                         onRescan = { triggerRescan() },
@@ -520,17 +644,27 @@ private fun PhoneAgentAppRoot(
                             if (enabled) gateway.permissionStore.grant(identity, perm)
                             else gateway.permissionStore.revoke(identity, perm)
                         },
-                        onRevokeAllLocalPerms = { identity -> gateway.permissionStore.revokeAll(identity) }
+                        onRevokeAllLocalPerms = { identity -> gateway.permissionStore.revokeAll(identity) },
+                        onOpenAppDetail = { id -> detailAppId = id }
                     )
-                    3 -> DevicesTabScreen(
-                        identityStore = identityStore,
-                        trustStore = trustStore,
-                        permissionStore = devicePermissionStore,
-                        networkServer = networkServer,
-                        compositeToolExecutor = compositeToolExecutor,
-                        localApps = apps,
-                        cloudEgressStore = cloudEgressStore,
-                        modelState = modelState
+                    2 -> TasksTabScreen(
+                        engine = proactiveTaskEngine,
+                        modelState = modelState,
+                        sessionController = sessionController,
+                        activeMemories = memoryEntries.filter { it.isActiveAt(System.currentTimeMillis()) },
+                        openEditorTrigger = openTaskEditorTrigger,
+                        deepLinkTaskId = deepLinkTarget?.first,
+                        deepLinkOccurrenceId = deepLinkTarget?.second,
+                        onDeepLinkConsumed = onDeepLinkConsumed
+                    )
+                    3 -> MemoryManagementScreen(
+                        memoryRepository = memoryRepository,
+                        memoryManager = memoryManager,
+                        memorySettingsStore = memorySettingsStore,
+                        modelState = modelState,
+                        onBack = { selectedTab = 0 },
+                        embeddedInTab = true,
+                        openCreateTrigger = openMemoryCreateTrigger
                     )
                     4 -> SettingsTab(
                         modelConfigStore = modelConfigStore,
@@ -539,8 +673,14 @@ private fun PhoneAgentAppRoot(
                         localModelManager = localModelManager,
                         localModelStatus = localModelStatus,
                         cloudEgressStore = cloudEgressStore,
+                        themeSettingsStore = themeSettingsStore,
+                        pairedDeviceCount = peers.size,
+                        serverRunning = serverRunning,
                         activeMemoryCount = memoryEntries.count { it.isActiveAt(System.currentTimeMillis()) },
-                        onOpenMemoryManager = { showMemoryScreen = true },
+                        onOpenPermissionCenter = { showPermissionCenter = true },
+                        onOpenDevices = { showDevicesScreen = true },
+                        onOpenMemoryManager = { selectedTab = 3 },
+                        onOpenOnboardingGuide = { forceShowOnboarding = true },
                         onOpenDebugConsole = { showDebugConsole = true }
                     )
                 }
@@ -757,10 +897,18 @@ private fun PhoneAgentAppRoot(
 
 @Composable
 private fun ChatHomeTab(
+    gateway: PhoneGateway,
+    apps: List<DiscoveredApp>,
+    grants: Map<String, Set<String>>,
     sessionController: AgentSessionController,
     modelState: ModelConfigState,
     localModelStatus: LocalModelStatusSnapshot,
-    onOpenSettings: () -> Unit
+    showFirstLaunchOnboardingCard: Boolean,
+    onStartOnboarding: () -> Unit,
+    onSkipOnboarding: () -> Unit,
+    onOpenApps: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenPermissions: () -> Unit
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as PhoneAgentApplication
@@ -794,9 +942,13 @@ private fun ChatHomeTab(
     }
     val lastMessageTextLength = messages.lastOrNull()?.text?.length ?: 0
     LaunchedEffect(messages.size, lastMessageTextLength, liveToolSteps.size) {
-        if (messages.isNotEmpty() && autoScrollEnabled) {
-            val targetIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-            listState.scrollToItem(targetIdx)
+        if (messages.isEmpty()) {
+            autoScrollEnabled = true
+        } else if (autoScrollEnabled) {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                listState.scrollToItem(total - 1)
+            }
         }
     }
 
@@ -850,7 +1002,7 @@ private fun ChatHomeTab(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFFECFDF5))
+                            .background(paosSuccessContainerColor())
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                             .testTag("banner_chat_local_mode")
                     ) {
@@ -860,7 +1012,7 @@ private fun ChatHomeTab(
                                 localModelStatus.metadata?.displayName ?: "Local"
                             ),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF065F46)
+                            color = paosSuccessContentColor()
                         )
                     }
                 } else {
@@ -900,7 +1052,7 @@ private fun ChatHomeTab(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFFF0F9FF))
+                        .background(paosInfoContainerColor())
                         .padding(horizontal = 14.dp, vertical = 6.dp)
                         .testTag("banner_chat_hybrid_mode")
                 ) {
@@ -912,7 +1064,7 @@ private fun ChatHomeTab(
                             cloudLabel
                         ),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF0C4A6E)
+                        color = paosInfoContentColor()
                     )
                 }
             }
@@ -943,13 +1095,13 @@ private fun ChatHomeTab(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFFEFF6FF))
+                        .background(paosInfoContainerColor())
                         .padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = stringResource(R.string.chat_banner_cloud_notice, cfg.providerName, cfg.hostLabel()),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF1E40AF)
+                        color = paosInfoContentColor()
                     )
                 }
             }
@@ -1006,49 +1158,58 @@ private fun ChatHomeTab(
             }
         }
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            item { Spacer(Modifier.height(6.dp)) }
+        if (messages.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                ChatHomeDashboard(
+                    gateway = gateway,
+                    apps = apps,
+                    grants = grants,
+                    modelState = modelState,
+                    localModelStatus = localModelStatus,
+                    runState = runStatus.state,
+                    showFirstLaunchOnboardingCard = showFirstLaunchOnboardingCard,
+                    onStartOnboarding = onStartOnboarding,
+                    onSkipOnboarding = onSkipOnboarding,
+                    onSelectPrompt = { prompt ->
+                        if (!isRunning) {
+                            inputText = prompt
+                        }
+                    },
+                    onOpenApps = onOpenApps,
+                    onOpenSettings = onOpenSettings,
+                    onOpenPermissions = onOpenPermissions
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item(key = "chat_top_spacer") { Spacer(Modifier.height(6.dp)) }
 
-            if (messages.isEmpty()) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White)
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                stringResource(R.string.chat_welcome_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = stringResource(R.string.chat_welcome_body),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                items(messages, key = { it.id }) { msg ->
+                    ChatBubbleItem(
+                        msg = msg,
+                        liveToolSteps = if (msg.isStreaming) liveToolSteps else emptyList(),
+                        onSaveAsMemory = { content ->
+                            sessionController.proposeMemoryFromMessage(
+                                messageText = content,
+                                sourceReference = "msg:${msg.id}"
                             )
                         }
-                    }
+                    )
                 }
-            }
 
-            items(messages, key = { it.id }) { msg ->
-                ChatBubbleItem(
-                    msg = msg,
-                    liveToolSteps = if (msg.isStreaming) liveToolSteps else emptyList(),
-                    onSaveAsMemory = { content ->
-                        sessionController.proposeMemoryFromMessage(
-                            messageText = content,
-                            sourceReference = "msg:${msg.id}"
-                        )
-                    }
-                )
+                item(key = "chat_bottom_spacer") { Spacer(Modifier.height(8.dp)) }
             }
-
-            item { Spacer(Modifier.height(8.dp)) }
         }
 
         // Safe same-key write retry & resolution banner when a write has OUTCOME_UNKNOWN
@@ -1146,11 +1307,22 @@ private fun ChatHomeTab(
             val localizedErr = lastErrorNotice?.let {
                 LocalizedStatusFormatter.formatSessionNotice(context, it.code, it.detail)
             } ?: lastError!!
-            Text(
-                text = localizedErr,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+            val lastUserMsg = messages.lastOrNull { it.isUser }?.text
+            val lastAssistantMsg = messages.lastOrNull { !it.isUser }
+            val hadWriteOrUncertain = pendingWriteRetry != null ||
+                restoredPendingWrite != null ||
+                (lastAssistantMsg?.hasUncertainWrite == true) ||
+                (lastAssistantMsg?.toolRecords?.any { it.sideEffect != SideEffect.READ_ONLY } == true)
+            ChatFailureRecoveryCard(
+                errorText = localizedErr,
+                canSafeRetry = !hadWriteOrUncertain && !lastUserMsg.isNullOrBlank(),
+                onSafeRetry = {
+                    if (!lastUserMsg.isNullOrBlank() && !hadWriteOrUncertain) {
+                        sessionController.sendMessage(lastUserMsg)
+                    }
+                },
+                onOpenSettings = onOpenSettings,
+                onOpenPermissions = onOpenPermissions
             )
         }
 
@@ -1162,7 +1334,7 @@ private fun ChatHomeTab(
         )
 
         // Chat composer bar
-        Surface(tonalElevation = 2.dp, color = Color.White) {
+        Surface(tonalElevation = 2.dp, color = paosCardContainerColor()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1335,9 +1507,9 @@ private fun ChatBubbleItem(
         }
 
         val textColor = when {
-            msg.isUser -> Color.White
-            msg.isError -> Color(0xFF991B1B)
-            else -> Color(0xFF0F172A)
+            msg.isUser -> MaterialTheme.colorScheme.onPrimary
+            msg.isError -> paosDangerContentColor()
+            else -> MaterialTheme.colorScheme.onSurface
         }
 
         Card(
@@ -1347,9 +1519,9 @@ private fun ChatBubbleItem(
             colors = CardDefaults.cardColors(
                 containerColor = when {
                     msg.isUser -> MaterialTheme.colorScheme.primary
-                    msg.isError -> Color(0xFFFEF2F2)
-                    msg.hasUncertainWrite -> Color(0xFFFFF7ED)
-                    else -> Color.White
+                    msg.isError -> paosDangerContainerColor()
+                    msg.hasUncertainWrite -> paosWarningContainerColor()
+                    else -> paosCardContainerColor()
                 }
             ),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -1486,235 +1658,14 @@ private fun ChatBubbleItem(
 }
 
 @Composable
-private fun AppsManagementTab(
-    apps: List<DiscoveredApp>,
-    rejected: List<RejectedEndpoint>,
-    grants: Map<String, Set<String>>,
-    egressGrants: Set<String>,
-    modelState: ModelConfigState,
-    cloudEgressStore: CloudEgressStore,
-    onRescan: () -> Unit,
-    onToggleLocalPerm: (identity: TrustedAppIdentity, permission: String, enabled: Boolean) -> Unit,
-    onRevokeAllLocalPerms: (identity: TrustedAppIdentity) -> Unit
-) {
-    val providerCfg = modelState.config
-    val providerFp = providerCfg?.computeFingerprint()
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("screen_apps"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item { Spacer(Modifier.height(4.dp)) }
-
-        if (apps.isEmpty()) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                    Column(modifier = Modifier.padding(18.dp)) {
-                        Text(stringResource(R.string.apps_empty_title), style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(6.dp))
-                        Button(onClick = onRescan) { Text(stringResource(R.string.apps_btn_rescan)) }
-                    }
-                }
-            }
-        }
-
-        items(apps, key = { it.identity.grantScopeKey + ":" + it.serviceName }) { app ->
-            val appGrants = grants[app.identity.grantScopeKey].orEmpty()
-            val statusColor = when (app.status) {
-                AppConnectionStatus.CONNECTED -> Color(0xFF15803D)
-                AppConnectionStatus.DISCONNECTED -> Color(0xFFB45309)
-                else -> Color(0xFFB91C1C)
-            }
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(app.appName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                "${app.appId} • v${app.appVersion} • ${app.packageName}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .background(statusColor.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                LocalizedStatusFormatter.appStatusLabel(app.status),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = statusColor
-                            )
-                        }
-                    }
-
-                    if (app.status == AppConnectionStatus.IDENTITY_CONFLICT) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(R.string.apps_blocked_prefix, app.statusDetail ?: ""),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFB91C1C)
-                        )
-                    } else if (app.status == AppConnectionStatus.CONNECTED) {
-                        Spacer(Modifier.height(8.dp))
-                        val toolsSummary = app.tools.map { tool ->
-                            "${tool.name} [${LocalizedStatusFormatter.sideEffectLabel(tool.sideEffect)}]"
-                        }.joinToString(", ")
-                        Text(
-                            text = stringResource(R.string.apps_available_tools_format, app.tools.size, toolsSummary),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("txt_tools_${app.appId}")
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        HorizontalDivider()
-                        Spacer(Modifier.height(8.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                stringResource(R.string.apps_local_perms_title),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (appGrants.isNotEmpty()) {
-                                TextButton(
-                                    onClick = { onRevokeAllLocalPerms(app.identity) },
-                                    modifier = Modifier.testTag("btn_revoke_all_${app.appId}")
-                                ) {
-                                    Text(stringResource(R.string.apps_btn_revoke_all))
-                                }
-                            }
-                        }
-
-                        app.allRequiredPermissions.forEach { perm ->
-                            val checked = perm in appGrants
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(perm, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        text = stringResource(if (checked) R.string.apps_perm_granted else R.string.apps_perm_denied),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (checked) Color(0xFF15803D) else Color(0xFFB91C1C)
-                                    )
-                                }
-                                Switch(
-                                    checked = checked,
-                                    onCheckedChange = { onToggleLocalPerm(app.identity, perm, it) },
-                                    modifier = Modifier.testTag("switch_perm_${app.appId}_$perm")
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.height(8.dp))
-                        HorizontalDivider()
-                        Spacer(Modifier.height(8.dp))
-
-                        Text(
-                            text = if (providerCfg != null) {
-                                stringResource(R.string.apps_cloud_egress_title, providerCfg.providerName, providerCfg.hostLabel())
-                            } else {
-                                stringResource(R.string.apps_cloud_egress_unconfigured)
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = stringResource(R.string.apps_cloud_egress_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        if (providerFp != null) {
-                            val summaryKey = "${app.identity.grantScopeKey}|$providerFp|${CloudEgressDataScope.APP_SUMMARY.id}"
-                            val contentKey = "${app.identity.grantScopeKey}|$providerFp|${CloudEgressDataScope.PRIVATE_CONTENT.id}"
-                            val summaryAllowed = summaryKey in egressGrants
-                            val contentAllowed = contentKey in egressGrants
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    stringResource(R.string.apps_cloud_allow_summary),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Switch(
-                                    checked = summaryAllowed,
-                                    onCheckedChange = { enabled ->
-                                        if (enabled) cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
-                                        else cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
-                                    },
-                                    modifier = Modifier.testTag("switch_egress_${app.appId}_summary")
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    stringResource(R.string.apps_cloud_allow_private),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Switch(
-                                    checked = contentAllowed,
-                                    onCheckedChange = { enabled ->
-                                        if (enabled) cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
-                                        else cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
-                                    },
-                                    modifier = Modifier.testTag("switch_egress_${app.appId}_content")
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (rejected.isNotEmpty()) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2))) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            stringResource(R.string.apps_untrusted_title, rejected.size),
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF991B1B)
-                        )
-                        rejected.forEach { rej ->
-                            Text("• ${rej.packageName}: ${rej.reason}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF7F1D1D))
-                        }
-                    }
-                }
-            }
-        }
-
-        item { Spacer(Modifier.height(16.dp)) }
-    }
+private fun SettingsSectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 6.dp, start = 2.dp)
+    )
 }
 
 @Composable
@@ -1725,8 +1676,14 @@ private fun SettingsTab(
     localModelManager: LocalModelManager,
     localModelStatus: LocalModelStatusSnapshot,
     cloudEgressStore: CloudEgressStore,
+    themeSettingsStore: ThemeSettingsStore,
+    pairedDeviceCount: Int,
+    serverRunning: Boolean,
     activeMemoryCount: Int,
+    onOpenPermissionCenter: () -> Unit,
+    onOpenDevices: () -> Unit,
     onOpenMemoryManager: () -> Unit,
+    onOpenOnboardingGuide: () -> Unit,
     onOpenDebugConsole: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -1737,6 +1694,10 @@ private fun SettingsTab(
     }
 
     var currentLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
+    val currentTheme by themeSettingsStore.preference.collectAsState()
+    var showUserGuideDialog by rememberSaveable { mutableStateOf(false) }
+    var showSecurityGuideDialog by rememberSaveable { mutableStateOf(false) }
+
     var providerName by rememberSaveable(savedConfigKey) { mutableStateOf(existing?.providerName ?: "OpenAI-Compatible") }
     var baseUrl by rememberSaveable(savedConfigKey) { mutableStateOf(existing?.baseUrl ?: "https://api.openai.com/v1") }
     // Unsaved API key draft lives ONLY in RAM (TransientApiKeyDraftStore), never in SavedState / Bundle / disk.
@@ -1762,49 +1723,10 @@ private fun SettingsTab(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
             .testTag("screen_settings"),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // App Language Card (Phase 3.2)
-        Card(
-            modifier = Modifier.fillMaxWidth().testTag("card_app_language"),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        stringResource(R.string.settings_language_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.settings_language_current,
-                            stringResource(currentLanguage.labelRes)
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.testTag("txt_current_language")
-                    )
-                }
-                Text(
-                    text = stringResource(R.string.settings_language_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                LanguageSelectorRadioGroup(
-                    selected = currentLanguage,
-                    onSelect = { option ->
-                        currentLanguage = option
-                        AppLocaleManager.applyOption(option)
-                        PhoneNetworkForegroundService.refreshNotificationIfRunning(context)
-                    }
-                )
-            }
-        }
+        // Section 9.1: AI Models
+        SettingsSectionHeader(stringResource(R.string.settings_section_ai_models))
 
         // Phase 3.7: Hybrid Model Running Mode Card
         HybridRoutingModeCard(
@@ -1818,8 +1740,8 @@ private fun SettingsTab(
             status = localModelStatus
         )
 
-        // Model API Configuration Card
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+        // Cloud Model API Configuration Card
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     stringResource(R.string.settings_model_title),
@@ -2026,10 +1948,48 @@ private fun SettingsTab(
             }
         }
 
-        // Long-Term Memory Entry Card (Phase 3.6 Section 12 — under Settings, NO extra bottom nav tab!)
+        // Section 9.2: Privacy & Security (Unified Permission Center)
+        SettingsSectionHeader(stringResource(R.string.settings_section_privacy))
+
+        Card(
+            modifier = Modifier.fillMaxWidth().testTag("card_settings_permission_center"),
+            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.settings_privacy_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.settings_privacy_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onOpenPermissionCenter,
+                    modifier = Modifier.fillMaxWidth().testTag("btn_open_permission_center")
+                ) {
+                    Icon(Icons.Default.Security, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.settings_btn_open_permission_center))
+                }
+                OutlinedButton(
+                    onClick = { cloudEgressStore.revokeAll() },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = paosDangerContentColor()),
+                    modifier = Modifier.fillMaxWidth().testTag("btn_revoke_all_egress")
+                ) {
+                    Icon(Icons.Default.CloudOff, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.settings_btn_revoke_all_egress))
+                }
+            }
+        }
+
+        // Long-Term Memory Shortcut (also accessible directly via 1st-level Memory bottom tab)
         Card(
             modifier = Modifier.fillMaxWidth().testTag("card_settings_memory"),
-            colors = CardDefaults.cardColors(containerColor = Color.White)
+            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -2064,33 +2024,179 @@ private fun SettingsTab(
             }
         }
 
-        // Data Privacy Card
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+        // Section 9.3: Device Management
+        SettingsSectionHeader(stringResource(R.string.settings_section_devices))
+
+        Card(
+            modifier = Modifier.fillMaxWidth().testTag("card_settings_devices"),
+            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
+        ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val pairedText = pluralStringResource(
+                    R.plurals.topbar_subtitle_paired_devices,
+                    pairedDeviceCount,
+                    pairedDeviceCount
+                )
+                val srvState = stringResource(if (serverRunning) R.string.state_on else R.string.state_off)
                 Text(
-                    stringResource(R.string.settings_privacy_title),
+                    stringResource(R.string.topbar_title_devices),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = stringResource(R.string.settings_privacy_hint),
+                    text = stringResource(R.string.topbar_subtitle_devices_format, pairedText, srvState),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedButton(
-                    onClick = { cloudEgressStore.revokeAll() },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB91C1C)),
-                    modifier = Modifier.testTag("btn_revoke_all_egress")
+                    onClick = onOpenDevices,
+                    modifier = Modifier.fillMaxWidth().testTag("btn_open_devices")
                 ) {
-                    Icon(Icons.Default.CloudOff, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.settings_btn_revoke_all_egress))
+                    Icon(Icons.Default.Devices, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.settings_btn_open_devices))
+                }
+            }
+        }
+
+        // Section 9.4: General Settings (Language, Appearance, Version, Guides, Diagnostics)
+        SettingsSectionHeader(stringResource(R.string.settings_section_general))
+
+        // App Language Card (Phase 3.2)
+        Card(
+            modifier = Modifier.fillMaxWidth().testTag("card_app_language"),
+            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        stringResource(R.string.settings_language_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.settings_language_current,
+                            stringResource(currentLanguage.labelRes)
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("txt_current_language")
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.settings_language_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LanguageSelectorRadioGroup(
+                    selected = currentLanguage,
+                    onSelect = { option ->
+                        currentLanguage = option
+                        AppLocaleManager.applyOption(option)
+                        PhoneNetworkForegroundService.refreshNotificationIfRunning(context)
+                    }
+                )
+            }
+        }
+
+        // Appearance / Theme Card (Phase 3.8 Section 4 & 9.4)
+        Card(
+            modifier = Modifier.fillMaxWidth().testTag("card_app_theme"),
+            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        stringResource(R.string.settings_theme_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                val themeChoices = listOf(
+                    Triple(ThemePreference.SYSTEM, R.string.settings_theme_system, "theme_system"),
+                    Triple(ThemePreference.LIGHT, R.string.settings_theme_light, "theme_light"),
+                    Triple(ThemePreference.DARK, R.string.settings_theme_dark, "theme_dark")
+                )
+                themeChoices.forEach { (pref, labelRes, tag) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { themeSettingsStore.setPreference(pref) }
+                            .testTag(tag),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RadioButton(
+                            selected = currentTheme == pref,
+                            onClick = { themeSettingsStore.setPreference(pref) }
+                        )
+                        Text(stringResource(labelRes), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+
+        // Guides, Version & Setup Replay Card
+        Card(
+            modifier = Modifier.fillMaxWidth().testTag("card_settings_about"),
+            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        stringResource(R.string.settings_about_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("txt_app_version")
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenOnboardingGuide,
+                    modifier = Modifier.fillMaxWidth().testTag("btn_open_onboarding_guide")
+                ) {
+                    Text(stringResource(R.string.settings_btn_open_onboarding))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { showUserGuideDialog = true },
+                        modifier = Modifier.weight(1f).testTag("btn_open_user_guide")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.settings_btn_user_guide))
+                    }
+                    OutlinedButton(
+                        onClick = { showSecurityGuideDialog = true },
+                        modifier = Modifier.weight(1f).testTag("btn_open_security_guide")
+                    ) {
+                        Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.settings_btn_security_guide))
+                    }
                 }
             }
         }
 
         // Advanced Diagnostics Entry
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     stringResource(R.string.settings_diagnostics_title),
@@ -2112,6 +2218,32 @@ private fun SettingsTab(
                 }
             }
         }
+    }
+
+    if (showUserGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showUserGuideDialog = false },
+            title = { Text(stringResource(R.string.settings_btn_user_guide), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.settings_user_guide_body), style = MaterialTheme.typography.bodySmall) },
+            confirmButton = {
+                TextButton(onClick = { showUserGuideDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
+        )
+    }
+
+    if (showSecurityGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showSecurityGuideDialog = false },
+            title = { Text(stringResource(R.string.settings_btn_security_guide), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.settings_security_guide_body), style = MaterialTheme.typography.bodySmall) },
+            confirmButton = {
+                TextButton(onClick = { showSecurityGuideDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
+        )
     }
 }
 

@@ -32,7 +32,9 @@ data class AppDescribeResult(
     val appName: String,
     val appVersion: String,
     val supportedProtocolVersions: List<String> = listOf(AapConstants.PROTOCOL_VERSION),
-    val capabilities: AppCapabilities = AppCapabilities()
+    val capabilities: AppCapabilities = AppCapabilities(),
+    /** Stable per-data-lifecycle generation UUID reset whenever the app's private data is cleared or reinstalled. */
+    val instanceGeneration: String? = null
 )
 
 @Serializable

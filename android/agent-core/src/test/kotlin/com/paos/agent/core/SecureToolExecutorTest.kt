@@ -62,6 +62,7 @@ class SecureToolExecutorTest {
         val dispatchCount = AtomicInteger(0)
         val executor = object : AgentToolExecutor {
             override suspend fun listAuthorizedTools(): List<AgentCallableTool> = listOf(todoCreateTool())
+            override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String = "inst-todo-test-1"
             override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
                 dispatchCount.incrementAndGet()
                 return AgentToolCallResult(
@@ -123,6 +124,7 @@ class SecureToolExecutorTest {
         val dispatchCount = AtomicInteger(0)
         val executor = object : AgentToolExecutor {
             override suspend fun listAuthorizedTools(): List<AgentCallableTool> = listOf(todoCreateTool())
+            override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String = "inst-todo-test-1"
             override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
                 dispatchCount.incrementAndGet()
                 return AgentToolCallResult(
@@ -168,6 +170,7 @@ class SecureToolExecutorTest {
 
         val executor = object : AgentToolExecutor {
             override suspend fun listAuthorizedTools(): List<AgentCallableTool> = listOf(todoCreateTool())
+            override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String = "inst-todo-test-1"
             override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
                 dispatchCount.incrementAndGet()
                 firstEntered.complete(Unit)
@@ -219,6 +222,7 @@ class SecureToolExecutorTest {
         val dispatchCount = AtomicInteger(0)
         val executor = object : AgentToolExecutor {
             override suspend fun listAuthorizedTools(): List<AgentCallableTool> = listOf(todoCreateTool())
+            override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String = "inst-todo-test-1"
             override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
                 dispatchCount.incrementAndGet()
                 return AgentToolCallResult(status = ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN, errorType = "TIMEOUT")
@@ -254,6 +258,7 @@ class SecureToolExecutorTest {
         val dispatchCount = AtomicInteger(0)
         val executor = object : AgentToolExecutor {
             override suspend fun listAuthorizedTools(): List<AgentCallableTool> = listOf(todoCreateTool())
+            override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String = "inst-todo-test-1"
             override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
                 dispatchCount.incrementAndGet()
                 return AgentToolCallResult(status = ToolExecutionStatus.SUCCESS, output = buildJsonObject { put("todoId", "t1") })
@@ -325,6 +330,7 @@ class SecureToolExecutorTest {
         val committedByKey = mutableMapOf<String, Pair<String, JsonObject>>()
         val executor = object : AgentToolExecutor {
             override suspend fun listAuthorizedTools(): List<AgentCallableTool> = listOf(todoCreateTool())
+            override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String = "inst-todo-test-1"
             override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
                 val key = request.idempotencyKey!!
                 seenKeys.add(key)

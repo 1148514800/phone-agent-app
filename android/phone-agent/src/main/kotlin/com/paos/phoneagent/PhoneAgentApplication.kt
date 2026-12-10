@@ -50,6 +50,8 @@ import com.paos.phoneagent.session.SharedUiInteractionCoordinator
 import com.paos.phoneagent.session.storage.AndroidKeystoreChatCipher
 import com.paos.phoneagent.session.storage.SessionDatabase
 import com.paos.phoneagent.session.storage.SessionRepository
+import com.paos.phoneagent.ui.OnboardingStore
+import com.paos.phoneagent.ui.ThemeSettingsStore
 import com.paos.phoneagent.voice.SpeechRecognitionEngine
 import com.paos.transport.https.CompositeDeviceToolExecutor
 import com.paos.transport.https.HttpsDeviceClient
@@ -67,6 +69,8 @@ class PhoneAgentApplication : Application() {
     }
 
     val secretStore: KeystoreSecretStore by lazy { KeystoreSecretStore(this) }
+    val themeSettingsStore: ThemeSettingsStore by lazy { ThemeSettingsStore(this) }
+    val onboardingStore: OnboardingStore by lazy { OnboardingStore(this) }
     val localModelSettingsStore: LocalModelSettingsStore by lazy { LocalModelSettingsStore(this) }
     val modelRoutingPolicy: DefaultModelRoutingPolicy by lazy {
         val initialCfg = localModelSettingsStore.loadConfig()

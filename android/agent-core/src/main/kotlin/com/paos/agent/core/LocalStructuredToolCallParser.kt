@@ -45,7 +45,7 @@ object LocalStructuredToolCallParser {
         val lower = userMessage.lowercase()
         val wantNotes = listOf("笔记", "备忘", "note", "notes", "memo").any { lower.contains(it) }
         val wantTodo = listOf("待办", "任务", "清单", "todo", "todos", "to-do", "task").any { lower.contains(it) }
-        val wantCalendar = listOf("日程", "日历", "行程", "会议", "calendar", "schedule", "event", "meeting").any { lower.contains(it) }
+        val wantCalendar = listOf("日程", "日历", "行程", "会议", "什么安排", "哪些安排", "有什么安排", "有哪些安排", "calendar", "schedule", "event", "meeting").any { lower.contains(it) }
 
         val activeDomains = listOf(wantNotes, wantTodo, wantCalendar).count { it }
         if (activeDomains == 0) return authorizedTools

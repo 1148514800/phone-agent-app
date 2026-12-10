@@ -40,22 +40,50 @@ class DesktopGatewayTest {
             assertTrue(deniedStatus is RemoteRpcResult.Failure)
             assertEquals(DeviceErrorType.DEVICE_PERMISSION_DENIED, (deniedStatus as RemoteRpcResult.Failure).errorType)
 
-            // Grant desktop.status + METADATA egress -> succeeds!
-            runtime.permissionStore.grantTool(phoneKeys.identity.deviceId, "paos.desktop", "desktop.status")
-            runtime.permissionStore.grantDataEgress(phoneKeys.identity.deviceId, "paos.desktop", DataClassification.METADATA)
+            // Grant desktop.status + METADATA egress with full v2 identity binding -> succeeds!
+            val macTools = runtime.demoProvider.toCallableTools().associateBy { it.aapToolName }
+            val macScope = macTools.values.first().trustRef.grantScopeKey
+            fun grantMacTool(name: String) {
+                val t = macTools.getValue(name)
+                runtime.permissionStore.grantTool(
+                    peerDeviceId = phoneKeys.identity.deviceId,
+                    appId = "paos.desktop",
+                    toolName = name,
+                    peerCertSha256 = phoneKeys.identity.certSha256,
+                    targetAppScopeKey = macScope,
+                    toolDefinitionHash = com.paos.agent.core.SecureToolExecutor.computeToolDefinitionHash(t),
+                    targetDeviceId = state.deviceId
+                )
+            }
+            grantMacTool("desktop.status")
+            runtime.permissionStore.grantDataEgress(
+                peerDeviceId = phoneKeys.identity.deviceId,
+                appId = "paos.desktop",
+                classification = DataClassification.METADATA,
+                peerCertSha256 = phoneKeys.identity.certSha256,
+                targetAppScopeKey = macScope,
+                targetDeviceId = state.deviceId
+            )
             val okStatus = phoneClient.callTool(macPeer, "paos.desktop", "desktop.status", JsonObject(emptyMap()))
             assertTrue("Expected desktop.status success, got $okStatus", okStatus is RemoteRpcResult.Success)
             assertEquals("RUNNING", (okStatus as RemoteRpcResult.Success).value.output!!["status"]!!.jsonPrimitive.content)
 
             // Grant desktop.demo.list + desktop.demo.get WITHOUT PRIVATE_CONTENT egress -> blocked by Layer 3!
-            runtime.permissionStore.grantTool(phoneKeys.identity.deviceId, "paos.desktop", "desktop.demo.list")
-            runtime.permissionStore.grantTool(phoneKeys.identity.deviceId, "paos.desktop", "desktop.demo.get")
+            grantMacTool("desktop.demo.list")
+            grantMacTool("desktop.demo.get")
             val egressBlocked = phoneClient.callTool(macPeer, "paos.desktop", "desktop.demo.list", JsonObject(emptyMap()))
             assertTrue(egressBlocked is RemoteRpcResult.Failure)
             assertEquals(DeviceErrorType.CROSS_DEVICE_EGRESS_DENIED, (egressBlocked as RemoteRpcResult.Failure).errorType)
 
             // Grant PRIVATE_CONTENT egress -> demo.list & demo.get succeed!
-            runtime.permissionStore.grantDataEgress(phoneKeys.identity.deviceId, "paos.desktop", DataClassification.PRIVATE_CONTENT)
+            runtime.permissionStore.grantDataEgress(
+                peerDeviceId = phoneKeys.identity.deviceId,
+                appId = "paos.desktop",
+                classification = DataClassification.PRIVATE_CONTENT,
+                peerCertSha256 = phoneKeys.identity.certSha256,
+                targetAppScopeKey = macScope,
+                targetDeviceId = state.deviceId
+            )
             val listRes = phoneClient.callTool(macPeer, "paos.desktop", "desktop.demo.list", JsonObject(emptyMap()))
             assertTrue(listRes is RemoteRpcResult.Success)
             val docs = (listRes as RemoteRpcResult.Success).value.output!!["documents"]!!.jsonArray

@@ -64,7 +64,8 @@ data class DiscoveredApp(
     val status: AppConnectionStatus,
     val statusDetail: String,
     val tools: List<ToolDescriptor>,
-    val identity: TrustedAppIdentity
+    val identity: TrustedAppIdentity,
+    val instanceGeneration: String? = null
 ) {
     val allRequiredPermissions: List<String>
         get() = tools.flatMap { it.requiredPermissions }.distinct().sorted()

@@ -85,22 +85,25 @@ class NetworkCoreTest {
     @Test
     fun `device permission store enforces per-device isolation non-upgrade and no persistent sensitive egress`() {
         val perms = InMemoryDevicePermissionStore()
-        perms.grantTool("mac-A", "paos.notes", "notes.list")
-        perms.grantDataEgress("mac-A", "paos.notes", DataClassification.METADATA)
-        perms.grantDataEgress("mac-A", "paos.notes", DataClassification.SENSITIVE) // MUST be ignored!
+        val certA = "a".repeat(64)
+        val scopeNotes = "local|binder|pkg=com.paos.notes|paos.notes"
+        val hashList = "b".repeat(64)
+        perms.grantTool("mac-A", "paos.notes", "notes.list", certA, scopeNotes, hashList, targetDeviceId = "phone-01")
+        perms.grantDataEgress("mac-A", "paos.notes", DataClassification.METADATA, certA, scopeNotes, targetDeviceId = "phone-01")
+        perms.grantDataEgress("mac-A", "paos.notes", DataClassification.SENSITIVE, certA, scopeNotes, targetDeviceId = "phone-01") // MUST be ignored!
 
-        assertTrue(perms.isToolAllowed("mac-A", "paos.notes", "notes.list"))
-        assertFalse(perms.isToolAllowed("mac-B", "paos.notes", "notes.list"))
-        assertFalse(perms.isToolAllowed("mac-A", "paos.notes", "notes.create"))
+        assertTrue(perms.isToolAllowed("mac-A", "paos.notes", "notes.list", certA, scopeNotes, hashList, targetDeviceId = "phone-01"))
+        assertFalse(perms.isToolAllowed("mac-B", "paos.notes", "notes.list", certA, scopeNotes, hashList, targetDeviceId = "phone-01"))
+        assertFalse(perms.isToolAllowed("mac-A", "paos.notes", "notes.create", certA, scopeNotes, hashList, targetDeviceId = "phone-01"))
 
-        assertTrue(perms.isDataEgressAllowed("mac-A", "paos.notes", DataClassification.METADATA))
-        assertFalse(perms.isDataEgressAllowed("mac-A", "paos.notes", DataClassification.PRIVATE_CONTENT))
-        assertFalse(perms.isDataEgressAllowed("mac-A", "paos.notes", DataClassification.SENSITIVE))
-        assertFalse(perms.isDataEgressAllowed("mac-B", "paos.notes", DataClassification.METADATA))
+        assertTrue(perms.isDataEgressAllowed("mac-A", "paos.notes", DataClassification.METADATA, certA, scopeNotes, targetDeviceId = "phone-01"))
+        assertFalse(perms.isDataEgressAllowed("mac-A", "paos.notes", DataClassification.PRIVATE_CONTENT, certA, scopeNotes, targetDeviceId = "phone-01"))
+        assertFalse(perms.isDataEgressAllowed("mac-A", "paos.notes", DataClassification.SENSITIVE, certA, scopeNotes, targetDeviceId = "phone-01"))
+        assertFalse(perms.isDataEgressAllowed("mac-B", "paos.notes", DataClassification.METADATA, certA, scopeNotes, targetDeviceId = "phone-01"))
 
         perms.revokeAllForDevice("mac-A")
-        assertFalse(perms.isToolAllowed("mac-A", "paos.notes", "notes.list"))
-        assertFalse(perms.isDataEgressAllowed("mac-A", "paos.notes", DataClassification.METADATA))
+        assertFalse(perms.isToolAllowed("mac-A", "paos.notes", "notes.list", certA, scopeNotes, hashList, targetDeviceId = "phone-01"))
+        assertFalse(perms.isDataEgressAllowed("mac-A", "paos.notes", DataClassification.METADATA, certA, scopeNotes, targetDeviceId = "phone-01"))
     }
 
     @Test

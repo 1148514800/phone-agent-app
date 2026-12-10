@@ -1,0 +1,159 @@
+package com.paos.phoneagent.ui
+
+import android.content.Context
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class ThemePreference(val storageId: String) {
+    SYSTEM("system"),
+    LIGHT("light"),
+    DARK("dark");
+
+    companion object {
+        fun fromStorageId(id: String?): ThemePreference =
+            entries.firstOrNull { it.storageId == id } ?: SYSTEM
+    }
+}
+
+class ThemeSettingsStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val _preference = MutableStateFlow(
+        ThemePreference.fromStorageId(prefs.getString(KEY_THEME_PREF, ThemePreference.SYSTEM.storageId))
+    )
+    val preference: StateFlow<ThemePreference> = _preference.asStateFlow()
+
+    fun setPreference(pref: ThemePreference) {
+        prefs.edit().putString(KEY_THEME_PREF, pref.storageId).commit()
+        _preference.value = pref
+    }
+
+    companion object {
+        private const val PREFS_NAME = "paos_ui_preferences_v1"
+        private const val KEY_THEME_PREF = "theme_preference_v1"
+    }
+}
+
+private val PaosLightColorScheme = lightColorScheme(
+    primary = Color(0xFF1D4ED8),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = Color(0xFF0F766E),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFCCFBF1),
+    onSecondaryContainer = Color(0xFF115E59),
+    tertiary = Color(0xFF6D28D9),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFEDE9FE),
+    onTertiaryContainer = Color(0xFF4C1D95),
+    background = Color(0xFFF6F8FC),
+    onBackground = Color(0xFF0F172A),
+    surface = Color(0xFFF6F8FC),
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFE7ECF5),
+    onSurfaceVariant = Color(0xFF475569),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF8FAFC),
+    surfaceContainer = Color(0xFFF1F5F9),
+    surfaceContainerHigh = Color(0xFFE2E8F0),
+    outline = Color(0xFFCBD5E1),
+    error = Color(0xFFB91C1C),
+    onError = Color.White,
+    errorContainer = Color(0xFFFEF2F2),
+    onErrorContainer = Color(0xFF991B1B)
+)
+
+private val PaosDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF93C5FD),
+    onPrimary = Color(0xFF0F295C),
+    primaryContainer = Color(0xFF1E3A8A),
+    onPrimaryContainer = Color(0xFFDBEAFE),
+    secondary = Color(0xFF5EEAD4),
+    onSecondary = Color(0xFF083A36),
+    secondaryContainer = Color(0xFF115E59),
+    onSecondaryContainer = Color(0xFFCCFBF1),
+    tertiary = Color(0xFFC4B5FD),
+    onTertiary = Color(0xFF2E1065),
+    tertiaryContainer = Color(0xFF4C1D95),
+    onTertiaryContainer = Color(0xFFEDE9FE),
+    background = Color(0xFF0B1120),
+    onBackground = Color(0xFFE2E8F0),
+    surface = Color(0xFF0F172A),
+    onSurface = Color(0xFFE2E8F0),
+    surfaceVariant = Color(0xFF1E293B),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    surfaceContainerLowest = Color(0xFF151F33),
+    surfaceContainerLow = Color(0xFF18243A),
+    surfaceContainer = Color(0xFF1E293B),
+    surfaceContainerHigh = Color(0xFF263449),
+    outline = Color(0xFF334155),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF3F1518),
+    onErrorContainer = Color(0xFFFECACA)
+)
+
+@Composable
+fun PaosTheme(
+    preference: ThemePreference,
+    content: @Composable () -> Unit
+) {
+    val isDark = when (preference) {
+        ThemePreference.SYSTEM -> isSystemInDarkTheme()
+        ThemePreference.LIGHT -> false
+        ThemePreference.DARK -> true
+    }
+    MaterialTheme(
+        colorScheme = if (isDark) PaosDarkColorScheme else PaosLightColorScheme,
+        content = content
+    )
+}
+
+@Composable
+fun isPaosDarkTheme(): Boolean =
+    MaterialTheme.colorScheme.surface == PaosDarkColorScheme.surface
+
+@Composable
+fun paosCardContainerColor(): Color = MaterialTheme.colorScheme.surfaceContainerLowest
+
+@Composable
+fun paosSubtleContainerColor(): Color = MaterialTheme.colorScheme.surfaceContainer
+
+@Composable
+fun paosSuccessContainerColor(): Color =
+    if (isPaosDarkTheme()) Color(0xFF0E2F24) else Color(0xFFECFDF5)
+
+@Composable
+fun paosSuccessContentColor(): Color =
+    if (isPaosDarkTheme()) Color(0xFF6EE7B7) else Color(0xFF065F46)
+
+@Composable
+fun paosWarningContainerColor(): Color =
+    if (isPaosDarkTheme()) Color(0xFF38240E) else Color(0xFFFEF3C7)
+
+@Composable
+fun paosWarningContentColor(): Color =
+    if (isPaosDarkTheme()) Color(0xFFFCD34D) else Color(0xFF92400E)
+
+@Composable
+fun paosInfoContainerColor(): Color =
+    if (isPaosDarkTheme()) Color(0xFF172B4D) else Color(0xFFEFF6FF)
+
+@Composable
+fun paosInfoContentColor(): Color =
+    if (isPaosDarkTheme()) Color(0xFF93C5FD) else Color(0xFF1E40AF)
+
+@Composable
+fun paosDangerContainerColor(): Color =
+    if (isPaosDarkTheme()) Color(0xFF3F1518) else Color(0xFFFEF2F2)
+
+@Composable
+fun paosDangerContentColor(): Color =
+    if (isPaosDarkTheme()) Color(0xFFFCA5A5) else Color(0xFF991B1B)
