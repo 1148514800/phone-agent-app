@@ -550,14 +550,28 @@ class SecureToolExecutor(
                 )
             }
 
-            // Phase 3.8 Section 3.2 Problem B: Refuse safe retry if target APP data was cleared/re-initialized!
+            // Phase 3.8.1 P1-01: Refuse safe retry if target APP data was cleared/re-initialized OR live generation unavailable!
             val liveInstanceGen = runCatching { toolExecutor.queryAppInstanceGeneration(liveTool.trustRef) }.getOrNull()
-            if (retry.appInstanceGeneration != null && liveInstanceGen != retry.appInstanceGeneration) {
+            if (retry.appInstanceGeneration != null && (liveInstanceGen == null || liveInstanceGen != retry.appInstanceGeneration)) {
                 return@withLock AgentToolCallResult(
                     status = ToolExecutionStatus.FAILED,
                     errorType = "APP_INSTANCE_CHANGED",
-                    safeErrorMessage = "Safe retry refused: '${liveTool.trustRef.appName}' data/instance generation changed since original write (app data may have been cleared). Verify manually and mark resolved."
+                    safeErrorMessage = "Safe retry refused: '${liveTool.trustRef.appName}' data/instance generation changed or unavailable since original write (app data may have been cleared). Verify manually and mark resolved."
                 )
+            }
+            if (retry.appInstanceGeneration == null && retry.callerNamespace.startsWith("remote:")) {
+                val presence = toolExecutor.checkIdempotencyRecordPresence(
+                    trustRef = liveTool.trustRef,
+                    aapToolName = liveTool.aapToolName,
+                    idempotencyKey = retry.idempotencyKey
+                )
+                if (presence != IdempotencyRecordPresence.PRESENT) {
+                    return@withLock AgentToolCallResult(
+                        status = ToolExecutionStatus.FAILED,
+                        errorType = "MANUAL_VERIFICATION_REQUIRED",
+                        safeErrorMessage = "Safe retry refused: target app '${liveTool.trustRef.appName}' does not expose verifiable instance generation or idempotency record continuity. Verify manually."
+                    )
+                }
             }
 
             val result = try {
@@ -568,7 +582,8 @@ class SecureToolExecutor(
                             aapToolName = liveTool.aapToolName,
                             arguments = retry.arguments,
                             idempotencyKey = retry.idempotencyKey,
-                            timeoutMs = defaultToolTimeoutMs
+                            timeoutMs = defaultToolTimeoutMs,
+                            expectedAppInstanceGeneration = retry.appInstanceGeneration
                         )
                     )
                 }
@@ -735,6 +750,12 @@ class SecureToolExecutor(
         // Remote authorization checkpoint #1 (inside write lock): PRE_APPROVAL
         checkRemoteAuth(request.caller, liveToolBeforeApproval, AuthorizationCheckStage.PRE_APPROVAL)?.let { return it }
 
+        // Phase 3.8.1 P1-01: Capture target APP live instance generation BEFORE waiting for approval
+        // so APP data clear during user approval is deterministically detected and blocked!
+        val instanceGenBeforeApproval = runCatching {
+            toolExecutor.queryAppInstanceGeneration(liveToolBeforeApproval.trustRef)
+        }.getOrNull()
+
         val approvalStartNs = System.nanoTime()
         var waitHandle: PendingRemoteWaitHandle? = null
         val receipt = try {
@@ -886,13 +907,33 @@ class SecureToolExecutor(
                 return it.copy(approvalDurationMs = approvalDurationMs)
             }
 
+            // Phase 3.8.1 P1-01: Re-check target APP live instance generation AFTER approval!
+            // If target APP data was cleared while waiting for user approval, refuse with APP_INSTANCE_CHANGED.
+            val instanceGenAfterApproval = runCatching {
+                toolExecutor.queryAppInstanceGeneration(liveToolAfterApproval.trustRef)
+            }.getOrNull()
+            if (instanceGenBeforeApproval != null &&
+                (instanceGenAfterApproval == null || instanceGenAfterApproval != instanceGenBeforeApproval)
+            ) {
+                return blockedOutcome(
+                    blockedStatus = "APP_INSTANCE_CHANGED",
+                    status = ToolExecutionStatus.FAILED,
+                    errorType = "APP_INSTANCE_CHANGED",
+                    message = "Target app '${liveToolAfterApproval.trustRef.appName}' instance generation changed during user approval; write was NOT executed.",
+                    effectiveTool = liveToolAfterApproval,
+                    idempotencyKey = serverIdempotencyKey,
+                    approvalDurationMs = approvalDurationMs
+                )
+            }
+
             return dispatchPreApprovedWriteLocked(
                 request = request,
                 liveTool = liveToolAfterApproval,
                 canonicalArgsHash = canonicalArgsHash,
                 serverIdempotencyKey = serverIdempotencyKey,
                 approvalDurationMs = approvalDurationMs,
-                waitHandle = waitHandle
+                waitHandle = waitHandle,
+                capturedInstanceGeneration = instanceGenAfterApproval ?: instanceGenBeforeApproval
             )
         } finally {
             waitHandle?.let { pendingRemoteApprovals.remove(it.handleId) }
@@ -1017,7 +1058,8 @@ class SecureToolExecutor(
             serverIdempotencyKey = ledgerRecord.idempotencyKey,
             approvalDurationMs = 0L,
             waitHandle = null,
-            capturedInstanceGeneration = liveInstanceGen ?: ledgerRecord.appInstanceGeneration
+            capturedInstanceGeneration = ledgerRecord.appInstanceGeneration ?: liveInstanceGen,
+            isLedgerReplay = true
         )
     }
 
@@ -1044,19 +1086,40 @@ class SecureToolExecutor(
             )
         }
 
-        // Phase 3.8 Section 3.2 Problem B: Never replay an uncertain write on a freshly wiped APP instance!
+        // Phase 3.8.1 P1-01: Never replay an uncertain write on a freshly wiped or unverifiable APP instance!
         val liveInstanceGen = runCatching { toolExecutor.queryAppInstanceGeneration(liveTool.trustRef) }.getOrNull()
-        if (existingOp.appInstanceGeneration != null && liveInstanceGen != existingOp.appInstanceGeneration) {
+        if (existingOp.appInstanceGeneration != null &&
+            (liveInstanceGen == null || liveInstanceGen != existingOp.appInstanceGeneration)
+        ) {
             return blockedOutcome(
                 blockedStatus = "APP_INSTANCE_CHANGED",
                 status = ToolExecutionStatus.FAILED,
                 errorType = "APP_INSTANCE_CHANGED",
-                message = "Remote retry refused: target app '${liveTool.trustRef.appName}' data/instance generation changed since original write; manual verification required.",
+                message = "Remote retry refused: target app '${liveTool.trustRef.appName}' data/instance generation changed or unavailable since original write; manual verification required.",
                 effectiveTool = liveTool,
                 idempotencyKey = existingOp.idempotencyKey,
                 pendingWriteRetry = existingOp,
                 outcomeUncertain = true
             )
+        }
+        if (existingOp.appInstanceGeneration == null) {
+            val presence = toolExecutor.checkIdempotencyRecordPresence(
+                trustRef = liveTool.trustRef,
+                aapToolName = liveTool.aapToolName,
+                idempotencyKey = existingOp.idempotencyKey
+            )
+            if (presence != IdempotencyRecordPresence.PRESENT) {
+                return blockedOutcome(
+                    blockedStatus = "MANUAL_VERIFICATION_REQUIRED",
+                    status = ToolExecutionStatus.FAILED,
+                    errorType = "MANUAL_VERIFICATION_REQUIRED",
+                    message = "Remote retry refused: target app '${liveTool.trustRef.appName}' does not expose verifiable instance generation or idempotency record continuity; manual verification required.",
+                    effectiveTool = liveTool,
+                    idempotencyKey = existingOp.idempotencyKey,
+                    pendingWriteRetry = existingOp,
+                    outcomeUncertain = true
+                )
+            }
         }
 
         request.onStateChanged?.invoke(SecureExecutionPhase.EXECUTING_TOOL, "Retrying ${liveTool.aapToolName} with same key...")
@@ -1069,7 +1132,8 @@ class SecureToolExecutor(
                         aapToolName = liveTool.aapToolName,
                         arguments = request.arguments,
                         idempotencyKey = existingOp.idempotencyKey,
-                        timeoutMs = request.timeoutMs.coerceAtLeast(1L)
+                        timeoutMs = request.timeoutMs.coerceAtLeast(1L),
+                        expectedAppInstanceGeneration = existingOp.appInstanceGeneration
                     )
                 )
             }
@@ -1133,7 +1197,8 @@ class SecureToolExecutor(
         serverIdempotencyKey: String,
         approvalDurationMs: Long,
         waitHandle: PendingRemoteWaitHandle?,
-        capturedInstanceGeneration: String? = null
+        capturedInstanceGeneration: String? = null,
+        isLedgerReplay: Boolean = false
     ): SecureToolExecutionOutcome {
         currentCoroutineContext().ensureActive()
 
@@ -1187,7 +1252,8 @@ class SecureToolExecutor(
         }
 
         // Persist privacy-safe APPROVED_IN_FLIGHT remote ledger entry BEFORE dispatch (default-deny if save fails!)
-        if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
+        // On a ledger replay, preserve the existing CONFIRMED_SUCCESS entry rather than downgrading it to APPROVED_IN_FLIGHT.
+        if (!isLedgerReplay && request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
             val savedLedger = recordRemoteOpInLedger(
                 caller = request.caller,
                 liveTool = liveTool,
@@ -1225,7 +1291,8 @@ class SecureToolExecutor(
                         aapToolName = liveTool.aapToolName,
                         arguments = request.arguments,
                         idempotencyKey = serverIdempotencyKey,
-                        timeoutMs = request.timeoutMs.coerceAtLeast(1L)
+                        timeoutMs = request.timeoutMs.coerceAtLeast(1L),
+                        expectedAppInstanceGeneration = liveInstanceGen
                     )
                 )
             }
@@ -1293,9 +1360,11 @@ class SecureToolExecutor(
             }
             else -> {
                 clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
-                // Definite non-write (e.g., BUSINESS_REJECTED, INVALID_ARGUMENTS, DENIED_PERMISSION):
-                // MUST NEVER be recorded as CONFIRMED_SUCCESS and must clear any pre-dispatch APPROVED_IN_FLIGHT entry.
-                if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
+                // Definite non-write (e.g., BUSINESS_REJECTED, INVALID_ARGUMENTS, DENIED_PERMISSION, APP_INSTANCE_CHANGED):
+                // MUST NEVER be recorded as CONFIRMED_SUCCESS.
+                // On a ledger replay that hit APP_INSTANCE_CHANGED at the target APP, preserve the existing ledger record
+                // so subsequent retries of the same old operationId cannot silently re-trigger fresh approval!
+                if (!isLedgerReplay && request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
                     remoteOperationLedger.remove(
                         callerNamespace = request.caller.callerNamespace,
                         targetGrantScopeKey = liveTool.trustRef.grantScopeKey,

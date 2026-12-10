@@ -69,4 +69,49 @@ class Phase37LocalModelAndRoutingUnitTest {
         assertTrue(!sanitized.contains(";"))
         assertTrue(sanitized.endsWith(".litertlm"))
     }
+
+    @Test
+    fun localToolResultDigestUnwrapsCloudEgressDataEnvelopeWhenSmallModelOmitsTitles() {
+        val wrapped = com.paos.agent.core.CloudEgressClassifier.wrapUntrustedToolOutput(
+            appId = "paos.notes",
+            aapToolName = "notes.list",
+            output = kotlinx.serialization.json.buildJsonObject {
+                put(
+                    "items",
+                    kotlinx.serialization.json.JsonArray(
+                        listOf(
+                            kotlinx.serialization.json.buildJsonObject {
+                                put("noteId", "n-1")
+                                put("title", "AlphaNote381_Summary")
+                            }
+                        )
+                    )
+                )
+                put("totalCount", 1)
+                put("hasMore", false)
+            },
+            replayed = false,
+            classification = com.paos.protocol.DataClassification.PRIVATE_CONTENT
+        )
+        val tmpDir = java.nio.file.Files.createTempDirectory("paos-digest-test").toFile()
+        try {
+            val mgr = com.paos.phoneagent.localmodel.LocalModelManager(
+                context = null,
+                settingsStore = com.paos.phoneagent.localmodel.LocalModelSettingsStore(null),
+                modelsDirOverride = tmpDir,
+                cacheDirOverride = tmpDir
+            )
+            val provider = com.paos.phoneagent.localmodel.LiteRtLocalModelProvider(mgr)
+            val msgs = listOf(
+                com.paos.agent.core.ModelMessage(com.paos.agent.core.ChatRole.USER, "请列出我的笔记"),
+                com.paos.agent.core.ModelMessage(com.paos.agent.core.ChatRole.TOOL, wrapped, toolCallId = "tc-1", toolName = "notes__list")
+            )
+            val digest = provider.buildSupplementalToolResultDigest(msgs, "您有一条笔记。", "请列出我的笔记")
+            assertTrue("Digest must unwrap 'data' envelope and include actual title: $digest", digest.contains("AlphaNote381_Summary"))
+            val alreadyMentioned = provider.buildSupplementalToolResultDigest(msgs, "您的笔记：AlphaNote381_Summary", "请列出我的笔记")
+            assertEquals("Digest must stay empty if model already cited all titles", "", alreadyMentioned)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

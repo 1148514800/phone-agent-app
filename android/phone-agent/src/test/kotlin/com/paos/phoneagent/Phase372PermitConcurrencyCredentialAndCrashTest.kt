@@ -471,21 +471,30 @@ class Phase372PermitConcurrencyCredentialAndCrashTest {
         private var key: String? = null
         private var boundUrl: String? = null
         private val rev = AtomicLong(0L)
+        private val stateRef = AtomicReference(com.paos.agent.core.CredentialStoreState.UNAVAILABLE)
 
         override fun credentialRevision(): Long = rev.get()
+        override fun credentialState(): com.paos.agent.core.CredentialStoreState = stateRef.get()
+        override fun markPersistenceUncertain(): Long = synchronized(lock) {
+            stateRef.set(com.paos.agent.core.CredentialStoreState.PERSISTENCE_UNCERTAIN)
+            rev.incrementAndGet()
+        }
         override fun saveApiKey(apiKey: String, boundBaseUrl: String): Boolean = synchronized(lock) {
             key = apiKey.trim()
             boundUrl = com.paos.model.openai.EndpointUrlNormalizer.normalize(boundBaseUrl)
             rev.incrementAndGet()
+            stateRef.set(com.paos.agent.core.CredentialStoreState.READY)
             true
         }
         override fun readCredentialSnapshot(baseUrl: String): com.paos.agent.core.BoundCredentialSnapshot? = synchronized(lock) {
+            if (stateRef.get() != com.paos.agent.core.CredentialStoreState.READY) return null
             val norm = com.paos.model.openai.EndpointUrlNormalizer.normalize(baseUrl)
             val k = key ?: return null
             if (boundUrl != norm) return null
             com.paos.agent.core.BoundCredentialSnapshot(k, norm, rev.get())
         }
         override fun readCredentialSnapshotForRevision(baseUrl: String, expectedRevision: Long): com.paos.agent.core.BoundCredentialSnapshot? = synchronized(lock) {
+            if (stateRef.get() != com.paos.agent.core.CredentialStoreState.READY) return null
             if (rev.get() != expectedRevision) return null
             readCredentialSnapshot(baseUrl)?.takeIf { it.credentialRevision == expectedRevision }
         }
@@ -495,6 +504,7 @@ class Phase372PermitConcurrencyCredentialAndCrashTest {
             key = null
             boundUrl = null
             rev.incrementAndGet()
+            stateRef.set(com.paos.agent.core.CredentialStoreState.UNAVAILABLE)
             true
         }
     }

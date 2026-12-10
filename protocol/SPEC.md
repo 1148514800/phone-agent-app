@@ -122,12 +122,14 @@ Result:
     "tools": true,
     "idempotentWrites": true,
     "maxPayloadBytes": 65536
-  }
+  },
+  "instanceGeneration": "gen-a91f3c..."
 }
 ```
 
 Identity rules:
 - `appId` MUST be a stable logical identifier (e.g., `paos.notes`), independent of Android package name or host transport address.
+- `instanceGeneration` (optional backward-compatible extension, `v0.4.8+`): An opaque, app-private data-lifecycle generation identifier persisted inside the APP's private storage. Normal process restarts and in-place APK upgrades preserve `instanceGeneration`; clearing APP data (`pm clear`) or uninstalling/reinstalling generates a fresh `instanceGeneration`. Persistence failure MUST fail closed (return `null`).
 
 ### 4.2 `tools/list`
 
@@ -188,9 +190,12 @@ Request `params`:
     "title": "Meeting Notes",
     "content": "Discuss Phase 0 milestones."
   },
-  "idempotencyKey": "req-create-20261130-001"
+  "idempotencyKey": "req-create-20261130-001",
+  "expectedAppInstanceGeneration": "gen-a91f3c..."
 }
 ```
+
+> **`expectedAppInstanceGeneration` (optional request metadata, `v0.4.8.1+`)**: Placed at the top-level JSON-RPC `params` (never inside business `arguments` or tool JSON Schemas). When supplied, the target APP's `AapDispatcher` MUST verify live `instanceGeneration == expectedAppInstanceGeneration` BEFORE invoking any tool handler or producing business side effects. Any missing or mismatched live generation MUST be rejected with `-32010` (`APP_INSTANCE_CHANGED`, `retryable: false`). Older APPs that omit `instanceGeneration` remain compatible for read-only tools and initial approved writes, but Gateways/Executors MUST NEVER assume they support safe automatic write replay.
 
 Validation order (MUST execute before any business logic or DB write):
 1. Check request size <= `65536` bytes.
@@ -198,10 +203,11 @@ Validation order (MUST execute before any business logic or DB write):
 3. Verify `protocolVersion` is present and supported (`UNSUPPORTED_PROTOCOL_VERSION`).
 4. Verify tool `name` exists (`TOOL_NOT_FOUND`).
 5. Verify transport-authenticated caller holds all `requiredPermissions` (`PERMISSION_DENIED`).
-6. If `tool.idempotency.required == true`, verify `idempotencyKey` is a non-empty string matching `^[A-Za-z0-9._:-]{8,128}$` (`INVALID_ARGUMENTS`).
-7. Validate `arguments` against `tool.inputSchema` (`INVALID_ARGUMENTS`).
-8. Execute tool (atomically with idempotency store for write tools).
-9. Validate `output` against `tool.outputSchema` and verify serialized response <= `65536` bytes (`EXECUTION_FAILED`).
+6. If `expectedAppInstanceGeneration` is provided, verify live APP `instanceGeneration` is non-null and matches exactly (`APP_INSTANCE_CHANGED`).
+7. If `tool.idempotency.required == true`, verify `idempotencyKey` is a non-empty string matching `^[A-Za-z0-9._:-]{8,128}$` (`INVALID_ARGUMENTS`).
+8. Validate `arguments` against `tool.inputSchema` (`INVALID_ARGUMENTS`).
+9. Execute tool (atomically with idempotency store for write tools).
+10. Validate `output` against `tool.outputSchema` and verify serialized response <= `65536` bytes (`EXECUTION_FAILED`).
 
 Result:
 ```json
@@ -287,6 +293,8 @@ Every schema declared in `tools/list` MUST be actively enforced at runtime AND v
 | `-32006` | `EXECUTION_TIMEOUT` | `true` | Transport or provider exceeded the execution timeout (retry writes ONLY with same idempotencyKey). |
 | `-32007` | `EXECUTION_FAILED` | `false` | Unhandled provider failure, outputSchema violation, or response size limit exceeded. |
 | `-32008` | `PAYLOAD_TOO_LARGE` | `false` | Request exceeded the 64 KiB (`65536` bytes) UTF-8 limit. |
+| `-32009` | `BUSINESS_REJECTED` | `false` | Business constraint rejected the operation with zero state mutation (e.g., schedule conflict or revision mismatch). |
+| `-32010` | `APP_INSTANCE_CHANGED` | `false` | Target APP data-lifecycle `instanceGeneration` is unavailable or does not match `expectedAppInstanceGeneration`; zero side effects performed. |
 
 ---
 

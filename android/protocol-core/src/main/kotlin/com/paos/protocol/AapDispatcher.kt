@@ -201,6 +201,41 @@ class AapDispatcher(
             }
         }
 
+        // 4b. Phase 3.8.1 P1-01: Target-APP execution-side instance generation verification.
+        // Verified strictly BEFORE invoking business tool handler to close the check-to-dispatch TOCTOU window.
+        val expectedGenElem = params["expectedAppInstanceGeneration"]
+        val expectedAppInstanceGeneration: String? = when (expectedGenElem) {
+            null, is JsonNull -> null
+            is JsonPrimitive -> {
+                if (!expectedGenElem.isString || expectedGenElem.content.isBlank() || expectedGenElem.content.length > 128) {
+                    throw AapException(
+                        errorType = AapErrorType.INVALID_ARGUMENTS,
+                        message = "Parameter 'expectedAppInstanceGeneration' must be a non-blank string (1..128 chars)"
+                    )
+                }
+                expectedGenElem.content
+            }
+            else -> throw AapException(
+                errorType = AapErrorType.INVALID_ARGUMENTS,
+                message = "Parameter 'expectedAppInstanceGeneration' must be a string"
+            )
+        }
+        if (expectedAppInstanceGeneration != null) {
+            val liveInstanceGen = (instanceGenerationProvider?.invoke() ?: appInfo.instanceGeneration)
+                ?.takeIf { it.isNotBlank() }
+            if (liveInstanceGen == null || liveInstanceGen != expectedAppInstanceGeneration) {
+                throw AapException(
+                    errorType = AapErrorType.APP_INSTANCE_CHANGED,
+                    message = "Target app '${appInfo.appId}' instance generation mismatch or unavailable; execution rejected before business side effects.",
+                    details = buildJsonObject {
+                        put("reason", "APP_INSTANCE_CHANGED")
+                        put("dispatched", false)
+                    },
+                    retryable = false
+                )
+            }
+        }
+
         // 5. Validate arguments against tool inputSchema
         val argsElem = params["arguments"]
         val arguments: JsonObject = when (argsElem) {

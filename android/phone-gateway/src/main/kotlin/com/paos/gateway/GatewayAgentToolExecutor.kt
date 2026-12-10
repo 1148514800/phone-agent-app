@@ -85,13 +85,14 @@ class GatewayAgentToolExecutor(
             )
         }
 
-        // 4. Execute through authoritative Gateway callTool
+        // 4. Execute through authoritative Gateway callTool (propagating expectedAppInstanceGeneration end-to-end!)
         val callRes = gateway.callTool(
             appId = liveApp.appId,
             toolName = toolDescriptor.name,
             arguments = request.arguments,
             idempotencyKey = request.idempotencyKey,
-            timeoutMs = request.timeoutMs
+            timeoutMs = request.timeoutMs,
+            expectedAppInstanceGeneration = request.expectedAppInstanceGeneration
         )
 
         val env = callRes.envelope
@@ -124,6 +125,7 @@ class GatewayAgentToolExecutor(
                 // MUST NEVER be treated as "definitely not executed"!
                 isWriteOp && (detailsOutcomeUnknown || (detailsDispatched && errType == AapErrorType.APP_UNAVAILABLE) || errType == AapErrorType.EXECUTION_FAILED) ->
                     ToolExecutionStatus.OUTCOME_UNKNOWN
+                errType == AapErrorType.APP_INSTANCE_CHANGED -> ToolExecutionStatus.FAILED
                 errType == AapErrorType.BUSINESS_REJECTED -> ToolExecutionStatus.BUSINESS_REJECTED
                 errType == AapErrorType.PERMISSION_DENIED -> ToolExecutionStatus.DENIED_PERMISSION
                 errType == AapErrorType.APP_UNAVAILABLE -> ToolExecutionStatus.DENIED_UNAVAILABLE
@@ -136,21 +138,23 @@ class GatewayAgentToolExecutor(
                 errorCode = err?.code,
                 errorType = err?.data?.errorType,
                 errorDetails = if (mappedStatus == ToolExecutionStatus.BUSINESS_REJECTED) err?.data?.details else null,
-                safeErrorMessage = when (mappedStatus) {
-                    ToolExecutionStatus.BUSINESS_REJECTED ->
+                safeErrorMessage = when {
+                    errType == AapErrorType.APP_INSTANCE_CHANGED ->
+                        "Target app '${liveApp.appId}' instance generation changed before execution; write was NOT executed."
+                    mappedStatus == ToolExecutionStatus.BUSINESS_REJECTED ->
                         err?.message?.take(300)?.ifBlank { null }
                             ?: "Business constraint rejected '${toolDescriptor.name}'; no changes were written."
-                    ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN ->
+                    mappedStatus == ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN ->
                         "Execution timed out; remote write outcome is unknown. Retry only with the same idempotencyKey."
-                    ToolExecutionStatus.OUTCOME_UNKNOWN ->
+                    mappedStatus == ToolExecutionStatus.OUTCOME_UNKNOWN ->
                         "Remote execution outcome is unknown (communication or response validation error after dispatch). Do not blindly repeat with a new key."
-                    ToolExecutionStatus.DENIED_PERMISSION ->
+                    mappedStatus == ToolExecutionStatus.DENIED_PERMISSION ->
                         "Permission denied for '${toolDescriptor.name}'."
-                    ToolExecutionStatus.DENIED_UNAVAILABLE ->
+                    mappedStatus == ToolExecutionStatus.DENIED_UNAVAILABLE ->
                         "Target app '${liveApp.appId}' is currently unavailable."
-                    ToolExecutionStatus.IDEMPOTENCY_CONFLICT ->
+                    mappedStatus == ToolExecutionStatus.IDEMPOTENCY_CONFLICT ->
                         "Idempotency conflict: key was already used with different arguments."
-                    ToolExecutionStatus.INVALID_ARGUMENTS ->
+                    mappedStatus == ToolExecutionStatus.INVALID_ARGUMENTS ->
                         "Invalid arguments rejected for '${toolDescriptor.name}'."
                     else ->
                         "Tool execution failed (${err?.data?.errorType ?: "EXECUTION_FAILED"})."
@@ -166,7 +170,8 @@ class GatewayAgentToolExecutor(
                 it.appId == trustRef.appId &&
                 it.identity.grantScopeKey == trustRef.grantScopeKey
         } ?: return null
-        return gateway.queryLiveAppInstanceGeneration(liveApp.appId) ?: liveApp.instanceGeneration
+        // Phase 3.8.1 P1-01: STRICT live query only — NEVER fall back to cached liveApp.instanceGeneration!
+        return gateway.queryLiveAppInstanceGeneration(liveApp.appId)
     }
 
     private fun DiscoveredApp.toTrustRef(): AgentAppTrustRef = AgentAppTrustRef(

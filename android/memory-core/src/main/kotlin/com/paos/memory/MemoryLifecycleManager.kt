@@ -237,10 +237,16 @@ class MemoryLifecycleManager(
         memoryId: String,
         providerFingerprint: String,
         oneTimeOnly: Boolean = false,
+        expectedRevision: Int? = null,
         nowEpochMs: Long = System.currentTimeMillis()
     ): Result<MemoryGrant> = runCatching {
         val entry = requireNotNull(repository.getById(memoryId)) { "MEMORY_NOT_FOUND" }
         require(entry.isActiveAt(nowEpochMs)) { "MEMORY_NOT_ACTIVE" }
+        if (expectedRevision != null) {
+            require(entry.revision == expectedRevision) {
+                "MEMORY_REVISION_CHANGED_DURING_CONFIRMATION: expected=$expectedRevision actual=${entry.revision}"
+            }
+        }
         require(entry.dataClassification != DataClassification.SENSITIVE) { "SENSITIVE_MEMORY_CLOUD_PROHIBITED" }
         require(MemorySecretGuard.checkEntry(entry).allowed) { "MEMORY_SECRET_REJECTED" }
         require(providerFingerprint.isNotBlank()) { "PROVIDER_FINGERPRINT_REQUIRED" }

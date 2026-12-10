@@ -111,6 +111,7 @@ cmd_start() {
   local emu_args=(
     -avd "$PAOS_AVD_NAME"
     -port "$port"
+    -memory 6144
     -no-snapshot-save
     -no-boot-anim
     -no-audio

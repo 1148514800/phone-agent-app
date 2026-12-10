@@ -37,11 +37,27 @@ enum class CloudRequestPermitState {
 }
 
 /**
- * Immutable snapshot of live cloud-routing authorization state paired with monotonic [revision]
- * and [credentialRevision] (Phase 3.7.1 & Phase 3.7.2 Section 5).
+ * Authoritative health state of persisted cloud credentials & provider configuration (Phase 3.8.1 P1-02).
+ * Any state other than [READY] globally blocks cloud requests & invalidates pre-existing tasks without
+ * affecting local rules or on-device LLM execution.
+ */
+enum class CredentialStoreState {
+    /** Persisted API key, bound endpoint, provider config, and credentialRevision are verified consistent. */
+    READY,
+    /** Credential or provider config mutation is currently in progress. */
+    MUTATING,
+    /** No valid cloud credential is currently bound (e.g., cleared or never configured). */
+    UNAVAILABLE,
+    /** A save/clear/config disk commit failed; in-memory SharedPreferences may have diverged from disk. */
+    PERSISTENCE_UNCERTAIN
+}
+
+/**
+ * Immutable snapshot of live cloud-routing authorization state paired with monotonic [revision],
+ * [credentialRevision], and [credentialState] (Phase 3.7.1, 3.7.2 & 3.8.1 P1-02).
  *
  * Any mutation to [routingMode], [allowCloudFallbackInLocalFirst], [privacyRequiresLocalOnly],
- * [cloudProviderFingerprint], or [credentialRevision] increments [revision] immediately.
+ * [cloudProviderFingerprint], [credentialRevision], or [credentialState] increments [revision] immediately.
  * NEVER stores API keys or reversible credential material.
  */
 data class ModelAuthorizationSnapshot(
@@ -50,7 +66,8 @@ data class ModelAuthorizationSnapshot(
     val allowCloudFallbackInLocalFirst: Boolean = false,
     val privacyRequiresLocalOnly: Boolean = false,
     val cloudProviderFingerprint: String? = null,
-    val credentialRevision: Long = 0L
+    val credentialRevision: Long = 0L,
+    val credentialState: CredentialStoreState = CredentialStoreState.READY
 ) {
     fun isCloudAllowedFor(
         origin: ModelRequestOrigin,
@@ -58,6 +75,19 @@ data class ModelAuthorizationSnapshot(
         expectedRevision: Long? = null,
         expectedCredentialRevision: Long? = null
     ): ModelPolicyDecision {
+        if (credentialState != CredentialStoreState.READY) {
+            return ModelPolicyDecision(
+                allowed = false,
+                reasonCode = when (credentialState) {
+                    CredentialStoreState.MUTATING -> "CREDENTIAL_MUTATION_IN_PROGRESS"
+                    CredentialStoreState.PERSISTENCE_UNCERTAIN -> "CREDENTIAL_PERSISTENCE_UNCERTAIN"
+                    CredentialStoreState.UNAVAILABLE -> "CREDENTIAL_UNAVAILABLE"
+                    CredentialStoreState.READY -> "OK"
+                },
+                revoked = true,
+                snapshot = this
+            )
+        }
         if (expectedProviderFingerprint != null && cloudProviderFingerprint != expectedProviderFingerprint) {
             return ModelPolicyDecision(
                 allowed = false,
@@ -414,8 +444,58 @@ class DefaultModelRoutingPolicy(
     @Volatile
     private var liveCredentialRevisionProvider: (() -> Long)? = null
 
+    @Volatile
+    private var liveCredentialStateProvider: (() -> CredentialStoreState)? = null
+
     fun bindLiveCredentialRevisionProvider(provider: (() -> Long)?) {
         liveCredentialRevisionProvider = provider
+    }
+
+    fun bindLiveCredentialStateProvider(provider: (() -> CredentialStoreState)?) {
+        liveCredentialStateProvider = provider
+    }
+
+    /**
+     * Global fail-closed invalidation on credential or provider config persistence failure (Phase 3.8.1 P1-02):
+     * - Advances both policy [revision] and [credentialRevision] so even pre-existing tasks that have NOT
+     *   yet acquired a [CloudRequestPermit] are immediately & permanently invalidated.
+     * - Transitions [credentialState] to [newCredentialState] (blocking all cloud requests & new cloud task ceilings).
+     * - Cancels & revokes all active permits (running cancel hooks outside [stateLock]).
+     */
+    fun invalidateCredentialsForPersistenceFailure(
+        reasonCode: String,
+        newCredentialState: CredentialStoreState = CredentialStoreState.PERSISTENCE_UNCERTAIN,
+        newCredentialRevision: Long? = null
+    ): ModelAuthorizationSnapshot {
+        val hooks = mutableListOf<() -> Unit>()
+        val next: ModelAuthorizationSnapshot
+        synchronized(stateLock) {
+            val cur = _snapshot.value
+            val bumpedCredRev = maxOf(cur.credentialRevision + 1L, newCredentialRevision ?: (cur.credentialRevision + 1L))
+            next = ModelAuthorizationSnapshot(
+                revision = cur.revision + 1L,
+                routingMode = cur.routingMode,
+                allowCloudFallbackInLocalFirst = cur.allowCloudFallbackInLocalFirst,
+                privacyRequiresLocalOnly = cur.privacyRequiresLocalOnly,
+                cloudProviderFingerprint = null,
+                credentialRevision = bumpedCredRev,
+                credentialState = newCredentialState
+            )
+            _snapshot.value = next
+            val iter = activePermits.entries.iterator()
+            while (iter.hasNext()) {
+                val permit = iter.next().value
+                permit.taskAuth.markRevoked(reasonCode)
+                val hook = permit.markCancelledLocked(reasonCode)
+                if (hook != null) hooks.add(hook)
+                iter.remove()
+            }
+        }
+        for (h in hooks) {
+            runCatching { h() }
+        }
+        listeners.forEach { listener -> runCatching { listener(next) } }
+        return next
     }
 
     /** Cancels all active permits immediately (e.g., on credential persistence failure). */
@@ -439,11 +519,15 @@ class DefaultModelRoutingPolicy(
     private fun effectiveSnapshotLocked(): ModelAuthorizationSnapshot {
         val base = _snapshot.value
         val liveCredRev = liveCredentialRevisionProvider?.invoke()
-        return if (liveCredRev != null && liveCredRev != base.credentialRevision) {
-            base.copy(credentialRevision = liveCredRev)
-        } else {
-            base
+        val liveCredState = liveCredentialStateProvider?.invoke()
+        var effective = base
+        if (liveCredRev != null && liveCredRev != effective.credentialRevision) {
+            effective = effective.copy(credentialRevision = liveCredRev)
         }
+        if (liveCredState != null && liveCredState != effective.credentialState) {
+            effective = effective.copy(credentialState = liveCredState)
+        }
+        return effective
     }
 
     override fun currentSnapshot(): ModelAuthorizationSnapshot = synchronized(stateLock) {
@@ -472,7 +556,8 @@ class DefaultModelRoutingPolicy(
         privacyRequiresLocalOnly: Boolean? = null,
         cloudProviderFingerprint: String? = null,
         updateProviderFingerprint: Boolean = false,
-        credentialRevision: Long? = null
+        credentialRevision: Long? = null,
+        credentialState: CredentialStoreState? = null
     ): ModelAuthorizationSnapshot {
         val cancelActionsToRun = mutableListOf<() -> Unit>()
         val updated: ModelAuthorizationSnapshot? = synchronized(stateLock) {
@@ -482,12 +567,14 @@ class DefaultModelRoutingPolicy(
             val nextPrivacy = privacyRequiresLocalOnly ?: cur.privacyRequiresLocalOnly
             val nextFp = if (updateProviderFingerprint) cloudProviderFingerprint else cur.cloudProviderFingerprint
             val nextCredRev = credentialRevision ?: cur.credentialRevision
+            val nextCredState = credentialState ?: cur.credentialState
 
             if (nextMode == cur.routingMode &&
                 nextFallback == cur.allowCloudFallbackInLocalFirst &&
                 nextPrivacy == cur.privacyRequiresLocalOnly &&
                 nextFp == cur.cloudProviderFingerprint &&
-                nextCredRev == cur.credentialRevision
+                nextCredRev == cur.credentialRevision &&
+                nextCredState == cur.credentialState
             ) {
                 null
             } else {
@@ -497,7 +584,8 @@ class DefaultModelRoutingPolicy(
                     allowCloudFallbackInLocalFirst = nextFallback,
                     privacyRequiresLocalOnly = nextPrivacy,
                     cloudProviderFingerprint = nextFp,
-                    credentialRevision = nextCredRev
+                    credentialRevision = nextCredRev,
+                    credentialState = nextCredState
                 )
                 _snapshot.value = next
 

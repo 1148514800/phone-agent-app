@@ -14,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -185,11 +187,12 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
             append(userPrompt.trim())
         }
 
+        val clampedTemp = temperature.coerceIn(0.0, 1.0)
         val sessionConfig = SessionConfig(
             samplerConfig = SamplerConfig(
-                topK = 40,
-                topP = 0.9,
-                temperature = temperature.coerceIn(0.0, 1.0)
+                topK = if (clampedTemp <= 0.05) 1 else 40,
+                topP = if (clampedTemp <= 0.05) 1.0 else 0.9,
+                temperature = clampedTemp
             )
         )
 
@@ -210,6 +213,7 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
         }
 
         activeSessionRef.set(session)
+        val callbackExitedLatch = CountDownLatch(1)
 
         try {
             suspendCancellableCoroutine<Unit> { cont ->
@@ -249,36 +253,44 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
                         }
 
                         override fun onDone() {
-                            if (finished.compareAndSet(false, true) && cont.isActive) {
-                                if (cancelRequested.get()) {
-                                    cont.resumeWithException(CancellationException("Local inference cancelled by user."))
-                                } else {
-                                    cont.resume(Unit)
+                            try {
+                                if (finished.compareAndSet(false, true) && cont.isActive) {
+                                    if (cancelRequested.get()) {
+                                        cont.resumeWithException(CancellationException("Local inference cancelled by user."))
+                                    } else {
+                                        cont.resume(Unit)
+                                    }
                                 }
+                            } finally {
+                                callbackExitedLatch.countDown()
                             }
                         }
 
                         override fun onError(throwable: Throwable) {
-                            if (finished.compareAndSet(false, true) && cont.isActive) {
-                                if (cancelRequested.get()) {
-                                    cont.resumeWithException(CancellationException("Local inference cancelled by user."))
-                                } else if (throwable is OutOfMemoryError) {
-                                    cont.resumeWithException(
-                                        LocalEngineException(
-                                            code = LocalEngineErrorCode.OUT_OF_MEMORY,
-                                            message = "Out of memory during local inference.",
-                                            cause = throwable
+                            try {
+                                if (finished.compareAndSet(false, true) && cont.isActive) {
+                                    if (cancelRequested.get()) {
+                                        cont.resumeWithException(CancellationException("Local inference cancelled by user."))
+                                    } else if (throwable is OutOfMemoryError) {
+                                        cont.resumeWithException(
+                                            LocalEngineException(
+                                                code = LocalEngineErrorCode.OUT_OF_MEMORY,
+                                                message = "Out of memory during local inference.",
+                                                cause = throwable
+                                            )
                                         )
-                                    )
-                                } else {
-                                    cont.resumeWithException(
-                                        LocalEngineException(
-                                            code = LocalEngineErrorCode.INFERENCE_FAILED,
-                                            message = "Local inference error: ${throwable.message?.take(200) ?: throwable.javaClass.simpleName}",
-                                            cause = throwable
+                                    } else {
+                                        cont.resumeWithException(
+                                            LocalEngineException(
+                                                code = LocalEngineErrorCode.INFERENCE_FAILED,
+                                                message = "Local inference error: ${throwable.message?.take(200) ?: throwable.javaClass.simpleName}",
+                                                cause = throwable
+                                            )
                                         )
-                                    )
+                                    }
                                 }
+                            } finally {
+                                callbackExitedLatch.countDown()
                             }
                         }
                     }
@@ -287,6 +299,10 @@ class LiteRtLmInferenceEngine : LocalInferenceEngine {
         } finally {
             activeSessionRef.compareAndSet(session, null)
             activeGenId.compareAndSet(generationId, 0L)
+            // Phase 3.8.1 native teardown guard: wait for LiteRT-LM's C++ callback thread to exit
+            // onDone()/onError() and unwind GenerateContentStream before destroying the native Session.
+            runCatching { callbackExitedLatch.await(1_000L, TimeUnit.MILLISECONDS) }
+            runCatching { Thread.sleep(80L) }
             runCatching { session.close() }
         }
 

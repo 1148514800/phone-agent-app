@@ -719,4 +719,5 @@
     <string name="home_onboarding_card_title">First-Time Setup Guide</string>
     <string name="home_onboarding_card_desc">Set your language, check installed PAOS APPs, and optionally choose Local or Cloud AI mode. You can skip anytime.</string>
     <string name="home_onboarding_btn_start">Start Setup</string>
+    <string name="settings_credential_uncertain_warning">Cloud credential persistence failed and state is uncertain. Cloud access has been disabled for safety — please re-enter your API Key and save again to restore.</string>
 </resources>

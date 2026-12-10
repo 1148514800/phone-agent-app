@@ -69,7 +69,13 @@ data class AgentToolCallRequest(
     val aapToolName: String,
     val arguments: JsonObject,
     val idempotencyKey: String? = null,
-    val timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
+    val timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
+    /**
+     * Expected target APP data-lifecycle generation (Phase 3.8.1 P1-01).
+     * Propagated end-to-end into the target APP's AapDispatcher so cross-instance writes/replays
+     * are rejected BEFORE business execution even if APP data clears mid-flight.
+     */
+    val expectedAppInstanceGeneration: String? = null
 )
 
 enum class WriteOperationState {

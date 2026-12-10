@@ -170,14 +170,16 @@ class AapClient(private val transport: AapTransport) {
         arguments: JsonObject,
         idempotencyKey: String? = null,
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
-        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
+        expectedAppInstanceGeneration: String? = null
     ): AapResponseEnvelope = callToolDetailed(
         caller = caller,
         toolName = toolName,
         arguments = arguments,
         idempotencyKey = idempotencyKey,
         protocolVersion = protocolVersion,
-        timeoutMs = timeoutMs
+        timeoutMs = timeoutMs,
+        expectedAppInstanceGeneration = expectedAppInstanceGeneration
     ).envelope
 
     suspend fun callToolDetailed(
@@ -186,7 +188,8 @@ class AapClient(private val transport: AapTransport) {
         arguments: JsonObject,
         idempotencyKey: String? = null,
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
-        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
+        expectedAppInstanceGeneration: String? = null
     ): VerifiedClientResponse {
         val reqId = "call-${UUID.randomUUID()}"
         val params = buildJsonObject {
@@ -195,6 +198,9 @@ class AapClient(private val transport: AapTransport) {
             put("arguments", arguments)
             if (idempotencyKey != null) {
                 put("idempotencyKey", idempotencyKey)
+            }
+            if (expectedAppInstanceGeneration != null) {
+                put("expectedAppInstanceGeneration", expectedAppInstanceGeneration)
             }
         }
         val req = AapCodec.buildRequestJson(

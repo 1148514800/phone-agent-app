@@ -23,6 +23,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import com.paos.protocol.AapCodec
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -140,6 +148,9 @@ class LiteRtLocalModelProvider(
                     userPrompt = fitted.userPrompt,
                     maxOutputTokens = fitted.reservedOutputTokens,
                     hasOfferedTools = hasOfferedTools,
+                    isPostToolSummaryTurn = fitted.isPostToolSummaryTurn,
+                    requestMessages = request.messages,
+                    latestUserText = latestUserText,
                     allAuthorizedTools = request.tools,
                     generationId = genId,
                     onTextDelta = onTextDelta
@@ -189,6 +200,9 @@ class LiteRtLocalModelProvider(
         userPrompt: String,
         maxOutputTokens: Int,
         hasOfferedTools: Boolean,
+        isPostToolSummaryTurn: Boolean,
+        requestMessages: List<com.paos.agent.core.ModelMessage>,
+        latestUserText: String,
         allAuthorizedTools: List<com.paos.agent.core.ModelToolDefinition>,
         generationId: Long,
         onTextDelta: (String) -> Unit
@@ -207,7 +221,7 @@ class LiteRtLocalModelProvider(
                 systemPrompt = systemPrompt,
                 userPrompt = currentUserPrompt,
                 maxOutputTokens = maxOutputTokens,
-                temperature = if (hasOfferedTools) 0.05 else 0.3,
+                temperature = if (hasOfferedTools) 0.0 else 0.3,
                 generationId = generationId
             ) { delta ->
                 if (!hasOfferedTools) {
@@ -251,8 +265,23 @@ class LiteRtLocalModelProvider(
 
             val fullText = genResult.text.trim()
             if (!hasOfferedTools) {
+                val finalAssistantText = if (isPostToolSummaryTurn) {
+                    val digest = buildSupplementalToolResultDigest(
+                        requestMessages = requestMessages,
+                        modelReply = fullText,
+                        userText = latestUserText
+                    )
+                    if (digest.isNotEmpty()) {
+                        onTextDelta(digest)
+                        fullText + digest
+                    } else {
+                        fullText
+                    }
+                } else {
+                    fullText
+                }
                 return ModelResult.Success(
-                    assistantText = fullText,
+                    assistantText = finalAssistantText,
                     toolCalls = emptyList(),
                     finishReason = "stop",
                     usage = honestUsage
@@ -331,4 +360,86 @@ class LiteRtLocalModelProvider(
             runCatching { localModelManager.releaseResources() }
         }
     }
+
+    /**
+     * Phase 3.8.1 Section 8.2:
+     * Generic, schema-agnostic structured tool result digest helper for on-device 1.5B post-tool summaries.
+     * - Operates strictly on already-authorized local `ChatRole.TOOL` payloads returned by `SecureToolExecutor`.
+     * - Appends a concise factual digest ONLY when the small on-device model omitted concrete returned item titles
+     *   (zero hardcoded answers, zero app-specific logic, zero cloud transmission).
+     */
+    internal fun buildSupplementalToolResultDigest(
+        requestMessages: List<com.paos.agent.core.ModelMessage>,
+        modelReply: String,
+        userText: String
+    ): String {
+        val lastUserIdx = requestMessages.indexOfLast { it.role == ChatRole.USER }
+        if (lastUserIdx < 0 || lastUserIdx + 1 >= requestMessages.size) return ""
+        val toolMessages = requestMessages.subList(lastUserIdx + 1, requestMessages.size)
+            .filter { it.role == ChatRole.TOOL && !it.content.isNullOrBlank() }
+        if (toolMessages.isEmpty()) return ""
+
+        val extractedLines = mutableListOf<String>()
+        var anyTitleMissingFromReply = false
+
+        for (tm in toolMessages) {
+            val payloadJson = extractJsonObjectFromToolMessage(tm.content.orEmpty()) ?: continue
+            val statusStr = payloadJson["status"]?.let { (it as? JsonPrimitive)?.contentOrNull }?.uppercase()
+            if (statusStr != null && statusStr != "OK" && statusStr != "SUCCESS" && statusStr != "REPLAYED") {
+                continue
+            }
+            val dataRoot = (payloadJson["data"] as? JsonObject)
+                ?: (payloadJson["output"] as? JsonObject)
+                ?: payloadJson
+            val arrayEntries = dataRoot.values.filterIsInstance<JsonArray>()
+                .flatMap { arr -> arr.filterIsInstance<JsonObject>() }
+            val itemsToSummarize: List<JsonObject> = if (arrayEntries.isNotEmpty()) {
+                arrayEntries.take(20)
+            } else if (dataRoot.containsKey("title")) {
+                listOf(dataRoot)
+            } else {
+                emptyList()
+            }
+
+            for (item in itemsToSummarize) {
+                val title = item.stringField("title") ?: item.stringField("name") ?: continue
+                if (!modelReply.contains(title, ignoreCase = true)) {
+                    anyTitleMissingFromReply = true
+                }
+                val metaParts = mutableListOf<String>()
+                item.stringField("startAt")?.let { s ->
+                    val e = item.stringField("endAt")
+                    val shortS = s.substringBefore("+").substringBefore("Z").replace("T", " ").take(16)
+                    val shortE = e?.substringAfter("T", "")?.take(5)?.takeIf { it.isNotBlank() }
+                    metaParts.add(if (shortE != null) "$shortS-$shortE" else shortS)
+                }
+                item.stringField("dueDate")?.let { metaParts.add(it) }
+                item.stringField("status")?.let { metaParts.add(it) }
+                item.stringField("priority")?.let { metaParts.add(it) }
+                val suffix = if (metaParts.isNotEmpty()) " (${metaParts.joinToString(" · ")})" else ""
+                extractedLines.add("- $title$suffix")
+            }
+        }
+
+        if (extractedLines.isEmpty() || !anyTitleMissingFromReply) return ""
+        val preferZh = userText.any { it.code >= 0x4E00 && it.code <= 0x9FFF } ||
+            modelReply.any { it.code >= 0x4E00 && it.code <= 0x9FFF }
+        val header = if (preferZh) {
+            "\n\n---\n查询结果明细（共 ${extractedLines.size} 项）：\n"
+        } else {
+            "\n\n---\nRetrieved items (${extractedLines.size}):\n"
+        }
+        return header + extractedLines.joinToString("\n")
+    }
+
+    private fun extractJsonObjectFromToolMessage(raw: String): JsonObject? {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        val slice = raw.substring(start, end + 1)
+        return runCatching { AapCodec.json.parseToJsonElement(slice).jsonObject }.getOrNull()
+    }
+
+    private fun JsonObject.stringField(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
 }

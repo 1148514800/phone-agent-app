@@ -146,7 +146,12 @@ data class AgentRunExecutionPolicy(
      */
     val memoryContextBlock: String? = null,
     val memoryProvenanceTokens: Set<String> = emptySet(),
-    val usedOneTimeMemoryGrant: Boolean = false
+    val usedOneTimeMemoryGrant: Boolean = false,
+    /**
+     * Phase 3.8.1 Section 6.1: Live validator for prior-message `memoryProvenance` tokens.
+     * Any prior message carrying memory provenance is DROPPED unless this returns true (default-deny).
+     */
+    val priorMemoryTokenValidator: ((Set<String>) -> Boolean)? = null
 ) {
     fun bindingKeyFor(tool: AgentCallableTool): String =
         "${tool.trustRef.grantScopeKey}|${tool.aapToolName}|${tool.toolDefinitionHash()}"
@@ -336,7 +341,11 @@ class AgentRuntime(
                 baseSystemPrompt
             }
 
-            val safePrior = filterValidPriorMessages(priorMessages, modelProvider.providerFingerprint)
+            val safePrior = filterValidPriorMessages(
+                priorMessages = priorMessages,
+                activeProviderFingerprint = modelProvider.providerFingerprint,
+                priorMemoryTokenValidator = executionPolicy.priorMemoryTokenValidator
+            )
             safePrior.forEach { msg -> runPersistentGrantsUsed.addAll(msg.egressProvenance) }
 
             val workingMessages = mutableListOf<ModelMessage>()
@@ -1439,14 +1448,19 @@ class AgentRuntime(
 
     private fun filterValidPriorMessages(
         priorMessages: List<ModelMessage>,
-        activeProviderFingerprint: String
+        activeProviderFingerprint: String,
+        priorMemoryTokenValidator: ((Set<String>) -> Boolean)? = null
     ): List<ModelMessage> {
         return priorMessages.filter { msg ->
             if (msg.providerFingerprint != null && msg.providerFingerprint != activeProviderFingerprint) {
                 return@filter false
             }
-            if (msg.oneTimeEgressScoped) {
+            if (msg.oneTimeEgressScoped || msg.oneTimeMemoryScoped) {
                 return@filter false
+            }
+            if (msg.memoryProvenance.isNotEmpty()) {
+                val allowed = priorMemoryTokenValidator?.invoke(msg.memoryProvenance) ?: false
+                if (!allowed) return@filter false
             }
             msg.egressProvenance.all { grant ->
                 grant.providerFingerprint == activeProviderFingerprint &&

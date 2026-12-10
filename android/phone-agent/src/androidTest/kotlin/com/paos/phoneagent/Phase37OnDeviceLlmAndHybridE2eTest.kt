@@ -140,7 +140,8 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
         while (System.currentTimeMillis() < deadline) {
             val st = app.sessionController.runStatus.value.state
             val streaming = app.sessionController.messages.value.any { it.isStreaming }
-            if (st != RunState.THINKING && st != RunState.EXECUTING_TOOL && st != RunState.WAITING_APPROVAL && !streaming) {
+            val activeRun = app.runCoordinator.activeRun.value
+            if (st != RunState.THINKING && st != RunState.EXECUTING_TOOL && st != RunState.WAITING_APPROVAL && !streaming && activeRun == null) {
                 return
             }
             delay(250)

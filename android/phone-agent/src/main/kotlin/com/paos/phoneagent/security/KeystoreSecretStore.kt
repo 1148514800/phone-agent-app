@@ -1,13 +1,16 @@
 package com.paos.phoneagent.security
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.paos.agent.core.BoundCredentialSnapshot
+import com.paos.agent.core.CredentialStoreState
 import com.paos.model.openai.EndpointUrlNormalizer
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -16,36 +19,90 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Android Keystore-backed AES-256-GCM secret storage for cloud model API Keys.
  *
- * Security properties:
+ * Security properties (Phase 3.7.2, 3.8 & 3.8.1 P1-02):
  * - Encryption key lives inside AndroidKeyStore and is never exported.
  * - API Key is cryptographically bound to a normalized `boundBaseUrl`; changing API Base URL
  *   or provider invalidates automatic reuse of the previous key.
- * - Maintains an opaque, monotonic [credentialRevision] incremented on every save, replace,
- *   re-bind, or clear (NEVER exposing key plaintext or a reversible digest!).
+ * - Maintains an opaque, monotonic [credentialRevision] AND explicit [CredentialStoreState]
+ *   (`READY` / `MUTATING` / `UNAVAILABLE` / `PERSISTENCE_UNCERTAIN`).
+ * - Even if `SharedPreferences.commit()` mutates in-memory map before returning `false`:
+ *   1. `cachedRevision` STILL advances so NO pre-existing task can match the revision.
+ *   2. `credentialState` transitions to `PERSISTENCE_UNCERTAIN` (blocking ALL reads & cloud requests).
+ *   3. No unverified in-memory `SharedPreferences` value is ever returned while state != `READY`.
  * - API Key is never written to plaintext SharedPreferences, logs, or exceptions.
  */
-open class KeystoreSecretStore(context: Context?) {
-    private val prefs = context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+open class KeystoreSecretStore(
+    context: Context?,
+    private val prefsOverride: SharedPreferences? = null
+) {
+    private val prefs: SharedPreferences? =
+        prefsOverride ?: context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val revLock = Any()
-    private val cachedRevision = AtomicLong(loadOrMigrateInitialRevision())
+    private val cachedRevision = AtomicLong(0L)
+    private val _credentialState = AtomicReference(CredentialStoreState.UNAVAILABLE)
 
-    private fun loadOrMigrateInitialRevision(): Long = synchronized(revLock) {
-        val p = prefs ?: return 0L
-        if (p.contains(KEY_CREDENTIAL_REVISION)) {
+    init {
+        val (initialRev, initialState) = loadOrMigrateInitialState()
+        cachedRevision.set(initialRev)
+        _credentialState.set(initialState)
+    }
+
+    private fun loadOrMigrateInitialState(): Pair<Long, CredentialStoreState> = synchronized(revLock) {
+        val p = prefs ?: return 0L to CredentialStoreState.UNAVAILABLE
+        val rev = if (p.contains(KEY_CREDENTIAL_REVISION)) {
             p.getLong(KEY_CREDENTIAL_REVISION, 0L)
         } else {
             val migrated = if (!p.getString(KEY_CIPHERTEXT, null).isNullOrBlank()) 1L else 0L
-            p.edit().putLong(KEY_CREDENTIAL_REVISION, migrated).commit()
+            val ok = p.edit().putLong(KEY_CREDENTIAL_REVISION, migrated).commit()
+            if (!ok) {
+                return (migrated + 1L) to CredentialStoreState.PERSISTENCE_UNCERTAIN
+            }
             migrated
         }
+        val persistedUncertain = p.getBoolean(KEY_PERSISTENCE_UNCERTAIN, false)
+        if (persistedUncertain) {
+            return rev to CredentialStoreState.PERSISTENCE_UNCERTAIN
+        }
+        val hasCipher = !p.getString(KEY_CIPHERTEXT, null).isNullOrBlank()
+        val hasUrl = !p.getString(KEY_BOUND_URL, null).isNullOrBlank()
+        val state = when {
+            hasCipher && hasUrl -> CredentialStoreState.READY
+            !hasCipher && !hasUrl -> CredentialStoreState.UNAVAILABLE
+            else -> CredentialStoreState.PERSISTENCE_UNCERTAIN
+        }
+        rev to state
     }
 
-    /** Fast, lock-free read of the current persisted opaque monotonic credential revision. */
+    /** Fast, lock-free read of the current opaque monotonic credential revision. */
     open fun credentialRevision(): Long = cachedRevision.get()
+
+    /** Fast, lock-free read of the current credential store health state. */
+    open fun credentialState(): CredentialStoreState = _credentialState.get()
+
+    /**
+     * Marks credential state as [CredentialStoreState.PERSISTENCE_UNCERTAIN] and advances revision
+     * (e.g., when companion provider config persistence fails) so no pre-existing task can reuse old auth.
+     */
+    open fun markPersistenceUncertain(): Long = synchronized(revLock) {
+        val nextRev = cachedRevision.get() + 1L
+        cachedRevision.set(nextRev)
+        _credentialState.set(CredentialStoreState.PERSISTENCE_UNCERTAIN)
+        runCatching {
+            prefs?.edit()
+                ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
+                ?.putBoolean(KEY_PERSISTENCE_UNCERTAIN, true)
+                ?.commit()
+        }
+        nextRev
+    }
 
     /**
      * Atomically encrypts & commits API Key + boundBaseUrl + incremented [credentialRevision].
-     * Returns `false` on persistence failure without advancing [cachedRevision] or leaving stale partial state.
+     *
+     * On persistence failure (`commit() == false` or exception):
+     * - STILL advances [cachedRevision] so no pre-existing task can match the old revision.
+     * - Transitions [credentialState] to [CredentialStoreState.PERSISTENCE_UNCERTAIN] so unverified
+     *   in-memory SharedPreferences values are NEVER readable until a fresh verified save succeeds.
      */
     open fun saveApiKey(apiKey: String, boundBaseUrl: String): Boolean {
         val cleanKey = apiKey.trim()
@@ -53,39 +110,81 @@ open class KeystoreSecretStore(context: Context?) {
         require(cleanKey.isNotEmpty()) { "API key must not be empty" }
         require(normUrl.isNotEmpty()) { "Bound base URL must not be empty" }
 
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(cleanKey.toByteArray(Charsets.UTF_8))
-
-        val combined = ByteArray(iv.size + ciphertext.size)
-        System.arraycopy(iv, 0, combined, 0, iv.size)
-        System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+        val encodedCiphertext = runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(cleanKey.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(iv.size + ciphertext.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+            Base64.encodeToString(combined, Base64.NO_WRAP)
+        }.getOrElse {
+            markPersistenceUncertain()
+            return false
+        }
 
         return synchronized(revLock) {
             val nextRev = cachedRevision.get() + 1L
-            val committed = prefs?.edit()
-                ?.putString(KEY_CIPHERTEXT, Base64.encodeToString(combined, Base64.NO_WRAP))
-                ?.putString(KEY_BOUND_URL, normUrl)
-                ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
-                ?.commit() ?: true
+            _credentialState.set(CredentialStoreState.MUTATING)
+            val committed = runCatching {
+                prefs?.edit()
+                    ?.putString(KEY_CIPHERTEXT, encodedCiphertext)
+                    ?.putString(KEY_BOUND_URL, normUrl)
+                    ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
+                    ?.putBoolean(KEY_PERSISTENCE_UNCERTAIN, false)
+                    ?.commit() ?: true
+            }.getOrDefault(false)
+
+            // Always advance cachedRevision so old tasks can NEVER reuse an older revision after an attempted write.
+            cachedRevision.set(nextRev)
             if (committed) {
-                cachedRevision.set(nextRev)
+                val p = prefs
+                val verifiedConsistent = p == null || (
+                    p.getString(KEY_BOUND_URL, null) == normUrl &&
+                        !p.getString(KEY_CIPHERTEXT, null).isNullOrBlank() &&
+                        p.getLong(KEY_CREDENTIAL_REVISION, -1L) == nextRev &&
+                        !p.getBoolean(KEY_PERSISTENCE_UNCERTAIN, false)
+                    )
+                if (verifiedConsistent) {
+                    _credentialState.set(CredentialStoreState.READY)
+                    true
+                } else {
+                    _credentialState.set(CredentialStoreState.PERSISTENCE_UNCERTAIN)
+                    false
+                }
+            } else {
+                _credentialState.set(CredentialStoreState.PERSISTENCE_UNCERTAIN)
+                runCatching {
+                    prefs?.edit()
+                        ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
+                        ?.putBoolean(KEY_PERSISTENCE_UNCERTAIN, true)
+                        ?.commit()
+                }
+                false
             }
-            committed
         }
     }
 
     /**
-     * Atomically reads `(apiKey, boundBaseUrl, credentialRevision)` under [revLock] so a caller can
-     * NEVER observe a newly rotated API key paired with an older revision.
+     * Atomically reads `(apiKey, boundBaseUrl, credentialRevision)` under [revLock].
+     * Strictly returns `null` whenever [credentialState] != [CredentialStoreState.READY].
      */
     open fun readCredentialSnapshot(baseUrl: String): BoundCredentialSnapshot? = synchronized(revLock) {
+        if (_credentialState.get() != CredentialStoreState.READY) return null
         val p = prefs ?: return null
+        if (p.getBoolean(KEY_PERSISTENCE_UNCERTAIN, false)) {
+            _credentialState.set(CredentialStoreState.PERSISTENCE_UNCERTAIN)
+            return null
+        }
         val boundUrl = p.getString(KEY_BOUND_URL, null) ?: return null
         if (boundUrl != normalizeUrl(baseUrl)) return null
         val encoded = p.getString(KEY_CIPHERTEXT, null) ?: return null
         val rev = cachedRevision.get()
+        if (p.getLong(KEY_CREDENTIAL_REVISION, -1L) != rev) {
+            _credentialState.set(CredentialStoreState.PERSISTENCE_UNCERTAIN)
+            return null
+        }
 
         val plaintext = runCatching {
             val combined = Base64.decode(encoded, Base64.NO_WRAP)
@@ -105,13 +204,15 @@ open class KeystoreSecretStore(context: Context?) {
     }
 
     /**
-     * Atomically reads the credential snapshot ONLY IF its persisted revision exactly equals [expectedRevision].
-     * Prevents an older task from ever reading a newly rotated API Key during concurrent rotation.
+     * Atomically reads the credential snapshot ONLY IF:
+     * 1. [credentialState] == [CredentialStoreState.READY], AND
+     * 2. Persisted & cached revision BOTH exactly equal [expectedRevision].
      */
     open fun readCredentialSnapshotForRevision(
         baseUrl: String,
         expectedRevision: Long
     ): BoundCredentialSnapshot? = synchronized(revLock) {
+        if (_credentialState.get() != CredentialStoreState.READY) return null
         if (cachedRevision.get() != expectedRevision) return null
         val snap = readCredentialSnapshot(baseUrl) ?: return null
         if (snap.credentialRevision != expectedRevision) null else snap
@@ -120,25 +221,45 @@ open class KeystoreSecretStore(context: Context?) {
     open fun getApiKeyForBaseUrl(baseUrl: String): String? = readCredentialSnapshot(baseUrl)?.apiKey
 
     open fun hasApiKeyBoundTo(baseUrl: String): Boolean = synchronized(revLock) {
+        if (_credentialState.get() != CredentialStoreState.READY) return false
         val p = prefs ?: return false
+        if (p.getBoolean(KEY_PERSISTENCE_UNCERTAIN, false)) return false
         val boundUrl = p.getString(KEY_BOUND_URL, null) ?: return false
         val encoded = p.getString(KEY_CIPHERTEXT, null) ?: return false
         boundUrl == normalizeUrl(baseUrl) && encoded.isNotBlank()
     }
 
-    open fun boundBaseUrl(): String? = synchronized(revLock) { prefs?.getString(KEY_BOUND_URL, null) }
+    open fun boundBaseUrl(): String? = synchronized(revLock) {
+        if (_credentialState.get() != CredentialStoreState.READY) return null
+        prefs?.getString(KEY_BOUND_URL, null)
+    }
 
     open fun clearApiKey(): Boolean = synchronized(revLock) {
         val nextRev = cachedRevision.get() + 1L
-        val committed = prefs?.edit()
-            ?.remove(KEY_CIPHERTEXT)
-            ?.remove(KEY_BOUND_URL)
-            ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
-            ?.commit() ?: true
+        _credentialState.set(CredentialStoreState.MUTATING)
+        val committed = runCatching {
+            prefs?.edit()
+                ?.remove(KEY_CIPHERTEXT)
+                ?.remove(KEY_BOUND_URL)
+                ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
+                ?.putBoolean(KEY_PERSISTENCE_UNCERTAIN, false)
+                ?.commit() ?: true
+        }.getOrDefault(false)
+
+        cachedRevision.set(nextRev)
         if (committed) {
-            cachedRevision.set(nextRev)
+            _credentialState.set(CredentialStoreState.UNAVAILABLE)
+            true
+        } else {
+            _credentialState.set(CredentialStoreState.PERSISTENCE_UNCERTAIN)
+            runCatching {
+                prefs?.edit()
+                    ?.putLong(KEY_CREDENTIAL_REVISION, nextRev)
+                    ?.putBoolean(KEY_PERSISTENCE_UNCERTAIN, true)
+                    ?.commit()
+            }
+            false
         }
-        committed
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -171,5 +292,6 @@ open class KeystoreSecretStore(context: Context?) {
         private const val KEY_CIPHERTEXT = "api_key_gcm"
         private const val KEY_BOUND_URL = "api_key_bound_url"
         private const val KEY_CREDENTIAL_REVISION = "api_key_credential_revision_v1"
+        private const val KEY_PERSISTENCE_UNCERTAIN = "api_key_persistence_uncertain_v1"
     }
 }

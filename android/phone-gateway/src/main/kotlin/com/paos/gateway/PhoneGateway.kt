@@ -312,15 +312,20 @@ class PhoneGateway(
             sorted
         }
 
+    /** Test-only hook invoked immediately before crossing Binder/transport in [callTool] (for TOCTOU race tests). */
+    @Volatile
+    var onBeforeToolCallDispatchForTests: (suspend (appId: String, toolName: String) -> Unit)? = null
+
     /**
      * Queries the target APP's LIVE data-lifecycle generation UUID via `app/describe` over Binder
-     * (Phase 3.8 Section 3.2 Problem B). Detects `pm clear` / APP data wipe even within the same Gateway session!
+     * (Phase 3.8 Section 3.2 Problem B & Phase 3.8.1 P1-01).
+     * Never falls back to cached discovery snapshots; returns `null` if the live query fails.
      */
     suspend fun queryLiveAppInstanceGeneration(
         appId: String,
         timeoutMs: Long = 2_000L
     ): String? {
-        val route = routesByAppId[appId] ?: return null
+        val route = registryMutex.withLock { routesByAppId[appId] } ?: return null
         val client = AapClient(route.endpoint.transport)
         val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = emptySet())
         val env = runCatching { client.describe(caller, timeoutMs = timeoutMs) }.getOrNull()
@@ -328,7 +333,7 @@ class PhoneGateway(
         if (!env.isSuccess) return null
         val desc = runCatching { client.decodeDescribe(env) }.getOrNull() ?: return null
         if (desc.appId != appId) return null
-        return desc.instanceGeneration
+        return desc.instanceGeneration?.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -346,7 +351,8 @@ class PhoneGateway(
         arguments: JsonObject,
         idempotencyKey: String? = null,
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
-        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
+        expectedAppInstanceGeneration: String? = null
     ): GatewayCallResult {
         val startedNs = System.nanoTime()
         val route = registryMutex.withLock { routesByAppId[appId] }
@@ -411,6 +417,8 @@ class PhoneGateway(
             }
         }
 
+        onBeforeToolCallDispatchForTests?.invoke(appId, toolName)
+
         val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = granted)
         val client = AapClient(route.endpoint.transport)
         val verified = client.callToolDetailed(
@@ -419,7 +427,8 @@ class PhoneGateway(
             arguments = arguments,
             idempotencyKey = idempotencyKey,
             protocolVersion = protocolVersion,
-            timeoutMs = timeoutMs
+            timeoutMs = timeoutMs,
+            expectedAppInstanceGeneration = expectedAppInstanceGeneration
         )
         var envelope = verified.envelope
         var rawResponse = verified.rawResponseJson

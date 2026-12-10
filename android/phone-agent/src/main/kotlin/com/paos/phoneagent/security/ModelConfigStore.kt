@@ -1,11 +1,13 @@
 package com.paos.phoneagent.security
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.paos.agent.core.BoundCredentialSnapshot
 import com.paos.agent.core.CloudDispatchTestHooks
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressGrantKey
 import com.paos.agent.core.CloudEgressStore
+import com.paos.agent.core.CredentialStoreState
 import com.paos.agent.core.DefaultModelRoutingPolicy
 import com.paos.agent.core.ModelProvider
 import com.paos.agent.core.ModelRequestOrigin
@@ -25,28 +27,36 @@ import kotlinx.serialization.json.Json
 data class ModelConfigState(
     val config: ModelProviderConfig? = null,
     val hasBoundApiKey: Boolean = false,
-    val credentialRevision: Long = 0L
+    val credentialRevision: Long = 0L,
+    val credentialState: CredentialStoreState = CredentialStoreState.UNAVAILABLE
 ) {
     val isReady: Boolean
-        get() = config != null && config.validateEndpointSecurity() == null &&
+        get() = credentialState == CredentialStoreState.READY &&
+            config != null && config.validateEndpointSecurity() == null &&
             config.modelId.isNotBlank() && hasBoundApiKey
 }
 
 /**
- * Persists non-secret ModelProviderConfig alongside Keystore-protected API key binding and opaque
- * [ModelConfigState.credentialRevision].
+ * Persists non-secret ModelProviderConfig alongside Keystore-protected API key binding, opaque
+ * [ModelConfigState.credentialRevision], and fail-closed [CredentialStoreState] (Phase 3.8.1 P1-02).
  *
- * Security properties (Phase 3.7.2 Section 5):
+ * Security properties:
  * - Switching baseUrl (case-preserving path) or providerName clears & bumps credentialRevision.
  * - Rotating, saving, or clearing ONLY the API key bumps credentialRevision and immediately
  *   invalidates all prior cloud authorizations & active request permits via [routingPolicy].
+ * - On ANY credential or provider config persistence failure (`commit() == false` or exception),
+ *   globally invalidates ALL pre-existing tasks (registered or unregistered) via
+ *   [DefaultModelRoutingPolicy.invalidateCredentialsForPersistenceFailure] and enters
+ *   [CredentialStoreState.PERSISTENCE_UNCERTAIN] until a full verified re-save succeeds.
  */
 class ModelConfigStore(
     context: Context?,
     private val secretStore: KeystoreSecretStore,
-    private val routingPolicy: DefaultModelRoutingPolicy? = null
+    private val routingPolicy: DefaultModelRoutingPolicy? = null,
+    private val prefsOverride: SharedPreferences? = null
 ) {
-    private val prefs = context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences? =
+        prefsOverride ?: context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutationLock = Any()
 
@@ -59,12 +69,27 @@ class ModelConfigStore(
 
     init {
         routingPolicy?.bindLiveCredentialRevisionProvider { secretStore.credentialRevision() }
+        routingPolicy?.bindLiveCredentialStateProvider { effectiveCredentialState() }
         val cur = _state.value
         routingPolicy?.update(
-            cloudProviderFingerprint = cur.config?.computeFingerprint(),
+            cloudProviderFingerprint = if (cur.isReady) cur.config?.computeFingerprint() else null,
             updateProviderFingerprint = true,
-            credentialRevision = cur.credentialRevision
+            credentialRevision = cur.credentialRevision,
+            credentialState = cur.credentialState
         )
+    }
+
+    private fun effectiveCredentialState(): CredentialStoreState {
+        val secretState = secretStore.credentialState()
+        val storeState = _state.value.credentialState
+        return when {
+            secretState == CredentialStoreState.PERSISTENCE_UNCERTAIN ||
+                storeState == CredentialStoreState.PERSISTENCE_UNCERTAIN -> CredentialStoreState.PERSISTENCE_UNCERTAIN
+            secretState == CredentialStoreState.MUTATING ||
+                storeState == CredentialStoreState.MUTATING -> CredentialStoreState.MUTATING
+            secretState != CredentialStoreState.READY -> secretState
+            else -> storeState
+        }
     }
 
     fun saveConfig(newConfig: ModelProviderConfig, newApiKey: String?): Result<ModelConfigState> = synchronized(mutationLock) {
@@ -82,32 +107,72 @@ class ModelConfigStore(
             previous.normalizedBaseUrl() != canonicalConfig.normalizedBaseUrl() ||
                 previous.providerName.trim() != canonicalConfig.providerName.trim()
             )
+        val wasUncertain = _state.value.credentialState == CredentialStoreState.PERSISTENCE_UNCERTAIN ||
+            secretStore.credentialState() == CredentialStoreState.PERSISTENCE_UNCERTAIN
 
         val trimmedKey = newApiKey?.trim().orEmpty()
+        if (wasUncertain && trimmedKey.isEmpty()) {
+            return Result.failure(
+                IllegalStateException(
+                    "Credential persistence state is uncertain. Please re-enter the API Key and save again to restore cloud access."
+                )
+            )
+        }
+
         if (trimmedKey.isNotEmpty()) {
             val saved = runCatching {
                 secretStore.saveApiKey(trimmedKey, canonicalConfig.normalizedBaseUrl())
             }.getOrDefault(false)
             if (!saved) {
-                // Fail closed: immediately cancel any in-flight/registered cloud permits on persistence failure!
-                routingPolicy?.cancelAllActivePermits("CREDENTIAL_PERSISTENCE_FAILED")
-                return Result.failure(IllegalStateException("Failed to persist encrypted API Key securely."))
+                val bumpedRev = if (secretStore.credentialState() == CredentialStoreState.PERSISTENCE_UNCERTAIN) {
+                    secretStore.credentialRevision()
+                } else {
+                    secretStore.markPersistenceUncertain()
+                }
+                _state.value = _state.value.copy(
+                    hasBoundApiKey = false,
+                    credentialRevision = bumpedRev,
+                    credentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN
+                )
+                routingPolicy?.invalidateCredentialsForPersistenceFailure(
+                    reasonCode = "CREDENTIAL_PERSISTENCE_FAILED",
+                    newCredentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN,
+                    newCredentialRevision = bumpedRev
+                )
+                return Result.failure(IllegalStateException("Failed to persist encrypted API Key securely. Cloud access disabled until re-configured."))
             }
             onAfterKeySavedBeforePolicyUpdateForTests?.invoke()
         } else if (endpointChanged) {
-            // Security requirement: never carry an old API key to a different provider or Base URL;
-            // also immediately notify routingPolicy so active requests using the cleared key abort!
             val cleared = runCatching { secretStore.clearApiKey() }.getOrDefault(false)
             if (!cleared) {
-                routingPolicy?.cancelAllActivePermits("CREDENTIAL_CLEAR_FAILED")
+                val bumpedRev = if (secretStore.credentialState() == CredentialStoreState.PERSISTENCE_UNCERTAIN) {
+                    secretStore.credentialRevision()
+                } else {
+                    secretStore.markPersistenceUncertain()
+                }
+                _state.value = _state.value.copy(
+                    hasBoundApiKey = false,
+                    credentialRevision = bumpedRev,
+                    credentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN
+                )
+                routingPolicy?.invalidateCredentialsForPersistenceFailure(
+                    reasonCode = "CREDENTIAL_CLEAR_FAILED",
+                    newCredentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN,
+                    newCredentialRevision = bumpedRev
+                )
+            } else {
+                val clearedState = loadState().copy(
+                    hasBoundApiKey = false,
+                    credentialState = CredentialStoreState.UNAVAILABLE
+                )
+                _state.value = clearedState
+                routingPolicy?.update(
+                    cloudProviderFingerprint = null,
+                    updateProviderFingerprint = true,
+                    credentialRevision = clearedState.credentialRevision,
+                    credentialState = CredentialStoreState.UNAVAILABLE
+                )
             }
-            val clearedState = loadState()
-            _state.value = clearedState
-            routingPolicy?.update(
-                cloudProviderFingerprint = null,
-                updateProviderFingerprint = true,
-                credentialRevision = clearedState.credentialRevision
-            )
             return Result.failure(
                 IllegalArgumentException(
                     "Provider or API Base URL changed. Please re-enter the API Key to confirm credential binding for the new endpoint."
@@ -115,25 +180,47 @@ class ModelConfigStore(
             )
         }
 
-        val configSaved = prefs?.edit()?.putString(KEY_CONFIG, json.encodeToString(canonicalConfig))?.commit() ?: true
+        val configSaved = runCatching {
+            prefs?.edit()
+                ?.putString(KEY_CONFIG, json.encodeToString(canonicalConfig))
+                ?.putBoolean(KEY_CONFIG_UNCERTAIN, false)
+                ?.commit() ?: true
+        }.getOrDefault(false)
         if (!configSaved) {
-            routingPolicy?.cancelAllActivePermits("CONFIG_PERSISTENCE_FAILED")
-            return Result.failure(IllegalStateException("Failed to persist model provider configuration."))
-        }
-        val updated = if (prefs != null) {
-            loadState()
-        } else {
-            ModelConfigState(
-                config = canonicalConfig,
-                hasBoundApiKey = secretStore.hasApiKeyBoundTo(canonicalConfig.normalizedBaseUrl()),
-                credentialRevision = secretStore.credentialRevision()
+            val bumpedRev = secretStore.markPersistenceUncertain()
+            runCatching { prefs?.edit()?.putBoolean(KEY_CONFIG_UNCERTAIN, true)?.commit() }
+            _state.value = _state.value.copy(
+                hasBoundApiKey = false,
+                credentialRevision = bumpedRev,
+                credentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN
             )
+            routingPolicy?.invalidateCredentialsForPersistenceFailure(
+                reasonCode = "CONFIG_PERSISTENCE_FAILED",
+                newCredentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN,
+                newCredentialRevision = bumpedRev
+            )
+            return Result.failure(IllegalStateException("Failed to persist model provider configuration. Cloud access disabled until re-configured."))
         }
+
+        val hasKey = secretStore.hasApiKeyBoundTo(canonicalConfig.normalizedBaseUrl())
+        val secretHealthy = secretStore.credentialState() == CredentialStoreState.READY
+        val finalCredState = when {
+            !secretHealthy -> secretStore.credentialState()
+            hasKey -> CredentialStoreState.READY
+            else -> CredentialStoreState.UNAVAILABLE
+        }
+        val updated = ModelConfigState(
+            config = canonicalConfig,
+            hasBoundApiKey = hasKey && secretHealthy,
+            credentialRevision = secretStore.credentialRevision(),
+            credentialState = finalCredState
+        )
         _state.value = updated
         routingPolicy?.update(
-            cloudProviderFingerprint = updated.config?.computeFingerprint(),
+            cloudProviderFingerprint = if (updated.isReady) updated.config?.computeFingerprint() else null,
             updateProviderFingerprint = true,
-            credentialRevision = updated.credentialRevision
+            credentialRevision = updated.credentialRevision,
+            credentialState = updated.credentialState
         )
         return Result.success(updated)
     }
@@ -142,41 +229,76 @@ class ModelConfigStore(
     fun clearApiKey(): Boolean = synchronized(mutationLock) {
         val cleared = runCatching { secretStore.clearApiKey() }.getOrDefault(false)
         if (!cleared) {
-            routingPolicy?.cancelAllActivePermits("CREDENTIAL_CLEAR_FAILED")
+            val bumpedRev = if (secretStore.credentialState() == CredentialStoreState.PERSISTENCE_UNCERTAIN) {
+                secretStore.credentialRevision()
+            } else {
+                secretStore.markPersistenceUncertain()
+            }
+            _state.value = _state.value.copy(
+                hasBoundApiKey = false,
+                credentialRevision = bumpedRev,
+                credentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN
+            )
+            routingPolicy?.invalidateCredentialsForPersistenceFailure(
+                reasonCode = "CREDENTIAL_CLEAR_FAILED",
+                newCredentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN,
+                newCredentialRevision = bumpedRev
+            )
             return false
         }
         val updated = _state.value.copy(
             hasBoundApiKey = false,
-            credentialRevision = secretStore.credentialRevision()
+            credentialRevision = secretStore.credentialRevision(),
+            credentialState = CredentialStoreState.UNAVAILABLE
         )
         _state.value = updated
         routingPolicy?.update(
-            credentialRevision = updated.credentialRevision
+            cloudProviderFingerprint = null,
+            updateProviderFingerprint = true,
+            credentialRevision = updated.credentialRevision,
+            credentialState = CredentialStoreState.UNAVAILABLE
         )
         true
     }
 
-    fun clearAll() = synchronized(mutationLock) {
+    fun clearAll(): Unit = synchronized(mutationLock) {
         val cleared = runCatching { secretStore.clearApiKey() }.getOrDefault(false)
-        if (!cleared) {
-            routingPolicy?.cancelAllActivePermits("CREDENTIAL_CLEAR_FAILED")
+        val cfgRemoved = runCatching {
+            prefs?.edit()?.remove(KEY_CONFIG)?.putBoolean(KEY_CONFIG_UNCERTAIN, false)?.commit() ?: true
+        }.getOrDefault(false)
+        if (!cleared || !cfgRemoved) {
+            val bumpedRev = if (secretStore.credentialState() == CredentialStoreState.PERSISTENCE_UNCERTAIN) {
+                secretStore.credentialRevision()
+            } else {
+                secretStore.markPersistenceUncertain()
+            }
+            _state.value = ModelConfigState(
+                credentialRevision = bumpedRev,
+                credentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN
+            )
+            routingPolicy?.invalidateCredentialsForPersistenceFailure(
+                reasonCode = "CREDENTIAL_CLEAR_FAILED",
+                newCredentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN,
+                newCredentialRevision = bumpedRev
+            )
+            return@synchronized
         }
-        prefs?.edit()?.remove(KEY_CONFIG)?.commit()
         val nextCredRev = secretStore.credentialRevision()
-        _state.value = ModelConfigState(credentialRevision = nextCredRev)
+        _state.value = ModelConfigState(
+            credentialRevision = nextCredRev,
+            credentialState = CredentialStoreState.UNAVAILABLE
+        )
         routingPolicy?.update(
             cloudProviderFingerprint = null,
             updateProviderFingerprint = true,
-            credentialRevision = nextCredRev
+            credentialRevision = nextCredRev,
+            credentialState = CredentialStoreState.UNAVAILABLE
         )
     }
 
     /**
      * Builds a cloud [ModelProvider] governed by [ModelRoutingPolicy], immutable [TaskAuthorizationHandle],
      * linearized per-request [com.paos.agent.core.CloudRequestPermit]s, and atomic [BoundCredentialSnapshot] binding.
-     *
-     * Every caller (foreground chat, fallback, background proactive AI task, connection test)
-     * goes through this unified guarded builder so no external model request can bypass policy or read a rotated key.
      */
     fun buildProvider(
         origin: ModelRequestOrigin = ModelRequestOrigin.FOREGROUND_CHAT,
@@ -186,17 +308,24 @@ class ModelConfigStore(
         dispatchTestHooks: CloudDispatchTestHooks? = null
     ): ModelProvider? {
         val cur = _state.value
+        if (cur.credentialState != CredentialStoreState.READY ||
+            secretStore.credentialState() != CredentialStoreState.READY
+        ) {
+            return null
+        }
         val cfg = cur.config ?: return null
         if (!cur.hasBoundApiKey) return null
         val activePolicy = policyOverride
         val boundCredRev = taskAuthorization?.context?.boundCredentialRevision ?: cur.credentialRevision
         val normUrl = cfg.normalizedBaseUrl()
 
-        // Atomic credential snapshot reader bound to exact credentialRevision (Phase 3.8 Section 3.1):
-        // an older revision can NEVER read a newly rotated API key!
         val atomicSnapshotProvider: (Long?) -> BoundCredentialSnapshot? = { expectedRev ->
-            val targetRev = expectedRev ?: boundCredRev
-            secretStore.readCredentialSnapshotForRevision(normUrl, targetRev)
+            if (effectiveCredentialState() != CredentialStoreState.READY) {
+                null
+            } else {
+                val targetRev = expectedRev ?: boundCredRev
+                secretStore.readCredentialSnapshotForRevision(normUrl, targetRev)
+            }
         }
         val scopedApiKeyProvider: () -> String = {
             atomicSnapshotProvider(boundCredRev)?.apiKey.orEmpty()
@@ -225,16 +354,34 @@ class ModelConfigStore(
 
     private fun loadState(): ModelConfigState {
         val credRev = secretStore.credentialRevision()
-        val raw = prefs?.getString(KEY_CONFIG, null) ?: return ModelConfigState(credentialRevision = credRev)
+        val secretState = secretStore.credentialState()
+        val configUncertain = prefs?.getBoolean(KEY_CONFIG_UNCERTAIN, false) == true
+        if (secretState == CredentialStoreState.PERSISTENCE_UNCERTAIN || configUncertain) {
+            return ModelConfigState(
+                config = prefs?.getString(KEY_CONFIG, null)?.let { runCatching { json.decodeFromString<ModelProviderConfig>(it) }.getOrNull() },
+                hasBoundApiKey = false,
+                credentialRevision = credRev,
+                credentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN
+            )
+        }
+        val raw = prefs?.getString(KEY_CONFIG, null)
+            ?: return ModelConfigState(credentialRevision = credRev, credentialState = CredentialStoreState.UNAVAILABLE)
         val cfg = runCatching { json.decodeFromString<ModelProviderConfig>(raw) }.getOrNull()
-            ?: return ModelConfigState(credentialRevision = credRev)
-        val hasKey = secretStore.hasApiKeyBoundTo(cfg.normalizedBaseUrl())
-        return ModelConfigState(config = cfg, hasBoundApiKey = hasKey, credentialRevision = credRev)
+            ?: return ModelConfigState(credentialRevision = credRev, credentialState = CredentialStoreState.PERSISTENCE_UNCERTAIN)
+        val hasKey = secretState == CredentialStoreState.READY && secretStore.hasApiKeyBoundTo(cfg.normalizedBaseUrl())
+        val finalState = if (hasKey) CredentialStoreState.READY else CredentialStoreState.UNAVAILABLE
+        return ModelConfigState(
+            config = cfg,
+            hasBoundApiKey = hasKey,
+            credentialRevision = credRev,
+            credentialState = finalState
+        )
     }
 
     companion object {
         private const val PREFS_NAME = "paos_model_config_v1"
         private const val KEY_CONFIG = "provider_config"
+        private const val KEY_CONFIG_UNCERTAIN = "provider_config_uncertain_v1"
     }
 }
 

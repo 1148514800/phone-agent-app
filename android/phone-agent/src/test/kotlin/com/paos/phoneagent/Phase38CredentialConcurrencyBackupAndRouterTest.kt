@@ -33,6 +33,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedInputStream
@@ -121,26 +122,37 @@ class Phase38CredentialConcurrencyBackupAndRouterTest {
         private var key: String? = null
         private var boundUrl: String? = null
         private val rev = AtomicLong(0L)
+        private val stateRef = java.util.concurrent.atomic.AtomicReference(com.paos.agent.core.CredentialStoreState.UNAVAILABLE)
         @Volatile var failNextSave: Boolean = false
 
         override fun credentialRevision(): Long = rev.get()
+        override fun credentialState(): com.paos.agent.core.CredentialStoreState = stateRef.get()
+        override fun markPersistenceUncertain(): Long = synchronized(lock) {
+            stateRef.set(com.paos.agent.core.CredentialStoreState.PERSISTENCE_UNCERTAIN)
+            rev.incrementAndGet()
+        }
         override fun saveApiKey(apiKey: String, boundBaseUrl: String): Boolean = synchronized(lock) {
             if (failNextSave) {
                 failNextSave = false
+                rev.incrementAndGet()
+                stateRef.set(com.paos.agent.core.CredentialStoreState.PERSISTENCE_UNCERTAIN)
                 return false
             }
             key = apiKey.trim()
             boundUrl = EndpointUrlNormalizer.normalize(boundBaseUrl)
             rev.incrementAndGet()
+            stateRef.set(com.paos.agent.core.CredentialStoreState.READY)
             true
         }
         override fun readCredentialSnapshot(baseUrl: String): BoundCredentialSnapshot? = synchronized(lock) {
+            if (stateRef.get() != com.paos.agent.core.CredentialStoreState.READY) return null
             val norm = EndpointUrlNormalizer.normalize(baseUrl)
             val k = key ?: return null
             if (boundUrl != norm) return null
             BoundCredentialSnapshot(k, norm, rev.get())
         }
         override fun readCredentialSnapshotForRevision(baseUrl: String, expectedRevision: Long): BoundCredentialSnapshot? = synchronized(lock) {
+            if (stateRef.get() != com.paos.agent.core.CredentialStoreState.READY) return null
             if (rev.get() != expectedRevision) return null
             readCredentialSnapshot(baseUrl)?.takeIf { it.credentialRevision == expectedRevision }
         }
@@ -150,6 +162,7 @@ class Phase38CredentialConcurrencyBackupAndRouterTest {
             key = null
             boundUrl = null
             rev.incrementAndGet()
+            stateRef.set(com.paos.agent.core.CredentialStoreState.UNAVAILABLE)
             true
         }
     }
@@ -279,7 +292,15 @@ class Phase38CredentialConcurrencyBackupAndRouterTest {
                 secrets.failNextSave = true
                 val saveFailure = store.saveConfig(cfg, "sk-p38-key-v5-FAIL")
                 assertTrue("Persistence failure must return Result.failure", saveFailure.isFailure)
-                assertEquals("Failed save must NOT falsely increment credentialRevision", revBefore, secrets.credentialRevision())
+                assertEquals(
+                    "Phase 3.8.1 P1-02: Failed save MUST enter PERSISTENCE_UNCERTAIN",
+                    com.paos.agent.core.CredentialStoreState.PERSISTENCE_UNCERTAIN,
+                    secrets.credentialState()
+                )
+                assertTrue(
+                    "Phase 3.8.1 P1-02: Failed save MUST advance credentialRevision to invalidate unregistered tasks",
+                    secrets.credentialRevision() > revBefore
+                )
                 assertEquals("Failed save must fail-closed by cancelling active permits", 0, policy.activePermitCount())
                 failDoneLatch.countDown()
 
@@ -287,6 +308,11 @@ class Phase38CredentialConcurrencyBackupAndRouterTest {
                 assertTrue(res4 is ModelResult.Failure)
                 assertEquals(ModelErrorType.AUTHORIZATION_REVOKED, (res4 as ModelResult.Failure).error.type)
                 assertEquals(0, server.hits.get())
+                assertNull("Unrecovered PERSISTENCE_UNCERTAIN store must NOT build cloud provider", store.buildProvider(ModelRequestOrigin.FOREGROUND_CHAT))
+
+                // Cleanly recover before Scenario 5
+                assertTrue(store.saveConfig(cfg, "sk-p38-key-v5-RECOVERED").isSuccess)
+                assertEquals(com.paos.agent.core.CredentialStoreState.READY, secrets.credentialState())
             }
 
             // Scenario 5: Credential cleared -> old task fails with 0 HTTP hits!

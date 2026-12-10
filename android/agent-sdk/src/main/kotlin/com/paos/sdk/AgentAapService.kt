@@ -36,20 +36,34 @@ abstract class AgentAapService : Service() {
     private val instanceGenLock = Any()
 
     /**
+     * Optional hook allowing an APP to supply a database-lifecycle epoch so independent DB resets
+     * are reflected in the reported instance generation (Phase 3.8.1 P1-01 Section 3.4).
+     */
+    protected open fun databaseInstanceEpoch(): String? = null
+
+    /**
      * Stable UUID persisted in this APP's private SharedPreferences.
      * Automatically regenerated if the APP's private data is cleared (`pm clear`) or uninstalled/reinstalled,
-     * allowing Phone Gateway & SecureToolExecutor to reject unsafe same-session write replays (Phase 3.8 Section 3.2B).
+     * allowing Phone Gateway, SecureToolExecutor, and AapDispatcher to reject cross-instance replays.
+     *
+     * Fail-closed: if synchronous disk commit fails, returns `null` rather than claiming reliable continuity.
      */
-    protected fun readOrCreateAppInstanceGeneration(): String = synchronized(instanceGenLock) {
+    protected fun readOrCreateAppInstanceGeneration(): String? = synchronized(instanceGenLock) {
         val prefs = applicationContext.getSharedPreferences(PREFS_INSTANCE_LIFECYCLE, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_INSTANCE_GENERATION, null)
-        if (!existing.isNullOrBlank()) {
+        val baseGen = if (!existing.isNullOrBlank()) {
             existing
         } else {
             val fresh = "inst-${UUID.randomUUID()}"
-            prefs.edit().putString(KEY_INSTANCE_GENERATION, fresh).commit()
+            val committed = prefs.edit().putString(KEY_INSTANCE_GENERATION, fresh).commit()
+            if (!committed) {
+                Log.e(TAG, "Failed to durably persist app instance generation; failing closed (null)")
+                return null
+            }
             fresh
         }
+        val dbEpoch = databaseInstanceEpoch()?.takeIf { it.isNotBlank() }
+        if (dbEpoch != null) "$baseGen:$dbEpoch" else baseGen
     }
 
     private val dispatcher: AapDispatcher by lazy {

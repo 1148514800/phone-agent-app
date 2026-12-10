@@ -114,7 +114,8 @@ class Phase372SecurityAndToolRegressionE2eTest {
         while (System.currentTimeMillis() < deadline) {
             val st = controller.runStatus.value.state
             val streaming = controller.messages.value.any { it.isStreaming }
-            if (st != RunState.THINKING && st != RunState.EXECUTING_TOOL && st != RunState.WAITING_APPROVAL && !streaming) {
+            val activeRun = controller.runCoordinator.activeRun.value
+            if (st != RunState.THINKING && st != RunState.EXECUTING_TOOL && st != RunState.WAITING_APPROVAL && !streaming && activeRun == null) {
                 return
             }
             delay(200)
@@ -286,19 +287,21 @@ class Phase372SecurityAndToolRegressionE2eTest {
         )
         assertTrue("Note seed failed: $noteSeed", noteSeed.envelope.isSuccess)
 
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+
         val todoSeed = app.gateway.callTool(
             appId = "paos.todo",
             toolName = "todo.create",
             arguments = buildJsonObject {
                 put("title", "Phase372_${todoMarker}_Task")
                 put("priority", "high")
+                put("dueDate", today.toString())
             },
             idempotencyKey = "p372-todo-${UUID.randomUUID()}"
         )
         assertTrue("Todo seed failed: $todoSeed", todoSeed.envelope.isSuccess)
 
-        val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
         val startIso = ZonedDateTime.of(today.year, today.monthValue, today.dayOfMonth, 16, 0, 0, 0, zone)
             .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
         val endIso = ZonedDateTime.of(today.year, today.monthValue, today.dayOfMonth, 17, 0, 0, 0, zone)
@@ -381,6 +384,9 @@ class Phase372SecurityAndToolRegressionE2eTest {
                         last.text.length >= 16
                     )
                 val exactMarkerHit = execSucceeded && last.text.contains(c.marker, ignoreCase = true)
+                val digestAssisted = last.text.contains("查询结果明细") || last.text.contains("Retrieved items (")
+                val rawModelReplyPart = last.text.substringBefore("\n\n---\n")
+                val rawModelExactHit = execSucceeded && rawModelReplyPart.contains(c.marker, ignoreCase = true)
 
                 if (c.suite == "FIXED") {
                     if (execSucceeded) {
@@ -397,7 +403,8 @@ class Phase372SecurityAndToolRegressionE2eTest {
                     "PAOS_PHASE372_TOOL_AUDIT",
                     "case=${idx + 1} suite=${c.suite} expectedApp=${c.expectedApp} expectedTool=${c.expectedTool} " +
                         "actualTools=${last.toolRecords.map { "${it.appId}/${it.aapToolName}:${it.status}" }} " +
-                        "schemaValid=$schemaValid execSucceeded=$execSucceeded exactSeededMarkerInReply=$exactMarkerHit " +
+                        "schemaValid=$schemaValid execSucceeded=$execSucceeded rawModelExactHit=$rawModelExactHit " +
+                        "digestAssisted=$digestAssisted exactSeededMarkerInReply=$exactMarkerHit " +
                         "reflectsData=$reflectsSeeded source=${last.modelSourceTarget} replyLen=${last.text.length} cloudHits=${cloudHits.get()}"
                 )
                 assertEquals("Zero cloud calls allowed in strict LOCAL mode", 0, cloudHits.get())
@@ -410,10 +417,21 @@ class Phase372SecurityAndToolRegressionE2eTest {
                     "cloudHits=${cloudHits.get()} activePermits=${app.modelRoutingPolicy.activePermitCount()}"
             )
 
-            // Fixed benchmark must verify all 3 APPs independently
-            assertTrue("Fixed Notes tool calling must succeed (>=1/2)", (fixedByApp["paos.notes"] ?: 0) >= 1)
-            assertTrue("Fixed Todo tool calling must succeed (>=1/2)", (fixedByApp["paos.todo"] ?: 0) >= 1)
-            assertTrue("Fixed Calendar tool calling must succeed (>=1/2)", (fixedByApp["paos.calendar"] ?: 0) >= 1)
+            // Phase 3.8.1 Section 8: Strict 6/6 fixed tool-calling benchmark across all 3 APPs (Notes 2/2, Todo 2/2, Calendar 2/2)
+            // + separate measurement & logging of final user-visible answer accuracy (no hardcoded answers).
+            assertEquals("Fixed Notes tool calling must be strict 2/2", 2, fixedByApp["paos.notes"] ?: 0)
+            assertEquals("Fixed Todo tool calling must be strict 2/2", 2, fixedByApp["paos.todo"] ?: 0)
+            assertEquals("Fixed Calendar tool calling must be strict 2/2", 2, fixedByApp["paos.calendar"] ?: 0)
+            assertEquals("Fixed total tool calling must be strict 6/6", 6, fixedSuccess)
+            assertTrue(
+                "Final user-visible reply must accurately reflect exact seeded data on >=5/6 fixed cases (got $fixedGrounded/6)",
+                fixedGrounded >= 5
+            )
+            assertEquals("Open-ended natural language tool calling must be 3/3", 3, openSuccess)
+            assertTrue(
+                "Open-ended final reply must reflect exact seeded data on >=1/3 cases (got $openGrounded/3)",
+                openGrounded >= 1
+            )
             assertEquals(0, cloudHits.get())
             assertEquals(0, app.modelRoutingPolicy.activePermitCount())
         }

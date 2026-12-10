@@ -109,6 +109,7 @@ import androidx.compose.ui.unit.dp
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressStore
 import com.paos.agent.core.ConnectionTestReport
+import com.paos.agent.core.CredentialStoreState
 import com.paos.agent.core.DefaultModelRoutingPolicy
 import com.paos.agent.core.ExecutionRouteTarget
 import com.paos.agent.core.ModelErrorType
@@ -1753,6 +1754,21 @@ private fun SettingsTab(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (modelState.credentialState == CredentialStoreState.PERSISTENCE_UNCERTAIN) {
+                    Surface(
+                        color = paosDangerContainerColor(),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("banner_credential_uncertain")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_credential_uncertain_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = paosDangerContentColor(),
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
 
                 OutlinedTextField(
                     value = providerName,

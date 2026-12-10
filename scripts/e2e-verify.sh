@@ -65,6 +65,7 @@ run_instrument() {
   fi
   if echo "$out" | grep -qE "FAILURES!!!|Process crashed|INSTRUMENTATION_FAILED|shortMsg=Process crashed|Tests run: 0|INSTRUMENTATION_CODE: 0"; then
     echo "ERROR: Instrumentation reported failure, crash, or zero tests!" >&2
+    adb -s "$serial" logcat -b crash -d -t 80 || true
     return 1
   fi
 
@@ -809,6 +810,9 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
   echo "[PASS] Captured Phase 3.7 English Local Model Settings screenshot (settings-local-en.png)."
 
   adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales ""
+  adb -s "$SERIAL" shell am force-stop com.paos.phoneagent || true
+  adb -s "$SERIAL" shell am kill-all || true
+  sleep 1
 
   echo ""
   echo "=== [Phase 3.7.1 P1 Policy/Revocation, Real 3-APP On-Device Tool Calling & Genuine OS Offline E2E] ==="
@@ -838,6 +842,9 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
   adb -s "$SERIAL" logcat -d -s PAOS_PHASE371_SECURITY:I PAOS_PHASE371_TOOL_AUDIT:I PAOS_PHASE371_OFFLINE:I || true
 
   echo ""
+  adb -s "$SERIAL" shell am force-stop com.paos.phoneagent || true
+  adb -s "$SERIAL" shell am kill-all || true
+  sleep 1
   echo "=== [Phase 3.7.2 Request-Level Permit, Retroactive Privilege Denial, Keystore Key Rotation & Fixed/Open-Ended Real Tool Regression] ==="
   run_instrument "$SERIAL" 1 \
     -e class com.paos.phoneagent.Phase372SecurityAndToolRegressionE2eTest#test1_e2eRetroactivePrivilegeDenialNonResurrectionAndKeystoreCredentialRotation \
@@ -851,6 +858,9 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
   adb -s "$SERIAL" logcat -d -s PAOS_PHASE372_SECURITY:I PAOS_PHASE372_TOOL_AUDIT:I || true
 
   echo ""
+  adb -s "$SERIAL" shell am force-stop com.paos.phoneagent || true
+  adb -s "$SERIAL" shell am kill-all || true
+  sleep 1
   echo "=== [Phase 3.8 Productization, 5-Tab IA, Unified Permission Center, Real pm clear Instance Generation, Afternoon Schedule Fix & In-Place Upgrade E2E] ==="
   run_instrument "$SERIAL" 1 \
     -e class com.paos.phoneagent.Phase38ProductizationAndSecurityE2eTest#test1_onboardingSkipCompleteAndUpgradePreservation \
@@ -896,6 +906,36 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
 
   echo "--- Phase 3.8 Productization & Security E2E Logs ---"
   adb -s "$SERIAL" logcat -d -s PAOS_PHASE38_E2E:I || true
+
+  echo ""
+  echo "=== [Phase 3.8.1 Final MVP Security Acceptance: Full Real mTLS + pm clear + Replay E2E & Memory Privacy Closure] ==="
+  P381_EXCHANGE="/sdcard/Android/data/com.paos.phoneagent/files"
+  adb -s "$SERIAL" shell "rm -f $P381_EXCHANGE/p381_ready_for_pm_clear $P381_EXCHANGE/p381_pm_clear_done" || true
+  (
+    for _ in $(seq 1 120); do
+      if adb -s "$SERIAL" shell "[ -f $P381_EXCHANGE/p381_ready_for_pm_clear ] && echo YES || echo NO" 2>/dev/null | grep -q YES; then
+        echo "--- [Phase 3.8.1 Host Watcher] Running REAL 'adb shell pm clear com.paos.notes' while SAME PhoneGateway & mTLS server stay active! ---"
+        adb -s "$SERIAL" shell pm clear com.paos.notes
+        sleep 1
+        adb -s "$SERIAL" shell "printf 'PM_CLEAR_DONE' > $P381_EXCHANGE/p381_pm_clear_done"
+        break
+      fi
+      sleep 0.5
+    done
+  ) &
+  P381_WATCHER_PID=$!
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase381FinalAcceptanceE2eTest#test1_e2eRealMtlsRemoteWriteReplayThenPmClearRejectsOldOperation \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+  wait "$P381_WATCHER_PID" || true
+
+  run_instrument "$SERIAL" 1 \
+    -e class com.paos.phoneagent.Phase381FinalAcceptanceE2eTest#test2_e2eRealAndroidMemoryHistoryReloadAndEditRevocationTrapCheck \
+    com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+  echo "--- Phase 3.8.1 Real mTLS + pm clear & Memory Privacy E2E Logs ---"
+  adb -s "$SERIAL" logcat -d -s PAOS_PHASE381_MTLS_PMCLEAR:I PAOS_PHASE381_MEM_E2E:I || true
 
   adb -s "$SERIAL" shell rm -f /data/local/tmp/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm || true
 else
@@ -953,6 +993,9 @@ for secret in \
   "sk-p372-e2e-v2" \
   "sk-p372-tool-trap" \
   "sk-p38-trap-key" \
+  "sk-android-mem-381" \
+  "ANDROID_HIST_MEM_381_" \
+  "ANDROID_EDIT_V2_UNSEEN_381" \
   "BEGIN PRIVATE KEY"; do
   if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
     echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
@@ -962,4 +1005,4 @@ done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 + PHASE 3.7 + PHASE 3.7.1 + PHASE 3.7.2 + PHASE 3.8 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 + PHASE 3.7 + PHASE 3.7.1 + PHASE 3.7.2 + PHASE 3.8 + PHASE 3.8.1 E2E VERIFICATION CHECKS PASSED ==="

@@ -1,11 +1,13 @@
-# PAOS User Guide (v0.4.8)
+# PAOS User Guide (v0.4.8.1)
 
 This guide explains how to install, upgrade, configure, and use **PAOS (Personal Agent OS)** on Android, including its four standalone apps:
 
-- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.8`) — Unified assistant, APP capability gateway, task center, memory manager, and permission hub.
-- **PAOS Notes** (`com.paos.notes`) — Standalone offline notes app with AAP tools.
-- **PAOS Todo** (`com.paos.todo`) — Standalone offline task list app with AAP tools.
-- **PAOS Calendar** (`com.paos.calendar`) — Standalone offline calendar app with conflict-safe AAP tools.
+- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.8.1`) — Unified assistant, APP capability gateway, task center, memory manager, and permission hub.
+- **PAOS Notes** (`com.paos.notes`, `v0.1.3`) — Standalone offline notes app with AAP tools.
+- **PAOS Todo** (`com.paos.todo`, `v0.1.2`) — Standalone offline task list app with AAP tools.
+- **PAOS Calendar** (`com.paos.calendar`, `v0.1.2`) — Standalone offline calendar app with conflict-safe AAP tools.
+
+For physical Android phone step-by-step self-acceptance, also see [`docs/DEVICE_ACCEPTANCE_GUIDE.md`](DEVICE_ACCEPTANCE_GUIDE.md).
 
 ---
 
@@ -25,7 +27,7 @@ Install **PAOS Phone Agent first**, then **Notes**, **Todo**, and **Calendar**. 
 ./scripts/install.sh --serial <device-serial> --launch
 ```
 
-### Upgrading from Earlier Versions (e.g., `v0.4.7.2` -> `v0.4.8`)
+### Upgrading from Earlier Versions (e.g., `v0.4.7.2` -> `v0.4.8.1`)
 - `./scripts/install.sh` always uses `adb install -r` (in-place upgrade) and **never uninstalls or clears data**.
 - Your notes, todos, calendar events, encrypted chat history, encrypted memories, scheduled tasks, model configuration, and valid local permissions are preserved.
 - Existing users are **not** forced back through the first-launch onboarding wizard.
@@ -116,4 +118,5 @@ Completing setup **never** auto-grants APP, cloud egress, memory, or remote devi
 - **APP shows "Not Installed" or "Permission Required"**: Install all 4 APKs with `./scripts/install.sh` (Phone Agent first), then open **Apps -> Rescan** and enable the desired permissions.
 - **Strict Local Mode blocks a write request**: Expected safety behavior — local 1.5B inference currently supports verified read-only tools only. Switch to a configured cloud/hybrid mode or perform the edit directly in the standalone APP (`Apps -> Open APP`).
 - **Cloud connection test fails**: Check network connectivity, HTTPS Base URL, API key validity, and ensure Model Routing Mode is not set to Strict Local.
-- **Remote call rejected with `APP_INSTANCE_CHANGED`**: The target APP's data was cleared/reinstalled; PAOS intentionally blocks automatic replay of old writes to prevent silent duplication. Re-issue a fresh request only after verifying current APP state.
+- **Remote call rejected with `APP_INSTANCE_CHANGED`**: The target APP's data was cleared/reinstalled; PAOS intentionally blocks automatic replay of old writes end-to-end inside both `SecureToolExecutor` and the target APP's `AapDispatcher` to prevent silent duplication. Re-issue a fresh request only after verifying current APP state.
+- **Cloud credential persistence warning (`PERSISTENCE_UNCERTAIN`)**: If Android storage fails while saving or clearing your cloud API key, PAOS immediately pauses cloud requests and invalidates pre-existing cloud tasks so no unverified key is ever transmitted. Strict Local Mode and local rule tasks continue working normally; re-save or clear your API key in **Settings -> Cloud Model Configuration** to recover cleanly.
