@@ -1,14 +1,10 @@
 package com.paos.phoneagent.ui
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Bundle
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,9 +12,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,13 +44,14 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,9 +95,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -107,6 +106,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.paos.agent.core.CloudEgressDataScope
+import com.paos.agent.core.CloudEgressPromptDecision
 import com.paos.agent.core.CloudEgressStore
 import com.paos.agent.core.ConnectionTestReport
 import com.paos.agent.core.CredentialStoreState
@@ -149,8 +149,6 @@ import com.paos.phoneagent.service.PhoneNetworkForegroundService
 import com.paos.phoneagent.session.AgentSessionController
 import com.paos.phoneagent.session.ChatUiMessage
 import com.paos.phoneagent.session.LiveToolStepUi
-import com.paos.phoneagent.voice.AndroidSpeechRecognitionEngine
-import com.paos.phoneagent.voice.VoiceInputController
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import com.paos.transport.https.CompositeDeviceToolExecutor
@@ -167,6 +165,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         handleNotificationDeepLink(intent)
         val app = application as PhoneAgentApplication
         if (app.phoneNetworkServer.isRunning.value) {
@@ -174,7 +173,8 @@ class MainActivity : AppCompatActivity() {
         }
         setContent {
             val themePref by app.themeSettingsStore.preference.collectAsState()
-            PaosTheme(preference = themePref) {
+            val simpleMode by app.themeSettingsStore.simpleMode.collectAsState()
+            PaosTheme(preference = themePref, simpleMode = simpleMode) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                     PhoneAgentAppRoot(
                         gateway = app.gateway,
@@ -424,7 +424,13 @@ private fun PhoneAgentAppRoot(
                 )
             }
         ) { innerPad ->
-            Box(modifier = Modifier.fillMaxSize().padding(innerPad)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPad)
+                    .consumeWindowInsets(innerPad)
+                    .imePadding()
+            ) {
                 DevicesTabScreen(
                     identityStore = identityStore,
                     trustStore = trustStore,
@@ -510,12 +516,16 @@ private fun PhoneAgentAppRoot(
                                 }
                                 else -> stringResource(R.string.topbar_subtitle_settings)
                             }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("txt_topbar_subtitle")
-                            )
+                            val hideChatSubtitle = LocalSimpleMode.current && selectedTab == 0 &&
+                                (modelState.isReady || (localModelStatus.config.routingMode == ModelRoutingMode.LOCAL && localModelStatus.isInstalled))
+                            if (!hideChatSubtitle) {
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("txt_topbar_subtitle")
+                                )
+                            }
                         }
                     },
                     actions = {
@@ -616,7 +626,13 @@ private fun PhoneAgentAppRoot(
                 }
             }
         ) { innerPadding ->
-            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding()
+            ) {
                 when (selectedTab) {
                     0 -> ChatHomeTab(
                         gateway = gateway,
@@ -762,20 +778,31 @@ private fun PhoneAgentAppRoot(
                 )
             },
             text = {
+                val simpleMode = LocalSimpleMode.current
+                var showRawParams by remember(req.approvalId) { mutableStateOf(!simpleMode) }
+                val friendlyTool = FriendlyLabels.toolLabel(req.aapToolName, true)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        stringResource(R.string.approval_caller_label, callerDisplay),
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF1E3A8A)
-                    )
-                    Text(
-                        stringResource(R.string.approval_target_label, req.trustRef.displayOrigin(req.aapToolName)),
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        stringResource(R.string.approval_operation_label, req.aapToolName, req.trustRef.appId),
-                        fontFamily = FontFamily.Monospace
-                    )
+                    if (simpleMode) {
+                        Text(
+                            text = stringResource(R.string.approval_simple_action_desc, req.trustRef.appName, friendlyTool),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else {
+                        Text(
+                            stringResource(R.string.approval_caller_label, callerDisplay),
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF1E3A8A)
+                        )
+                        Text(
+                            stringResource(R.string.approval_target_label, req.trustRef.displayOrigin(req.aapToolName)),
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            stringResource(R.string.approval_operation_label, req.aapToolName, req.trustRef.appId),
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
                     Text(
                         text = if (isDestructive) {
                             stringResource(R.string.approval_risk_destructive, req.trustRef.appName)
@@ -792,18 +819,26 @@ private fun PhoneAgentAppRoot(
                             color = Color(0xFF92400E)
                         )
                     }
-                    Text(
-                        stringResource(R.string.approval_parameters_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFFF1F5F9), RoundedCornerShape(6.dp))
-                            .padding(8.dp)
-                    ) {
-                        Text(argsPretty, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    if (simpleMode) {
+                        TextButton(onClick = { showRawParams = !showRawParams }) {
+                            Text(stringResource(R.string.approval_toggle_raw_params))
+                        }
+                    } else {
+                        Text(
+                            stringResource(R.string.approval_parameters_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (showRawParams) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFF1F5F9), RoundedCornerShape(6.dp))
+                                .padding(8.dp)
+                        ) {
+                            Text(argsPretty, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             },
@@ -929,6 +964,7 @@ private fun ChatHomeTab(
     val lastError by sessionController.lastError.collectAsState()
     val lastErrorNotice by sessionController.lastErrorNotice.collectAsState()
     val activeCoordinatedRun by sessionController.activeCoordinatedRun.collectAsState()
+    val authorityLevel by app.themeSettingsStore.authorityLevel.collectAsState()
 
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -942,7 +978,8 @@ private fun ChatHomeTab(
         }
     }
     val lastMessageTextLength = messages.lastOrNull()?.text?.length ?: 0
-    LaunchedEffect(messages.size, lastMessageTextLength, liveToolSteps.size) {
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(messages.size, lastMessageTextLength, liveToolSteps.size, imeBottomPx) {
         if (messages.isEmpty()) {
             autoScrollEnabled = true
         } else if (autoScrollEnabled) {
@@ -957,64 +994,29 @@ private fun ChatHomeTab(
         runStatus.state == RunState.WAITING_APPROVAL ||
         runStatus.state == RunState.EXECUTING_TOOL
 
-    // Lightweight Voice Input Controller (strictly on user tap; never auto-sends; never listens in background)
-    val voiceController = remember(app.testSpeechEngineOverride) {
-        val engine = app.testSpeechEngineOverride ?: AndroidSpeechRecognitionEngine(context)
-        VoiceInputController(
-            engine = engine,
-            onTranscriptReady = { transcript ->
-                val clean = transcript.trim()
-                if (clean.isNotEmpty()) {
-                    inputText = if (inputText.isBlank()) clean else "${inputText.trimEnd()} $clean"
-                }
-            }
-        )
-    }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, voiceController) {
-        val observer = LifecycleEventObserver { _, event ->
-            // Phase 3.5 Section 2.3: immediately cancel recording & speech recognition when Activity leaves foreground
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                voiceController.cancel()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            voiceController.release()
-        }
-    }
-    val voiceState by voiceController.state.collectAsState()
-    val audioPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            voiceController.onMicrophoneClickedWithPermission(activeLocaleTag)
-        } else {
-            voiceController.onPermissionDenied()
-        }
-    }
-
     Column(modifier = Modifier.fillMaxSize().testTag("screen_chat")) {
+        val simpleMode = LocalSimpleMode.current
         val activeMode = localModelStatus.config.routingMode
         when {
             activeMode == ModelRoutingMode.LOCAL -> {
                 if (localModelStatus.isInstalled) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(paosSuccessContainerColor())
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                            .testTag("banner_chat_local_mode")
-                    ) {
-                        Text(
-                            text = stringResource(
-                                R.string.chat_banner_local_ready,
-                                localModelStatus.metadata?.displayName ?: "Local"
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = paosSuccessContentColor()
-                        )
+                    if (!simpleMode) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(paosSuccessContainerColor())
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .testTag("banner_chat_local_mode")
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.chat_banner_local_ready,
+                                    localModelStatus.metadata?.displayName ?: "Local"
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = paosSuccessContentColor()
+                            )
+                        }
                     }
                 } else {
                     Card(
@@ -1037,36 +1039,6 @@ private fun ChatHomeTab(
                             }
                         }
                     }
-                }
-            }
-            activeMode == ModelRoutingMode.AUTO || activeMode == ModelRoutingMode.LOCAL_FIRST -> {
-                val localLabel = if (localModelStatus.isInstalled) {
-                    localModelStatus.metadata?.displayName ?: stringResource(R.string.chat_banner_status_ready)
-                } else {
-                    stringResource(R.string.chat_banner_status_not_set)
-                }
-                val cloudLabel = if (modelState.isReady) {
-                    modelState.config?.modelId ?: stringResource(R.string.chat_banner_status_ready)
-                } else {
-                    stringResource(R.string.chat_banner_status_not_set)
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(paosInfoContainerColor())
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                        .testTag("banner_chat_hybrid_mode")
-                ) {
-                    Text(
-                        text = stringResource(
-                            R.string.chat_banner_hybrid_mode,
-                            LocalizedStatusFormatter.routingModeLabel(activeMode),
-                            localLabel,
-                            cloudLabel
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = paosInfoContentColor()
-                    )
                 }
             }
             !modelState.isReady -> {
@@ -1092,19 +1064,48 @@ private fun ChatHomeTab(
                 }
             }
             else -> {
-                val cfg = modelState.config!!
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(paosInfoContainerColor())
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.chat_banner_cloud_notice, cfg.providerName, cfg.hostLabel()),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = paosInfoContentColor()
-                    )
+                if (!simpleMode) {
+                    val cfg = modelState.config!!
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(paosInfoContainerColor())
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.chat_banner_cloud_notice, cfg.providerName, cfg.hostLabel()),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = paosInfoContentColor()
+                        )
+                    }
                 }
+            }
+        }
+
+        if (!simpleMode && authorityLevel != ExecutionAuthorityLevel.STANDARD) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (authorityLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS) paosWarningContainerColor()
+                        else paosInfoContainerColor()
+                    )
+                    .clickable { onOpenSettings() }
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("banner_chat_authority_mode"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (authorityLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+                        stringResource(R.string.chat_banner_authority_full)
+                    } else {
+                        stringResource(R.string.chat_banner_authority_auto_writes)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (authorityLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS) paosWarningContentColor()
+                    else paosInfoContentColor()
+                )
             }
         }
 
@@ -1327,44 +1328,13 @@ private fun ChatHomeTab(
             )
         }
 
-        VoiceInputStatusBar(
-            voiceState = voiceState,
-            onDone = { voiceController.stopAndFinish() },
-            onCancel = { voiceController.cancel() },
-            onDismissNotice = { voiceController.clearNotice() }
-        )
-
         // Chat composer bar
         Surface(tonalElevation = 2.dp, color = paosCardContainerColor()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(
-                    onClick = {
-                        val permOverride = app.testVoicePermissionOverride
-                        val hasAudioPerm = permOverride ?: (
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                                PackageManager.PERMISSION_GRANTED
-                            )
-                        if (hasAudioPerm) {
-                            voiceController.onMicrophoneClickedWithPermission(activeLocaleTag)
-                        } else if (permOverride == false) {
-                            voiceController.onPermissionDenied()
-                        } else {
-                            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                    },
-                    enabled = !isRunning,
-                    modifier = Modifier.testTag("btn_voice_input")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = stringResource(R.string.cd_voice_input),
-                        tint = if (voiceState.isActive) Color(0xFFB45309) else MaterialTheme.colorScheme.primary
-                    )
-                }
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
@@ -1390,7 +1360,6 @@ private fun ChatHomeTab(
                 } else {
                     FilledIconButton(
                         onClick = {
-                            if (voiceState.isActive) voiceController.cancel()
                             autoScrollEnabled = true
                             val toSend = inputText
                             inputText = ""
@@ -1409,19 +1378,13 @@ private fun ChatHomeTab(
         }
     }
 
-    if (voiceState.pendingOnlineConsent) {
-        VoiceOnlineConsentDialog(
-            onAgree = { voiceController.resolveOnlineConsent(true) },
-            onDecline = { voiceController.resolveOnlineConsent(false) }
-        )
-    }
-
-    // One-Time Cloud Egress Approval Modal
+    // Cloud Egress Approval Modal
     val egress = pendingEgress
     if (egress != null) {
         val req = egress.request
+        val canRemember = req.dataScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY
         AlertDialog(
-            onDismissRequest = { sessionController.resolveCloudEgress(false) },
+            onDismissRequest = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.DENY) },
             modifier = Modifier.testTag("dialog_egress"),
             title = { Text(stringResource(R.string.cloud_egress_title), fontWeight = FontWeight.Bold) },
             text = {
@@ -1435,7 +1398,7 @@ private fun ChatHomeTab(
                         ),
                         fontWeight = FontWeight.Medium
                     )
-                    if (req.dataScope == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) {
+                    if (!canRemember) {
                         Text(
                             stringResource(R.string.cloud_egress_sensitive_warning),
                             style = MaterialTheme.typography.bodySmall,
@@ -1449,19 +1412,36 @@ private fun ChatHomeTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (canRemember) {
+                        OutlinedButton(
+                            onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ONCE) },
+                            modifier = Modifier.fillMaxWidth().testTag("btn_egress_allow_once")
+                        ) {
+                            Text(stringResource(R.string.action_allow_once))
+                        }
+                    }
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = { sessionController.resolveCloudEgress(true) },
-                    modifier = Modifier.testTag("btn_egress_allow_once")
-                ) {
-                    Text(stringResource(R.string.action_allow_once))
+                if (canRemember) {
+                    Button(
+                        onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ALWAYS) },
+                        modifier = Modifier.testTag("btn_egress_allow_always")
+                    ) {
+                        Text(stringResource(R.string.action_allow_always_keep_context))
+                    }
+                } else {
+                    Button(
+                        onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ONCE) },
+                        modifier = Modifier.testTag("btn_egress_allow_once")
+                    ) {
+                        Text(stringResource(R.string.action_allow_once))
+                    }
                 }
             },
             dismissButton = {
                 OutlinedButton(
-                    onClick = { sessionController.resolveCloudEgress(false) },
+                    onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.DENY) },
                     modifier = Modifier.testTag("btn_egress_deny")
                 ) {
                     Text(stringResource(R.string.action_deny))
@@ -1528,7 +1508,10 @@ private fun ChatBubbleItem(
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!msg.isUser && msg.modelSourceTarget != null) {
+                val simpleMode = LocalSimpleMode.current
+                if (!msg.isUser && msg.modelSourceTarget != null &&
+                    (!simpleMode || msg.modelSourceTarget == ExecutionRouteTarget.BLOCKED)
+                ) {
                     val srcTarget = msg.modelSourceTarget
                     val srcBg = when (srcTarget) {
                         ExecutionRouteTarget.LOCAL_RULE -> Color(0xFFF1F5F9)
@@ -1696,6 +1679,10 @@ private fun SettingsTab(
 
     var currentLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
     val currentTheme by themeSettingsStore.preference.collectAsState()
+    val simpleMode by themeSettingsStore.simpleMode.collectAsState()
+    val authorityLevel by themeSettingsStore.authorityLevel.collectAsState()
+    var showFullAuthorityConfirmDialog by remember { mutableStateOf(false) }
+    var showCloudAdvanced by rememberSaveable { mutableStateOf(false) }
     var showUserGuideDialog by rememberSaveable { mutableStateOf(false) }
     var showSecurityGuideDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -1718,6 +1705,38 @@ private fun SettingsTab(
             existing.providerName.trim() != providerName.trim()
         )
 
+    val modelSummary = when (localModelStatus.config.routingMode) {
+        ModelRoutingMode.CLOUD -> if (modelState.isReady) {
+            stringResource(R.string.settings_summary_model_cloud_ready, modelState.config?.providerName ?: "")
+        } else {
+            stringResource(R.string.settings_summary_model_cloud_unset)
+        }
+        ModelRoutingMode.LOCAL -> if (localModelStatus.isInstalled) {
+            stringResource(R.string.settings_summary_model_local_ready, localModelStatus.metadata?.displayName ?: "")
+        } else {
+            stringResource(R.string.settings_summary_model_local_unset)
+        }
+    }
+    val pairedText = pluralStringResource(
+        R.plurals.topbar_subtitle_paired_devices,
+        pairedDeviceCount,
+        pairedDeviceCount
+    )
+    val srvState = stringResource(if (serverRunning) R.string.state_on else R.string.state_off)
+    val devicesSummary = stringResource(R.string.topbar_subtitle_devices_format, pairedText, srvState)
+    val themeLabel = stringResource(
+        when (currentTheme) {
+            ThemePreference.SYSTEM -> R.string.settings_theme_system
+            ThemePreference.LIGHT -> R.string.settings_theme_light
+            ThemePreference.DARK -> R.string.settings_theme_dark
+        }
+    )
+    val appearanceSummary = stringResource(
+        R.string.settings_summary_appearance,
+        stringResource(currentLanguage.labelRes),
+        themeLabel
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1726,257 +1745,427 @@ private fun SettingsTab(
             .testTag("screen_settings"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Section 9.1: AI Models
-        SettingsSectionHeader(stringResource(R.string.settings_section_ai_models))
-
-        // Phase 3.7: Hybrid Model Running Mode Card
-        HybridRoutingModeCard(
-            currentMode = localModelStatus.config.routingMode,
-            onSelectMode = { mode -> localModelManager.updateRoutingMode(mode) }
-        )
-
-        // Phase 3.7: On-Device Local Model Management Card
-        LocalModelSettingsCard(
-            localModelManager = localModelManager,
-            status = localModelStatus
-        )
-
-        // Cloud Model API Configuration Card
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Security alert stays visible outside collapsed categories
+        if (modelState.credentialState == CredentialStoreState.PERSISTENCE_UNCERTAIN) {
+            Surface(
+                color = paosDangerContainerColor(),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().testTag("banner_credential_uncertain")
+            ) {
                 Text(
-                    stringResource(R.string.settings_model_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = stringResource(R.string.settings_model_hint),
+                    text = stringResource(R.string.settings_credential_uncertain_warning),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = paosDangerContentColor(),
+                    modifier = Modifier.padding(12.dp)
                 )
+            }
+        }
 
-                if (modelState.credentialState == CredentialStoreState.PERSISTENCE_UNCERTAIN) {
-                    Surface(
-                        color = paosDangerContainerColor(),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("banner_credential_uncertain")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_credential_uncertain_warning),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = paosDangerContentColor(),
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
+        // Quick 1-row toggle: Simple Mode (简洁模式)
+        Card(
+            modifier = Modifier.fillMaxWidth().testTag("card_simple_mode"),
+            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_simple_mode_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_simple_mode_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = simpleMode,
+                    onCheckedChange = { themeSettingsStore.setSimpleMode(it) },
+                    modifier = Modifier.testTag("switch_simple_mode")
+                )
+            }
+        }
 
-                OutlinedTextField(
-                    value = providerName,
-                    onValueChange = { providerName = it; saveFeedback = null },
-                    label = { Text(stringResource(R.string.settings_field_provider_name)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("input_provider_name")
+        // Execution Authority Mode (Collapsed by default, clear active level in subtitle)
+        val authoritySummary = when (authorityLevel) {
+            ExecutionAuthorityLevel.STANDARD -> stringResource(R.string.settings_authority_summary_standard)
+            ExecutionAuthorityLevel.AUTO_APPROVE_WRITES -> stringResource(R.string.settings_authority_summary_auto_writes)
+            ExecutionAuthorityLevel.FULL_AUTONOMOUS -> stringResource(R.string.settings_authority_summary_full)
+        }
+        CollapsibleSectionCard(
+            title = stringResource(R.string.settings_authority_title),
+            subtitle = authoritySummary,
+            icon = Icons.Default.Security,
+            defaultExpanded = false,
+            headerTestTag = "header_settings_authority"
+        ) {
+            Text(
+                text = stringResource(R.string.settings_authority_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val app = context.applicationContext as PhoneAgentApplication
+            val options = listOf(
+                Triple(
+                    ExecutionAuthorityLevel.STANDARD,
+                    R.string.authority_standard_title,
+                    R.string.authority_standard_desc
+                ),
+                Triple(
+                    ExecutionAuthorityLevel.AUTO_APPROVE_WRITES,
+                    R.string.authority_auto_writes_title,
+                    R.string.authority_auto_writes_desc
+                ),
+                Triple(
+                    ExecutionAuthorityLevel.FULL_AUTONOMOUS,
+                    R.string.authority_full_title,
+                    R.string.authority_full_desc
                 )
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it; saveFeedback = null },
-                    label = { Text(stringResource(R.string.settings_field_base_url)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("input_base_url")
-                )
-                OutlinedTextField(
-                    value = apiKeyInput,
-                    onValueChange = {
-                        apiKeyInput = it
-                        transientApiKeyDraftStore.update(it)
-                        saveFeedback = null
-                    },
-                    label = {
-                        Text(
-                            if (modelState.hasBoundApiKey && !endpointChanged) {
-                                stringResource(R.string.settings_field_api_key_stored)
+            )
+            options.forEach { (level, titleRes, descRes) ->
+                val selected = authorityLevel == level
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (level == ExecutionAuthorityLevel.FULL_AUTONOMOUS && !selected) {
+                                showFullAuthorityConfirmDialog = true
                             } else {
-                                stringResource(R.string.settings_field_api_key_required)
+                                themeSettingsStore.setAuthorityLevel(level)
+                            }
+                        }
+                        .padding(vertical = 4.dp)
+                        .testTag("opt_authority_${level.storageId}"),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    RadioButton(
+                        selected = selected,
+                        onClick = {
+                            if (level == ExecutionAuthorityLevel.FULL_AUTONOMOUS && !selected) {
+                                showFullAuthorityConfirmDialog = true
+                            } else {
+                                themeSettingsStore.setAuthorityLevel(level)
+                            }
+                        }
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(top = 8.dp)) {
+                        Text(
+                            text = stringResource(titleRes),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (level == ExecutionAuthorityLevel.FULL_AUTONOMOUS && selected) {
+                                paosDangerContentColor()
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
                             }
                         )
-                    },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("input_api_key")
-                )
-                if (endpointChanged) {
-                    Text(
-                        text = stringResource(R.string.settings_endpoint_changed_warning),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFB45309)
-                    )
-                }
-                OutlinedTextField(
-                    value = modelId,
-                    onValueChange = { modelId = it; saveFeedback = null },
-                    label = { Text(stringResource(R.string.settings_field_model_id)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("input_model_id")
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = timeoutSec,
-                        onValueChange = { timeoutSec = it },
-                        label = { Text(stringResource(R.string.settings_field_timeout_sec)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("input_timeout_sec")
-                    )
-                    OutlinedTextField(
-                        value = maxTokens,
-                        onValueChange = { maxTokens = it },
-                        label = { Text(stringResource(R.string.settings_field_max_tokens)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("input_max_tokens")
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.settings_streaming_label),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_streaming_hint),
+                            text = stringResource(descRes),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
-                        checked = streamingEnabled,
-                        onCheckedChange = { streamingEnabled = it; saveFeedback = null },
-                        modifier = Modifier.testTag("switch_streaming_enabled")
-                    )
                 }
-
-                if (saveFeedback != null) {
-                    Text(
-                        text = saveFeedback!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (saveIsError) MaterialTheme.colorScheme.error else Color(0xFF15803D),
-                        modifier = Modifier.testTag("txt_save_feedback")
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            val sec = timeoutSec.toLongOrNull()?.coerceIn(5L, 120L) ?: 30L
-                            val tok = maxTokens.toIntOrNull()?.coerceIn(64, 8192) ?: 1024
-                            val cfg = ModelProviderConfig(
-                                providerName = providerName.trim(),
-                                baseUrl = baseUrl.trim(),
-                                modelId = modelId.trim(),
-                                timeoutMs = sec * 1000L,
-                                maxOutputTokens = tok,
-                                allowInsecureHttpForTests = BuildConfig.DEBUG && (
-                                    baseUrl.trim().startsWith("http://127.0.0.1") ||
-                                        baseUrl.trim().startsWith("http://localhost")
-                                    ),
-                                streamingEnabled = streamingEnabled
-                            )
-                            val saved = modelConfigStore.saveConfig(cfg, apiKeyInput.takeIf { it.isNotBlank() })
-                            if (saved.isSuccess) {
-                                apiKeyInput = ""
-                                transientApiKeyDraftStore.clear()
-                                saveIsError = false
-                                saveFeedback = context.getString(R.string.settings_feedback_saved)
-                            } else {
-                                saveIsError = true
-                                saveFeedback = context.getString(
-                                    R.string.settings_feedback_save_failed,
-                                    saved.exceptionOrNull()?.message ?: ""
-                                )
-                            }
-                        },
-                        modifier = Modifier.weight(1f).testTag("btn_save_model_config")
-                    ) {
-                        Text(stringResource(R.string.settings_btn_save_config))
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            val provider = modelConfigStore.buildProvider(origin = ModelRequestOrigin.CONNECTION_TEST)
-                            if (provider == null) {
-                                saveIsError = true
-                                saveFeedback = context.getString(R.string.settings_feedback_save_first)
-                                return@OutlinedButton
-                            }
-                            testing = true
-                            testReport = null
-                            scope.launch {
-                                val report = withContext(Dispatchers.IO) { provider.testConnection() }
-                                testReport = if (report.error?.type == ModelErrorType.POLICY_BLOCKED ||
-                                    report.error?.type == ModelErrorType.AUTHORIZATION_REVOKED
-                                ) {
-                                    report.copy(
-                                        summary = context.getString(
-                                            R.string.session_notice_cloud_blocked_by_mode,
-                                            report.error?.message ?: ""
-                                        )
-                                    )
-                                } else {
-                                    report
+            }
+            if (showFullAuthorityConfirmDialog) {
+                AlertDialog(
+                    onDismissRequest = { showFullAuthorityConfirmDialog = false },
+                    modifier = Modifier.testTag("dialog_confirm_full_authority"),
+                    title = {
+                        Text(
+                            text = stringResource(R.string.authority_full_confirm_title),
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = stringResource(R.string.authority_full_confirm_body),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showFullAuthorityConfirmDialog = false
+                                themeSettingsStore.setAuthorityLevel(ExecutionAuthorityLevel.FULL_AUTONOMOUS)
+                                scope.launch {
+                                    runCatching { app.grantAllLocalPermissionsForAutonomousMode() }
                                 }
-                                testing = false
-                            }
-                        },
-                        enabled = !testing,
-                        modifier = Modifier.weight(1f).testTag("btn_test_connection")
-                    ) {
-                        if (testing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.settings_btn_testing))
-                        } else {
-                            Text(stringResource(R.string.settings_btn_test_connection))
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.testTag("btn_confirm_full_authority")
+                        ) {
+                            Text(stringResource(R.string.authority_full_confirm_btn))
+                        }
+                    },
+                    dismissButton = {
+                        OutlinedButton(onClick = { showFullAuthorityConfirmDialog = false }) {
+                            Text(stringResource(R.string.action_cancel))
                         }
                     }
-                }
+                )
+            }
+        }
 
-                val report = testReport
-                if (report != null) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth().testTag("card_connection_report"),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (report.fullyReady) Color(0xFFF0FDF4) else Color(0xFFFEF2F2)
+        // Category 1 (Collapsed by default): AI Models & Mode
+        CollapsibleSectionCard(
+            title = stringResource(R.string.settings_cat_models_title),
+            subtitle = modelSummary,
+            icon = Icons.Default.Tune,
+            defaultExpanded = false,
+            headerTestTag = "header_settings_models"
+        ) {
+            // Model Running Mode Card (Cloud / Local)
+            HybridRoutingModeCard(
+                currentMode = localModelStatus.config.routingMode,
+                onSelectMode = { mode -> localModelManager.updateRoutingMode(mode) }
+            )
+
+            // Cloud Model API Configuration Card
+            Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = paosSubtleContainerColor())) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        stringResource(R.string.settings_model_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!simpleMode) {
+                        Text(
+                            text = stringResource(R.string.settings_model_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            CapabilityStatusRow(stringResource(R.string.settings_check_network), report.networkReachable)
-                            CapabilityStatusRow(stringResource(R.string.settings_check_auth), report.authValid)
-                            CapabilityStatusRow(stringResource(R.string.settings_check_tools), report.toolCallingSupported)
-                            Spacer(Modifier.height(4.dp))
-                            Text(report.summary, style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    OutlinedTextField(
+                        value = providerName,
+                        onValueChange = { providerName = it; saveFeedback = null },
+                        label = { Text(stringResource(R.string.settings_field_provider_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_provider_name")
+                    )
+                    OutlinedTextField(
+                        value = baseUrl,
+                        onValueChange = { baseUrl = it; saveFeedback = null },
+                        label = { Text(stringResource(R.string.settings_field_base_url)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_base_url")
+                    )
+                    OutlinedTextField(
+                        value = apiKeyInput,
+                        onValueChange = {
+                            apiKeyInput = it
+                            transientApiKeyDraftStore.update(it)
+                            saveFeedback = null
+                        },
+                        label = {
+                            Text(
+                                if (modelState.hasBoundApiKey && !endpointChanged) {
+                                    stringResource(R.string.settings_field_api_key_stored)
+                                } else {
+                                    stringResource(R.string.settings_field_api_key_required)
+                                }
+                            )
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_api_key")
+                    )
+                    if (endpointChanged) {
+                        Text(
+                            text = stringResource(R.string.settings_endpoint_changed_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFB45309)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = modelId,
+                        onValueChange = { modelId = it; saveFeedback = null },
+                        label = { Text(stringResource(R.string.settings_field_model_id)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_model_id")
+                    )
+
+                    if (simpleMode) {
+                        TextButton(onClick = { showCloudAdvanced = !showCloudAdvanced }) {
+                            Text(stringResource(R.string.settings_cloud_advanced_toggle))
+                        }
+                    }
+
+                    if (!simpleMode || showCloudAdvanced) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = timeoutSec,
+                                onValueChange = { timeoutSec = it },
+                                label = { Text(stringResource(R.string.settings_field_timeout_sec)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("input_timeout_sec")
+                            )
+                            OutlinedTextField(
+                                value = maxTokens,
+                                onValueChange = { maxTokens = it },
+                                label = { Text(stringResource(R.string.settings_field_max_tokens)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("input_max_tokens")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_streaming_label),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_streaming_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = streamingEnabled,
+                                onCheckedChange = { streamingEnabled = it; saveFeedback = null },
+                                modifier = Modifier.testTag("switch_streaming_enabled")
+                            )
+                        }
+                    }
+
+                    if (saveFeedback != null) {
+                        Text(
+                            text = saveFeedback!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (saveIsError) MaterialTheme.colorScheme.error else Color(0xFF15803D),
+                            modifier = Modifier.testTag("txt_save_feedback")
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                val sec = timeoutSec.toLongOrNull()?.coerceIn(5L, 120L) ?: 30L
+                                val tok = maxTokens.toIntOrNull()?.coerceIn(64, 8192) ?: 1024
+                                val cfg = ModelProviderConfig(
+                                    providerName = providerName.trim(),
+                                    baseUrl = baseUrl.trim(),
+                                    modelId = modelId.trim(),
+                                    timeoutMs = sec * 1000L,
+                                    maxOutputTokens = tok,
+                                    allowInsecureHttpForTests = BuildConfig.DEBUG && (
+                                        baseUrl.trim().startsWith("http://127.0.0.1") ||
+                                            baseUrl.trim().startsWith("http://localhost")
+                                        ),
+                                    streamingEnabled = streamingEnabled
+                                )
+                                val saved = modelConfigStore.saveConfig(cfg, apiKeyInput.takeIf { it.isNotBlank() })
+                                if (saved.isSuccess) {
+                                    apiKeyInput = ""
+                                    transientApiKeyDraftStore.clear()
+                                    saveIsError = false
+                                    saveFeedback = context.getString(R.string.settings_feedback_saved)
+                                } else {
+                                    saveIsError = true
+                                    saveFeedback = context.getString(
+                                        R.string.settings_feedback_save_failed,
+                                        saved.exceptionOrNull()?.message ?: ""
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f).testTag("btn_save_model_config")
+                        ) {
+                            Text(stringResource(R.string.settings_btn_save_config))
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val provider = modelConfigStore.buildProvider(origin = ModelRequestOrigin.CONNECTION_TEST)
+                                if (provider == null) {
+                                    saveIsError = true
+                                    saveFeedback = context.getString(R.string.settings_feedback_save_first)
+                                    return@OutlinedButton
+                                }
+                                testing = true
+                                testReport = null
+                                scope.launch {
+                                    val report = withContext(Dispatchers.IO) { provider.testConnection() }
+                                    testReport = if (report.error?.type == ModelErrorType.POLICY_BLOCKED ||
+                                        report.error?.type == ModelErrorType.AUTHORIZATION_REVOKED
+                                    ) {
+                                        report.copy(
+                                            summary = context.getString(
+                                                R.string.session_notice_cloud_blocked_by_mode,
+                                                report.error?.message ?: ""
+                                            )
+                                        )
+                                    } else {
+                                        report
+                                    }
+                                    testing = false
+                                }
+                            },
+                            enabled = !testing,
+                            modifier = Modifier.weight(1f).testTag("btn_test_connection")
+                        ) {
+                            if (testing) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.settings_btn_testing))
+                            } else {
+                                Text(stringResource(R.string.settings_btn_test_connection))
+                            }
+                        }
+                    }
+
+                    val report = testReport
+                    if (report != null) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth().testTag("card_connection_report"),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (report.fullyReady) Color(0xFFF0FDF4) else Color(0xFFFEF2F2)
+                            )
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                CapabilityStatusRow(stringResource(R.string.settings_check_network), report.networkReachable)
+                                CapabilityStatusRow(stringResource(R.string.settings_check_auth), report.authValid)
+                                CapabilityStatusRow(stringResource(R.string.settings_check_tools), report.toolCallingSupported)
+                                Spacer(Modifier.height(4.dp))
+                                Text(report.summary, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
                 }
             }
+
+            // On-Device Local Model Management Card
+            LocalModelSettingsCard(
+                localModelManager = localModelManager,
+                status = localModelStatus
+            )
         }
 
-        // Section 9.2: Privacy & Security (Unified Permission Center)
-        SettingsSectionHeader(stringResource(R.string.settings_section_privacy))
-
-        Card(
-            modifier = Modifier.fillMaxWidth().testTag("card_settings_permission_center"),
-            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
+        // Category 2 (Collapsed by default): Privacy, Permissions & Memory
+        CollapsibleSectionCard(
+            title = stringResource(R.string.settings_cat_privacy_title),
+            subtitle = stringResource(R.string.settings_summary_privacy, activeMemoryCount),
+            icon = Icons.Default.Security,
+            defaultExpanded = false,
+            headerTestTag = "header_settings_privacy"
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(R.string.settings_privacy_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+            Column(
+                modifier = Modifier.fillMaxWidth().testTag("card_settings_permission_center"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     text = stringResource(R.string.settings_privacy_hint),
                     style = MaterialTheme.typography.bodySmall,
@@ -2000,14 +2189,13 @@ private fun SettingsTab(
                     Text(stringResource(R.string.settings_btn_revoke_all_egress))
                 }
             }
-        }
 
-        // Long-Term Memory Shortcut (also accessible directly via 1st-level Memory bottom tab)
-        Card(
-            modifier = Modifier.fillMaxWidth().testTag("card_settings_memory"),
-            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            HorizontalDivider()
+
+            Column(
+                modifier = Modifier.fillMaxWidth().testTag("card_settings_memory"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2015,7 +2203,7 @@ private fun SettingsTab(
                 ) {
                     Text(
                         stringResource(R.string.settings_memory_title),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -2040,27 +2228,20 @@ private fun SettingsTab(
             }
         }
 
-        // Section 9.3: Device Management
-        SettingsSectionHeader(stringResource(R.string.settings_section_devices))
-
-        Card(
-            modifier = Modifier.fillMaxWidth().testTag("card_settings_devices"),
-            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
+        // Category 3 (Collapsed by default): Device Interconnect
+        CollapsibleSectionCard(
+            title = stringResource(R.string.settings_cat_devices_title),
+            subtitle = devicesSummary,
+            icon = Icons.Default.Devices,
+            defaultExpanded = false,
+            headerTestTag = "header_settings_devices"
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val pairedText = pluralStringResource(
-                    R.plurals.topbar_subtitle_paired_devices,
-                    pairedDeviceCount,
-                    pairedDeviceCount
-                )
-                val srvState = stringResource(if (serverRunning) R.string.state_on else R.string.state_off)
+            Column(
+                modifier = Modifier.fillMaxWidth().testTag("card_settings_devices"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    stringResource(R.string.topbar_title_devices),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = stringResource(R.string.topbar_subtitle_devices_format, pairedText, srvState),
+                    text = devicesSummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -2075,15 +2256,18 @@ private fun SettingsTab(
             }
         }
 
-        // Section 9.4: General Settings (Language, Appearance, Version, Guides, Diagnostics)
-        SettingsSectionHeader(stringResource(R.string.settings_section_general))
-
-        // App Language Card (Phase 3.2)
-        Card(
-            modifier = Modifier.fillMaxWidth().testTag("card_app_language"),
-            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
+        // Category 4 (Collapsed by default): Language & Appearance
+        CollapsibleSectionCard(
+            title = stringResource(R.string.settings_cat_appearance_title),
+            subtitle = appearanceSummary,
+            icon = Icons.Default.Palette,
+            defaultExpanded = false,
+            headerTestTag = "header_settings_appearance"
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().testTag("card_app_language"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2091,7 +2275,7 @@ private fun SettingsTab(
                 ) {
                     Text(
                         stringResource(R.string.settings_language_title),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -2118,25 +2302,18 @@ private fun SettingsTab(
                     }
                 )
             }
-        }
 
-        // Appearance / Theme Card (Phase 3.8 Section 4 & 9.4)
-        Card(
-            modifier = Modifier.fillMaxWidth().testTag("card_app_theme"),
-            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text(
-                        stringResource(R.string.settings_theme_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+            HorizontalDivider()
+
+            Column(
+                modifier = Modifier.fillMaxWidth().testTag("card_app_theme"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    stringResource(R.string.settings_theme_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
                 val themeChoices = listOf(
                     Triple(ThemePreference.SYSTEM, R.string.settings_theme_system, "theme_system"),
                     Triple(ThemePreference.LIGHT, R.string.settings_theme_light, "theme_light"),
@@ -2161,12 +2338,18 @@ private fun SettingsTab(
             }
         }
 
-        // Guides, Version & Setup Replay Card
-        Card(
-            modifier = Modifier.fillMaxWidth().testTag("card_settings_about"),
-            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
+        // Category 5 (Collapsed by default): About, Guides & (Non-Simple Mode) Diagnostics
+        CollapsibleSectionCard(
+            title = stringResource(R.string.settings_cat_about_title),
+            subtitle = "v${BuildConfig.VERSION_NAME}",
+            icon = Icons.Default.Info,
+            defaultExpanded = false,
+            headerTestTag = "header_settings_about"
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().testTag("card_settings_about"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2174,7 +2357,7 @@ private fun SettingsTab(
                 ) {
                     Text(
                         stringResource(R.string.settings_about_title),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -2209,28 +2392,31 @@ private fun SettingsTab(
                     }
                 }
             }
-        }
 
-        // Advanced Diagnostics Entry
-        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(R.string.settings_diagnostics_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = stringResource(R.string.settings_diagnostics_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedButton(
-                    onClick = onOpenDebugConsole,
-                    modifier = Modifier.fillMaxWidth().testTag("btn_open_debug_console")
+            if (!simpleMode) {
+                HorizontalDivider()
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Build, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.settings_btn_open_diagnostics))
+                    Text(
+                        stringResource(R.string.settings_diagnostics_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_diagnostics_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onOpenDebugConsole,
+                        modifier = Modifier.fillMaxWidth().testTag("btn_open_debug_console")
+                    ) {
+                        Icon(Icons.Default.Build, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.settings_btn_open_diagnostics))
+                    }
                 }
             }
         }

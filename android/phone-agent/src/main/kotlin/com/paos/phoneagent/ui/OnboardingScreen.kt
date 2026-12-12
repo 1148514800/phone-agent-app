@@ -266,10 +266,8 @@ fun OnboardingScreen(
                         )
                         val choices = listOf(
                             Triple("SKIP", R.string.onboarding_mode_skip_title, R.string.onboarding_mode_skip_desc),
-                            Triple("LOCAL", R.string.routing_mode_local, R.string.routing_mode_local_desc),
                             Triple("CLOUD", R.string.routing_mode_cloud, R.string.routing_mode_cloud_desc),
-                            Triple("LOCAL_FIRST", R.string.routing_mode_local_first, R.string.routing_mode_local_first_desc),
-                            Triple("AUTO", R.string.routing_mode_auto, R.string.routing_mode_auto_desc)
+                            Triple("LOCAL", R.string.routing_mode_local, R.string.routing_mode_local_desc)
                         )
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -280,10 +278,8 @@ fun OnboardingScreen(
                                     val selectChoice = {
                                         selectedModeChoice = key
                                         when (key) {
-                                            "LOCAL" -> localModelManager.updateRoutingMode(ModelRoutingMode.LOCAL)
                                             "CLOUD" -> localModelManager.updateRoutingMode(ModelRoutingMode.CLOUD)
-                                            "LOCAL_FIRST" -> localModelManager.updateRoutingMode(ModelRoutingMode.LOCAL_FIRST)
-                                            "AUTO" -> localModelManager.updateRoutingMode(ModelRoutingMode.AUTO)
+                                            "LOCAL" -> localModelManager.updateRoutingMode(ModelRoutingMode.LOCAL)
                                         }
                                     }
                                     Row(

@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Schedule
@@ -55,6 +58,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +67,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -133,13 +140,26 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
     val locale: Locale = remember(configuration) {
         configuration.locales[0] ?: Locale.getDefault()
     }
-    val deviceZone: ZoneId = remember { ZoneId.systemDefault() }
-    val today = remember { LocalDate.now(deviceZone) }
+    var deviceZone by remember { mutableStateOf(ZoneId.systemDefault()) }
+    var today by remember { mutableStateOf(LocalDate.now(deviceZone)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val liveZone = ZoneId.systemDefault()
+                deviceZone = liveZone
+                today = LocalDate.now(liveZone)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var selectedDateIso by rememberSaveable { mutableStateOf(today.toString()) }
     var displayedMonthIso by rememberSaveable { mutableStateOf(YearMonth.from(today).toString()) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var detailEventId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteEvent by remember { mutableStateOf<CalendarEventEntity?>(null) }
     var editorMode by remember { mutableStateOf<EventEditorState?>(null) }
 
     val selectedDate = remember(selectedDateIso) { LocalDate.parse(selectedDateIso) }
@@ -221,6 +241,8 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .testTag("screen_calendar"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -287,7 +309,8 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                         event = event,
                         deviceZone = deviceZone,
                         locale = locale,
-                        onClick = { detailEventId = event.eventId }
+                        onClick = { detailEventId = event.eventId },
+                        onRequestDelete = { pendingDeleteEvent = event }
                     )
                 }
             }
@@ -317,6 +340,43 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                 val target = activeDetailEvent
                 detailEventId = null
                 editorMode = EventEditorState.forEditEvent(target, deviceZone)
+            },
+            onRequestDelete = { pendingDeleteEvent = activeDetailEvent }
+        )
+    }
+
+    pendingDeleteEvent?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteEvent = null },
+            modifier = Modifier.testTag("dialog_delete_event_confirm"),
+            title = { Text(stringResource(R.string.calendar_delete_confirm_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.calendar_delete_confirm_body, target.title)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                repository.deleteEventManual(target.eventId)
+                            }
+                            if (detailEventId == target.eventId) {
+                                detailEventId = null
+                            }
+                            pendingDeleteEvent = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C)),
+                    modifier = Modifier.testTag("btn_confirm_delete_event")
+                ) {
+                    Text(stringResource(R.string.calendar_btn_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteEvent = null },
+                    modifier = Modifier.testTag("btn_cancel_delete_event")
+                ) {
+                    Text(stringResource(R.string.calendar_btn_cancel))
+                }
             }
         )
     }
@@ -496,7 +556,8 @@ private fun CalendarEventCard(
     event: CalendarEventEntity,
     deviceZone: ZoneId,
     locale: Locale,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onRequestDelete: () -> Unit
 ) {
     val isCrossDay = remember(event, deviceZone) {
         CalendarTimeUtils.isCrossDay(event.startEpochMs, event.endEpochMs, deviceZone)
@@ -549,6 +610,17 @@ private fun CalendarEventCard(
                         text = stringResource(R.string.calendar_badge_cross_day),
                         bg = Color(0xFFFEF3C7),
                         fg = Color(0xFF92400E)
+                    )
+                }
+                IconButton(
+                    onClick = onRequestDelete,
+                    modifier = Modifier.size(32.dp).testTag("btn_delete_event_${event.eventId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = stringResource(R.string.calendar_cd_delete_event),
+                        tint = Color(0xFFB91C1C),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -613,7 +685,8 @@ private fun EventDetailDialog(
     deviceZone: ZoneId,
     locale: Locale,
     onDismiss: () -> Unit,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onRequestDelete: () -> Unit
 ) {
     val eventZone = remember(event.timeZone) {
         runCatching { ZoneId.of(event.timeZone) }.getOrDefault(deviceZone)
@@ -683,13 +756,21 @@ private fun EventDetailDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = onEdit,
-                modifier = Modifier.testTag("btn_detail_edit")
-            ) {
-                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.calendar_btn_edit))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = onRequestDelete,
+                    modifier = Modifier.testTag("btn_detail_delete_event")
+                ) {
+                    Text(stringResource(R.string.calendar_btn_delete), color = Color(0xFFB91C1C))
+                }
+                Button(
+                    onClick = onEdit,
+                    modifier = Modifier.testTag("btn_detail_edit")
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.calendar_btn_edit))
+                }
             }
         },
         dismissButton = {
@@ -720,20 +801,29 @@ private data class EventEditorState(
     val endModified: Boolean = false
 ) {
     companion object {
-        fun forNewEvent(selectedDate: LocalDate, zoneId: ZoneId): EventEditorState =
-            EventEditorState(
+        fun forNewEvent(selectedDate: LocalDate, zoneId: ZoneId): EventEditorState {
+            val nowZoned = Instant.now().atZone(zoneId)
+            val (defaultStart, defaultEnd) = if (selectedDate == nowZoned.toLocalDate()) {
+                val nextHour = (nowZoned.hour + 1).coerceAtMost(23)
+                val endTime = if (nextHour < 23) LocalTime.of(nextHour + 1, 0) else LocalTime.of(23, 59)
+                LocalTime.of(nextHour, 0) to endTime
+            } else {
+                LocalTime.of(9, 0) to LocalTime.of(10, 0)
+            }
+            return EventEditorState(
                 editingEventId = null,
                 expectedRevision = null,
                 title = "",
                 description = "",
                 startDate = selectedDate,
-                startTime = LocalTime.of(9, 0),
+                startTime = defaultStart,
                 endDate = selectedDate,
-                endTime = LocalTime.of(10, 0),
+                endTime = defaultEnd,
                 zoneId = zoneId,
                 startModified = true,
                 endModified = true
             )
+        }
 
         fun forEditEvent(event: CalendarEventEntity, fallbackZone: ZoneId): EventEditorState {
             val zone = runCatching { ZoneId.of(event.timeZone) }.getOrDefault(fallbackZone)

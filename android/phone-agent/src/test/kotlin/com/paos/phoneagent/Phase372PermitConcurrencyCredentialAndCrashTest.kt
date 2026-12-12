@@ -400,22 +400,11 @@ class Phase372PermitConcurrencyCredentialAndCrashTest {
             assertTrue(res2 is ModelResult.Failure)
             assertEquals("Old LOCAL task MUST NOT retroactively upload to cloud", 0, server.hits.get())
 
-            // 2. Task created in LOCAL_FIRST with fallback=false -> user later enables fallback=true!
-            policy.update(routingMode = ModelRoutingMode.LOCAL_FIRST, allowCloudFallbackInLocalFirst = false)
-            val localFirstNoFallbackAuth = policy.createTaskAuthorization(taskRunId = "old-lf-task", origin = ModelRequestOrigin.FOREGROUND_CHAT)
-            policy.update(allowCloudFallbackInLocalFirst = true)
-
-            val oldLfFallback = PolicyEnforcingCloudModelProvider(raw, policy, ModelRequestOrigin.FOREGROUND_FALLBACK, taskAuthorization = localFirstNoFallbackAuth)
-            val res3 = oldLfFallback.complete(sampleReq("old lf fallback"))
-            assertTrue(res3 is ModelResult.Failure)
-            assertTrue((res3 as ModelResult.Failure).error.message.contains("TASK_CREATED_WITHOUT_CLOUD_FALLBACK_AUTH"))
-            assertEquals("Old LOCAL_FIRST(no-fallback) task MUST NOT gain retroactive fallback", 0, server.hits.get())
-
-            // 3. Brand-new task created AFTER enabling fallback IS permitted!
-            val freshTaskAuth = policy.createTaskAuthorization(taskRunId = "new-lf-task", origin = ModelRequestOrigin.FOREGROUND_CHAT)
-            val freshFallback = PolicyEnforcingCloudModelProvider(raw, policy, ModelRequestOrigin.FOREGROUND_FALLBACK, taskAuthorization = freshTaskAuth)
-            val res4 = freshFallback.complete(sampleReq("fresh allowed prompt"))
-            assertTrue("New task created under authorized mode must succeed, got $res4", res4 is ModelResult.Success)
+            // 2. Brand-new task created AFTER switching to CLOUD IS permitted!
+            val freshTaskAuth = policy.createTaskAuthorization(taskRunId = "new-cloud-task", origin = ModelRequestOrigin.FOREGROUND_CHAT)
+            val freshCloud = PolicyEnforcingCloudModelProvider(raw, policy, ModelRequestOrigin.FOREGROUND_CHAT, taskAuthorization = freshTaskAuth)
+            val res4 = freshCloud.complete(sampleReq("fresh allowed prompt"))
+            assertTrue("New task created under CLOUD mode must succeed, got $res4", res4 is ModelResult.Success)
             assertEquals(1, server.hits.get())
             assertEquals(0, policy.activePermitCount())
         }
@@ -429,25 +418,24 @@ class Phase372PermitConcurrencyCredentialAndCrashTest {
         TrapHttpServer { _, _, out -> writeOkJson(out) }.use { server ->
             val cfg = testConfig(server.baseUrl)
             val policy = DefaultModelRoutingPolicy(
-                initialRoutingMode = ModelRoutingMode.LOCAL_FIRST,
-                initialAllowCloudFallbackInLocalFirst = true,
+                initialRoutingMode = ModelRoutingMode.CLOUD,
                 initialCloudProviderFingerprint = cfg.computeFingerprint(),
                 initialCredentialRevision = 1L
             )
             val raw = OpenAiCompatibleModelProvider(cfg, apiKeyProvider = { "sk-sec7-f" }, routingPolicy = policy)
             val oldTask = policy.createTaskAuthorization(taskRunId = "sticky-revoke-task", origin = ModelRequestOrigin.FOREGROUND_CHAT)
-            val oldProvider = PolicyEnforcingCloudModelProvider(raw, policy, ModelRequestOrigin.FOREGROUND_FALLBACK, taskAuthorization = oldTask)
+            val oldProvider = PolicyEnforcingCloudModelProvider(raw, policy, ModelRequestOrigin.FOREGROUND_CHAT, taskAuthorization = oldTask)
 
             // Turn 1 succeeds while authorized
             assertTrue(oldProvider.complete(sampleReq("turn 1")) is ModelResult.Success)
             assertEquals(1, server.hits.get())
 
-            // User revokes fallback, then re-enables fallback!
-            policy.update(allowCloudFallbackInLocalFirst = false)
-            oldTask.markRevoked("LOCAL_FIRST_CLOUD_FALLBACK_NOT_AUTHORIZED")
-            policy.update(allowCloudFallbackInLocalFirst = true)
+            // User revokes cloud by switching to LOCAL, then switches back to CLOUD!
+            policy.update(routingMode = ModelRoutingMode.LOCAL)
+            oldTask.markRevoked("STRICT_LOCAL_MODE_BLOCKS_CLOUD")
+            policy.update(routingMode = ModelRoutingMode.CLOUD)
 
-            // Old task MUST stay permanently denied even though live policy allows fallback again!
+            // Old task MUST stay permanently denied even though live policy allows CLOUD again!
             val resAfterReenable = oldProvider.complete(sampleReq("turn 2 should stay blocked"))
             assertTrue(resAfterReenable is ModelResult.Failure)
             assertEquals(ModelErrorType.AUTHORIZATION_REVOKED, (resAfterReenable as ModelResult.Failure).error.type)
@@ -456,7 +444,7 @@ class Phase372PermitConcurrencyCredentialAndCrashTest {
 
             // Brand-new task works cleanly
             val newTask = policy.createTaskAuthorization(taskRunId = "new-task-after-reenable", origin = ModelRequestOrigin.FOREGROUND_CHAT)
-            val newProvider = PolicyEnforcingCloudModelProvider(raw, policy, ModelRequestOrigin.FOREGROUND_FALLBACK, taskAuthorization = newTask)
+            val newProvider = PolicyEnforcingCloudModelProvider(raw, policy, ModelRequestOrigin.FOREGROUND_CHAT, taskAuthorization = newTask)
             assertTrue(newProvider.complete(sampleReq("fresh turn")) is ModelResult.Success)
             assertEquals(2, server.hits.get())
             assertEquals(0, policy.activePermitCount())

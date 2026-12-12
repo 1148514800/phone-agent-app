@@ -27,6 +27,7 @@ object CalendarToolsFactory {
 
     const val PERM_READ = "calendar.read"
     const val PERM_WRITE = "calendar.write"
+    const val PERM_DELETE = "calendar.delete"
 
     private fun conflictItemSchema(): JsonObject = buildJsonObject {
         put("type", "object")
@@ -325,6 +326,36 @@ object CalendarToolsFactory {
             outputDataClassification = DataClassification.METADATA
         )
 
+        val deleteDescriptor = ToolDescriptor(
+            name = "calendar.delete",
+            description = "Permanently delete a single calendar event by eventId with persistent idempotency.",
+            inputSchema = buildJsonObject {
+                put("type", "object")
+                put("required", JsonArray(listOf(JsonPrimitive("eventId"))))
+                put("additionalProperties", false)
+                put("properties", buildJsonObject {
+                    put("eventId", buildJsonObject { put("type", "string"); put("minLength", 1); put("maxLength", 64) })
+                })
+            },
+            outputSchema = buildJsonObject {
+                put("type", "object")
+                put(
+                    "required",
+                    JsonArray(listOf(JsonPrimitive("eventId"), JsonPrimitive("deleted"), JsonPrimitive("deletedAt")))
+                )
+                put("additionalProperties", false)
+                put("properties", buildJsonObject {
+                    put("eventId", buildJsonObject { put("type", "string") })
+                    put("deleted", buildJsonObject { put("type", "boolean") })
+                    put("deletedAt", buildJsonObject { put("type", "string") })
+                })
+            },
+            requiredPermissions = listOf(PERM_DELETE),
+            sideEffect = SideEffect.DESTRUCTIVE,
+            idempotency = IdempotencySpec(required = true, scope = "caller_and_tool"),
+            outputDataClassification = DataClassification.METADATA
+        )
+
         return AgentAppRegistry.builder(APP_ID, APP_NAME, APP_VERSION)
             .registerTool(listDescriptor) { ctx ->
                 val rangeStart = ctx.arguments.getValue("rangeStart").jsonPrimitive.content
@@ -433,6 +464,19 @@ object CalendarToolsFactory {
                     endAtIso = endAt,
                     timeZoneRaw = timeZone,
                     allowOverlap = allowOverlap
+                )
+                ToolExecutionOutcome(output = result.output, replayed = result.replayed)
+            }
+            .registerTool(deleteDescriptor) { ctx ->
+                val eventId = ctx.arguments.getValue("eventId").jsonPrimitive.content
+                val key = ctx.idempotencyKey
+                    ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Missing idempotencyKey")
+                val result = repository.deleteEventIdempotent(
+                    callerId = ctx.caller.callerId,
+                    toolName = ctx.toolName,
+                    idempotencyKey = key,
+                    canonicalArgsHash = ctx.canonicalArgsHash,
+                    eventId = eventId
                 )
                 ToolExecutionOutcome(output = result.output, replayed = result.replayed)
             }

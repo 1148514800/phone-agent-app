@@ -285,10 +285,22 @@ class AgentRuntime(
             )
         }
 
-        val effectiveMaxModelTurns = executionPolicy.maxModelTurnsOverride
-            ?.coerceIn(1, limits.maxModelTurns) ?: limits.maxModelTurns
-        val effectiveMaxToolCalls = executionPolicy.maxToolCallsOverride
-            ?.coerceIn(0, limits.maxToolCalls) ?: limits.maxToolCalls
+        val effectiveMaxModelTurns = executionPolicy.maxModelTurnsOverride?.let { override ->
+            if (limits.maxModelTurns <= 0 || limits.maxModelTurns == Int.MAX_VALUE) {
+                override.coerceAtLeast(1)
+            } else {
+                override.coerceIn(1, limits.maxModelTurns)
+            }
+        } ?: limits.maxModelTurns
+        val effectiveMaxToolCalls = executionPolicy.maxToolCallsOverride?.let { override ->
+            if (limits.maxToolCalls < 0 || limits.maxToolCalls == Int.MAX_VALUE) {
+                override.coerceAtLeast(0)
+            } else {
+                override.coerceIn(0, limits.maxToolCalls)
+            }
+        } ?: limits.maxToolCalls
+        val hasModelTurnLimit = effectiveMaxModelTurns > 0 && effectiveMaxModelTurns != Int.MAX_VALUE
+        val hasToolCallLimit = effectiveMaxToolCalls >= 0 && effectiveMaxToolCalls != Int.MAX_VALUE
         val effectiveMaxRunDurationMs = executionPolicy.maxRunActiveDurationMsOverride
             ?.coerceIn(1_000L, limits.maxRunActiveDurationMs) ?: limits.maxRunActiveDurationMs
 
@@ -355,7 +367,7 @@ class AgentRuntime(
 
             val seenToolCallIdsAcrossRun = mutableSetOf<String>()
 
-            while (modelTurns < effectiveMaxModelTurns) {
+            while (!hasModelTurnLimit || modelTurns < effectiveMaxModelTurns) {
                 currentCoroutineContext().ensureActive()
 
                 executionPolicy.livePolicyRecheck?.invoke()?.let { denialReason ->
@@ -431,7 +443,11 @@ class AgentRuntime(
                     runId = runId,
                     state = RunState.THINKING,
                     hasUncertainWrite = hasUncertainWrite,
-                    statusMessage = "Thinking (turn $modelTurns/${limits.maxModelTurns})..."
+                    statusMessage = if (hasModelTurnLimit) {
+                        "Thinking (turn $modelTurns/$effectiveMaxModelTurns)..."
+                    } else {
+                        "Thinking (turn $modelTurns)..."
+                    }
                 )
 
                 val modelTurnTimeout = limits.modelTimeoutMs.coerceAtMost(remainingRunMs)
@@ -692,7 +708,7 @@ class AgentRuntime(
                                 continue
                             }
 
-                            if (toolCallsExecuted >= effectiveMaxToolCalls) {
+                            if (hasToolCallLimit && toolCallsExecuted >= effectiveMaxToolCalls) {
                                 val limitMsg = "Maximum tool calls per run ($effectiveMaxToolCalls) exceeded."
                                 _status.value = AgentRunStatusSnapshot(
                                     runId = runId,
@@ -1076,7 +1092,25 @@ class AgentRuntime(
                                         currentCoroutineContext().ensureActive()
                                         if (executionPolicy.livePolicyRecheck?.invoke() != null) {
                                             false
-                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE) {
+                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ALWAYS &&
+                                            requiredScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY
+                                        ) {
+                                            cloudEgressStore.grant(
+                                                appGrantScopeKey = tool.trustRef.grantScopeKey,
+                                                providerFingerprint = modelProvider.providerFingerprint,
+                                                scope = requiredScope
+                                            )
+                                            runPersistentGrantsUsed.add(
+                                                CloudEgressGrantKey(
+                                                    appGrantScopeKey = tool.trustRef.grantScopeKey,
+                                                    providerFingerprint = modelProvider.providerFingerprint,
+                                                    dataScope = requiredScope
+                                                )
+                                            )
+                                            true
+                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE ||
+                                            egressDecision == CloudEgressPromptDecision.ALLOW_ALWAYS
+                                        ) {
                                             runUsedOneTimeEgress = true
                                             true
                                         } else {
@@ -1194,7 +1228,25 @@ class AgentRuntime(
                                         currentCoroutineContext().ensureActive()
                                         if (executionPolicy.livePolicyRecheck?.invoke() != null) {
                                             false
-                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE) {
+                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ALWAYS &&
+                                            requiredScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY
+                                        ) {
+                                            cloudEgressStore.grant(
+                                                appGrantScopeKey = tool.trustRef.grantScopeKey,
+                                                providerFingerprint = modelProvider.providerFingerprint,
+                                                scope = requiredScope
+                                            )
+                                            runPersistentGrantsUsed.add(
+                                                CloudEgressGrantKey(
+                                                    appGrantScopeKey = tool.trustRef.grantScopeKey,
+                                                    providerFingerprint = modelProvider.providerFingerprint,
+                                                    dataScope = requiredScope
+                                                )
+                                            )
+                                            true
+                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE ||
+                                            egressDecision == CloudEgressPromptDecision.ALLOW_ALWAYS
+                                        ) {
                                             runUsedOneTimeEgress = true
                                             true
                                         } else {

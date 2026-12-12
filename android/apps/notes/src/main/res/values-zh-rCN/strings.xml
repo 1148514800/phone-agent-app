@@ -22,4 +22,8 @@
     <string name="notes_error_title_too_long">标题不能超过 %1$d 个字符。</string>
     <string name="notes_error_save_failed">保存笔记失败。</string>
     <string name="notes_error_save_failed_detail">保存笔记失败：%1$s</string>
+    <string name="notes_cd_delete">删除笔记</string>
+    <string name="notes_btn_delete">删除</string>
+    <string name="notes_delete_confirm_title">确认删除笔记？</string>
+    <string name="notes_delete_confirm_body">确定永久删除“%1$s”吗？此操作无法撤销。</string>
 </resources>

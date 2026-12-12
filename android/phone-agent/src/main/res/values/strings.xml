@@ -720,4 +720,84 @@
     <string name="home_onboarding_card_desc">Set your language, check installed PAOS APPs, and optionally choose Local or Cloud AI mode. You can skip anytime.</string>
     <string name="home_onboarding_btn_start">Start Setup</string>
     <string name="settings_credential_uncertain_warning">Cloud credential persistence failed and state is uncertain. Cloud access has been disabled for safety — please re-enter your API Key and save again to restore.</string>
+
+    <!-- Collapsible Categories, Dedicated Delete Permissions & Simple Mode -->
+    <string name="cd_expand_section">Expand section</string>
+    <string name="cd_collapse_section">Collapse section</string>
+    <string name="settings_simple_mode_title">Simple Mode</string>
+    <string name="settings_simple_mode_desc">Hide internal function names, IDs, and technical jargon for a cleaner everyday interface.</string>
+    <string name="settings_cat_models_title">AI Models &amp; Mode</string>
+    <string name="settings_cat_privacy_title">Privacy, Permissions &amp; Memory</string>
+    <string name="settings_cat_devices_title">Device Interconnect</string>
+    <string name="settings_cat_appearance_title">Language &amp; Appearance</string>
+    <string name="settings_cat_about_title">About &amp; Help</string>
+    <string name="settings_cloud_advanced_toggle">Advanced API Parameters</string>
+    <string name="settings_summary_model_cloud_ready">Cloud · %1$s</string>
+    <string name="settings_summary_model_cloud_unset">Cloud · Not configured</string>
+    <string name="settings_summary_model_local_ready">On-device · %1$s</string>
+    <string name="settings_summary_model_local_unset">On-device · Not installed</string>
+    <string name="settings_summary_privacy">%1$d memories · Permission Center</string>
+    <string name="settings_summary_appearance">%1$s · %2$s</string>
+    <string name="apps_simple_overview_title">%1$d connected APPs</string>
+    <string name="apps_simple_overview_hint">Tap an app below to manage its permissions or open it.</string>
+    <string name="apps_simple_card_summary">%1$s · %2$d/%3$d permissions granted</string>
+    <string name="apps_simple_cloud_title">Share Data with Cloud AI</string>
+    <string name="apps_simple_cloud_hint">Choose whether this app\'s data may be sent to the cloud AI model.</string>
+    <string name="chat_banner_simple_cloud">Cloud AI Ready · %1$s</string>
+    <string name="chat_banner_simple_local">On-Device AI Ready</string>
+    <string name="approval_simple_action_desc">Allow %1$s to perform \"%2$s\"?</string>
+    <string name="approval_toggle_raw_params">View technical parameters</string>
+
+    <!-- Friendly Permission & Tool Labels -->
+    <string name="perm_label_notes_read">Read Notes</string>
+    <string name="perm_label_notes_write">Create &amp; Edit Notes</string>
+    <string name="perm_label_notes_delete">Delete Notes</string>
+    <string name="perm_label_todo_read">Read Todos</string>
+    <string name="perm_label_todo_write">Create &amp; Complete Todos</string>
+    <string name="perm_label_todo_delete">Delete Todos</string>
+    <string name="perm_label_calendar_read">Read Calendar</string>
+    <string name="perm_label_calendar_write">Create &amp; Edit Events</string>
+    <string name="perm_label_calendar_delete">Delete Events</string>
+    <string name="perm_label_generic_read">Read Data</string>
+    <string name="perm_label_generic_write">Modify Data</string>
+    <string name="perm_label_generic_delete">Delete Data</string>
+    <string name="tool_label_notes_list">View Notes List</string>
+    <string name="tool_label_notes_get">Read Note Details</string>
+    <string name="tool_label_notes_create">Create Note</string>
+    <string name="tool_label_notes_delete">Delete Note</string>
+    <string name="tool_label_todo_list">View Todos</string>
+    <string name="tool_label_todo_get">View Todo Details</string>
+    <string name="tool_label_todo_create">Create Todo</string>
+    <string name="tool_label_todo_complete">Complete Todo</string>
+    <string name="tool_label_todo_delete">Delete Todo</string>
+    <string name="tool_label_calendar_list">View Schedule</string>
+    <string name="tool_label_calendar_get">View Event Details</string>
+    <string name="tool_label_calendar_create">Create Event</string>
+    <string name="tool_label_calendar_update">Update Event</string>
+    <string name="tool_label_calendar_delete">Delete Event</string>
+    <string name="tool_label_generic_list">View List</string>
+    <string name="tool_label_generic_get">View Details</string>
+    <string name="tool_label_generic_create">Create Item</string>
+    <string name="tool_label_generic_update">Update Item</string>
+    <string name="tool_label_generic_delete">Delete Item</string>
+
+    <!-- Cloud Egress Always Allow & Execution Authority Mode -->
+    <string name="action_allow_always_keep_context">Always Allow (Keep Context)</string>
+    <string name="settings_authority_title">Execution Authority</string>
+    <string name="settings_authority_summary_standard">Standard Mode · Confirm writes &amp; deletes</string>
+    <string name="settings_authority_summary_auto_writes">Auto-Write Mode · Confirm deletes only</string>
+    <string name="settings_authority_summary_full">Full Autonomous · Execute all directly</string>
+    <string name="settings_authority_hint">Choose how much autonomy the AI has when operating your apps in foreground chat.</string>
+    <string name="authority_standard_title">Standard Safety Mode (Default)</string>
+    <string name="authority_standard_desc">Confirm before creating, modifying, deleting, or uploading app data to cloud.</string>
+    <string name="authority_auto_writes_title">Auto-Approve Writes</string>
+    <string name="authority_auto_writes_desc">Create/edit operations run directly; deletions and first-time cloud uploads still ask.</string>
+    <string name="authority_full_title">Full Autonomous Mode (Max Authority)</string>
+    <string name="authority_full_desc">All reads, writes, deletions, and cloud uploads run automatically without confirmation prompts.</string>
+    <string name="authority_full_confirm_title">Enable Full Autonomous Mode?</string>
+    <string name="authority_full_confirm_body">When enabled, the AI can directly read, create, modify, and delete data across Notes, Todo, and Calendar, and send app data to your configured cloud model without asking each time.\n\nYou can switch back to Standard Mode at any time with one tap.</string>
+    <string name="authority_full_confirm_btn">Enable Max Authority</string>
+    <string name="chat_banner_authority_full">Full Autonomous Mode · AI acts directly (Tap to switch)</string>
+    <string name="chat_banner_authority_auto_writes">Auto-Write Mode · Writes run directly (Tap to switch)</string>
+    <string name="chat_simple_welcome_prompt">How can I help you today?</string>
 </resources>

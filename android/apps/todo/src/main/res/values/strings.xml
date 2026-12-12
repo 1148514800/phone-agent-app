@@ -36,4 +36,8 @@
     <string name="todo_detail_no_description">(No description)</string>
     <string name="todo_detail_created">Created: %1$s</string>
     <string name="todo_detail_completed">Completed: %1$s</string>
+    <string name="todo_cd_delete">Delete todo</string>
+    <string name="todo_btn_delete">Delete</string>
+    <string name="todo_delete_confirm_title">Delete Todo?</string>
+    <string name="todo_delete_confirm_body">Permanently delete \"%1$s\"? This action cannot be undone.</string>
 </resources>

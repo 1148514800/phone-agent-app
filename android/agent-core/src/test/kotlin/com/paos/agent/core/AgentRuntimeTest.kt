@@ -865,4 +865,117 @@ class AgentRuntimeTest {
         assertEquals("TOOL_DEFINITION_CHANGED", driftRes.toolRecords.single().status)
         assertEquals(0, driftedExecCalls)
     }
+
+    @Test
+    fun allowAlwaysCloudEgressPersistsGrantAndRetainsMultiTurnContext() = runBlocking {
+        val egress = InMemoryCloudEgressStore()
+        val allowAlwaysPrompt = object : CloudEgressPrompt {
+            var promptCount = 0
+            override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
+                promptCount++
+                return CloudEgressPromptDecision.ALLOW_ALWAYS
+            }
+        }
+        val readTool = AgentCallableTool(
+            trustRef = notesTrust,
+            aapToolName = "notes.list",
+            description = "List notes",
+            sideEffect = SideEffect.READ_ONLY,
+            requiredPermissions = listOf("notes.read"),
+            inputSchema = buildJsonObject { put("type", "object") },
+            outputSchema = buildJsonObject { put("type", "object") },
+            outputDataClassification = DataClassification.PRIVATE_CONTENT,
+            idempotencyRequired = false
+        )
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = listOf(readTool)
+            override suspend fun executeTool(request: AgentToolCallRequest) = AgentToolCallResult(
+                status = ToolExecutionStatus.SUCCESS,
+                output = buildJsonObject { put("items", "Buy groceries") }
+            )
+        }
+        val runtime = AgentRuntime(executor, approveAllGate(), egress, cloudEgressPrompt = allowAlwaysPrompt)
+
+        val provider1 = ScriptedModelProvider(
+            listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-ctx-1", "notes__list", "{}"))) },
+                { ModelResult.Success("You have 1 note: Buy groceries.", emptyList()) }
+            )
+        )
+        val res1 = runtime.executeRun("List my notes", emptyList(), provider1)
+        assertEquals(RunState.COMPLETED, res1.finalState)
+        assertEquals(1, allowAlwaysPrompt.promptCount)
+        assertFalse("ALLOW_ALWAYS on PRIVATE_CONTENT should NOT mark usedOneTimeEgress", res1.usedOneTimeEgress)
+        assertTrue(res1.egressProvenanceUsed.isNotEmpty())
+        assertTrue(
+            egress.isAllowed(notesTrust.grantScopeKey, provider1.providerFingerprint, CloudEgressDataScope.PRIVATE_CONTENT)
+        )
+
+        // Feed Turn 1 into Turn 2 -> full context MUST be retained and second tool call must NOT re-prompt!
+        val prior = listOf(
+            ModelMessage(ChatRole.USER, "List my notes", providerFingerprint = provider1.providerFingerprint),
+            ModelMessage(
+                ChatRole.ASSISTANT,
+                res1.assistantMessage,
+                providerFingerprint = provider1.providerFingerprint,
+                egressProvenance = res1.egressProvenanceUsed,
+                oneTimeEgressScoped = res1.usedOneTimeEgress
+            )
+        )
+        val provider2 = ScriptedModelProvider(
+            listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("tc-ctx-2", "notes__list", "{}"))) },
+                { ModelResult.Success("Confirmed Buy groceries.", emptyList()) }
+            )
+        )
+        val res2 = runtime.executeRun("What was in that note?", prior, provider2)
+        assertEquals(RunState.COMPLETED, res2.finalState)
+        assertEquals("Persistent grant should avoid second egress prompt", 1, allowAlwaysPrompt.promptCount)
+        val req2Messages = provider2.requests.first().messages.joinToString("\n") { it.content.orEmpty() }
+        assertTrue("Turn 1 assistant reply must be retained in Turn 2 context", req2Messages.contains("Buy groceries"))
+    }
+
+    @Test
+    fun unlimitedToolCallsAndTurnsDoNotStopAtTwelve() = runBlocking {
+        val egress = InMemoryCloudEgressStore().apply {
+            grant(notesTrust.grantScopeKey, "fp-fake-cloud-1", CloudEgressDataScope.APP_SUMMARY)
+        }
+        val readTool = AgentCallableTool(
+            trustRef = notesTrust,
+            aapToolName = "notes.list",
+            description = "List notes",
+            sideEffect = SideEffect.READ_ONLY,
+            requiredPermissions = listOf("notes.read"),
+            inputSchema = buildJsonObject { put("type", "object") },
+            outputSchema = buildJsonObject { put("type", "object") },
+            outputDataClassification = DataClassification.METADATA,
+            idempotencyRequired = false
+        )
+        var calls = 0
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = listOf(readTool)
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                calls++
+                return AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("count", calls) })
+            }
+        }
+        // 15 sequential tool calls across 16 turns (> old 12 tool / 8 turn caps)
+        val scriptedTurns = mutableListOf<suspend (ModelRequest) -> ModelResult>()
+        for (idx in 1..15) {
+            scriptedTurns.add { ModelResult.Success(null, listOf(ToolCallSpec("tc-u-$idx", "notes__list", "{}"))) }
+        }
+        scriptedTurns.add { ModelResult.Success("Completed all 15 tool calls.", emptyList()) }
+        val provider = ScriptedModelProvider(scriptedTurns)
+        val runtime = AgentRuntime(
+            executor,
+            approveAllGate(),
+            egress,
+            limits = AgentRunLimits(maxModelTurns = Int.MAX_VALUE, maxToolCalls = Int.MAX_VALUE)
+        )
+        val res = runtime.executeRun("Run 15 steps", emptyList(), provider)
+        assertEquals(RunState.COMPLETED, res.finalState)
+        assertEquals(15, calls)
+        assertEquals(15, res.totalToolCalls)
+        assertEquals(16, res.totalModelTurns)
+    }
 }

@@ -10,6 +10,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 data class IdempotentWriteResult(
@@ -49,7 +51,7 @@ class TodoRepository(private val database: TodoDatabase) {
         val validDueDate = TodoValues.validateOptionalDueDate(dueDate)
 
         val nowMs = System.currentTimeMillis()
-        val nowIso = Instant.ofEpochMilli(nowMs).toString()
+        val nowIso = formatLocalOffsetIso(nowMs)
         val todo = TodoEntity(
             todoId = UUID.randomUUID().toString(),
             title = cleanTitle,
@@ -72,7 +74,7 @@ class TodoRepository(private val database: TodoDatabase) {
         if (existing.status == TodoValues.STATUS_COMPLETED) {
             return@withTransaction existing
         }
-        val nowIso = Instant.now().toString()
+        val nowIso = formatLocalOffsetIso(System.currentTimeMillis())
         val updatedRows = todoDao.markCompleted(
             todoId = existing.todoId,
             status = TodoValues.STATUS_COMPLETED,
@@ -126,7 +128,7 @@ class TodoRepository(private val database: TodoDatabase) {
             }
 
             val nowMs = System.currentTimeMillis()
-            val nowIso = Instant.ofEpochMilli(nowMs).toString()
+            val nowIso = formatLocalOffsetIso(nowMs)
             val todo = TodoEntity(
                 todoId = UUID.randomUUID().toString(),
                 title = cleanTitle,
@@ -200,7 +202,7 @@ class TodoRepository(private val database: TodoDatabase) {
                 ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Todo not found for todoId='$cleanId'")
 
             val nowMs = System.currentTimeMillis()
-            val nowIso = Instant.ofEpochMilli(nowMs).toString()
+            val nowIso = formatLocalOffsetIso(nowMs)
 
             val (alreadyCompleted, effectiveCompletedAt) = if (todo.status == TodoValues.STATUS_COMPLETED) {
                 true to (todo.completedAtIso ?: todo.updatedAtIso)
@@ -270,6 +272,83 @@ class TodoRepository(private val database: TodoDatabase) {
     }
 
     suspend fun getTodo(todoId: String): TodoEntity? = todoDao.getById(todoId)
+
+    suspend fun deleteTodoManual(todoId: String): Boolean {
+        val cleanId = todoId.trim()
+        if (cleanId.isEmpty()) return false
+        return todoDao.deleteById(cleanId) > 0
+    }
+
+    /**
+     * Permanently deletes a single todo transactionally with persistent idempotency.
+     * Rejects with [AapErrorType.BUSINESS_REJECTED] when the todo does not exist (zero false success).
+     */
+    suspend fun deleteTodoIdempotent(
+        callerId: String,
+        toolName: String,
+        idempotencyKey: String,
+        canonicalArgsHash: String,
+        todoId: String
+    ): IdempotentWriteResult {
+        val cleanId = todoId.trim()
+        if (cleanId.isEmpty() || cleanId.length > 64) {
+            throw AapException(AapErrorType.INVALID_ARGUMENTS, "todoId must be 1..64 non-blank characters")
+        }
+        return database.withTransaction {
+            val existingIdem = idempotencyDao.find(callerId, toolName, idempotencyKey)
+            if (existingIdem != null) {
+                if (existingIdem.requestHash == canonicalArgsHash) {
+                    val savedOutput = AapCodec.json.parseToJsonElement(existingIdem.responseJson).jsonObject
+                    return@withTransaction IdempotentWriteResult(output = savedOutput, replayed = true)
+                } else {
+                    throw AapException(
+                        errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
+                        message = "Idempotency key '$idempotencyKey' was already used with different arguments",
+                        details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
+                    )
+                }
+            }
+
+            val deletedRows = todoDao.deleteById(cleanId)
+            if (deletedRows == 0) {
+                throw AapException(
+                    errorType = AapErrorType.BUSINESS_REJECTED,
+                    message = "Todo not found for todoId='$cleanId'",
+                    details = buildJsonObject {
+                        put("reason", "NOT_FOUND")
+                        put("todoId", cleanId)
+                        put("mutated", false)
+                    }
+                )
+            }
+
+            val nowMs = System.currentTimeMillis()
+            val nowIso = formatLocalOffsetIso(nowMs)
+            val output = buildJsonObject {
+                put("todoId", cleanId)
+                put("deleted", true)
+                put("deletedAt", nowIso)
+            }
+            val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
+            idempotencyDao.insert(
+                TodoIdempotencyRecordEntity(
+                    callerId = callerId,
+                    toolName = toolName,
+                    idempotencyKey = idempotencyKey,
+                    requestHash = canonicalArgsHash,
+                    responseJson = outputJson,
+                    createdAtEpochMs = nowMs
+                )
+            )
+            IdempotentWriteResult(output = output, replayed = false)
+        }
+    }
+
+    private fun formatLocalOffsetIso(epochMs: Long): String =
+        Instant.ofEpochMilli(epochMs)
+            .atZone(ZoneId.systemDefault())
+            .withNano(0)
+            .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
 
     private fun validateTitle(title: String): String {
         val trimmed = title.trim()

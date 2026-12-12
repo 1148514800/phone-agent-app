@@ -9,10 +9,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -20,10 +23,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -101,17 +107,38 @@ private fun NotesAppScreen(repository: NotesRepository) {
     val context = LocalContext.current
 
     var selectedNoteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteNote by remember { mutableStateOf<NoteEntity?>(null) }
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var currentLang by remember { mutableStateOf(AppLocaleManager.currentOption()) }
 
     val selectedNote = notes.firstOrNull { it.noteId == selectedNoteId }
 
+    val confirmDeleteNote = { target: NoteEntity ->
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                repository.deleteNoteManual(target.noteId)
+            }
+            if (selectedNoteId == target.noteId) {
+                selectedNoteId = null
+            }
+            pendingDeleteNote = null
+        }
+    }
+
     if (selectedNote != null) {
         NoteDetailScreen(
             note = selectedNote,
-            onBack = { selectedNoteId = null }
+            onBack = { selectedNoteId = null },
+            onRequestDelete = { pendingDeleteNote = selectedNote }
         )
+        pendingDeleteNote?.let { target ->
+            DeleteNoteConfirmDialog(
+                note = target,
+                onConfirm = { confirmDeleteNote(target) },
+                onDismiss = { pendingDeleteNote = null }
+            )
+        }
         return
     }
 
@@ -199,7 +226,11 @@ private fun NotesAppScreen(repository: NotesRepository) {
             ) {
                 item { Spacer(Modifier.height(4.dp)) }
                 items(notes, key = { it.noteId }) { note ->
-                    NoteCard(note = note, onClick = { selectedNoteId = note.noteId })
+                    NoteCard(
+                        note = note,
+                        onClick = { selectedNoteId = note.noteId },
+                        onRequestDelete = { pendingDeleteNote = note }
+                    )
                 }
                 item { Spacer(Modifier.height(80.dp)) }
             }
@@ -247,10 +278,22 @@ private fun NotesAppScreen(repository: NotesRepository) {
             onDismiss = { showLanguageDialog = false }
         )
     }
+
+    pendingDeleteNote?.let { target ->
+        DeleteNoteConfirmDialog(
+            note = target,
+            onConfirm = { confirmDeleteNote(target) },
+            onDismiss = { pendingDeleteNote = null }
+        )
+    }
 }
 
 @Composable
-private fun NoteCard(note: NoteEntity, onClick: () -> Unit) {
+private fun NoteCard(
+    note: NoteEntity,
+    onClick: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
     val context = LocalContext.current
     val formattedCreated = remember(note.createdAtIso, context.resources.configuration.locales) {
         AppLocaleManager.formatIsoTimestamp(note.createdAtIso, context)
@@ -263,13 +306,31 @@ private fun NoteCard(note: NoteEntity, onClick: () -> Unit) {
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = note.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = note.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onRequestDelete,
+                    modifier = Modifier.size(32.dp).testTag("btn_delete_note_${note.noteId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = stringResource(R.string.notes_cd_delete),
+                        tint = Color(0xFFB91C1C),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             if (note.content.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -303,7 +364,11 @@ private fun NoteCard(note: NoteEntity, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NoteDetailScreen(note: NoteEntity, onBack: () -> Unit) {
+private fun NoteDetailScreen(
+    note: NoteEntity,
+    onBack: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
     val context = LocalContext.current
     val formattedCreated = remember(note.createdAtIso, context.resources.configuration.locales) {
         AppLocaleManager.formatIsoTimestamp(note.createdAtIso, context)
@@ -319,6 +384,18 @@ private fun NoteDetailScreen(note: NoteEntity, onBack: () -> Unit) {
                             contentDescription = stringResource(R.string.notes_cd_back)
                         )
                     }
+                },
+                actions = {
+                    IconButton(
+                        onClick = onRequestDelete,
+                        modifier = Modifier.testTag("btn_note_detail_delete")
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = stringResource(R.string.notes_cd_delete),
+                            tint = Color(0xFFB91C1C)
+                        )
+                    }
                 }
             )
         }
@@ -327,6 +404,8 @@ private fun NoteDetailScreen(note: NoteEntity, onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
@@ -414,6 +493,34 @@ private fun CreateNoteDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.testTag("btn_cancel_note")) {
+                Text(stringResource(R.string.notes_btn_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun DeleteNoteConfirmDialog(
+    note: NoteEntity,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("dialog_delete_note_confirm"),
+        title = { Text(stringResource(R.string.notes_delete_confirm_title), fontWeight = FontWeight.Bold) },
+        text = { Text(stringResource(R.string.notes_delete_confirm_body, note.title)) },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C)),
+                modifier = Modifier.testTag("btn_confirm_delete_note")
+            ) {
+                Text(stringResource(R.string.notes_btn_delete))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("btn_cancel_delete_note")) {
                 Text(stringResource(R.string.notes_btn_cancel))
             }
         }

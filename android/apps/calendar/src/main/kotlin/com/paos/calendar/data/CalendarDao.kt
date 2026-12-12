@@ -90,6 +90,9 @@ interface CalendarEventDao {
         limit: Int,
         offset: Int
     ): List<CalendarEventEntity>
+
+    @Query("DELETE FROM calendar_events WHERE eventId = :eventId")
+    suspend fun deleteById(eventId: String): Int
 }
 
 @Dao

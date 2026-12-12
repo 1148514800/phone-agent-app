@@ -8,9 +8,7 @@ import com.paos.protocol.SideEffect
  */
 enum class ModelRoutingMode {
     CLOUD,
-    LOCAL,
-    AUTO,
-    LOCAL_FIRST
+    LOCAL
 }
 
 enum class ExecutionRouteTarget {
@@ -317,149 +315,6 @@ class HybridModelRouter {
                     )
                 }
             }
-
-            ModelRoutingMode.AUTO -> {
-                val fitsLocalCapability = when (complexity) {
-                    TaskComplexity.SIMPLE_CHAT,
-                    TaskComplexity.SUMMARIZE_OR_TRANSLATE -> !features.exceedsLocalContextBudget
-                    TaskComplexity.SIMPLE_READ_TOOL ->
-                        ctx.localModelSupportsTools && !features.exceedsLocalContextBudget
-                    TaskComplexity.MULTI_APP_READ,
-                    TaskComplexity.COMPLEX_PLANNING_OR_WRITE,
-                    TaskComplexity.MULTI_APP_COLLABORATION,
-                    TaskComplexity.AMBIGUOUS_OR_ELLIPTICAL -> false
-                }
-
-                if (fitsLocalCapability && localReady) {
-                    RoutingDecision(
-                        requestedMode = ctx.mode,
-                        target = ExecutionRouteTarget.LOCAL_LLM,
-                        selectedProviderLabel = "LOCAL_LLM",
-                        actualModelName = localName,
-                        complexity = complexity,
-                        reasonCode = "AUTO_ON_DEVICE_SUITABLE",
-                        networkAvailable = ctx.networkAvailable,
-                        localModelState = ctx.localModelState,
-                        cloudConfigured = ctx.cloudConfigured
-                    )
-                } else if (cloudUsable) {
-                    val fallbackFromLocal = fitsLocalCapability && !localReady
-                    val reason = when {
-                        !fitsLocalCapability -> "AUTO_COMPLEX_OR_WRITE_CLOUD"
-                        !ctx.localModelInstalled -> "AUTO_LOCAL_NOT_INSTALLED_CLOUD"
-                        else -> "AUTO_LOCAL_UNAVAILABLE_CLOUD"
-                    }
-                    RoutingDecision(
-                        requestedMode = ctx.mode,
-                        target = ExecutionRouteTarget.CLOUD_LLM,
-                        selectedProviderLabel = "CLOUD_LLM",
-                        actualModelName = cloudName,
-                        complexity = complexity,
-                        reasonCode = reason,
-                        didFallback = fallbackFromLocal,
-                        fallbackReasonCode = if (fallbackFromLocal) "LOCAL_MODEL_${ctx.localModelState.name}" else null,
-                        networkAvailable = ctx.networkAvailable,
-                        localModelState = ctx.localModelState,
-                        cloudConfigured = ctx.cloudConfigured
-                    )
-                } else if (localReady && !features.exceedsLocalContextBudget && !requiresUnsupportedLocalWrite) {
-                    RoutingDecision(
-                        requestedMode = ctx.mode,
-                        target = ExecutionRouteTarget.LOCAL_LLM,
-                        selectedProviderLabel = "LOCAL_LLM",
-                        actualModelName = localName,
-                        complexity = complexity,
-                        reasonCode = if (ctx.privacyRequiresLocalOnly) "AUTO_PRIVACY_LOCAL_ONLY" else "AUTO_CLOUD_UNAVAILABLE_LOCAL",
-                        didFallback = !fitsLocalCapability,
-                        fallbackReasonCode = if (!ctx.networkAvailable) "CLOUD_OFFLINE" else if (!ctx.cloudConfigured) "CLOUD_NOT_CONFIGURED" else "PRIVACY_LOCAL_ONLY",
-                        networkAvailable = ctx.networkAvailable,
-                        localModelState = ctx.localModelState,
-                        cloudConfigured = ctx.cloudConfigured
-                    )
-                } else {
-                    val blockReason = when {
-                        requiresUnsupportedLocalWrite && (ctx.privacyRequiresLocalOnly || !cloudUsable) -> "LOCAL_WRITE_UNSUPPORTED"
-                        ctx.privacyRequiresLocalOnly -> "PRIVACY_BLOCKS_CLOUD_AND_LOCAL_UNAVAILABLE"
-                        !ctx.cloudConfigured && !ctx.localModelInstalled -> "NO_LOCAL_OR_CLOUD_MODEL_READY"
-                        !ctx.networkAvailable -> "CLOUD_OFFLINE_AND_LOCAL_UNAVAILABLE"
-                        else -> "NO_SUITABLE_MODEL_AVAILABLE"
-                    }
-                    blocked(ctx, complexity, blockReason)
-                }
-            }
-
-            ModelRoutingMode.LOCAL_FIRST -> {
-                val canRunLocally = localReady && !features.exceedsLocalContextBudget &&
-                    !requiresUnsupportedLocalWrite &&
-                    (complexity != TaskComplexity.SIMPLE_READ_TOOL || ctx.localModelSupportsTools)
-                val needsCloudBecauseComplexOrWrite =
-                    requiresUnsupportedLocalWrite ||
-                        complexity == TaskComplexity.MULTI_APP_COLLABORATION ||
-                        complexity == TaskComplexity.COMPLEX_PLANNING_OR_WRITE ||
-                        complexity == TaskComplexity.MULTI_APP_READ ||
-                        complexity == TaskComplexity.AMBIGUOUS_OR_ELLIPTICAL
-
-                if (canRunLocally && !needsCloudBecauseComplexOrWrite) {
-                    RoutingDecision(
-                        requestedMode = ctx.mode,
-                        target = ExecutionRouteTarget.LOCAL_LLM,
-                        selectedProviderLabel = "LOCAL_LLM",
-                        actualModelName = localName,
-                        complexity = complexity,
-                        reasonCode = "LOCAL_FIRST_ON_DEVICE",
-                        networkAvailable = ctx.networkAvailable,
-                        localModelState = ctx.localModelState,
-                        cloudConfigured = ctx.cloudConfigured
-                    )
-                } else if (ctx.allowCloudFallbackInLocalFirst && cloudUsable) {
-                    val fbReason = when {
-                        !ctx.localModelInstalled -> "LOCAL_MODEL_NOT_INSTALLED"
-                        ctx.localModelState != ModelAvailabilityState.READY -> "LOCAL_MODEL_${ctx.localModelState.name}"
-                        ctx.lowMemoryWarning -> "LOCAL_LOW_MEMORY"
-                        features.exceedsLocalContextBudget -> "LOCAL_CONTEXT_EXCEEDED"
-                        needsCloudBecauseComplexOrWrite -> "LOCAL_CAPABILITY_EXCEEDED"
-                        else -> "LOCAL_UNAVAILABLE"
-                    }
-                    RoutingDecision(
-                        requestedMode = ctx.mode,
-                        target = ExecutionRouteTarget.CLOUD_LLM,
-                        selectedProviderLabel = "CLOUD_LLM",
-                        actualModelName = cloudName,
-                        complexity = complexity,
-                        reasonCode = "LOCAL_FIRST_AUTHORIZED_CLOUD_FALLBACK",
-                        didFallback = true,
-                        fallbackReasonCode = fbReason,
-                        networkAvailable = ctx.networkAvailable,
-                        localModelState = ctx.localModelState,
-                        cloudConfigured = ctx.cloudConfigured
-                    )
-                } else if (canRunLocally) {
-                    // Read-only or non-write multi-app/analysis task when cloud fallback is unauthorized:
-                    // run best-effort on-device with ZERO cloud calls!
-                    RoutingDecision(
-                        requestedMode = ctx.mode,
-                        target = ExecutionRouteTarget.LOCAL_LLM,
-                        selectedProviderLabel = "LOCAL_LLM",
-                        actualModelName = localName,
-                        complexity = complexity,
-                        reasonCode = "LOCAL_FIRST_STAY_LOCAL_NO_CLOUD_AUTH",
-                        networkAvailable = ctx.networkAvailable,
-                        localModelState = ctx.localModelState,
-                        cloudConfigured = ctx.cloudConfigured
-                    )
-                } else {
-                    val reason = when {
-                        ctx.privacyRequiresLocalOnly -> "PRIVACY_BLOCKS_CLOUD_FALLBACK"
-                        !ctx.allowCloudFallbackInLocalFirst && requiresUnsupportedLocalWrite -> "CLOUD_FALLBACK_NOT_AUTHORIZED"
-                        !ctx.allowCloudFallbackInLocalFirst -> "CLOUD_FALLBACK_NOT_AUTHORIZED"
-                        requiresUnsupportedLocalWrite -> "LOCAL_WRITE_UNSUPPORTED"
-                        !ctx.cloudConfigured -> "CLOUD_NOT_CONFIGURED"
-                        !ctx.networkAvailable -> "CLOUD_OFFLINE"
-                        else -> "LOCAL_MODEL_UNAVAILABLE"
-                    }
-                    blocked(ctx, complexity, reason)
-                }
-            }
         }
     }
 
@@ -470,7 +325,7 @@ class HybridModelRouter {
      */
     fun evaluateFallbackAfterLocalFailure(
         mode: ModelRoutingMode,
-        allowCloudFallbackInLocalFirst: Boolean,
+        allowCloudFallbackInLocalFirst: Boolean = false,
         hadSideEffects: Boolean,
         hasUncertainWrite: Boolean,
         producedVisibleOutput: Boolean,
@@ -489,9 +344,6 @@ class HybridModelRouter {
         }
         if (privacyRequiresLocalOnly) {
             return FallbackEvaluation(false, "FALLBACK_BLOCKED_PRIVACY_POLICY")
-        }
-        if (mode == ModelRoutingMode.LOCAL_FIRST && !allowCloudFallbackInLocalFirst) {
-            return FallbackEvaluation(false, "FALLBACK_NOT_AUTHORIZED_BY_USER")
         }
         if (!cloudConfigured) {
             return FallbackEvaluation(false, "CLOUD_NOT_CONFIGURED")

@@ -70,6 +70,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -150,7 +151,13 @@ object HomeDashboardLoader {
                 val obj = el.jsonObject
                 val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
                 val startAt = obj["startAt"]?.jsonPrimitive?.contentOrNull
-                val hhmm = startAt?.substringAfter("T", "")?.take(5)
+                val hhmm = startAt?.let { raw ->
+                    runCatching {
+                        OffsetDateTime.parse(raw)
+                            .atZoneSameInstant(zone)
+                            .format(DateTimeFormatter.ofPattern("HH:mm"))
+                    }.getOrNull() ?: raw.substringAfter("T", "").take(5)
+                }
                 title?.let { if (!hhmm.isNullOrBlank()) "$hhmm · $it" else it }
             }
             total to lines
@@ -233,6 +240,7 @@ fun ChatHomeDashboard(
     onOpenSettings: () -> Unit,
     onOpenPermissions: () -> Unit
 ) {
+    val simpleMode = LocalSimpleMode.current
     var refreshNonce by remember { mutableIntStateOf(0) }
     var dashboard by remember { mutableStateOf(HomeDashboardData()) }
 
@@ -240,8 +248,10 @@ fun ChatHomeDashboard(
         apps.joinToString("|") { "${it.appId}:${it.status}:${grants[it.identity.grantScopeKey].orEmpty().sorted()}" }
     }
 
-    LaunchedEffect(appsFingerprint, refreshNonce) {
-        dashboard = HomeDashboardLoader.load(gateway, apps, grants)
+    LaunchedEffect(appsFingerprint, refreshNonce, simpleMode) {
+        if (!simpleMode) {
+            dashboard = HomeDashboardLoader.load(gateway, apps, grants)
+        }
     }
 
     Column(
@@ -284,6 +294,39 @@ fun ChatHomeDashboard(
                     }
                 }
             }
+        }
+
+        if (simpleMode) {
+            // Minimalist Simple Mode welcome view — no idle status, no empty dashboard cards
+            Spacer(Modifier.height(48.dp))
+            Text(
+                text = stringResource(R.string.chat_simple_welcome_prompt),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Spacer(Modifier.height(12.dp))
+            val prompts = listOf(
+                stringResource(R.string.home_example_prompt_todo),
+                stringResource(R.string.home_example_prompt_calendar),
+                stringResource(R.string.home_example_prompt_notes),
+                stringResource(R.string.home_example_prompt_summary)
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().testTag("section_home_prompts"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                prompts.forEachIndexed { idx, prompt ->
+                    AssistChip(
+                        onClick = { onSelectPrompt(prompt) },
+                        label = { Text(prompt, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("chip_home_prompt_$idx")
+                    )
+                }
+            }
+            return
         }
 
         // 1. PAOS Status & Active Mode Card

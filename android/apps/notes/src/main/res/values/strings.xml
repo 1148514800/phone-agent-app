@@ -23,4 +23,8 @@
     <string name="notes_error_title_too_long">Title cannot exceed %1$d characters.</string>
     <string name="notes_error_save_failed">Failed to save note.</string>
     <string name="notes_error_save_failed_detail">Failed to save note: %1$s</string>
+    <string name="notes_cd_delete">Delete note</string>
+    <string name="notes_btn_delete">Delete</string>
+    <string name="notes_delete_confirm_title">Delete Note?</string>
+    <string name="notes_delete_confirm_body">Permanently delete \"%1$s\"? This action cannot be undone.</string>
 </resources>

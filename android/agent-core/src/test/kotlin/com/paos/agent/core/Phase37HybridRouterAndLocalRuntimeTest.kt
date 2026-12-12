@@ -55,26 +55,11 @@ class Phase37HybridRouterAndLocalRuntimeTest {
         assertEquals(ExecutionRouteTarget.BLOCKED, strictBlocked.target)
         assertEquals("LOCAL_MODEL_NOT_INSTALLED", strictBlocked.reasonCode)
 
-        // 3. AUTO mode sends simple chat/summarize/read to Local LLM, complex/write/multi-APP to Cloud LLM
-        val autoSimple = router.route(
-            RoutingContext(
-                userMessage = "帮我总结这段文字：今天完成了 PAOS 端侧模型设计。",
-                mode = ModelRoutingMode.AUTO,
-                localModelInstalled = true,
-                localModelState = ModelAvailabilityState.READY,
-                localModelName = "Qwen2.5-1.5B",
-                cloudConfigured = true,
-                cloudModelName = "gpt-4o-mini",
-                networkAvailable = true
-            )
-        )
-        assertEquals(ExecutionRouteTarget.LOCAL_LLM, autoSimple.target)
-        assertEquals(TaskComplexity.SUMMARIZE_OR_TRANSLATE, autoSimple.complexity)
-
-        val autoComplex = router.route(
+        // 3. CLOUD mode sends requests to Cloud LLM when configured and online
+        val cloudReady = router.route(
             RoutingContext(
                 userMessage = "根据我的项目笔记、未完成待办和明天的日程，制定工作计划并创建日程",
-                mode = ModelRoutingMode.AUTO,
+                mode = ModelRoutingMode.CLOUD,
                 localModelInstalled = true,
                 localModelState = ModelAvailabilityState.READY,
                 localModelName = "Qwen2.5-1.5B",
@@ -83,45 +68,14 @@ class Phase37HybridRouterAndLocalRuntimeTest {
                 networkAvailable = true
             )
         )
-        assertEquals(ExecutionRouteTarget.CLOUD_LLM, autoComplex.target)
-        assertEquals(TaskComplexity.MULTI_APP_COLLABORATION, autoComplex.complexity)
+        assertEquals(ExecutionRouteTarget.CLOUD_LLM, cloudReady.target)
+        assertEquals(TaskComplexity.MULTI_APP_COLLABORATION, cloudReady.complexity)
 
-        // 4. LOCAL_FIRST respects explicit user cloud fallback authorization & privacy priority
-        val localFirstNoAuth = router.route(
-            RoutingContext(
-                userMessage = "你好",
-                mode = ModelRoutingMode.LOCAL_FIRST,
-                allowCloudFallbackInLocalFirst = false,
-                localModelInstalled = false,
-                localModelState = ModelAvailabilityState.NOT_INSTALLED,
-                cloudConfigured = true,
-                cloudModelName = "gpt-4o-mini",
-                networkAvailable = true
-            )
-        )
-        assertEquals(ExecutionRouteTarget.BLOCKED, localFirstNoAuth.target)
-
-        val localFirstAuth = router.route(
-            RoutingContext(
-                userMessage = "你好",
-                mode = ModelRoutingMode.LOCAL_FIRST,
-                allowCloudFallbackInLocalFirst = true,
-                localModelInstalled = false,
-                localModelState = ModelAvailabilityState.NOT_INSTALLED,
-                cloudConfigured = true,
-                cloudModelName = "gpt-4o-mini",
-                networkAvailable = true
-            )
-        )
-        assertEquals(ExecutionRouteTarget.CLOUD_LLM, localFirstAuth.target)
-        assertTrue(localFirstAuth.didFallback)
-
-        // Privacy restriction overrides authorized cloud fallback!
+        // 4. Privacy restriction overrides CLOUD mode
         val privacyBlocks = router.route(
             RoutingContext(
                 userMessage = "你好",
-                mode = ModelRoutingMode.LOCAL_FIRST,
-                allowCloudFallbackInLocalFirst = true,
+                mode = ModelRoutingMode.CLOUD,
                 localModelInstalled = false,
                 localModelState = ModelAvailabilityState.NOT_INSTALLED,
                 cloudConfigured = true,
@@ -131,14 +85,14 @@ class Phase37HybridRouterAndLocalRuntimeTest {
             )
         )
         assertEquals(ExecutionRouteTarget.BLOCKED, privacyBlocks.target)
-        assertEquals("PRIVACY_BLOCKS_CLOUD_FALLBACK", privacyBlocks.reasonCode)
+        assertEquals("PRIVACY_REQUIRES_LOCAL_ONLY", privacyBlocks.reasonCode)
     }
 
     @Test
     fun safePostFailureFallbackBlocksReplayAfterSideEffectsOrStrictLocalMode() {
-        // Pre-side-effect failure in AUTO allows safe cloud fallback
+        // Pre-side-effect failure in CLOUD allows safe cloud fallback
         val ok = router.evaluateFallbackAfterLocalFailure(
-            mode = ModelRoutingMode.AUTO,
+            mode = ModelRoutingMode.CLOUD,
             allowCloudFallbackInLocalFirst = false,
             hadSideEffects = false,
             hasUncertainWrite = false,
@@ -151,7 +105,7 @@ class Phase37HybridRouterAndLocalRuntimeTest {
 
         // Side effects triggered -> MUST block cloud fallback to prevent duplicate writes!
         val blockedSideEffect = router.evaluateFallbackAfterLocalFailure(
-            mode = ModelRoutingMode.AUTO,
+            mode = ModelRoutingMode.CLOUD,
             allowCloudFallbackInLocalFirst = true,
             hadSideEffects = true,
             hasUncertainWrite = false,

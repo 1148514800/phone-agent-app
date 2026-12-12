@@ -26,6 +26,7 @@ object TodoToolsFactory {
 
     const val PERM_READ = "todo.read"
     const val PERM_WRITE = "todo.write"
+    const val PERM_DELETE = "todo.delete"
 
     private val PRIORITY_ENUM = JsonArray(
         listOf(
@@ -271,6 +272,36 @@ object TodoToolsFactory {
             outputDataClassification = DataClassification.METADATA
         )
 
+        val deleteDescriptor = ToolDescriptor(
+            name = "todo.delete",
+            description = "Permanently delete a single todo task by todoId with persistent idempotency.",
+            inputSchema = buildJsonObject {
+                put("type", "object")
+                put("required", JsonArray(listOf(JsonPrimitive("todoId"))))
+                put("additionalProperties", false)
+                put("properties", buildJsonObject {
+                    put("todoId", buildJsonObject { put("type", "string"); put("minLength", 1); put("maxLength", 64) })
+                })
+            },
+            outputSchema = buildJsonObject {
+                put("type", "object")
+                put(
+                    "required",
+                    JsonArray(listOf(JsonPrimitive("todoId"), JsonPrimitive("deleted"), JsonPrimitive("deletedAt")))
+                )
+                put("additionalProperties", false)
+                put("properties", buildJsonObject {
+                    put("todoId", buildJsonObject { put("type", "string") })
+                    put("deleted", buildJsonObject { put("type", "boolean") })
+                    put("deletedAt", buildJsonObject { put("type", "string") })
+                })
+            },
+            requiredPermissions = listOf(PERM_DELETE),
+            sideEffect = SideEffect.DESTRUCTIVE,
+            idempotency = IdempotencySpec(required = true, scope = "caller_and_tool"),
+            outputDataClassification = DataClassification.METADATA
+        )
+
         return AgentAppRegistry.builder(APP_ID, APP_NAME, APP_VERSION)
             .registerTool(createDescriptor) { ctx ->
                 val title = ctx.arguments.getValue("title").jsonPrimitive.content
@@ -354,6 +385,19 @@ object TodoToolsFactory {
                 val key = ctx.idempotencyKey
                     ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Missing idempotencyKey")
                 val result = repository.completeTodoIdempotent(
+                    callerId = ctx.caller.callerId,
+                    toolName = ctx.toolName,
+                    idempotencyKey = key,
+                    canonicalArgsHash = ctx.canonicalArgsHash,
+                    todoId = todoId
+                )
+                ToolExecutionOutcome(output = result.output, replayed = result.replayed)
+            }
+            .registerTool(deleteDescriptor) { ctx ->
+                val todoId = ctx.arguments.getValue("todoId").jsonPrimitive.content
+                val key = ctx.idempotencyKey
+                    ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Missing idempotencyKey")
+                val result = repository.deleteTodoIdempotent(
                     callerId = ctx.caller.callerId,
                     toolName = ctx.toolName,
                     idempotencyKey = key,

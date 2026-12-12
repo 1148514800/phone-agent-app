@@ -1,13 +1,20 @@
 package com.paos.phoneagent
 
+import android.app.Activity
 import android.app.Application
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import com.paos.agent.core.AgentRuntime
+import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressPrompt
 import com.paos.agent.core.CloudEgressPromptDecision
 import com.paos.agent.core.CloudEgressPromptRequest
 import com.paos.agent.core.DefaultModelRoutingPolicy
 import com.paos.agent.core.HybridModelRouter
 import com.paos.agent.core.SecureToolExecutor
+import java.lang.ref.WeakReference
 import com.paos.phoneagent.localmodel.LiteRtLocalModelProvider
 import com.paos.phoneagent.localmodel.LocalModelManager
 import com.paos.phoneagent.localmodel.LocalModelSettingsStore
@@ -52,15 +59,113 @@ import com.paos.phoneagent.session.storage.SessionDatabase
 import com.paos.phoneagent.session.storage.SessionRepository
 import com.paos.phoneagent.ui.OnboardingStore
 import com.paos.phoneagent.ui.ThemeSettingsStore
-import com.paos.phoneagent.voice.SpeechRecognitionEngine
 import com.paos.transport.https.CompositeDeviceToolExecutor
 import com.paos.transport.https.HttpsDeviceClient
 
 class PhoneAgentApplication : Application() {
+    private val wakeActivityLock = Any()
+    private val resumeMonitor = Object()
+    @Volatile
+    private var resumedActivityRef: WeakReference<Activity>? = null
+    @Volatile
+    private var startedActivityRef: WeakReference<Activity>? = null
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    override fun onCreate() {
+        super.onCreate()
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) {
+                startedActivityRef = WeakReference(activity)
+            }
+            override fun onActivityResumed(activity: Activity) {
+                synchronized(resumeMonitor) {
+                    resumedActivityRef = WeakReference(activity)
+                    startedActivityRef = WeakReference(activity)
+                    resumeMonitor.notifyAll()
+                }
+            }
+            override fun onActivityPaused(activity: Activity) {
+                synchronized(resumeMonitor) {
+                    if (resumedActivityRef?.get() === activity) {
+                        resumedActivityRef = null
+                    }
+                }
+            }
+            override fun onActivityStopped(activity: Activity) {
+                if (startedActivityRef?.get() === activity) {
+                    startedActivityRef = null
+                }
+            }
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) {
+                synchronized(resumeMonitor) {
+                    if (resumedActivityRef?.get() === activity) {
+                        resumedActivityRef = null
+                    }
+                    if (startedActivityRef?.get() === activity) {
+                        startedActivityRef = null
+                    }
+                }
+            }
+        })
+    }
+
+    private fun startWakeActivityFromForeground(wakeIntent: Intent): Boolean = synchronized(wakeActivityLock) {
+        // Wait briefly for MainActivity to regain resumed focus if another PAOS app's transparent
+        // wake activity just ran concurrently during rescanApps().
+        val deadlineMs = System.currentTimeMillis() + 1_500L
+        var foreground: Activity? = null
+        synchronized(resumeMonitor) {
+            while (true) {
+                val candidate = resumedActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                if (candidate != null) {
+                    foreground = candidate
+                    break
+                }
+                val remaining = deadlineMs - System.currentTimeMillis()
+                if (remaining <= 0L) {
+                    foreground = startedActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                    break
+                }
+                runCatching { resumeMonitor.wait(remaining.coerceAtMost(200L)) }
+            }
+        }
+        val host = foreground ?: return false
+        val startedOk = if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching {
+                host.startActivity(wakeIntent)
+                true
+            }.getOrDefault(false)
+        } else {
+            val started = java.util.concurrent.CountDownLatch(1)
+            var ok = false
+            mainHandler.post {
+                ok = runCatching {
+                    host.startActivity(wakeIntent)
+                    true
+                }.getOrDefault(false)
+                started.countDown()
+            }
+            runCatching { started.await(1_000L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            ok
+        }
+        if (startedOk) {
+            // Give the transparent wake activity a short window to finish & return focus to MainActivity
+            // before allowing the next queued app wake to fire.
+            runCatching { Thread.sleep(180L) }
+        }
+        startedOk
+    }
+
     val gateway: PhoneGateway by lazy {
         val pinnedCert = BuildConfig.PAOS_CERT_SHA256.takeIf { it.isNotBlank() }
         PhoneGateway(
-            discovery = AndroidPackageEndpointDiscovery(this, pinnedCertSha256 = pinnedCert),
+            discovery = AndroidPackageEndpointDiscovery(
+                context = this,
+                pinnedCertSha256 = pinnedCert,
+                wakePackageStarter = ::startWakeActivityFromForeground
+            ),
             permissionStore = SharedPrefsPermissionStore(this),
             historyStore = SharedPrefsCallHistoryStore(this),
             identityRegistryStore = SharedPrefsAppIdentityRegistryStore(this),
@@ -95,7 +200,11 @@ class PhoneAgentApplication : Application() {
         HttpsDeviceClient(localKeyMaterialProvider = { deviceIdentityStore.loadOrCreateKeyMaterial() })
     }
 
-    val interactionCoordinator: SharedUiInteractionCoordinator by lazy { SharedUiInteractionCoordinator() }
+    val interactionCoordinator: SharedUiInteractionCoordinator by lazy {
+        SharedUiInteractionCoordinator(
+            authorityLevelProvider = { themeSettingsStore.authorityLevel.value }
+        )
+    }
 
     /**
      * Unified local Binder + paired remote HTTPS tool executor exposed to [secureToolExecutor].
@@ -164,15 +273,25 @@ class PhoneAgentApplication : Application() {
     /** Single unified RunCoordinator governing Manual Chat, Proactive AI Tasks, and Local Rule Tasks. */
     val runCoordinator: RunCoordinator by lazy { RunCoordinator() }
 
-    /** Optional test-only hooks for deterministic voice & notification instrumentation tests (null in production). */
-    @Volatile
-    var testSpeechEngineOverride: SpeechRecognitionEngine? = null
-
-    @Volatile
-    var testVoicePermissionOverride: Boolean? = null
-
+    /** Optional test-only hook for deterministic notification instrumentation tests (null in production). */
     @Volatile
     var testNotificationPermissionOverride: Boolean? = null
+
+    suspend fun grantAllLocalPermissionsForAutonomousMode() {
+        val apps = gateway.apps.value.ifEmpty {
+            runCatching { gateway.rescanApps() }.getOrDefault(emptyList())
+        }
+        val activeCloudFp = modelConfigStore.state.value.config?.computeFingerprint()
+        for (app in apps) {
+            for (perm in app.allRequiredPermissions) {
+                gateway.permissionStore.grant(app.identity, perm)
+            }
+            if (activeCloudFp != null) {
+                cloudEgressStore.grant(app.identity.grantScopeKey, activeCloudFp, CloudEgressDataScope.APP_SUMMARY)
+                cloudEgressStore.grant(app.identity.grantScopeKey, activeCloudFp, CloudEgressDataScope.PRIVATE_CONTENT)
+            }
+        }
+    }
 
     /**
      * Single shared AgentSessionController (holds ONLY [secureToolExecutor], never PhoneGateway/PermissionStore).
@@ -195,7 +314,9 @@ class PhoneAgentApplication : Application() {
             isZhLocaleProvider = {
                 AppLocaleManager.createLocalizedContext(this).resources.configuration.locales[0]?.language == "zh"
             },
-            modelRoutingPolicy = modelRoutingPolicy
+            modelRoutingPolicy = modelRoutingPolicy,
+            authorityLevelProvider = { themeSettingsStore.authorityLevel.value },
+            autoGrantLocalPermissionsForAutonomous = ::grantAllLocalPermissionsForAutonomousMode
         )
     }
 

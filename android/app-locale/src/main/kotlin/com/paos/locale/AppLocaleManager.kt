@@ -1,10 +1,12 @@
 package com.paos.locale
 
 import android.content.Context
+import android.text.format.DateFormat
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -101,17 +103,26 @@ object AppLocaleManager {
         return base.createConfigurationContext(cfg)
     }
 
-    /** Formats an ISO-8601 timestamp string using the active app locale (preserves raw fallback on parse error). */
+    /**
+     * Formats an ISO-8601 timestamp string (both UTC `Z` and explicit offset `±HH:MM`)
+     * into the device's live local timezone and active app locale.
+     */
     fun formatIsoTimestamp(iso: String, context: Context): String {
         val trimmed = iso.trim()
         if (trimmed.isEmpty()) return trimmed
         return runCatching {
-            val instant = Instant.parse(trimmed)
+            val instant = runCatching { OffsetDateTime.parse(trimmed).toInstant() }
+                .getOrElse { Instant.parse(trimmed) }
             val zoned = instant.atZone(ZoneId.systemDefault())
             val locale = activeLocale(context)
-            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-                .withLocale(locale)
-                .format(zoned)
+            val use24h = runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(true)
+            val pattern = when {
+                locale.language == Locale.CHINESE.language && use24h -> "yyyy年M月d日 HH:mm"
+                locale.language == Locale.CHINESE.language -> "yyyy年M月d日 a h:mm"
+                use24h -> "MMM d, yyyy HH:mm"
+                else -> "MMM d, yyyy h:mm a"
+            }
+            DateTimeFormatter.ofPattern(pattern, locale).format(zoned)
         }.getOrDefault(trimmed)
     }
 }

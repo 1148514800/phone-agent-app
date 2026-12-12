@@ -25,13 +25,14 @@ interface EndpointDiscovery {
  */
 class AndroidPackageEndpointDiscovery(
     private val context: Context,
-    private val pinnedCertSha256: String? = null
+    private val pinnedCertSha256: String? = null,
+    private val wakePackageStarter: ((Intent) -> Boolean)? = null
 ) : EndpointDiscovery {
 
     private val appContext = context.applicationContext
 
     override suspend fun discover(): DiscoveryResult {
-        val intent = Intent(BinderConstants.ACTION_AAP_SERVICE)
+        val intent = Intent(BinderConstants.ACTION_AAP_SERVICE).addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         val pm = appContext.packageManager
         val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(0))
@@ -58,7 +59,8 @@ class AndroidPackageEndpointDiscovery(
                     val transport = BinderAapTransport(
                         context = appContext,
                         componentName = component,
-                        pinnedCertSha256 = pinnedCertSha256
+                        pinnedCertSha256 = pinnedCertSha256,
+                        wakePackageStarter = wakePackageStarter
                     )
                     trusted.add(
                         DiscoveredEndpoint(

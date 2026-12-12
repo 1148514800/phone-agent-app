@@ -697,9 +697,6 @@ class ProactiveTaskEngine(
                                     cloudPolicyDecision != null && !cloudPolicyDecision.allowed -> cloudPolicyDecision.reasonCode
                                     cloudPolicyDecision == null && fallbackCfg?.routingMode == ModelRoutingMode.LOCAL ->
                                         "STRICT_LOCAL_BACKGROUND_DEFERRED"
-                                    cloudPolicyDecision == null && fallbackCfg?.routingMode == ModelRoutingMode.LOCAL_FIRST &&
-                                        !fallbackCfg.allowCloudFallbackInLocalFirst ->
-                                        "LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED"
                                     else -> null
                                 }
 
@@ -711,11 +708,6 @@ class ProactiveTaskEngine(
                                             "当前处于严格本地模式，禁止后台调用云端模型；由于 Android 后台资源限制，端侧模型不在后台常驻运行，本次 AI 定时任务已跳过（本地规则任务不受影响）。"
                                         } else {
                                             "Strict Local Mode blocks background cloud LLM calls, and on-device LLMs are not kept resident in Android background workers. This AI task was skipped; deterministic local rule tasks remain available offline."
-                                        }
-                                        "LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED" -> if (isZh) {
-                                            "当前处于本地优先模式且未授权云端降级，后台 AI 任务不可静默调用云端模型，本次已跳过（本地规则任务不受影响）。"
-                                        } else {
-                                            "Local-First mode without authorized cloud fallback blocks background cloud LLM calls. This AI task was skipped; local rule tasks remain unaffected."
                                         }
                                         else -> if (isZh) {
                                             "受当前模型路由策略限制（$blockedReason），后台 AI 任务已跳过。"

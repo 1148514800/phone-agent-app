@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,9 +55,6 @@ import com.paos.locale.AppLocaleManager
 import com.paos.phoneagent.R
 import com.paos.phoneagent.session.LiveToolStepUi
 import com.paos.phoneagent.session.storage.ConversationSummary
-import com.paos.phoneagent.voice.VoiceInputPhase
-import com.paos.phoneagent.voice.VoiceInputUiState
-import com.paos.phoneagent.voice.VoiceNoticeCode
 import java.time.Instant
 
 @Composable
@@ -119,6 +115,7 @@ fun CollapsibleToolStepsCard(
         }
 
         if (expanded) {
+            val simpleMode = LocalSimpleMode.current
             if (isLive) {
                 liveSteps.forEach { step ->
                     val statusColor = statusBadgeColor(step.status, step.outcomeUncertain, step.cloudEgressBlocked)
@@ -129,22 +126,26 @@ fun CollapsibleToolStepsCard(
                             step.cloudEgressBlocked
                         )
                     )
+                    val toolDisp = FriendlyLabels.toolLabel(step.aapToolName, simpleMode)
                     ToolStepRow(
-                        originText = "${step.appName} • ${step.aapToolName}",
-                        statusText = if (step.durationMs > 0L) "$statusLabel • ${step.durationMs}ms" else statusLabel,
+                        originText = "${step.appName} • $toolDisp",
+                        statusText = if (!simpleMode && step.durationMs > 0L) "$statusLabel • ${step.durationMs}ms" else statusLabel,
                         statusColor = statusColor,
-                        isActive = step.status in setOf("PREPARED", "WAITING_APPROVAL", "EXECUTING", "WAITING_EGRESS")
+                        isActive = step.status in setOf("PREPARED", "WAITING_APPROVAL", "EXECUTING", "WAITING_EGRESS"),
+                        useMonospace = !simpleMode
                     )
                 }
             } else {
                 toolRecords.forEach { rec ->
                     val statusColor = statusBadgeColor(rec.status, rec.outcomeUncertain, rec.cloudEgressBlocked)
                     val statusLabel = LocalizedStatusFormatter.toolRecordStatusLabel(rec)
+                    val toolDisp = FriendlyLabels.toolLabel(rec.aapToolName, simpleMode)
                     ToolStepRow(
-                        originText = rec.displayOrigin(),
-                        statusText = "$statusLabel • ${rec.durationMs}ms",
+                        originText = if (simpleMode) "${rec.appName} • $toolDisp" else rec.displayOrigin(),
+                        statusText = if (simpleMode) statusLabel else "$statusLabel • ${rec.durationMs}ms",
                         statusColor = statusColor,
-                        isActive = false
+                        isActive = false,
+                        useMonospace = !simpleMode
                     )
                 }
             }
@@ -157,7 +158,8 @@ private fun ToolStepRow(
     originText: String,
     statusText: String,
     statusColor: Color,
-    isActive: Boolean
+    isActive: Boolean,
+    useMonospace: Boolean = true
 ) {
     Row(
         modifier = Modifier
@@ -169,7 +171,7 @@ private fun ToolStepRow(
     ) {
         Text(
             text = originText,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = if (useMonospace) FontFamily.Monospace else FontFamily.Default,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -408,106 +410,4 @@ fun ChatHistoryDialog(
             }
         )
     }
-}
-
-@Composable
-fun VoiceInputStatusBar(
-    voiceState: VoiceInputUiState,
-    onDone: () -> Unit,
-    onCancel: () -> Unit,
-    onDismissNotice: () -> Unit
-) {
-    if (voiceState.isActive) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFFFEF3C7))
-                .padding(horizontal = 14.dp, vertical = 8.dp)
-                .testTag("bar_voice_listening"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Mic, contentDescription = null, tint = Color(0xFFB45309), modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = stringResource(
-                            if (voiceState.phase == VoiceInputPhase.PROCESSING) R.string.voice_status_processing
-                            else R.string.voice_status_listening
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF92400E)
-                    )
-                    if (voiceState.partialTranscript.isNotBlank()) {
-                        Text(
-                            text = voiceState.partialTranscript,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF78350F),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onDone, modifier = Modifier.testTag("btn_voice_done")) {
-                    Text(stringResource(R.string.voice_btn_done))
-                }
-                TextButton(onClick = onCancel, modifier = Modifier.testTag("btn_voice_cancel")) {
-                    Text(stringResource(R.string.voice_btn_cancel), color = Color(0xFFB91C1C))
-                }
-            }
-        }
-    } else if (voiceState.noticeCode != null) {
-        val noticeRes = when (voiceState.noticeCode) {
-            VoiceNoticeCode.PERMISSION_DENIED -> R.string.voice_notice_permission_denied
-            VoiceNoticeCode.SERVICE_UNAVAILABLE -> R.string.voice_notice_unavailable
-            VoiceNoticeCode.NO_SPEECH_MATCH -> R.string.voice_notice_no_match
-            VoiceNoticeCode.RECOGNITION_ERROR -> R.string.voice_notice_error
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFFFFF7ED))
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-                .testTag("bar_voice_notice"),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(noticeRes),
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF9A3412),
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = onDismissNotice) {
-                Text(stringResource(R.string.action_close))
-            }
-        }
-    }
-}
-
-@Composable
-fun VoiceOnlineConsentDialog(
-    onAgree: () -> Unit,
-    onDecline: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDecline,
-        modifier = Modifier.testTag("dialog_voice_online_consent"),
-        title = { Text(stringResource(R.string.voice_online_consent_title), fontWeight = FontWeight.Bold) },
-        text = { Text(stringResource(R.string.voice_online_consent_body)) },
-        confirmButton = {
-            Button(onClick = onAgree, modifier = Modifier.testTag("btn_voice_consent_agree")) {
-                Text(stringResource(R.string.voice_online_consent_agree))
-            }
-        },
-        dismissButton = {
-            OutlinedButton(onClick = onDecline, modifier = Modifier.testTag("btn_voice_consent_cancel")) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
 }

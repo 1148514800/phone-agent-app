@@ -717,4 +717,84 @@
     <string name="home_onboarding_card_desc">快速选择语言、查看已安装的 PAOS 业务应用，并按需选择本地或云端 AI 模式（可随时跳过）。</string>
     <string name="home_onboarding_btn_start">开始引导</string>
     <string name="settings_credential_uncertain_warning">云端凭证持久化失败，当前状态不确定，已自动禁用云端访问以保障安全。请重新输入 API Key 并保存以恢复。</string>
+
+    <!-- Collapsible Categories, Dedicated Delete Permissions & Simple Mode -->
+    <string name="cd_expand_section">展开分类</string>
+    <string name="cd_collapse_section">收起分类</string>
+    <string name="settings_simple_mode_title">简洁模式</string>
+    <string name="settings_simple_mode_desc">隐藏函数名、技术编号与非必要专业术语，日常使用更清爽直观。</string>
+    <string name="settings_cat_models_title">AI 模型与运行模式</string>
+    <string name="settings_cat_privacy_title">隐私、权限与记忆</string>
+    <string name="settings_cat_devices_title">设备互联</string>
+    <string name="settings_cat_appearance_title">语言与外观</string>
+    <string name="settings_cat_about_title">关于与帮助</string>
+    <string name="settings_cloud_advanced_toggle">高级接口参数</string>
+    <string name="settings_summary_model_cloud_ready">云端模式 · %1$s</string>
+    <string name="settings_summary_model_cloud_unset">云端模式 · 尚未配置</string>
+    <string name="settings_summary_model_local_ready">端侧本地 · %1$s</string>
+    <string name="settings_summary_model_local_unset">端侧本地 · 尚未导入</string>
+    <string name="settings_summary_privacy">%1$d 条记忆 · 权限中心</string>
+    <string name="settings_summary_appearance">%1$s · %2$s</string>
+    <string name="apps_simple_overview_title">已连接 %1$d 个应用</string>
+    <string name="apps_simple_overview_hint">点击下方应用展开权限开关，或直接打开对应应用。</string>
+    <string name="apps_simple_card_summary">%1$s · 已开启 %2$d/%3$d 项权限</string>
+    <string name="apps_simple_cloud_title">允许向云端 AI 共享数据</string>
+    <string name="apps_simple_cloud_hint">按需控制是否允许将该应用的数据发送给云端模型。</string>
+    <string name="chat_banner_simple_cloud">云端助手已就绪 · %1$s</string>
+    <string name="chat_banner_simple_local">本地离线助手已就绪</string>
+    <string name="approval_simple_action_desc">是否允许在「%1$s」中执行「%2$s」？</string>
+    <string name="approval_toggle_raw_params">查看技术参数</string>
+
+    <!-- Friendly Permission & Tool Labels -->
+    <string name="perm_label_notes_read">读取笔记</string>
+    <string name="perm_label_notes_write">新建与编辑笔记</string>
+    <string name="perm_label_notes_delete">删除笔记</string>
+    <string name="perm_label_todo_read">读取待办</string>
+    <string name="perm_label_todo_write">新建与完成待办</string>
+    <string name="perm_label_todo_delete">删除待办</string>
+    <string name="perm_label_calendar_read">读取日程</string>
+    <string name="perm_label_calendar_write">新建与修改日程</string>
+    <string name="perm_label_calendar_delete">删除日程</string>
+    <string name="perm_label_generic_read">读取数据</string>
+    <string name="perm_label_generic_write">写入与修改</string>
+    <string name="perm_label_generic_delete">删除数据</string>
+    <string name="tool_label_notes_list">查看笔记列表</string>
+    <string name="tool_label_notes_get">阅读笔记内容</string>
+    <string name="tool_label_notes_create">新建笔记</string>
+    <string name="tool_label_notes_delete">删除笔记</string>
+    <string name="tool_label_todo_list">查看待办列表</string>
+    <string name="tool_label_todo_get">查看待办详情</string>
+    <string name="tool_label_todo_create">新建待办</string>
+    <string name="tool_label_todo_complete">完成待办</string>
+    <string name="tool_label_todo_delete">删除待办</string>
+    <string name="tool_label_calendar_list">查看日程</string>
+    <string name="tool_label_calendar_get">查看日程详情</string>
+    <string name="tool_label_calendar_create">新建日程</string>
+    <string name="tool_label_calendar_update">修改日程</string>
+    <string name="tool_label_calendar_delete">删除日程</string>
+    <string name="tool_label_generic_list">查看列表</string>
+    <string name="tool_label_generic_get">查看详情</string>
+    <string name="tool_label_generic_create">新建条目</string>
+    <string name="tool_label_generic_update">更新条目</string>
+    <string name="tool_label_generic_delete">删除条目</string>
+
+    <!-- Cloud Egress Always Allow & Execution Authority Mode -->
+    <string name="action_allow_always_keep_context">始终允许（保持对话记忆）</string>
+    <string name="settings_authority_title">执行权限模式</string>
+    <string name="settings_authority_summary_standard">标准安全模式 · 写删与上传需确认</string>
+    <string name="settings_authority_summary_auto_writes">自动写入模式 · 仅删除需确认</string>
+    <string name="settings_authority_summary_full">最高权限模式 · AI 一切操作直接执行</string>
+    <string name="settings_authority_hint">选择大模型在聊天中操作各应用时的自动化权限级别。</string>
+    <string name="authority_standard_title">标准安全模式（默认）</string>
+    <string name="authority_standard_desc">新建、修改、删除以及向云端发送应用数据均需手动点击允许。</string>
+    <string name="authority_auto_writes_title">自动执行写入</string>
+    <string name="authority_auto_writes_desc">新建与修改自动执行，删除操作和首次数据上传仍需确认。</string>
+    <string name="authority_full_title">最高权限模式（全自动执行）</string>
+    <string name="authority_full_desc">自动开启所有应用权限，大模型读取、写入、删除及云端上传均直接执行，无需逐次点击允许。</string>
+    <string name="authority_full_confirm_title">确认开启最高权限模式？</string>
+    <string name="authority_full_confirm_body">开启后，将自动授予已安装应用（笔记、待办、日历等）的读写删及云端传输权限，大模型可直接执行全部操作而不再逐次弹窗确认。\n\n你可随时在聊天页顶部或设置中一键切回标准模式。</string>
+    <string name="authority_full_confirm_btn">开启最高权限</string>
+    <string name="chat_banner_authority_full">最高权限模式 · AI 操作直接执行（点击切换）</string>
+    <string name="chat_banner_authority_auto_writes">自动写入模式 · 写入直接执行（点击切换）</string>
+    <string name="chat_simple_welcome_prompt">有什么可以帮你？</string>
 </resources>

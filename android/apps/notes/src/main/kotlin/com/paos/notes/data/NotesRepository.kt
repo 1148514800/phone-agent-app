@@ -10,6 +10,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 data class IdempotentCreateResult(
@@ -38,7 +40,7 @@ class NotesRepository(private val database: NotesDatabase) {
     suspend fun createNoteManual(title: String, content: String): NoteEntity {
         validateTitleAndContent(title, content)
         val nowMs = System.currentTimeMillis()
-        val nowIso = Instant.ofEpochMilli(nowMs).toString()
+        val nowIso = formatLocalOffsetIso(nowMs)
         val note = NoteEntity(
             noteId = UUID.randomUUID().toString(),
             title = title.trim(),
@@ -83,7 +85,7 @@ class NotesRepository(private val database: NotesDatabase) {
             }
 
             val nowMs = System.currentTimeMillis()
-            val nowIso = Instant.ofEpochMilli(nowMs).toString()
+            val nowIso = formatLocalOffsetIso(nowMs)
             val note = NoteEntity(
                 noteId = UUID.randomUUID().toString(),
                 title = title.trim(),
@@ -129,6 +131,89 @@ class NotesRepository(private val database: NotesDatabase) {
     }
 
     suspend fun getNote(noteId: String): NoteEntity? = noteDao.getById(noteId)
+
+    suspend fun deleteNoteManual(noteId: String): Boolean {
+        val cleanId = noteId.trim()
+        if (cleanId.isEmpty()) return false
+        return noteDao.deleteById(cleanId) > 0
+    }
+
+    /**
+     * Deletes a single note transactionally with idempotency record persistence.
+     * - Replays saved receipt when the same (callerId, toolName, idempotencyKey, argsHash) is retried.
+     * - Rejects with [AapErrorType.BUSINESS_REJECTED] if the note does not exist (never records false success).
+     */
+    suspend fun deleteNoteIdempotent(
+        callerId: String,
+        toolName: String,
+        idempotencyKey: String,
+        canonicalArgsHash: String,
+        noteId: String
+    ): IdempotentCreateResult {
+        val cleanId = noteId.trim()
+        if (cleanId.isEmpty()) {
+            throw AapException(
+                errorType = AapErrorType.INVALID_ARGUMENTS,
+                message = "Field 'noteId' must not be blank"
+            )
+        }
+        return database.withTransaction {
+            val existing = idempotencyDao.find(callerId, toolName, idempotencyKey)
+            if (existing != null) {
+                if (existing.requestHash == canonicalArgsHash) {
+                    val savedOutput = AapCodec.json.parseToJsonElement(existing.responseJson).jsonObject
+                    return@withTransaction IdempotentCreateResult(output = savedOutput, replayed = true)
+                } else {
+                    throw AapException(
+                        errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
+                        message = "Idempotency key '$idempotencyKey' was already used with different arguments",
+                        details = buildJsonObject {
+                            put("idempotencyKey", idempotencyKey)
+                        }
+                    )
+                }
+            }
+
+            val deletedRows = noteDao.deleteById(cleanId)
+            if (deletedRows == 0) {
+                throw AapException(
+                    errorType = AapErrorType.BUSINESS_REJECTED,
+                    message = "Note not found for noteId='$cleanId'",
+                    details = buildJsonObject {
+                        put("reason", "NOT_FOUND")
+                        put("noteId", cleanId)
+                        put("mutated", false)
+                    }
+                )
+            }
+
+            val nowMs = System.currentTimeMillis()
+            val nowIso = formatLocalOffsetIso(nowMs)
+            val output = buildJsonObject {
+                put("noteId", cleanId)
+                put("deleted", true)
+                put("deletedAt", nowIso)
+            }
+            val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
+            idempotencyDao.insert(
+                IdempotencyRecordEntity(
+                    callerId = callerId,
+                    toolName = toolName,
+                    idempotencyKey = idempotencyKey,
+                    requestHash = canonicalArgsHash,
+                    responseJson = outputJson,
+                    createdAtEpochMs = nowMs
+                )
+            )
+            IdempotentCreateResult(output = output, replayed = false)
+        }
+    }
+
+    private fun formatLocalOffsetIso(epochMs: Long): String =
+        Instant.ofEpochMilli(epochMs)
+            .atZone(ZoneId.systemDefault())
+            .withNano(0)
+            .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
 
     private fun validateTitleAndContent(title: String, content: String) {
         if (title.isBlank()) {

@@ -68,16 +68,12 @@ fun HybridRoutingModeCard(
 
             val options = listOf(
                 Triple(ModelRoutingMode.CLOUD, R.string.routing_mode_cloud, R.string.routing_mode_cloud_desc),
-                Triple(ModelRoutingMode.LOCAL, R.string.routing_mode_local, R.string.routing_mode_local_desc),
-                Triple(ModelRoutingMode.AUTO, R.string.routing_mode_auto, R.string.routing_mode_auto_desc),
-                Triple(ModelRoutingMode.LOCAL_FIRST, R.string.routing_mode_local_first, R.string.routing_mode_local_first_desc)
+                Triple(ModelRoutingMode.LOCAL, R.string.routing_mode_local, R.string.routing_mode_local_desc)
             )
             options.forEach { (mode, titleRes, descRes) ->
                 val tag = when (mode) {
                     ModelRoutingMode.CLOUD -> "mode_cloud"
                     ModelRoutingMode.LOCAL -> "mode_local"
-                    ModelRoutingMode.AUTO -> "mode_auto"
-                    ModelRoutingMode.LOCAL_FIRST -> "mode_local_first"
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().testTag(tag),
@@ -118,15 +114,15 @@ fun LocalModelSettingsCard(
     status: LocalModelStatusSnapshot
 ) {
     val scope = rememberCoroutineScope()
+    val simpleMode = LocalSimpleMode.current
     var feedback by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
 
-    val cfgKey = "${status.config.backend}|${status.config.maxOutputTokens}|${status.config.maxContextTokens}|${status.config.allowCloudFallbackInLocalFirst}"
+    val cfgKey = "${status.config.backend}|${status.config.maxOutputTokens}|${status.config.maxContextTokens}"
     var maxOutputText by rememberSaveable(cfgKey) { mutableStateOf(status.config.maxOutputTokens.toString()) }
     var maxContextText by rememberSaveable(cfgKey) { mutableStateOf(status.config.maxContextTokens.toString()) }
     var selectedBackend by rememberSaveable(cfgKey) { mutableStateOf(status.config.backend) }
-    var allowFallback by rememberSaveable(cfgKey) { mutableStateOf(status.config.allowCloudFallbackInLocalFirst) }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -186,15 +182,17 @@ fun LocalModelSettingsCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Text(
-                text = stringResource(
-                    R.string.local_model_label_backend,
-                    status.backendName,
-                    status.config.backend.name
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (!simpleMode) {
+                Text(
+                    text = stringResource(
+                        R.string.local_model_label_backend,
+                        status.backendName,
+                        status.config.backend.name
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Text(
                 text = stringResource(
                     R.string.local_model_label_state,
@@ -222,7 +220,7 @@ fun LocalModelSettingsCard(
             }
 
             val m = status.metrics
-            if (m.lastLoadDurationMs != null || m.lastTtftMs != null || m.lastMemoryPssMb != null) {
+            if (!simpleMode && (m.lastLoadDurationMs != null || m.lastTtftMs != null || m.lastMemoryPssMb != null)) {
                 val loadStr = m.lastLoadDurationMs?.let { "${it} ms" } ?: "-"
                 val ttftStr = m.lastTtftMs?.let { "${it} ms" } ?: "-"
                 val speedStr = when {
@@ -361,14 +359,16 @@ fun LocalModelSettingsCard(
             }
 
             // Collapsible Advanced Local Settings
-            TextButton(
-                onClick = { showAdvanced = !showAdvanced },
-                modifier = Modifier.testTag("btn_local_advanced_toggle")
-            ) {
-                Text(stringResource(R.string.local_model_advanced_title))
+            if (!simpleMode) {
+                TextButton(
+                    onClick = { showAdvanced = !showAdvanced },
+                    modifier = Modifier.testTag("btn_local_advanced_toggle")
+                ) {
+                    Text(stringResource(R.string.local_model_advanced_title))
+                }
             }
 
-            if (showAdvanced) {
+            if (!simpleMode && showAdvanced) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(R.string.local_model_backend_label),
@@ -403,34 +403,6 @@ fun LocalModelSettingsCard(
                             modifier = Modifier.weight(1f).testTag("input_local_max_context")
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.local_model_fallback_label),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = stringResource(R.string.local_model_fallback_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = allowFallback,
-                            onCheckedChange = {
-                                allowFallback = it
-                                localModelManager.updateConfig { cfg ->
-                                    cfg.copy(allowCloudFallbackInLocalFirst = it)
-                                }
-                            },
-                            modifier = Modifier.testTag("switch_local_first_fallback")
-                        )
-                    }
                     val savedMsg = stringResource(R.string.local_model_advanced_saved)
                     OutlinedButton(
                         onClick = {
@@ -440,8 +412,7 @@ fun LocalModelSettingsCard(
                                 cfg.copy(
                                     backend = selectedBackend,
                                     maxOutputTokens = outTok,
-                                    maxContextTokens = ctxTok,
-                                    allowCloudFallbackInLocalFirst = allowFallback
+                                    maxContextTokens = ctxTok
                                 )
                             }
                             feedback = savedMsg

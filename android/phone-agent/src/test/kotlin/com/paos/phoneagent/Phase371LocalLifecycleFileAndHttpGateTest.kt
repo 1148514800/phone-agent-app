@@ -295,20 +295,10 @@ class Phase371LocalLifecycleFileAndHttpGateTest {
             assertEquals(ModelErrorType.POLICY_BLOCKED, connInLocal.error?.type)
             assertEquals("Strict LOCAL must produce ZERO HTTP hits", 0, hits.get())
 
-            // 2. LOCAL_FIRST with fallback=false: foreground, fallback, background, connection test ALL ZERO HTTP hits!
-            policy.update(routingMode = ModelRoutingMode.LOCAL_FIRST, allowCloudFallbackInLocalFirst = false)
-            for (origin in ModelRequestOrigin.entries) {
-                val res = buildGuarded(origin).complete(req)
-                assertTrue(res is ModelResult.Failure)
-            }
-            val connInLocalFirstBlocked = buildGuarded(ModelRequestOrigin.CONNECTION_TEST).testConnection()
-            assertFalse(connInLocalFirstBlocked.networkReachable)
-            assertEquals("Unauthorized LOCAL_FIRST must produce ZERO HTTP hits", 0, hits.get())
-
-            // 3. LOCAL_FIRST with fallback=true: legitimate cloud call succeeds!
-            val authorizedRev = policy.update(allowCloudFallbackInLocalFirst = true).revision
-            val okRes = buildGuarded(ModelRequestOrigin.FOREGROUND_FALLBACK, authorizedRev).complete(req)
-            assertTrue("Authorized LOCAL_FIRST fallback should succeed, got $okRes", okRes is ModelResult.Success)
+            // 2. CLOUD mode: legitimate cloud call succeeds!
+            val authorizedRev = policy.update(routingMode = ModelRoutingMode.CLOUD).revision
+            val okRes = buildGuarded(ModelRequestOrigin.FOREGROUND_CHAT, authorizedRev).complete(req)
+            assertTrue("Authorized CLOUD call should succeed, got $okRes", okRes is ModelResult.Success)
             assertEquals(1, hits.get())
 
             // 4. Mid-stream SSE revocation: revoking cloud authorization while streaming immediately aborts stream!

@@ -6,6 +6,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +24,17 @@ enum class ThemePreference(val storageId: String) {
     }
 }
 
+enum class ExecutionAuthorityLevel(val storageId: String) {
+    STANDARD("standard"),
+    AUTO_APPROVE_WRITES("auto_writes"),
+    FULL_AUTONOMOUS("full_autonomous");
+
+    companion object {
+        fun fromStorageId(id: String?): ExecutionAuthorityLevel =
+            entries.firstOrNull { it.storageId == id } ?: STANDARD
+    }
+}
+
 class ThemeSettingsStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val _preference = MutableStateFlow(
@@ -29,16 +42,40 @@ class ThemeSettingsStore(context: Context) {
     )
     val preference: StateFlow<ThemePreference> = _preference.asStateFlow()
 
+    private val _simpleMode = MutableStateFlow(prefs.getBoolean(KEY_SIMPLE_MODE, false))
+    val simpleMode: StateFlow<Boolean> = _simpleMode.asStateFlow()
+
+    private val _authorityLevel = MutableStateFlow(
+        ExecutionAuthorityLevel.fromStorageId(
+            prefs.getString(KEY_AUTHORITY_LEVEL, ExecutionAuthorityLevel.STANDARD.storageId)
+        )
+    )
+    val authorityLevel: StateFlow<ExecutionAuthorityLevel> = _authorityLevel.asStateFlow()
+
     fun setPreference(pref: ThemePreference) {
         prefs.edit().putString(KEY_THEME_PREF, pref.storageId).commit()
         _preference.value = pref
     }
 
+    fun setSimpleMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SIMPLE_MODE, enabled).commit()
+        _simpleMode.value = enabled
+    }
+
+    fun setAuthorityLevel(level: ExecutionAuthorityLevel) {
+        prefs.edit().putString(KEY_AUTHORITY_LEVEL, level.storageId).commit()
+        _authorityLevel.value = level
+    }
+
     companion object {
         private const val PREFS_NAME = "paos_ui_preferences_v1"
         private const val KEY_THEME_PREF = "theme_preference_v1"
+        private const val KEY_SIMPLE_MODE = "simple_mode_v1"
+        private const val KEY_AUTHORITY_LEVEL = "execution_authority_level_v1"
     }
 }
+
+val LocalSimpleMode = compositionLocalOf { false }
 
 private val PaosLightColorScheme = lightColorScheme(
     primary = Color(0xFF1D4ED8),
@@ -103,6 +140,7 @@ private val PaosDarkColorScheme = darkColorScheme(
 @Composable
 fun PaosTheme(
     preference: ThemePreference,
+    simpleMode: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val isDark = when (preference) {
@@ -110,10 +148,12 @@ fun PaosTheme(
         ThemePreference.LIGHT -> false
         ThemePreference.DARK -> true
     }
-    MaterialTheme(
-        colorScheme = if (isDark) PaosDarkColorScheme else PaosLightColorScheme,
-        content = content
-    )
+    CompositionLocalProvider(LocalSimpleMode provides simpleMode) {
+        MaterialTheme(
+            colorScheme = if (isDark) PaosDarkColorScheme else PaosLightColorScheme,
+            content = content
+        )
+    }
 }
 
 @Composable

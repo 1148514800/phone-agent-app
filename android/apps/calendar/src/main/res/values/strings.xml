@@ -29,6 +29,10 @@
     <string name="calendar_btn_cancel">Cancel</string>
     <string name="calendar_btn_close">Close</string>
     <string name="calendar_btn_edit">Edit</string>
+    <string name="calendar_btn_delete">Delete</string>
+    <string name="calendar_cd_delete_event">Delete event</string>
+    <string name="calendar_delete_confirm_title">Delete Event?</string>
+    <string name="calendar_delete_confirm_body">Permanently delete \"%1$s\"? This action cannot be undone.</string>
 
     <string name="calendar_detail_time_label">Time</string>
     <string name="calendar_detail_timezone_label">Time zone</string>

@@ -69,8 +69,9 @@ object LocalStructuredToolCallParser {
         currentDateTimeHint: String? = null
     ): String {
         if (tools.isEmpty()) return ""
-        val extractedDate = extractIsoDate(currentDateTimeHint) ?: "2026-12-09"
-        val extractedOffset = extractUtcOffset(currentDateTimeHint) ?: "+08:00"
+        val nowLocal = java.time.ZonedDateTime.now()
+        val extractedDate = extractIsoDate(currentDateTimeHint) ?: nowLocal.toLocalDate().toString()
+        val extractedOffset = extractUtcOffset(currentDateTimeHint) ?: nowLocal.offset.id.let { if (it == "Z") "+00:00" else it }
 
         return buildString {
             appendLine("[LOCAL_TOOL_CALL_PROTOCOL]")
@@ -154,12 +155,12 @@ object LocalStructuredToolCallParser {
 
     private fun extractIsoDate(hint: String?): String? {
         if (hint.isNullOrBlank()) return null
-        return Regex("""\b(\d{4}-\d{2}-\d{2})\b""").find(hint)?.groupValues?.getOrNull(1)
+        return Regex("""(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)""").find(hint)?.groupValues?.getOrNull(1)
     }
 
     private fun extractUtcOffset(hint: String?): String? {
         if (hint.isNullOrBlank()) return null
-        return Regex("""([+-]\d{2}:\d{2}|Z)\b""").find(hint)?.groupValues?.getOrNull(1)
+        return Regex("""([+-]\d{2}:\d{2}|Z)(?!\w)""").find(hint)?.groupValues?.getOrNull(1)
     }
 
     /**

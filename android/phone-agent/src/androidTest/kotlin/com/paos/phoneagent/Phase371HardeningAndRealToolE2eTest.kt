@@ -249,32 +249,17 @@ class Phase371HardeningAndRealToolE2eTest {
                 assertEquals("STRICT_LOCAL_BACKGROUND_DEFERRED", bgLocalRun.errorCode)
                 assertEquals("Strict LOCAL must produce 0 cloud hits", 0, cloudHits.get())
 
-                // --- B. P1-01: LOCAL_FIRST with allowCloudFallbackInLocalFirst=false -> ZERO cloud hits for BOTH foreground & background & testConnection! ---
+                // --- B. CLOUD mode -> legitimate cloud request works! ---
                 app.localModelManager.updateConfig {
-                    it.copy(routingMode = ModelRoutingMode.LOCAL_FIRST, allowCloudFallbackInLocalFirst = false)
+                    it.copy(routingMode = ModelRoutingMode.CLOUD)
                 }
-                val bgLocalFirstBlocked = app.proactiveTaskEngine.runTaskNow(aiTask.taskId)!!
-                assertEquals(TaskRunStatus.SKIPPED, bgLocalFirstBlocked.status)
-                assertEquals("LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED", bgLocalFirstBlocked.errorCode)
-
-                val connLocalFirstBlocked = app.modelConfigStore.buildProvider(ModelRequestOrigin.CONNECTION_TEST)!!.testConnection()
-                assertFalse("Connection test MUST be blocked in LOCAL_FIRST without fallback auth", connLocalFirstBlocked.networkReachable)
-
-                app.sessionController.startNewChat()
-                app.sessionController.sendMessage("删除昨天的笔记")
-                waitForChatIdle()
-                assertEquals(ExecutionRouteTarget.BLOCKED, app.sessionController.lastRoutingDecision.value?.target)
-                assertEquals("LOCAL_FIRST without fallback auth must produce 0 cloud hits", 0, cloudHits.get())
-
-                // --- C. LOCAL_FIRST with allowCloudFallbackInLocalFirst=true -> legitimate cloud request works! ---
-                app.localModelManager.updateConfig { it.copy(allowCloudFallbackInLocalFirst = true) }
                 app.sessionController.startNewChat()
                 app.sessionController.sendMessage("根据我的项目笔记和待办分析项目进度")
                 waitForChatIdle()
                 assertEquals(ExecutionRouteTarget.CLOUD_LLM, app.sessionController.messages.value.last().modelSourceTarget)
                 assertEquals(1, cloudHits.get())
 
-                // --- D. P1-02: Disable cloud fallback DURING local inference, then fail local -> ZERO cloud fallback! ---
+                // --- C. P1-02: Switch to CLOUD during LOCAL inference, then fail local -> ZERO cloud fallback! ---
                 val localEntered = CountDownLatch(1)
                 val allowLocalFail = CountDownLatch(1)
                 val failingLocalProvider = object : ModelProvider {
@@ -313,17 +298,16 @@ class Phase371HardeningAndRealToolE2eTest {
                     modelRoutingPolicy = app.modelRoutingPolicy
                 )
                 app.localModelManager.updateConfig {
-                    it.copy(routingMode = ModelRoutingMode.LOCAL_FIRST, allowCloudFallbackInLocalFirst = true)
+                    it.copy(routingMode = ModelRoutingMode.LOCAL)
                 }
                 val hitsBeforeMidFallback = cloudHits.get()
                 isolatedController.sendMessage("你好，测试降级拦截")
                 assertTrue("Local provider must start", localEntered.await(5, TimeUnit.SECONDS))
-                // Revoke cloud fallback WHILE local inference is running!
-                app.localModelManager.updateConfig { it.copy(allowCloudFallbackInLocalFirst = false) }
+                app.localModelManager.updateConfig { it.copy(routingMode = ModelRoutingMode.CLOUD) }
                 allowLocalFail.countDown()
                 waitForChatIdle(isolatedController)
                 assertEquals(
-                    "Disabling cloud fallback mid-local-inference MUST block post-failure cloud fallback!",
+                    "LOCAL task MUST NOT fall back to cloud even after switching to CLOUD mid-run!",
                     hitsBeforeMidFallback,
                     cloudHits.get()
                 )

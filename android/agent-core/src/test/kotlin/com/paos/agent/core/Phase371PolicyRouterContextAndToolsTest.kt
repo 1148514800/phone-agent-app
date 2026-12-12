@@ -42,27 +42,20 @@ class Phase371PolicyRouterContextAndToolsTest {
             val dec = policy.evaluateCloudRequest(origin, expectedProviderFingerprint = "fp-cloud-1")
             assertFalse("Strict LOCAL must block $origin", dec.allowed)
         }
-
-        // LOCAL_FIRST with fallback=false blocks EVERY cloud origin including background AI & connection test!
-        policy.update(routingMode = ModelRoutingMode.LOCAL_FIRST, allowCloudFallbackInLocalFirst = false)
-        for (origin in ModelRequestOrigin.entries) {
-            val dec = policy.evaluateCloudRequest(origin, expectedProviderFingerprint = "fp-cloud-1")
-            assertFalse("LOCAL_FIRST (fallback=false) must block $origin", dec.allowed)
-        }
         assertEquals(
-            "LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED",
+            "STRICT_LOCAL_BACKGROUND_DEFERRED",
             policy.evaluateCloudRequest(ModelRequestOrigin.BACKGROUND_PROACTIVE_AI).reasonCode
         )
 
-        // LOCAL_FIRST with fallback=true allows authorized cloud calls
-        val revAllowed = policy.update(allowCloudFallbackInLocalFirst = true).revision
+        // CLOUD mode allows authorized cloud calls
+        val revAllowed = policy.update(routingMode = ModelRoutingMode.CLOUD).revision
         for (origin in ModelRequestOrigin.entries) {
             val dec = policy.evaluateCloudRequest(
                 origin = origin,
                 expectedProviderFingerprint = "fp-cloud-1",
                 expectedRevision = revAllowed
             )
-            assertTrue("LOCAL_FIRST (fallback=true) should allow $origin", dec.allowed)
+            assertTrue("CLOUD should allow $origin", dec.allowed)
         }
 
         // Changing provider fingerprint or privacy invalidates prior revision immediately
@@ -168,12 +161,11 @@ class Phase371PolicyRouterContextAndToolsTest {
 
         // Concurrent race check: revoking policy while 16 worker threads hit gate with stale revision
         val racePolicy = DefaultModelRoutingPolicy(
-            initialRoutingMode = ModelRoutingMode.LOCAL_FIRST,
-            initialAllowCloudFallbackInLocalFirst = true,
+            initialRoutingMode = ModelRoutingMode.CLOUD,
             initialCloudProviderFingerprint = "fp-race"
         )
         val capturedRev = racePolicy.currentRevision()
-        racePolicy.update(allowCloudFallbackInLocalFirst = false)
+        racePolicy.update(routingMode = ModelRoutingMode.LOCAL)
         val pool = Executors.newFixedThreadPool(8)
         val startLatch = CountDownLatch(1)
         val doneLatch = CountDownLatch(16)
@@ -202,10 +194,10 @@ class Phase371PolicyRouterContextAndToolsTest {
 
     @Test
     fun upgradedHybridRouterClassifiesAuditEdgeCasesAndEllipticalFollowUpsAccurately() {
-        fun autoCtx(msg: String, recentUser: List<String> = emptyList(), recentTools: List<String> = emptyList()) =
+        fun cloudCtx(msg: String, recentUser: List<String> = emptyList(), recentTools: List<String> = emptyList()) =
             RoutingContext(
                 userMessage = msg,
-                mode = ModelRoutingMode.AUTO,
+                mode = ModelRoutingMode.CLOUD,
                 localModelInstalled = true,
                 localModelState = ModelAvailabilityState.READY,
                 localModelName = "Qwen2.5-1.5B",
@@ -219,60 +211,60 @@ class Phase371PolicyRouterContextAndToolsTest {
             )
 
         // All 6 Phase 3.7.1 Section 6 audit cases MUST NOT be misclassified as SIMPLE_CHAT!
-        val deleteNote = router.route(autoCtx("删除昨天的笔记"))
+        val deleteNote = router.route(cloudCtx("删除昨天的笔记"))
         assertEquals(TaskComplexity.COMPLEX_PLANNING_OR_WRITE, deleteNote.complexity)
         assertEquals(ExecutionRouteTarget.CLOUD_LLM, deleteNote.target)
 
-        val cancelMeeting = router.route(autoCtx("取消明天的会议"))
+        val cancelMeeting = router.route(cloudCtx("取消明天的会议"))
         assertEquals(TaskComplexity.COMPLEX_PLANNING_OR_WRITE, cancelMeeting.complexity)
         assertEquals(ExecutionRouteTarget.CLOUD_LLM, cancelMeeting.target)
 
-        val clearTodos = router.route(autoCtx("清空已完成的待办"))
+        val clearTodos = router.route(cloudCtx("清空已完成的待办"))
         assertEquals(TaskComplexity.COMPLEX_PLANNING_OR_WRITE, clearTodos.complexity)
         assertEquals(ExecutionRouteTarget.CLOUD_LLM, clearTodos.target)
 
-        val rescheduleEvent = router.route(autoCtx("把这个日程改到下周"))
+        val rescheduleEvent = router.route(cloudCtx("把这个日程改到下周"))
         assertEquals(TaskComplexity.COMPLEX_PLANNING_OR_WRITE, rescheduleEvent.complexity)
         assertEquals(ExecutionRouteTarget.CLOUD_LLM, rescheduleEvent.target)
 
-        val multiAppRead = router.route(autoCtx("列出我的待办和日程"))
+        val multiAppRead = router.route(cloudCtx("列出我的待办和日程"))
         assertEquals(TaskComplexity.MULTI_APP_READ, multiAppRead.complexity)
         assertEquals(ExecutionRouteTarget.CLOUD_LLM, multiAppRead.target)
 
-        val analyzeNotes = router.route(autoCtx("根据已有笔记分析项目进度"))
+        val analyzeNotes = router.route(cloudCtx("根据已有笔记分析项目进度"))
         assertEquals(TaskComplexity.COMPLEX_PLANNING_OR_WRITE, analyzeNotes.complexity)
         assertEquals(ExecutionRouteTarget.CLOUD_LLM, analyzeNotes.target)
 
         // Elliptical follow-up referencing prior turn
         val ellipticalDelete = router.route(
-            autoCtx("把它删掉", recentUser = listOf("查看我今天的日程"), recentTools = listOf("calendar.list"))
+            cloudCtx("把它删掉", recentUser = listOf("查看我今天的日程"), recentTools = listOf("calendar.list"))
         )
         assertEquals(TaskComplexity.COMPLEX_PLANNING_OR_WRITE, ellipticalDelete.complexity)
         assertEquals(ExecutionRouteTarget.CLOUD_LLM, ellipticalDelete.target)
 
         val ellipticalAmbiguous = router.route(
-            autoCtx("继续处理这个", recentUser = listOf("查看我的笔记"))
+            cloudCtx("继续处理这个", recentUser = listOf("查看我的笔记"))
         )
         assertEquals(TaskComplexity.AMBIGUOUS_OR_ELLIPTICAL, ellipticalAmbiguous.complexity)
         assertEquals(ExecutionRouteTarget.CLOUD_LLM, ellipticalAmbiguous.target)
 
         // Strict LOCAL mode MUST refuse unsupported write/delete explicitly (no fake success, no cloud fallback!)
         val strictDelete = router.route(
-            autoCtx("删除昨天的笔记").copy(mode = ModelRoutingMode.LOCAL, privacyRequiresLocalOnly = true)
+            cloudCtx("删除昨天的笔记").copy(mode = ModelRoutingMode.LOCAL, privacyRequiresLocalOnly = true)
         )
         assertEquals(ExecutionRouteTarget.BLOCKED, strictDelete.target)
         assertEquals("LOCAL_WRITE_UNSUPPORTED", strictDelete.reasonCode)
 
-        // Single-APP read query (including Chinese noun "日程安排") still stays on-device in AUTO & LOCAL!
-        val singleRead = router.route(autoCtx("查看我未完成的待办"))
+        // Single-APP read query (including Chinese noun "日程安排") stays on-device in LOCAL!
+        val singleRead = router.route(cloudCtx("查看我未完成的待办").copy(mode = ModelRoutingMode.LOCAL))
         assertEquals(TaskComplexity.SIMPLE_READ_TOOL, singleRead.complexity)
         assertEquals(ExecutionRouteTarget.LOCAL_LLM, singleRead.target)
 
-        val calReadNoun = router.route(autoCtx("查询我今天的日程安排"))
+        val calReadNoun = router.route(cloudCtx("查询我今天的日程安排").copy(mode = ModelRoutingMode.LOCAL))
         assertEquals(TaskComplexity.SIMPLE_READ_TOOL, calReadNoun.complexity)
         assertEquals(ExecutionRouteTarget.LOCAL_LLM, calReadNoun.target)
 
-        val calWriteVerb = router.route(autoCtx("帮我安排明天晚上七点跑步"))
+        val calWriteVerb = router.route(cloudCtx("帮我安排明天晚上七点跑步"))
         assertEquals(TaskComplexity.COMPLEX_PLANNING_OR_WRITE, calWriteVerb.complexity)
         assertEquals(ExecutionRouteTarget.CLOUD_LLM, calWriteVerb.target)
     }

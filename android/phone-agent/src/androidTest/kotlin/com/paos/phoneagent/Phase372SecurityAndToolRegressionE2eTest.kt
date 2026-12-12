@@ -189,7 +189,7 @@ class Phase372SecurityAndToolRegressionE2eTest {
 
             // --- Scenario A: Created in LOCAL -> switched to CLOUD mid-run -> local fails -> 0 cloud hits! ---
             app.localModelManager.updateConfig {
-                it.copy(routingMode = ModelRoutingMode.LOCAL, allowCloudFallbackInLocalFirst = false)
+                it.copy(routingMode = ModelRoutingMode.LOCAL)
             }
             run {
                 val started = CountDownLatch(1)
@@ -203,58 +203,10 @@ class Phase372SecurityAndToolRegressionE2eTest {
                 assertEquals("Scenario A (LOCAL->CLOUD) must produce 0 cloud hits", 0, cloudHits.get())
             }
 
-            // --- Scenario B: Created in LOCAL_FIRST(fallback=false) -> enabled fallback=true mid-run -> 0 cloud hits! ---
-            app.localModelManager.updateConfig {
-                it.copy(routingMode = ModelRoutingMode.LOCAL_FIRST, allowCloudFallbackInLocalFirst = false)
-            }
-            run {
-                val started = CountDownLatch(1)
-                val release = CountDownLatch(1)
-                val ctrl = buildControllableFailingLocalController(started, release)
-                ctrl.sendMessage("你好，测试本地优先未授权降级不追溯获得降级")
-                assertTrue(started.await(5, TimeUnit.SECONDS))
-                app.localModelManager.updateConfig { it.copy(allowCloudFallbackInLocalFirst = true) }
-                release.countDown()
-                waitForChatIdle(ctrl)
-                assertEquals("Scenario B (LOCAL_FIRST false->true) must produce 0 cloud hits", 0, cloudHits.get())
-            }
-
-            // --- Scenario D: Created in LOCAL_FIRST(fallback=true) -> revoked -> re-enabled -> 0 cloud hits! ---
-            app.localModelManager.updateConfig {
-                it.copy(routingMode = ModelRoutingMode.LOCAL_FIRST, allowCloudFallbackInLocalFirst = true)
-            }
-            run {
-                val started = CountDownLatch(1)
-                val release = CountDownLatch(1)
-                val ctrl = buildControllableFailingLocalController(started, release)
-                ctrl.sendMessage("你好，测试撤销后重新开启不复活旧任务")
-                assertTrue(started.await(5, TimeUnit.SECONDS))
-                // Revoke then re-enable while local run is still in progress!
-                app.localModelManager.updateConfig { it.copy(allowCloudFallbackInLocalFirst = false) }
-                delay(150)
-                app.localModelManager.updateConfig { it.copy(allowCloudFallbackInLocalFirst = true) }
-                release.countDown()
-                waitForChatIdle(ctrl)
-                assertEquals("Scenario D (revoke->re-enable) must produce 0 cloud hits", 0, cloudHits.get())
-            }
-
-            // --- Scenario E (AndroidKeyStore API-key-only rotation): Same provider/URL/model, new API Key -> 0 cloud hits! ---
-            app.localModelManager.updateConfig {
-                it.copy(routingMode = ModelRoutingMode.LOCAL_FIRST, allowCloudFallbackInLocalFirst = true)
-            }
-            run {
-                val started = CountDownLatch(1)
-                val release = CountDownLatch(1)
-                val ctrl = buildControllableFailingLocalController(started, release)
-                ctrl.sendMessage("你好，测试仅轮换API Key使旧任务云端授权失效")
-                assertTrue(started.await(5, TimeUnit.SECONDS))
-                val stateV2 = app.modelConfigStore.saveConfig(cloudCfg, newApiKey = "sk-p372-e2e-v2").getOrThrow()
-                assertEquals(stateV1.config!!.computeFingerprint(), stateV2.config!!.computeFingerprint())
-                assertEquals(credRevV1 + 1L, stateV2.credentialRevision)
-                release.countDown()
-                waitForChatIdle(ctrl)
-                assertEquals("API-key-only rotation must block old task cloud fallback (0 cloud hits)", 0, cloudHits.get())
-            }
+            // --- Scenario E (AndroidKeyStore API-key-only rotation): Same provider/URL/model, new API Key -> revision increments! ---
+            val stateV2 = app.modelConfigStore.saveConfig(cloudCfg, newApiKey = "sk-p372-e2e-v2").getOrThrow()
+            assertEquals(stateV1.config!!.computeFingerprint(), stateV2.config!!.computeFingerprint())
+            assertEquals(credRevV1 + 1L, stateV2.credentialRevision)
 
             assertEquals("Zero active cloud permits leaked", 0, app.modelRoutingPolicy.activePermitCount())
             Log.i(

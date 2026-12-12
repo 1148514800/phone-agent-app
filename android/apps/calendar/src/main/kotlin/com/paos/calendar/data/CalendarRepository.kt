@@ -107,7 +107,7 @@ class CalendarRepository(private val database: CalendarDatabase) {
                 }
 
                 val nowMs = System.currentTimeMillis()
-                val nowIso = Instant.ofEpochMilli(nowMs).toString()
+                val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), zoneId)
                 val entity = CalendarEventEntity(
                     eventId = UUID.randomUUID().toString(),
                     title = cleanTitle,
@@ -164,7 +164,7 @@ class CalendarRepository(private val database: CalendarDatabase) {
                 }
 
                 val nowMs = System.currentTimeMillis()
-                val nowIso = Instant.ofEpochMilli(nowMs).toString()
+                val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), zoneId)
                 val newRevision = existing.revision + 1L
                 val startIso = CalendarTimeUtils.formatIsoWithOffset(startInstant, zoneId)
                 val endIso = CalendarTimeUtils.formatIsoWithOffset(endInstant, zoneId)
@@ -281,7 +281,7 @@ class CalendarRepository(private val database: CalendarDatabase) {
 
                 // 3. Atomic insert of event + idempotency receipt
                 val nowMs = System.currentTimeMillis()
-                val nowIso = Instant.ofEpochMilli(nowMs).toString()
+                val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), zoneId)
                 val entity = CalendarEventEntity(
                     eventId = UUID.randomUUID().toString(),
                     title = cleanTitle,
@@ -443,7 +443,7 @@ class CalendarRepository(private val database: CalendarDatabase) {
 
                 // 5. Conditional revision update + atomic idempotency record
                 val nowMs = System.currentTimeMillis()
-                val nowIso = Instant.ofEpochMilli(nowMs).toString()
+                val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), targetZone)
                 val newRevision = existing.revision + 1L
 
                 val rows = eventDao.updateWithExpectedRevision(
@@ -488,6 +488,80 @@ class CalendarRepository(private val database: CalendarDatabase) {
                 }
                 val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
 
+                idempotencyDao.insert(
+                    CalendarIdempotencyRecordEntity(
+                        callerId = callerId,
+                        toolName = toolName,
+                        idempotencyKey = idempotencyKey,
+                        requestHash = canonicalArgsHash,
+                        responseJson = outputJson,
+                        createdAtEpochMs = nowMs
+                    )
+                )
+                IdempotentWriteResult(output = output, replayed = false)
+            }
+        }
+    }
+
+    suspend fun deleteEventManual(eventId: String): Boolean {
+        val cleanId = eventId.trim()
+        if (cleanId.isEmpty()) return false
+        return writeMutex.withLock {
+            database.withTransaction {
+                eventDao.deleteById(cleanId) > 0
+            }
+        }
+    }
+
+    /**
+     * Permanently deletes a single calendar event transactionally with persistent idempotency.
+     * Rejects with [AapErrorType.BUSINESS_REJECTED] when the event does not exist (zero false success).
+     */
+    suspend fun deleteEventIdempotent(
+        callerId: String,
+        toolName: String,
+        idempotencyKey: String,
+        canonicalArgsHash: String,
+        eventId: String
+    ): IdempotentWriteResult {
+        val cleanId = validateEventId(eventId)
+        return writeMutex.withLock {
+            database.withTransaction {
+                val existingIdem = idempotencyDao.find(callerId, toolName, idempotencyKey)
+                if (existingIdem != null) {
+                    if (existingIdem.requestHash == canonicalArgsHash) {
+                        val savedOutput = AapCodec.json.parseToJsonElement(existingIdem.responseJson).jsonObject
+                        return@withTransaction IdempotentWriteResult(output = savedOutput, replayed = true)
+                    } else {
+                        throw AapException(
+                            errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
+                            message = "Idempotency key '$idempotencyKey' was already used with different arguments",
+                            details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
+                        )
+                    }
+                }
+
+                val deletedRows = eventDao.deleteById(cleanId)
+                if (deletedRows == 0) {
+                    throw AapException(
+                        errorType = AapErrorType.BUSINESS_REJECTED,
+                        message = "Calendar event not found for eventId='$cleanId'",
+                        details = buildJsonObject {
+                            put("reason", "NOT_FOUND")
+                            put("eventId", cleanId)
+                            put("writeCommitted", false)
+                        }
+                    )
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), ZoneId.systemDefault())
+                val output = buildJsonObject {
+                    put("eventId", cleanId)
+                    put("deleted", true)
+                    put("deletedAt", nowIso)
+                }
+                val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
                 idempotencyDao.insert(
                     CalendarIdempotencyRecordEntity(
                         callerId = callerId,

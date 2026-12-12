@@ -15,8 +15,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Optional voice-to-text input (requested ONLY when user explicitly taps the microphone button) -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Recovers WorkManager schedules after device reboot (NO exact alarm or battery-exemption permissions!) -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
@@ -25,7 +23,7 @@
             <action android:name="com.paos.action.AAP_SERVICE" />
         </intent>
         <intent>
-            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+            <action android:name="com.paos.action.WAKE_AAP_APP" />
         </intent>
     </queries>
 

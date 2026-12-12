@@ -131,31 +131,9 @@ data class ModelAuthorizationSnapshot(
                 revoked = false,
                 snapshot = this
             )
-            ModelRoutingMode.LOCAL_FIRST -> {
-                if (!allowCloudFallbackInLocalFirst) {
-                    ModelPolicyDecision(
-                        allowed = false,
-                        reasonCode = when (origin) {
-                            ModelRequestOrigin.BACKGROUND_PROACTIVE_AI -> "LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED"
-                            ModelRequestOrigin.CONNECTION_TEST -> "LOCAL_FIRST_BLOCKS_CONNECTION_TEST"
-                            else -> "CLOUD_FALLBACK_NOT_AUTHORIZED"
-                        },
-                        revoked = false,
-                        snapshot = this
-                    )
-                } else {
-                    ModelPolicyDecision(
-                        allowed = true,
-                        reasonCode = "LOCAL_FIRST_CLOUD_AUTHORIZED",
-                        revoked = false,
-                        snapshot = this
-                    )
-                }
-            }
-            ModelRoutingMode.CLOUD,
-            ModelRoutingMode.AUTO -> ModelPolicyDecision(
+            ModelRoutingMode.CLOUD -> ModelPolicyDecision(
                 allowed = true,
-                reasonCode = if (routingMode == ModelRoutingMode.CLOUD) "CLOUD_MODE_AUTHORIZED" else "AUTO_CLOUD_AUTHORIZED",
+                reasonCode = "CLOUD_MODE_AUTHORIZED",
                 revoked = false,
                 snapshot = this
             )
@@ -201,18 +179,15 @@ data class TaskAuthorizationContext(
     fun denialReasonForOriginAtCreation(requestOrigin: ModelRequestOrigin): String = when (requestOrigin) {
         ModelRequestOrigin.FOREGROUND_FALLBACK -> when (createdRoutingMode) {
             ModelRoutingMode.LOCAL -> "TASK_CREATED_IN_LOCAL_MODE_NO_CLOUD_FALLBACK"
-            ModelRoutingMode.LOCAL_FIRST -> "TASK_CREATED_WITHOUT_CLOUD_FALLBACK_AUTH"
-            else -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
+            ModelRoutingMode.CLOUD -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
         }
         ModelRequestOrigin.BACKGROUND_PROACTIVE_AI -> when (createdRoutingMode) {
             ModelRoutingMode.LOCAL -> "STRICT_LOCAL_BACKGROUND_DEFERRED"
-            ModelRoutingMode.LOCAL_FIRST -> "LOCAL_FIRST_BACKGROUND_CLOUD_NOT_AUTHORIZED"
-            else -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
+            ModelRoutingMode.CLOUD -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
         }
         ModelRequestOrigin.CONNECTION_TEST -> when (createdRoutingMode) {
             ModelRoutingMode.LOCAL -> "STRICT_LOCAL_BLOCKS_CONNECTION_TEST"
-            ModelRoutingMode.LOCAL_FIRST -> "LOCAL_FIRST_BLOCKS_CONNECTION_TEST"
-            else -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
+            ModelRoutingMode.CLOUD -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
         }
         else -> "TASK_CREATED_WITHOUT_CLOUD_AUTH"
     }
@@ -633,11 +608,7 @@ class DefaultModelRoutingPolicy(
         val snap = effectiveSnapshotLocked()
         val boundFp = providerFingerprintOverride ?: snap.cloudProviderFingerprint
         val cloudAllowed = snap.isCloudAllowedFor(origin, expectedProviderFingerprint = boundFp).allowed
-        val fallbackAllowed = origin != ModelRequestOrigin.BACKGROUND_PROACTIVE_AI &&
-            origin != ModelRequestOrigin.CONNECTION_TEST &&
-            !snap.privacyRequiresLocalOnly &&
-            (snap.routingMode == ModelRoutingMode.AUTO ||
-                (snap.routingMode == ModelRoutingMode.LOCAL_FIRST && snap.allowCloudFallbackInLocalFirst))
+        val fallbackAllowed = false
         TaskAuthorizationHandle(
             TaskAuthorizationContext(
                 taskRunId = taskRunId,

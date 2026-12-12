@@ -582,8 +582,8 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
             assertEquals(ExecutionRouteTarget.CLOUD_LLM, app.sessionController.messages.value.last().modelSourceTarget)
             assertEquals(1, cloudHits.get())
 
-            // 2. AUTO mode -> simple task goes Local AI (0 extra cloud hits), complex planning goes Cloud AI (+1 cloud hit)
-            app.localModelManager.updateRoutingMode(ModelRoutingMode.AUTO)
+            // 2. LOCAL mode -> simple chat goes Local AI (0 extra cloud hits), unsupported write is blocked (0 extra cloud hits)
+            app.localModelManager.updateRoutingMode(ModelRoutingMode.LOCAL)
             app.sessionController.startNewChat()
             app.sessionController.sendMessage("你好，简短打个招呼")
             waitForChatIdle()
@@ -591,31 +591,13 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
             assertEquals(1, cloudHits.get())
 
             app.sessionController.startNewChat()
-            app.sessionController.sendMessage("根据我的项目笔记、未完成待办和明天的日程，制定明天的工作计划并保存一条总结笔记")
-            waitForChatIdle()
-            assertEquals(ExecutionRouteTarget.CLOUD_LLM, app.sessionController.messages.value.last().modelSourceTarget)
-            assertEquals(2, cloudHits.get())
-
-            // 3. LOCAL_FIRST mode -> unauthorized fallback blocks unsupported write (0 cloud hits, zero write);
-            //    authorized fallback routes to Cloud (+1 cloud hit)!
-            app.localModelManager.updateRoutingMode(ModelRoutingMode.LOCAL_FIRST)
-            app.localModelManager.updateConfig { it.copy(allowCloudFallbackInLocalFirst = false) }
-            app.sessionController.startNewChat()
             app.sessionController.sendMessage("帮我新建一条笔记记录会议纪要")
             waitForChatIdle()
             assertEquals(ExecutionRouteTarget.BLOCKED, app.sessionController.lastRoutingDecision.value?.target)
-            assertEquals("CLOUD_FALLBACK_NOT_AUTHORIZED", app.sessionController.lastRoutingDecision.value?.reasonCode)
-            assertEquals(2, cloudHits.get())
+            assertEquals("LOCAL_WRITE_UNSUPPORTED", app.sessionController.lastRoutingDecision.value?.reasonCode)
+            assertEquals(1, cloudHits.get())
 
-            app.localModelManager.updateConfig { it.copy(allowCloudFallbackInLocalFirst = true) }
-            app.sessionController.startNewChat()
-            app.sessionController.sendMessage("帮我新建一条笔记记录会议纪要")
-            waitForChatIdle()
-            assertEquals(ExecutionRouteTarget.CLOUD_LLM, app.sessionController.messages.value.last().modelSourceTarget)
-            assertEquals(3, cloudHits.get())
-
-            // 4. Verify Compose UI renders Settings (Model Running Mode + On-Device Local Model Card) & Chat Source Badge
-            app.localModelManager.updateRoutingMode(ModelRoutingMode.LOCAL)
+            // 3. Verify Compose UI renders Local Mode Banner & Chat Source Badge
             app.sessionController.startNewChat()
             app.sessionController.sendMessage("你好")
             waitForChatIdle()

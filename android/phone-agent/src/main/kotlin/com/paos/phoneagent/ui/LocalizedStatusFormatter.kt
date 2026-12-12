@@ -198,8 +198,6 @@ object LocalizedStatusFormatter {
     fun routingModeLabel(mode: ModelRoutingMode): String = when (mode) {
         ModelRoutingMode.CLOUD -> stringResource(R.string.routing_mode_cloud)
         ModelRoutingMode.LOCAL -> stringResource(R.string.routing_mode_local)
-        ModelRoutingMode.AUTO -> stringResource(R.string.routing_mode_auto)
-        ModelRoutingMode.LOCAL_FIRST -> stringResource(R.string.routing_mode_local_first)
     }
 
     @Composable

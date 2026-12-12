@@ -93,6 +93,9 @@ interface TodoDao {
         updatedAtIso: String,
         completedAtIso: String
     ): Int
+
+    @Query("DELETE FROM todos WHERE todoId = :todoId")
+    suspend fun deleteById(todoId: String): Int
 }
 
 @Dao

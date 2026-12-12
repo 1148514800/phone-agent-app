@@ -140,6 +140,7 @@ data class CloudEgressPromptRequest(
 
 enum class CloudEgressPromptDecision {
     ALLOW_ONCE,
+    ALLOW_ALWAYS,
     DENY
 }
 

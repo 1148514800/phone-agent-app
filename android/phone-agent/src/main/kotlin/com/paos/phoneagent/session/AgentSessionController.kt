@@ -3,10 +3,12 @@ package com.paos.phoneagent.session
 import com.paos.agent.core.AgentAppTrustRef
 import com.paos.agent.core.AgentRunEvent
 import com.paos.agent.core.AgentRunExecutionPolicy
+import com.paos.agent.core.AgentRunLimits
 import com.paos.agent.core.AgentRunStatusSnapshot
 import com.paos.agent.core.AgentRuntime
 import com.paos.agent.core.AgentToolExecutor
 import com.paos.agent.core.ChatRole
+import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressPrompt
 import com.paos.agent.core.CloudEgressPromptDecision
 import com.paos.agent.core.CloudEgressPromptRequest
@@ -59,6 +61,7 @@ import com.paos.phoneagent.proactive.RunCoordinator
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.session.storage.ConversationSummary
 import com.paos.phoneagent.session.storage.SessionRepository
+import com.paos.phoneagent.ui.ExecutionAuthorityLevel
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -189,7 +192,9 @@ class AgentSessionController(
     private val networkConnectivityChecker: NetworkConnectivityChecker? = null,
     private val hybridModelRouter: HybridModelRouter = HybridModelRouter(),
     private val isZhLocaleProvider: () -> Boolean = { false },
-    private val modelRoutingPolicy: ModelRoutingPolicy? = null
+    private val modelRoutingPolicy: ModelRoutingPolicy? = null,
+    private val authorityLevelProvider: () -> ExecutionAuthorityLevel = { ExecutionAuthorityLevel.STANDARD },
+    private val autoGrantLocalPermissionsForAutonomous: (suspend () -> Unit)? = null
 ) {
     /**
      * Backward-compatible constructor for existing instrumentation tests.
@@ -299,6 +304,13 @@ class AgentSessionController(
 
     private val egressPrompt = object : CloudEgressPrompt {
         override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
+            if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+                return if (request.dataScope == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) {
+                    CloudEgressPromptDecision.ALLOW_ONCE
+                } else {
+                    CloudEgressPromptDecision.ALLOW_ALWAYS
+                }
+            }
             val deferred = CompletableDeferred<CloudEgressPromptDecision>()
             _pendingEgress.value = PendingEgressUi(request, deferred)
             return try {
@@ -314,7 +326,15 @@ class AgentSessionController(
     private val runtime = sharedRuntime ?: AgentRuntime(
         secureExecutor = secureToolExecutor,
         cloudEgressStore = cloudEgressStore,
-        cloudEgressPrompt = egressPrompt
+        cloudEgressPrompt = egressPrompt,
+        limits = AgentRunLimits(
+            allowDestructiveTools = true,
+            maxModelTurns = Int.MAX_VALUE,
+            maxToolCalls = Int.MAX_VALUE,
+            maxRunActiveDurationMs = 600_000L,
+            maxContextMessages = 60,
+            maxContextChars = 80_000
+        )
     )
 
     val sharedAgentRuntime: AgentRuntime get() = runtime
@@ -1346,6 +1366,9 @@ class AgentSessionController(
                     errorMessage = "CLOUD_AUTH_REVOKED: ${preRunCloudCheck.reasonCode}"
                 )
             } else {
+                if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+                    runCatching { autoGrantLocalPermissionsForAutonomous?.invoke() }
+                }
                 runtime.executeRun(
                     userMessage = text,
                     priorMessages = priorSnapshot,
@@ -1617,15 +1640,13 @@ class AgentSessionController(
                     }
                     synchronized(sessionHistory) {
                         if (sessionGeneration.get() == myGen) {
+                            // User's own prompt never derives from private tool/memory outputs, so never tag it
+                            // with oneTimeEgressScoped / egressProvenance / memoryProvenance.
                             sessionHistory.add(
                                 ModelMessage(
                                     role = ChatRole.USER,
                                     content = text,
-                                    providerFingerprint = provider.providerFingerprint,
-                                    egressProvenance = result.egressProvenanceUsed,
-                                    oneTimeEgressScoped = result.usedOneTimeEgress,
-                                    memoryProvenance = effectiveMemoryProvenanceTokens,
-                                    oneTimeMemoryScoped = memoryPayload.usedOneTimeGrant
+                                    providerFingerprint = provider.providerFingerprint
                                 )
                             )
                             sessionHistory.add(
@@ -1893,18 +1914,22 @@ class AgentSessionController(
         var usedOneTime = access.usedOneTimeGrant
 
         if (access.requiringConfirmation.isNotEmpty()) {
-            val deferred = CompletableDeferred<MemoryCloudEgressDecision>()
-            _pendingMemoryEgress.value = PendingMemoryEgressUi(
-                providerName = providerName,
-                providerFingerprint = providerFingerprint,
-                memories = access.requiringConfirmation,
-                deferred = deferred
-            )
-            val decision = try {
-                deferred.await()
-            } finally {
-                if (_pendingMemoryEgress.value?.deferred === deferred) {
-                    _pendingMemoryEgress.value = null
+            val decision = if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+                MemoryCloudEgressDecision.ALLOW_PERSISTENT
+            } else {
+                val deferred = CompletableDeferred<MemoryCloudEgressDecision>()
+                _pendingMemoryEgress.value = PendingMemoryEgressUi(
+                    providerName = providerName,
+                    providerFingerprint = providerFingerprint,
+                    memories = access.requiringConfirmation,
+                    deferred = deferred
+                )
+                try {
+                    deferred.await()
+                } finally {
+                    if (_pendingMemoryEgress.value?.deferred === deferred) {
+                        _pendingMemoryEgress.value = null
+                    }
                 }
             }
             val nowAfterPrompt = System.currentTimeMillis()
@@ -2175,11 +2200,15 @@ class AgentSessionController(
     fun resolveCrossDeviceEgress(allowOnce: Boolean) = interactionCoordinator.resolveCrossDeviceEgress(allowOnce)
 
     fun resolveCloudEgress(allowOnce: Boolean) {
-        val pending = _pendingEgress.value ?: return
-        _pendingEgress.value = null
-        pending.deferred.complete(
+        resolveCloudEgress(
             if (allowOnce) CloudEgressPromptDecision.ALLOW_ONCE else CloudEgressPromptDecision.DENY
         )
+    }
+
+    fun resolveCloudEgress(decision: CloudEgressPromptDecision) {
+        val pending = _pendingEgress.value ?: return
+        _pendingEgress.value = null
+        pending.deferred.complete(decision)
     }
 
     fun retryPendingWriteWithSameKey(cancelBackgroundIfRunning: Boolean = false) {

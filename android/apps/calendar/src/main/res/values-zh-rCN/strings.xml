@@ -29,6 +29,10 @@
     <string name="calendar_btn_cancel">取消</string>
     <string name="calendar_btn_close">关闭</string>
     <string name="calendar_btn_edit">编辑</string>
+    <string name="calendar_btn_delete">删除</string>
+    <string name="calendar_cd_delete_event">删除日程</string>
+    <string name="calendar_delete_confirm_title">确认删除日程？</string>
+    <string name="calendar_delete_confirm_body">确定永久删除“%1$s”吗？此操作无法撤销。</string>
 
     <string name="calendar_detail_time_label">时间</string>
     <string name="calendar_detail_timezone_label">时区</string>

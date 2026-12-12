@@ -20,9 +20,6 @@ import com.paos.locale.AppLocaleManager
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.phoneagent.session.storage.SessionDatabase
 import com.paos.phoneagent.ui.MainActivity
-import com.paos.phoneagent.voice.SpeechRecognitionEngine
-import com.paos.phoneagent.voice.VoiceNoticeCode
-import com.paos.phoneagent.voice.VoiceRecognitionBackend
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -68,8 +65,6 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
     @After
     fun cleanup() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PhoneAgentApplication
-        app.testSpeechEngineOverride = null
-        app.testVoicePermissionOverride = null
         app.pendingWriteJournal.clear()
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             AppLocaleManager.applyOption(AppLanguageOption.FOLLOW_SYSTEM)
@@ -464,80 +459,6 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
             assertEquals(sentinelOp.operationId, app.pendingWriteJournal.load()!!.operationId)
         } finally {
             mockServer.close()
-        }
-    }
-
-    @Test
-    fun test3VoiceInputPermissionDeniedUnavailableFillWithoutAutoSendAndCancel() {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PhoneAgentApplication
-        var currentBackend = VoiceRecognitionBackend.ON_DEVICE
-        var finalCallback: ((String) -> Unit)? = null
-
-        app.testSpeechEngineOverride = object : SpeechRecognitionEngine {
-            override fun detectBackend() = currentBackend
-            override fun startListening(
-                languageTag: String,
-                preferOnDevice: Boolean,
-                onReady: () -> Unit,
-                onPartial: (String) -> Unit,
-                onFinalResult: (String) -> Unit,
-                onError: (VoiceNoticeCode) -> Unit
-            ) {
-                finalCallback = onFinalResult
-                onReady()
-                onPartial("识别中草稿")
-            }
-            override fun stopListening() {
-                finalCallback?.invoke("明天九点开项目会")
-            }
-            override fun cancel() = Unit
-            override fun release() = Unit
-        }
-
-        // Navigate away & back so ChatHomeTab picks up testSpeechEngineOverride cleanly
-        composeRule.onNodeWithTag("tab_settings").performClick()
-        composeRule.onNodeWithTag("tab_chat").performClick()
-        composeRule.waitUntil(5_000L) {
-            composeRule.onAllNodesWithTag("btn_voice_input").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // 1. Permission denied -> notice shown
-        app.testVoicePermissionOverride = false
-        composeRule.onNodeWithTag("btn_voice_input").performClick()
-        composeRule.waitUntil(5_000L) {
-            composeRule.onAllNodesWithTag("bar_voice_notice").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // 2. Service unavailable -> graceful fallback notice
-        app.testVoicePermissionOverride = true
-        currentBackend = VoiceRecognitionBackend.UNAVAILABLE
-        composeRule.onNodeWithTag("btn_voice_input").performClick()
-        composeRule.waitUntil(5_000L) {
-            composeRule.onAllNodesWithTag("bar_voice_notice").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // 3. On-device recognition -> fills composer input WITHOUT auto-sending!
-        currentBackend = VoiceRecognitionBackend.ON_DEVICE
-        val msgsBefore = app.sessionController.messages.value.size
-        composeRule.onNodeWithTag("btn_voice_input").performClick()
-        composeRule.waitUntil(5_000L) {
-            composeRule.onAllNodesWithTag("bar_voice_listening").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithTag("btn_voice_done").performClick()
-        composeRule.waitUntil(5_000L) {
-            composeRule.onAllNodesWithTag("bar_voice_listening").fetchSemanticsNodes().isEmpty()
-        }
-        composeRule.onNodeWithTag("input_chat_message").assertTextContains("明天九点开项目会")
-        assertEquals("Voice transcript MUST NOT auto-send messages!", msgsBefore, app.sessionController.messages.value.size)
-
-        // 4. Cancel listening -> cleanly returns to idle
-        composeRule.onNodeWithTag("btn_voice_input").performClick()
-        composeRule.waitUntil(5_000L) {
-            composeRule.onAllNodesWithTag("bar_voice_listening").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithTag("btn_voice_cancel").performClick()
-        composeRule.waitUntil(5_000L) {
-            composeRule.onAllNodesWithTag("bar_voice_listening").fetchSemanticsNodes().isEmpty()
         }
     }
 }

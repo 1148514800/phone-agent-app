@@ -196,6 +196,7 @@ fun UnifiedPermissionCenterScreen(
                             )
                         } else {
                             grantedEntries.forEach { (app, perms) ->
+                                val simpleMode = LocalSimpleMode.current
                                 Text(app.appName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                                 perms.forEach { perm ->
                                     Row(
@@ -203,7 +204,12 @@ fun UnifiedPermissionCenterScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(perm, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            text = FriendlyLabels.permissionLabel(perm, simpleMode),
+                                            fontFamily = if (simpleMode) FontFamily.Default else FontFamily.Monospace,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                         TextButton(
                                             onClick = { gateway.permissionStore.revoke(app.identity, perm) },
                                             modifier = Modifier.testTag("btn_perm_center_revoke_local_${app.appId}_$perm")

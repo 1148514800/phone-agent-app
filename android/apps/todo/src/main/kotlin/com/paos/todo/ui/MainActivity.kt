@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,10 +26,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -117,6 +121,7 @@ private fun TodoHomeScreen(repository: TodoRepository) {
     var statusFilter by rememberSaveable { mutableStateOf(TodoValues.STATUS_ALL) }
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var selectedTodoId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteTodo by remember { mutableStateOf<TodoEntity?>(null) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var currentLang by remember { mutableStateOf(AppLocaleManager.currentOption()) }
 
@@ -178,6 +183,8 @@ private fun TodoHomeScreen(repository: TodoRepository) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .testTag("screen_todo_home"),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -247,7 +254,8 @@ private fun TodoHomeScreen(repository: TodoRepository) {
                                         repository.completeTodoManual(todo.todoId)
                                     }
                                 }
-                            }
+                            },
+                            onRequestDelete = { pendingDeleteTodo = todo }
                         )
                     }
                     item { Spacer(Modifier.height(72.dp)) }
@@ -284,6 +292,43 @@ private fun TodoHomeScreen(repository: TodoRepository) {
                     withContext(Dispatchers.IO) {
                         repository.completeTodoManual(selectedTodo.todoId)
                     }
+                }
+            },
+            onRequestDelete = { pendingDeleteTodo = selectedTodo }
+        )
+    }
+
+    pendingDeleteTodo?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTodo = null },
+            modifier = Modifier.testTag("dialog_delete_todo_confirm"),
+            title = { Text(stringResource(R.string.todo_delete_confirm_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.todo_delete_confirm_body, target.title)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                repository.deleteTodoManual(target.todoId)
+                            }
+                            if (selectedTodoId == target.todoId) {
+                                selectedTodoId = null
+                            }
+                            pendingDeleteTodo = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C)),
+                    modifier = Modifier.testTag("btn_confirm_delete_todo")
+                ) {
+                    Text(stringResource(R.string.todo_btn_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteTodo = null },
+                    modifier = Modifier.testTag("btn_cancel_delete_todo")
+                ) {
+                    Text(stringResource(R.string.todo_btn_cancel))
                 }
             }
         )
@@ -322,7 +367,8 @@ private fun SummaryMetric(label: String, count: Int, color: Color) {
 private fun TodoRowCard(
     todo: TodoEntity,
     onClick: () -> Unit,
-    onComplete: () -> Unit
+    onComplete: () -> Unit,
+    onRequestDelete: () -> Unit
 ) {
     val isCompleted = todo.status == TodoValues.STATUS_COMPLETED
     val priorityColor = when (todo.priority) {
@@ -390,6 +436,17 @@ private fun TodoRowCard(
                         )
                     }
                 }
+            }
+            IconButton(
+                onClick = onRequestDelete,
+                modifier = Modifier.size(32.dp).testTag("btn_delete_todo_${todo.todoId}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = stringResource(R.string.todo_cd_delete),
+                    tint = Color(0xFFB91C1C),
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
@@ -490,7 +547,8 @@ private fun CreateTodoDialog(
 private fun TodoDetailDialog(
     todo: TodoEntity,
     onDismiss: () -> Unit,
-    onComplete: () -> Unit
+    onComplete: () -> Unit,
+    onRequestDelete: () -> Unit
 ) {
     val context = LocalContext.current
     val isCompleted = todo.status == TodoValues.STATUS_COMPLETED
@@ -544,9 +602,17 @@ private fun TodoDetailDialog(
             }
         },
         confirmButton = {
-            if (!isCompleted) {
-                Button(onClick = onComplete, modifier = Modifier.testTag("btn_detail_complete")) {
-                    Text(stringResource(R.string.todo_btn_mark_completed))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = onRequestDelete,
+                    modifier = Modifier.testTag("btn_detail_delete_todo")
+                ) {
+                    Text(stringResource(R.string.todo_btn_delete), color = Color(0xFFB91C1C))
+                }
+                if (!isCompleted) {
+                    Button(onClick = onComplete, modifier = Modifier.testTag("btn_detail_complete")) {
+                        Text(stringResource(R.string.todo_btn_mark_completed))
+                    }
                 }
             }
         },

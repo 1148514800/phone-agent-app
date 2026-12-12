@@ -21,8 +21,14 @@ open class LocalModelSettingsStore(context: Context?) {
 
     open fun loadConfig(): LocalModelConfig {
         val raw = prefs?.getString(KEY_CONFIG, null) ?: return LocalModelConfig()
+        // Gracefully migrate legacy persisted AUTO / LOCAL_FIRST routingMode values to CLOUD
+        val migrated = raw
+            .replace("\"routingMode\":\"AUTO\"", "\"routingMode\":\"CLOUD\"")
+            .replace("\"routingMode\":\"LOCAL_FIRST\"", "\"routingMode\":\"CLOUD\"")
+            .replace("\"routingMode\": \"AUTO\"", "\"routingMode\": \"CLOUD\"")
+            .replace("\"routingMode\": \"LOCAL_FIRST\"", "\"routingMode\": \"CLOUD\"")
         return runCatching {
-            json.decodeFromString(LocalModelConfig.serializer(), raw)
+            json.decodeFromString(LocalModelConfig.serializer(), migrated)
         }.getOrDefault(LocalModelConfig())
     }
 

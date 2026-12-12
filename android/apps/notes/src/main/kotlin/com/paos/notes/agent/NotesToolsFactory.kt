@@ -25,6 +25,7 @@ object NotesToolsFactory {
 
     const val PERM_READ = "notes.read"
     const val PERM_WRITE = "notes.write"
+    const val PERM_DELETE = "notes.delete"
 
     fun createDispatcher(repository: NotesRepository): AapDispatcher {
         val createDescriptor = ToolDescriptor(
@@ -168,6 +169,36 @@ object NotesToolsFactory {
             outputDataClassification = DataClassification.PRIVATE_CONTENT
         )
 
+        val deleteDescriptor = ToolDescriptor(
+            name = "notes.delete",
+            description = "Permanently delete a single note by noteId.",
+            inputSchema = buildJsonObject {
+                put("type", "object")
+                put("required", JsonArray(listOf(JsonPrimitive("noteId"))))
+                put("additionalProperties", false)
+                put("properties", buildJsonObject {
+                    put("noteId", buildJsonObject { put("type", "string"); put("minLength", 1); put("maxLength", 64) })
+                })
+            },
+            outputSchema = buildJsonObject {
+                put("type", "object")
+                put(
+                    "required",
+                    JsonArray(listOf(JsonPrimitive("noteId"), JsonPrimitive("deleted"), JsonPrimitive("deletedAt")))
+                )
+                put("additionalProperties", false)
+                put("properties", buildJsonObject {
+                    put("noteId", buildJsonObject { put("type", "string") })
+                    put("deleted", buildJsonObject { put("type", "boolean") })
+                    put("deletedAt", buildJsonObject { put("type", "string") })
+                })
+            },
+            requiredPermissions = listOf(PERM_DELETE),
+            sideEffect = SideEffect.DESTRUCTIVE,
+            idempotency = IdempotencySpec(required = true, scope = "caller+tool+key"),
+            outputDataClassification = DataClassification.METADATA
+        )
+
         return AgentAppRegistry.builder(APP_ID, APP_NAME, APP_VERSION)
             .registerTool(createDescriptor) { ctx ->
                 val title = ctx.arguments.getValue("title").jsonPrimitive.content
@@ -225,6 +256,19 @@ object NotesToolsFactory {
                     put("updatedAt", note.updatedAtIso)
                 }
                 ToolExecutionOutcome(output = out)
+            }
+            .registerTool(deleteDescriptor) { ctx ->
+                val noteId = ctx.arguments.getValue("noteId").jsonPrimitive.content
+                val key = ctx.idempotencyKey
+                    ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Missing idempotencyKey")
+                val result = repository.deleteNoteIdempotent(
+                    callerId = ctx.caller.callerId,
+                    toolName = ctx.toolName,
+                    idempotencyKey = key,
+                    canonicalArgsHash = ctx.canonicalArgsHash,
+                    noteId = noteId
+                )
+                ToolExecutionOutcome(output = result.output, replayed = result.replayed)
             }
             .build()
             .toDispatcher()

@@ -232,8 +232,10 @@ fun TasksTabScreen(
                                 )
                             }
                             if (fgPendingApproval != null) {
+                                val simpleMode = LocalSimpleMode.current
+                                val toolDisp = FriendlyLabels.toolLabel(fgPendingApproval.request.aapToolName, simpleMode)
                                 Text(
-                                    text = stringResource(R.string.tasks_running_waiting_approval, fgPendingApproval.request.aapToolName),
+                                    text = stringResource(R.string.tasks_running_waiting_approval, toolDisp),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = paosWarningContentColor(),
                                     fontWeight = FontWeight.SemiBold
@@ -984,8 +986,10 @@ private fun TaskEditorDialog(
                                     selectedToolKeys = if (isChecked) selectedToolKeys + key else selectedToolKeys - key
                                 }
                             )
+                            val simpleMode = LocalSimpleMode.current
+                            val toolDisp = FriendlyLabels.toolLabel(tool.aapToolName, simpleMode)
                             Text(
-                                text = "${tool.trustRef.appName}: ${tool.aapToolName}",
+                                text = "${tool.trustRef.appName}: $toolDisp",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -1034,8 +1038,9 @@ private fun TaskEditorDialog(
                                     },
                                     modifier = Modifier.testTag("chk_task_mem_${mem.memoryId}")
                                 )
+                                val simpleMode = LocalSimpleMode.current
                                 Text(
-                                    text = "${mem.subject} (r${mem.revision})",
+                                    text = if (simpleMode) mem.subject else "${mem.subject} (r${mem.revision})",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }

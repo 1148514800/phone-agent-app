@@ -36,4 +36,8 @@
     <string name="todo_detail_no_description">（无描述）</string>
     <string name="todo_detail_created">创建时间：%1$s</string>
     <string name="todo_detail_completed">完成时间：%1$s</string>
+    <string name="todo_cd_delete">删除待办</string>
+    <string name="todo_btn_delete">删除</string>
+    <string name="todo_delete_confirm_title">确认删除待办？</string>
+    <string name="todo_delete_confirm_body">确定永久删除“%1$s”吗？此操作无法撤销。</string>
 </resources>

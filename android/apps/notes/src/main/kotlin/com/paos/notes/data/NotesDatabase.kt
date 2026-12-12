@@ -51,6 +51,9 @@ interface NoteDao {
 
     @Query("SELECT * FROM notes WHERE noteId = :noteId LIMIT 1")
     suspend fun getById(noteId: String): NoteEntity?
+
+    @Query("DELETE FROM notes WHERE noteId = :noteId")
+    suspend fun deleteById(noteId: String): Int
 }
 
 @Dao

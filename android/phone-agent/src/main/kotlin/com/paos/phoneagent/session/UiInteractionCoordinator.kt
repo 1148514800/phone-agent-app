@@ -3,6 +3,8 @@ package com.paos.phoneagent.session
 import com.paos.agent.core.ApprovalGate
 import com.paos.agent.core.ApprovalReceipt
 import com.paos.agent.core.ApprovalRequest
+import com.paos.phoneagent.ui.ExecutionAuthorityLevel
+import com.paos.protocol.SideEffect
 import com.paos.transport.https.CrossDeviceEgressPrompt
 import com.paos.transport.https.CrossDeviceEgressPromptRequest
 import kotlinx.coroutines.CompletableDeferred
@@ -30,7 +32,9 @@ data class PendingCrossDeviceEgressUi(
  *
  * Serializes modal prompts cleanly and dismisses immediately on coroutine cancellation or timeout.
  */
-class SharedUiInteractionCoordinator : ApprovalGate, CrossDeviceEgressPrompt {
+class SharedUiInteractionCoordinator(
+    private val authorityLevelProvider: () -> ExecutionAuthorityLevel = { ExecutionAuthorityLevel.STANDARD }
+) : ApprovalGate, CrossDeviceEgressPrompt {
     private val approvalPromptMutex = Mutex()
     private val egressPromptMutex = Mutex()
 
@@ -40,8 +44,19 @@ class SharedUiInteractionCoordinator : ApprovalGate, CrossDeviceEgressPrompt {
     private val _pendingCrossDeviceEgress = MutableStateFlow<PendingCrossDeviceEgressUi?>(null)
     val pendingCrossDeviceEgress: StateFlow<PendingCrossDeviceEgressUi?> = _pendingCrossDeviceEgress.asStateFlow()
 
-    override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt =
-        approvalPromptMutex.withLock {
+    override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
+        val isLocalAgent = request.callerNamespace == "local:agent" ||
+            request.callerNamespace.startsWith("local:agent:")
+        if (isLocalAgent) {
+            when (authorityLevelProvider()) {
+                ExecutionAuthorityLevel.FULL_AUTONOMOUS -> return request.approve()
+                ExecutionAuthorityLevel.AUTO_APPROVE_WRITES -> {
+                    if (request.sideEffect == SideEffect.WRITE) return request.approve()
+                }
+                ExecutionAuthorityLevel.STANDARD -> Unit
+            }
+        }
+        return approvalPromptMutex.withLock {
             val deferred = CompletableDeferred<ApprovalReceipt>()
             _pendingApproval.value = PendingApprovalUi(request, deferred)
             try {
@@ -52,6 +67,7 @@ class SharedUiInteractionCoordinator : ApprovalGate, CrossDeviceEgressPrompt {
                 }
             }
         }
+    }
 
     override suspend fun requestOneTimeCrossDeviceEgress(request: CrossDeviceEgressPromptRequest): Boolean =
         egressPromptMutex.withLock {

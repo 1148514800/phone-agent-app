@@ -486,11 +486,13 @@ private fun MemoryListCard(
                         )
                     }
                 }
-                Text(
-                    text = "r${entry.revision}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (!LocalSimpleMode.current) {
+                    Text(
+                        text = "r${entry.revision}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Text(
                 text = entry.subject,
@@ -841,9 +843,10 @@ fun UsedMemoriesInlineCard(
             )
         }
         if (expanded) {
+            val simpleMode = LocalSimpleMode.current
             usedMemories.forEach { ref ->
                 Text(
-                    text = "• [${ref.category}] ${ref.subject} (r${ref.revision})",
+                    text = if (simpleMode) "• ${ref.subject}" else "• [${ref.category}] ${ref.subject} (r${ref.revision})",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF14532D)
                 )
