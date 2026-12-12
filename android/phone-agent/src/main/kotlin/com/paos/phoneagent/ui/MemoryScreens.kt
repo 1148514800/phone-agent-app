@@ -72,6 +72,7 @@ import com.paos.memory.MemoryGrantScope
 import com.paos.memory.MemoryLifecycleManager
 import com.paos.memory.MemorySourceType
 import com.paos.memory.MemoryStatus
+import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
 import com.paos.phoneagent.memory.MemorySettingsStore
 import com.paos.phoneagent.memory.RoomMemoryRepository
@@ -382,6 +383,8 @@ fun MemoryManagementScreen(
     }
 
     if (detailEntry != null) {
+        val memContext = LocalContext.current
+        val paosApp = memContext.applicationContext as? PhoneAgentApplication
         val entryGrants = grants.filter { it.memoryId == detailEntry.memoryId }
         MemoryDetailDialog(
             entry = detailEntry,
@@ -391,7 +394,9 @@ fun MemoryManagementScreen(
                 val fp = modelState.config?.computeFingerprint() ?: return@MemoryDetailDialog
                 scope.launch {
                     withContext(Dispatchers.IO) {
-                        if (enabled) {
+                        if (paosApp != null) {
+                            paosApp.userSetMemoryCloudAccess(detailEntry.memoryId, fp, enabled)
+                        } else if (enabled) {
                             memoryManager.grantForegroundCloudAccess(detailEntry.memoryId, fp)
                         } else {
                             memoryManager.revokeForegroundGrant(detailEntry.memoryId, fp)
@@ -402,6 +407,7 @@ fun MemoryManagementScreen(
             onRevokeAllGrants = {
                 scope.launch {
                     withContext(Dispatchers.IO) {
+                        paosApp?.autonomousGrantLedger?.recordUserMemoryCloudRevoked(detailEntry.memoryId)
                         memoryManager.revokeAllGrantsForMemory(detailEntry.memoryId)
                     }
                 }

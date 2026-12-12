@@ -68,6 +68,7 @@ import com.paos.gateway.CallHistoryEntry
 import com.paos.gateway.DiscoveredApp
 import com.paos.gateway.RejectedEndpoint
 import com.paos.gateway.TrustedAppIdentity
+import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
 import com.paos.phoneagent.security.ModelConfigState
 import com.paos.protocol.DataClassification
@@ -454,8 +455,14 @@ fun AppsCenterTab(
                                         Switch(
                                             checked = summaryAllowed,
                                             onCheckedChange = { enabled ->
-                                                if (enabled) cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
-                                                else cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
+                                                val paosApp = context.applicationContext as? PhoneAgentApplication
+                                                if (paosApp != null) {
+                                                    paosApp.userSetCloudEgress(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY, enabled)
+                                                } else if (enabled) {
+                                                    cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
+                                                } else {
+                                                    cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
+                                                }
                                             },
                                             modifier = Modifier.testTag("switch_egress_${app.appId}_summary")
                                         )
@@ -474,8 +481,14 @@ fun AppsCenterTab(
                                         Switch(
                                             checked = contentAllowed,
                                             onCheckedChange = { enabled ->
-                                                if (enabled) cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
-                                                else cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                                val paosApp = context.applicationContext as? PhoneAgentApplication
+                                                if (paosApp != null) {
+                                                    paosApp.userSetCloudEgress(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT, enabled)
+                                                } else if (enabled) {
+                                                    cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                                } else {
+                                                    cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                                }
                                             },
                                             modifier = Modifier.testTag("switch_egress_${app.appId}_content")
                                         )
@@ -633,7 +646,8 @@ fun AppDetailScreen(
             item {
                 CapabilityGroupCard(
                     title = stringResource(R.string.app_detail_read_tools_title, readTools.size),
-                    tools = readTools
+                    tools = readTools,
+                    headerTestTag = "header_detail_read_tools"
                 )
             }
 
@@ -641,7 +655,8 @@ fun AppDetailScreen(
             item {
                 CapabilityGroupCard(
                     title = stringResource(R.string.app_detail_write_tools_title, writeTools.size),
-                    tools = writeTools
+                    tools = writeTools,
+                    headerTestTag = "header_detail_write_tools"
                 )
             }
 
@@ -699,8 +714,14 @@ fun AppDetailScreen(
                                 Switch(
                                     checked = summaryKey in egressGrants,
                                     onCheckedChange = { enabled ->
-                                        if (enabled) cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
-                                        else cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
+                                        val paosApp = context.applicationContext as? PhoneAgentApplication
+                                        if (paosApp != null) {
+                                            paosApp.userSetCloudEgress(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY, enabled)
+                                        } else if (enabled) {
+                                            cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
+                                        } else {
+                                            cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
+                                        }
                                     }
                                 )
                             }
@@ -713,8 +734,14 @@ fun AppDetailScreen(
                                 Switch(
                                     checked = contentKey in egressGrants,
                                     onCheckedChange = { enabled ->
-                                        if (enabled) cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
-                                        else cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                        val paosApp = context.applicationContext as? PhoneAgentApplication
+                                        if (paosApp != null) {
+                                            paosApp.userSetCloudEgress(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT, enabled)
+                                        } else if (enabled) {
+                                            cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                        } else {
+                                            cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                        }
                                     }
                                 )
                             }
@@ -785,10 +812,11 @@ fun AppDetailScreen(
 @Composable
 private fun CapabilityGroupCard(
     title: String,
-    tools: List<ToolDescriptor>
+    tools: List<ToolDescriptor>,
+    headerTestTag: String? = null
 ) {
     val simpleMode = LocalSimpleMode.current
-    CollapsibleSectionCard(title = title, defaultExpanded = false) {
+    CollapsibleSectionCard(title = title, defaultExpanded = false, headerTestTag = headerTestTag) {
         if (tools.isEmpty()) {
             Text(
                 stringResource(R.string.app_detail_tools_empty),

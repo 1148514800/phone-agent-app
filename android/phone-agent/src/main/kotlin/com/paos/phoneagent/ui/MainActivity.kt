@@ -444,6 +444,7 @@ private fun PhoneAgentAppRoot(
             }
         }
     } else if (selectedDetailApp != null) {
+        val paosApp = LocalContext.current.applicationContext as? PhoneAgentApplication
         AppDetailScreen(
             app = selectedDetailApp,
             appGrants = grants[selectedDetailApp.identity.grantScopeKey].orEmpty(),
@@ -453,10 +454,14 @@ private fun PhoneAgentAppRoot(
             cloudEgressStore = cloudEgressStore,
             onRescan = { triggerRescan() },
             onToggleLocalPerm = { identity, perm, enabled ->
-                if (enabled) gateway.permissionStore.grant(identity, perm)
+                if (paosApp != null) paosApp.userSetLocalAppPermission(identity, perm, enabled)
+                else if (enabled) gateway.permissionStore.grant(identity, perm)
                 else gateway.permissionStore.revoke(identity, perm)
             },
-            onRevokeAllLocalPerms = { identity -> gateway.permissionStore.revokeAll(identity) },
+            onRevokeAllLocalPerms = { identity ->
+                if (paosApp != null) paosApp.userRevokeAllLocalAppPermissions(identity)
+                else gateway.permissionStore.revokeAll(identity)
+            },
             onBack = { detailAppId = null }
         )
     } else {
@@ -648,22 +653,29 @@ private fun PhoneAgentAppRoot(
                         onOpenSettings = { selectedTab = 4 },
                         onOpenPermissions = { showPermissionCenter = true }
                     )
-                    1 -> AppsCenterTab(
-                        apps = apps,
-                        rejected = rejected,
-                        grants = grants,
-                        egressGrants = egressGrants,
-                        callHistory = callHistory,
-                        modelState = modelState,
-                        cloudEgressStore = cloudEgressStore,
-                        onRescan = { triggerRescan() },
-                        onToggleLocalPerm = { identity, perm, enabled ->
-                            if (enabled) gateway.permissionStore.grant(identity, perm)
-                            else gateway.permissionStore.revoke(identity, perm)
-                        },
-                        onRevokeAllLocalPerms = { identity -> gateway.permissionStore.revokeAll(identity) },
-                        onOpenAppDetail = { id -> detailAppId = id }
-                    )
+                    1 -> {
+                        val paosApp = LocalContext.current.applicationContext as? PhoneAgentApplication
+                        AppsCenterTab(
+                            apps = apps,
+                            rejected = rejected,
+                            grants = grants,
+                            egressGrants = egressGrants,
+                            callHistory = callHistory,
+                            modelState = modelState,
+                            cloudEgressStore = cloudEgressStore,
+                            onRescan = { triggerRescan() },
+                            onToggleLocalPerm = { identity, perm, enabled ->
+                                if (paosApp != null) paosApp.userSetLocalAppPermission(identity, perm, enabled)
+                                else if (enabled) gateway.permissionStore.grant(identity, perm)
+                                else gateway.permissionStore.revoke(identity, perm)
+                            },
+                            onRevokeAllLocalPerms = { identity ->
+                                if (paosApp != null) paosApp.userRevokeAllLocalAppPermissions(identity)
+                                else gateway.permissionStore.revokeAll(identity)
+                            },
+                            onOpenAppDetail = { id -> detailAppId = id }
+                        )
+                    }
                     2 -> TasksTabScreen(
                         engine = proactiveTaskEngine,
                         modelState = modelState,
@@ -965,6 +977,9 @@ private fun ChatHomeTab(
     val lastErrorNotice by sessionController.lastErrorNotice.collectAsState()
     val activeCoordinatedRun by sessionController.activeCoordinatedRun.collectAsState()
     val authorityLevel by app.themeSettingsStore.authorityLevel.collectAsState()
+    val needsFullReconfirm by app.themeSettingsStore.needsFullAutonomousReconfirmation.collectAsState()
+    val ledgerState by app.autonomousGrantLedger.state.collectAsState()
+    val pendingAutoMigrationNotice by app.localModelSettingsStore.pendingAutoModeMigrationNotice.collectAsState()
 
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -1082,12 +1097,17 @@ private fun ChatHomeTab(
             }
         }
 
-        if (!simpleMode && authorityLevel != ExecutionAuthorityLevel.STANDARD) {
+        // Phase 3.8.2 Section 6: Simple Mode hides technical details, NEVER safety/authority risk warnings!
+        // - FULL_AUTONOMOUS warning ALWAYS shown (even in Simple Mode).
+        // - AUTO_APPROVE_WRITES shows a simplified status indicator in Simple Mode and full banner otherwise.
+        // - STANDARD needs no extra warning.
+        if (authorityLevel != ExecutionAuthorityLevel.STANDARD) {
+            val isFull = authorityLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        if (authorityLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS) paosWarningContainerColor()
+                        if (isFull) paosWarningContainerColor()
                         else paosInfoContainerColor()
                     )
                     .clickable { onOpenSettings() }
@@ -1096,16 +1116,114 @@ private fun ChatHomeTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (authorityLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
-                        stringResource(R.string.chat_banner_authority_full)
-                    } else {
-                        stringResource(R.string.chat_banner_authority_auto_writes)
+                    text = when {
+                        isFull -> stringResource(R.string.chat_banner_authority_full)
+                        simpleMode -> stringResource(R.string.chat_banner_authority_auto_writes_simple)
+                        else -> stringResource(R.string.chat_banner_authority_auto_writes)
                     },
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (authorityLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS) paosWarningContentColor()
-                    else paosInfoContentColor()
+                    color = if (isFull) paosWarningContentColor() else paosInfoContentColor()
                 )
+            }
+        }
+
+        if (needsFullReconfirm) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(paosWarningContainerColor())
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("banner_authority_reconfirm"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.authority_reconfirm_banner),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = paosWarningContentColor(),
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("btn_authority_reconfirm_open")
+                ) {
+                    Text(stringResource(R.string.authority_reconfirm_btn_open))
+                }
+                TextButton(
+                    onClick = { app.themeSettingsStore.dismissFullAutonomousReconfirmation() },
+                    modifier = Modifier.testTag("btn_authority_reconfirm_dismiss")
+                ) {
+                    Text(stringResource(R.string.action_dismiss))
+                }
+            }
+        }
+
+        if (ledgerState.legacyMigrationNoticePending) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(paosWarningContainerColor())
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("banner_legacy_grant_migration"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.authority_legacy_migration_banner, ledgerState.legacyUnverifiedCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = paosWarningContentColor(),
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        app.autonomousGrantLedger.dismissLegacyMigrationNotice()
+                        onOpenPermissions()
+                    },
+                    modifier = Modifier.testTag("btn_legacy_migration_review")
+                ) {
+                    Text(stringResource(R.string.authority_legacy_migration_btn_review))
+                }
+                TextButton(
+                    onClick = { app.autonomousGrantLedger.dismissLegacyMigrationNotice() },
+                    modifier = Modifier.testTag("btn_legacy_migration_dismiss")
+                ) {
+                    Text(stringResource(R.string.action_dismiss))
+                }
+            }
+        }
+
+        if (pendingAutoMigrationNotice) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(paosInfoContainerColor())
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("banner_model_auto_migration"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.model_auto_migration_banner),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = paosInfoContentColor(),
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        app.localModelSettingsStore.dismissAutoModeMigrationNotice()
+                        app.localModelManager.updateRoutingMode(ModelRoutingMode.CLOUD)
+                    },
+                    modifier = Modifier.testTag("btn_auto_migration_cloud")
+                ) {
+                    Text(stringResource(R.string.model_auto_migration_btn_cloud))
+                }
+                TextButton(
+                    onClick = { app.localModelSettingsStore.dismissAutoModeMigrationNotice() },
+                    modifier = Modifier.testTag("btn_auto_migration_dismiss")
+                ) {
+                    Text(stringResource(R.string.action_dismiss))
+                }
             }
         }
 
@@ -1812,6 +1930,21 @@ private fun SettingsTab(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             val app = context.applicationContext as PhoneAgentApplication
+            val authorityError by themeSettingsStore.authorityPersistenceError.collectAsState()
+            if (authorityError != null) {
+                Surface(
+                    color = paosDangerContainerColor(),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth().testTag("banner_authority_error")
+                ) {
+                    Text(
+                        text = authorityError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = paosDangerContentColor(),
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
             val options = listOf(
                 Triple(
                     ExecutionAuthorityLevel.STANDARD,
@@ -1837,8 +1970,8 @@ private fun SettingsTab(
                         .clickable {
                             if (level == ExecutionAuthorityLevel.FULL_AUTONOMOUS && !selected) {
                                 showFullAuthorityConfirmDialog = true
-                            } else {
-                                themeSettingsStore.setAuthorityLevel(level)
+                            } else if (!selected) {
+                                scope.launch { app.changeExecutionAuthorityLevel(level) }
                             }
                         }
                         .padding(vertical = 4.dp)
@@ -1850,8 +1983,8 @@ private fun SettingsTab(
                         onClick = {
                             if (level == ExecutionAuthorityLevel.FULL_AUTONOMOUS && !selected) {
                                 showFullAuthorityConfirmDialog = true
-                            } else {
-                                themeSettingsStore.setAuthorityLevel(level)
+                            } else if (!selected) {
+                                scope.launch { app.changeExecutionAuthorityLevel(level) }
                             }
                         }
                     )
@@ -1886,7 +2019,7 @@ private fun SettingsTab(
                     },
                     text = {
                         Text(
-                            text = stringResource(R.string.authority_full_confirm_body),
+                            text = stringResource(R.string.authority_full_confirm_body_v2),
                             style = MaterialTheme.typography.bodySmall
                         )
                     },
@@ -1894,9 +2027,8 @@ private fun SettingsTab(
                         Button(
                             onClick = {
                                 showFullAuthorityConfirmDialog = false
-                                themeSettingsStore.setAuthorityLevel(ExecutionAuthorityLevel.FULL_AUTONOMOUS)
                                 scope.launch {
-                                    runCatching { app.grantAllLocalPermissionsForAutonomousMode() }
+                                    app.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.FULL_AUTONOMOUS)
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -2180,7 +2312,11 @@ private fun SettingsTab(
                     Text(stringResource(R.string.settings_btn_open_permission_center))
                 }
                 OutlinedButton(
-                    onClick = { cloudEgressStore.revokeAll() },
+                    onClick = {
+                        val paosApp = context.applicationContext as? PhoneAgentApplication
+                        if (paosApp != null) paosApp.userRevokeAllCloudEgress()
+                        else cloudEgressStore.revokeAll()
+                    },
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = paosDangerContentColor()),
                     modifier = Modifier.fillMaxWidth().testTag("btn_revoke_all_egress")
                 ) {

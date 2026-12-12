@@ -135,7 +135,8 @@ data class CloudEgressPromptRequest(
     val endpointHost: String,
     val dataScope: CloudEgressDataScope,
     val classification: DataClassification,
-    val outputPreviewSummary: String
+    val outputPreviewSummary: String,
+    val providerFingerprint: String = ""
 )
 
 enum class CloudEgressPromptDecision {

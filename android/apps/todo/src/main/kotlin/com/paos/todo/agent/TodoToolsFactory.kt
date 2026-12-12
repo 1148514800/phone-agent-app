@@ -10,6 +10,7 @@ import com.paos.protocol.SideEffect
 import com.paos.protocol.ToolDescriptor
 import com.paos.protocol.ToolExecutionOutcome
 import com.paos.sdk.AgentAppRegistry
+import com.paos.todo.BuildConfig
 import com.paos.todo.data.TodoRepository
 import com.paos.todo.data.TodoValues
 import kotlinx.serialization.json.JsonArray
@@ -22,7 +23,7 @@ import kotlinx.serialization.json.put
 object TodoToolsFactory {
     const val APP_ID = "paos.todo"
     const val APP_NAME = "PAOS Todo"
-    const val APP_VERSION = "0.1.0"
+    const val APP_VERSION = BuildConfig.VERSION_NAME
 
     const val PERM_READ = "todo.read"
     const val PERM_WRITE = "todo.write"

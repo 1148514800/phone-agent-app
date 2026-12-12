@@ -1086,7 +1086,8 @@ class AgentRuntime(
                                                 endpointHost = modelProvider.endpointHost,
                                                 dataScope = requiredScope,
                                                 classification = effectiveClassification,
-                                                outputPreviewSummary = "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Business rejection metadata | Fields: ${rawDetails.keys.sorted().joinToString()}"
+                                                outputPreviewSummary = "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Business rejection metadata | Fields: ${rawDetails.keys.sorted().joinToString()}",
+                                                providerFingerprint = modelProvider.providerFingerprint
                                             )
                                         )
                                         currentCoroutineContext().ensureActive()
@@ -1222,7 +1223,8 @@ class AgentRuntime(
                                                 endpointHost = modelProvider.endpointHost,
                                                 dataScope = requiredScope,
                                                 classification = effectiveClassification,
-                                                outputPreviewSummary = "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Classification: ${effectiveClassification.name.lowercase()} | Fields: ${execResult.output.keys.sorted().joinToString()}"
+                                                outputPreviewSummary = "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Classification: ${effectiveClassification.name.lowercase()} | Fields: ${execResult.output.keys.sorted().joinToString()}",
+                                                providerFingerprint = modelProvider.providerFingerprint
                                             )
                                         )
                                         currentCoroutineContext().ensureActive()

@@ -200,3 +200,28 @@ Every `SideEffect.WRITE` tool call requested by the model requires explicit huma
 - **Historical Memory Privacy Closure (Section 6)**:
   - Multi-turn provenance tracking across foreground chat (`sessionHistory` + encrypted `paos_sessions.db` + `AgentRuntime.filterValidPriorMessages` + `priorMemoryTokenValidator`) guarantees local-only memories read on-device never leak when switching to Cloud, prior turns referencing revoked/disabled/edited memories are dropped before sending and abort active multi-turn cloud loops, and editing a memory while a cloud confirmation dialog is open blocks both `ALLOW_ONCE` and `ALLOW_PERSISTENT` (`expectedRevision` check in `MemoryLifecycleManager.grantForegroundCloudAccess`).
   - Deleting or disabling a memory immediately blocks retrieval and cloud egress of derived content while preserving the user's own historical chat prompts and business APP records. See [`docs/PHASE3_8_1_REPORT.md`](PHASE3_8_1_REPORT.md).
+
+## 16. Phase 3.8.2 (`v0.4.8.2`) Execution Authority Lifecycle, Grant Provenance & Privacy Migration Closure
+
+- **Durable Grant Provenance Ledger (`AutonomousGrantLedger`)**:
+  - Tracks explicit provenance (`USER_GRANTED`, `AUTONOMOUS_GRANTED`, `LEGACY_UNVERIFIED`) in `paos_autonomous_grant_ledger_v1` using write-ahead synchronous `SharedPreferences.commit()` **before** mutating `PermissionStore`. If ledger commit fails, the operation fails closed without granting.
+  - Strictly restricts Full Autonomous auto-grants to whitelisted local first-party PAOS APP IDs (`paos.notes`, `paos.todo`, `paos.calendar`). Third-party APPs and remote device APPs are never auto-granted.
+  - Pre-existing user grants are preserved as `USER_GRANTED` and never misclassified or revoked when Full Autonomous Mode is disabled.
+- **Active User Revocation Override Precedence**:
+  - Any user-initiated revocation of a local APP permission, per-APP cloud egress grant, global **Revoke All Cloud Egress**, or memory cloud grant is durably recorded as a revocation override.
+  - User revocation overrides strictly take precedence over Full Autonomous Mode on every subsequent chat run until the user explicitly re-grants that permission.
+- **Crash-Safe Reclamation & Legacy Privacy Migration**:
+  - Downgrading from Full Autonomous Mode immediately converges runtime authority, cancels any active foreground run, marks `pendingCleanup = true` durably, reclaims **only** `AUTONOMOUS_GRANTED` grants, and clears `pendingCleanup` only after full revocation and durable commit succeed. Any interrupted cleanup automatically resumes on next startup.
+  - Upgrading from a pre-`v0.4.8.2` install that had legacy Full Autonomous persisted without a ledger marks pre-existing grants as `LEGACY_UNVERIFIED`, revokes them fail-closed, and displays a clear one-time upgrade notice requiring explicit re-confirmation.
+- **Run-Scoped Cloud & Memory Egress Under Full Autonomous**:
+  - Full Autonomous Mode uses run-scoped `ALLOW_ONCE` for non-sensitive `APP_SUMMARY` / `PRIVATE_CONTENT` and eligible non-revoked memories — **never** creating permanent `CloudEgressStore` or `MemoryCloudGrant` entries.
+  - `SENSITIVE_ONE_TIME_ONLY` data always requires explicit single-use user confirmation even in Full Autonomous Mode; `MemorySecretGuard`, revision checks, provenance, and `livePolicyRecheck` remain unconditionally enforced.
+- **Fail-Closed Authority Persistence & Process-Restart Reset (`ThemeSettingsStore`)**:
+  - `setAuthorityLevel(...)` checks synchronous `SharedPreferences.commit()` return values: enabling Full Autonomous fails closed to `STANDARD` on commit failure; disabling Full Autonomous immediately converges runtime to `STANDARD` and never reverts to `FULL_AUTONOMOUS` on disk failure.
+  - Across process restarts, a previously persisted `full_autonomous` setting always initializes runtime in `STANDARD`, reclaims any remaining `AUTONOMOUS_GRANTED` entries, and requires explicit in-process user reconfirmation before restoring Full Autonomous Mode.
+- **Fail-Closed Structured JSON Model Mode Migration (`LocalModelSettingsStore`)**:
+  - Replaced fragile string replacement with structured JSON AST parsing. Legacy `CLOUD` -> `CLOUD`, `LOCAL` -> `LOCAL`, `LOCAL_FIRST` -> `LOCAL`, `AUTO` -> `LOCAL` (with a one-time notice allowing active opt-in to Cloud), and any unknown mode, corrupted JSON, or migration commit failure fails closed to strict `LOCAL` (never silently expanding cloud access) while preserving all other runtime parameters.
+- **Simple Mode Safety Visibility**:
+  - Simple Mode hides non-essential technical diagnostics, never security risk notices: the Full Autonomous warning banner remains visibly displayed in Chat with one-tap access to Execution Authority settings, while Auto-Write displays a compact status indicator.
+- **Scope Boundaries Preserved**:
+  - Execution Authority applies exclusively to foreground `local:agent` calls. Paired remote device RPCs, Manual Debug Console calls, and `ProactiveTaskEngine` background tasks remain completely isolated under their own independent authorization, approval, and idempotency guarantees.

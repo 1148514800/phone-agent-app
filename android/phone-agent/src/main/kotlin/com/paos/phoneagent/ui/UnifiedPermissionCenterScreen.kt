@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -46,11 +47,14 @@ import com.paos.gateway.PhoneGateway
 import com.paos.memory.MemoryLifecycleManager
 import com.paos.network.DevicePermissionStore
 import com.paos.network.DeviceTrustStore
+import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
 import com.paos.phoneagent.localmodel.LocalModelManager
 import com.paos.phoneagent.localmodel.LocalModelStatusSnapshot
 import com.paos.phoneagent.memory.RoomMemoryRepository
 import com.paos.phoneagent.proactive.ProactiveTaskEngine
+import com.paos.phoneagent.security.AutonomousGrantLedger
+import com.paos.phoneagent.security.GrantOrigin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -84,7 +88,10 @@ fun UnifiedPermissionCenterScreen(
     modelRoutingPolicy: DefaultModelRoutingPolicy,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val paosApp = context.applicationContext as? PhoneAgentApplication
     val scope = rememberCoroutineScope()
+    val ledgerState = paosApp?.autonomousGrantLedger?.state?.collectAsState()?.value
     val localGrants by gateway.permissionStore.grants.collectAsState()
     val egressGrants by cloudEgressStore.grants.collectAsState()
     val memoryGrants by memoryRepository.observeAllGrants().collectAsState(initial = emptyList())
@@ -199,19 +206,33 @@ fun UnifiedPermissionCenterScreen(
                                 val simpleMode = LocalSimpleMode.current
                                 Text(app.appName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                                 perms.forEach { perm ->
+                                    val origin = ledgerState?.appPermOrigins?.get(
+                                        AutonomousGrantLedger.appPermKey(app.identity.grantScopeKey, perm)
+                                    )
+                                    val originTag = when (origin) {
+                                        GrantOrigin.AUTONOMOUS_GRANTED -> stringResource(R.string.authority_origin_autonomous)
+                                        GrantOrigin.LEGACY_UNVERIFIED -> stringResource(R.string.authority_origin_legacy)
+                                        else -> stringResource(R.string.authority_origin_user)
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = FriendlyLabels.permissionLabel(perm, simpleMode),
+                                            text = "${FriendlyLabels.permissionLabel(perm, simpleMode)} · $originTag",
                                             fontFamily = if (simpleMode) FontFamily.Default else FontFamily.Monospace,
                                             style = MaterialTheme.typography.bodySmall,
                                             modifier = Modifier.weight(1f)
                                         )
                                         TextButton(
-                                            onClick = { gateway.permissionStore.revoke(app.identity, perm) },
+                                            onClick = {
+                                                if (paosApp != null) {
+                                                    paosApp.userSetLocalAppPermission(app.identity, perm, false)
+                                                } else {
+                                                    gateway.permissionStore.revoke(app.identity, perm)
+                                                }
+                                            },
                                             modifier = Modifier.testTag("btn_perm_center_revoke_local_${app.appId}_$perm")
                                         ) {
                                             Text(stringResource(R.string.perm_center_btn_revoke), color = paosDangerContentColor())
@@ -240,7 +261,10 @@ fun UnifiedPermissionCenterScreen(
                             Text(stringResource(R.string.perm_center_section_cloud_egress), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             if (egressGrants.isNotEmpty()) {
                                 TextButton(
-                                    onClick = { cloudEgressStore.revokeAll() },
+                                    onClick = {
+                                        if (paosApp != null) paosApp.userRevokeAllCloudEgress()
+                                        else cloudEgressStore.revokeAll()
+                                    },
                                     modifier = Modifier.testTag("btn_perm_center_revoke_all_egress")
                                 ) {
                                     Text(stringResource(R.string.apps_btn_revoke_all), color = paosDangerContentColor())
@@ -303,7 +327,11 @@ fun UnifiedPermissionCenterScreen(
                                     TextButton(
                                         onClick = {
                                             scope.launch(Dispatchers.IO) {
-                                                memoryManager.revokeForegroundGrant(grant.memoryId, grant.providerFingerprint)
+                                                if (paosApp != null) {
+                                                    paosApp.userSetMemoryCloudAccess(grant.memoryId, grant.providerFingerprint, false)
+                                                } else {
+                                                    memoryManager.revokeForegroundGrant(grant.memoryId, grant.providerFingerprint)
+                                                }
                                             }
                                         },
                                         modifier = Modifier.testTag("btn_perm_center_revoke_memory_${grant.memoryId}")

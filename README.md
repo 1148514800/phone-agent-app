@@ -1,6 +1,6 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3.8.1 (`v0.4.8.1`): Mobile MVP Final Delivery & Security Acceptance (End-to-End `expectedAppInstanceGeneration` Binding with Target-APP Pre-Execution Validation `-32010`, Global Credential Persistence Failure State Machine `PERSISTENCE_UNCERTAIN`, Multi-Turn Historical Memory Privacy Closure, Real Cross-Version Upgrade `v0.4.7.2 -> v0.4.8.1`, Strict `6/6` On-Device Benchmark & Native LiteRT-LM Teardown Race Fix, plus Physical Phone Self-Acceptance Guide)** + 5-Tab Product IA (`Chat / Apps / Tasks / Memory / Settings`), On-Device LLM (`LiteRT-LM 0.8.0` + `Qwen2.5-1.5B-Instruct`), Long-Term Memory Engine, Proactive Scheduled Tasks (`WorkManager` + `RunCoordinator`), SSE Streaming, Encrypted Local History, Voice Input, Three-APP Collaboration (`Notes + Todo + Calendar`), Multi-Language Support (`zh-CN` / `en`), and Mac <-> Android mTLS Interconnect
+**Phase 3.8.2 (`v0.4.8.2`): Execution Authority & Privacy Migration Closure (Durable `AutonomousGrantLedger` Provenance Tracking `USER_GRANTED`/`AUTONOMOUS_GRANTED`/`LEGACY_UNVERIFIED`, First-Party Whitelist, Active User Revocation Precedence, Run-Scoped Full Autonomous Cloud/Memory Egress, Mandatory `SENSITIVE` Confirmation, Fail-Closed Authority Persistence & Process-Restart Reset, Reliable Fail-Closed JSON Model Mode Migration `CLOUD`/`LOCAL`, Simple Mode Safety Banners, and Unified BuildConfig APK/AAP Versioning)** + 5-Tab Product IA (`Chat / Apps / Tasks / Memory / Settings`), On-Device LLM (`LiteRT-LM 0.8.0` + `Qwen2.5-1.5B-Instruct`), Long-Term Memory Engine, Proactive Scheduled Tasks (`WorkManager` + `RunCoordinator`), SSE Streaming, Encrypted Local History, Three-APP Collaboration (`Notes + Todo + Calendar`), Multi-Language Support (`zh-CN` / `en`), and Mac <-> Android mTLS Interconnect
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -9,7 +9,7 @@ Phase 3 extends PAOS across **Mac and Android** over **Mutual TLS (mTLS) HTTPS w
 2. **Cross-Device Identity, Pairing & mTLS Transport** (`network-core/`, `transport-https/`) — pure Kotlin/JVM modules shared by both Android and Mac implementing EC P-256 X.509 v3 certificate generation, out-of-band SHA-256 fingerprint pinning, strict TLSv1.2/TLSv1.3 mTLS server/client (`HttpsDeviceServer`, `HttpsDeviceClient`), and unified local+remote tool discovery (`CompositeDeviceToolExecutor`).
 3. **Mac Desktop Gateway & Mac CLI** (`desktop-gateway/`, `desktop-cli/`, `scripts/desktop.sh`) — isolated under `$PAOS_ENV_ROOT/desktop` (`0600` keys), exposing 3 strictly `READ_ONLY` synthetic demo tools (`paos.desktop`: `desktop.status`, `desktop.demo.list`, `desktop.demo.get`) with path-traversal & symlink defenses, plus runnable Mac CLI commands.
 4. **Phone Gateway Network Service & Devices UI** (`android/phone-gateway/`, `android/phone-agent/` `v0.4.0`) — hardware-backed `AndroidKeyStore` EC P-256 device identity, default-OFF foreground mTLS HTTPS server (`PhoneNetworkServer`), new **Devices** tab (`Chat` / `Apps` / `Devices` / `Settings`), 3-layer cross-device authorization, and shared on-phone write approval modals.
-5. **Independent Offline Business APKs** — **PAOS Notes** (`com.paos.notes`, `v0.1.3`), **PAOS Todo** (`com.paos.todo`, `v0.1.2`), and **PAOS Calendar** (`com.paos.calendar`, `v0.1.2`), each with private Room SQLite storage, persisted `instanceGeneration` + target-APP pre-execution validation (`-32010 APP_INSTANCE_CHANGED`), independent per-app localization (`:android:app-locale`), and **zero `INTERNET` permission** (and zero system calendar permissions for Calendar).
+5. **Independent Offline Business APKs** — **PAOS Notes** (`com.paos.notes`, `v0.1.4`), **PAOS Todo** (`com.paos.todo`, `v0.1.3`), and **PAOS Calendar** (`com.paos.calendar`, `v0.1.3`), each with private Room SQLite storage, BuildConfig-unified AAP `APP_VERSION`, persisted `instanceGeneration` + target-APP pre-execution validation (`-32010 APP_INSTANCE_CHANGED`), idempotent read/write/delete AAP tools, independent per-app localization (`:android:app-locale`), and **zero `INTERNET` permission** (and zero system calendar permissions for Calendar).
 6. **Phone Agent Daily Interaction Upgrade (`v0.4.4`)** — OpenAI-compatible SSE streaming (`stream=true`, multi-chunk `tool_calls`, stop/cancel), real-time `AgentRunEvent` updates, pure static Compose Markdown, AndroidKeyStore AES-256-GCM encrypted local history (`paos_sessions.db`, provenance-tracked revocation redaction, read-only viewing), on-device-first voice input (lifecycle-cancelled, composer-only, never auto-sends), and generic `BUSINESS_REJECTED` (`-32009`) write-outcome semantics.
 7. **Proactive Scheduled Tasks (`v0.4.5` -> `v0.4.6`)** — User-configured **Local Rule (Offline, paginated)** and **Read-Only AI** scheduled tasks via AndroidX `WorkManager`, deterministic IANA/DST `ScheduleCalculator`, encrypted `paos_proactive.db` (`v2`) with `@Upsert` history retention and conditional stale-worker guards, unified `RunCoordinator`, independent revision-bound task authorization, and privacy-safe notifications (`POST_NOTIFICATIONS`, title & generic status only).
 8. **Long-Term Memory & Personal Knowledge System (`v0.4.6`)** — Decoupled pure-JVM `:android:memory-core` engine + dedicated AndroidKeyStore AES-256-GCM encrypted `paos_memory.db` (zero plaintext index, `MemorySecretGuard` rejecting API keys/passwords/OTPs/cards), explicit confirmation & conflict resolution (`r1 -> r2` revoking old grants), deterministic zh-CN/en local retrieval, strict independent foreground-cloud & background-task memory grants (default DENY), untrusted reference framing (`UNTRUSTED_USER_MEMORY_REFERENCE_ONLY`), Settings -> **Memory / 长期记忆** UI, and live revocation provenance redaction across `paos_sessions.db` (`v3`) and `paos_proactive.db` (`v2`).
@@ -36,11 +36,11 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.8.1, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Unified Permission Center + Onboarding)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.8.2, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
-│       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.3, zero INTERNET)
-│       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.2, zero INTERNET)
-│       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.2, zero INTERNET / system calendar perms)
+│       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
+│       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
+│       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.3, zero INTERNET / system calendar perms)
 │       ├── untrusted-caller/        # Differently signed test APK for negative security tests
 │       └── test-fixtures/           # Same-signed fixture APK for Binder/lifecycle/identity tests
 ├── scripts/                         # Isolated macOS dev environment, desktop.sh, build/test/emulator/e2e scripts
@@ -72,10 +72,10 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.4.8.1`, `versionCode=16`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
-- **Notes (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
-- **Todo (`v0.1.2`, `versionCode=3`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
-- **Calendar (`v0.1.2`, `versionCode=3`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
+- **Phone Agent (`v0.4.8.2`, `versionCode=17`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
+- **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
+- **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
 - **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 
@@ -90,7 +90,7 @@ See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for the complete installation, se
 ### 3. Run Automated Tests
 
 ```bash
-# Pure-JVM protocol, memory-core (including multi-turn historical memory privacy closure), end-to-end APP instanceGeneration race tests, global credential persistence failure state machine (PERSISTENCE_UNCERTAIN), linearized CloudRequestPermit / TaskAuthorizationHandle / credentialRevision, Phase 3.1 remote P1 closure, HybridModelRouter, LocalContextBudgetManager, immutable model-file crash recovery, SecureToolExecutor, Agent Runtime, SSE streaming, proactive scheduler/DST/policy, real mTLS HTTPS, Desktop Gateway/CLI, Calendar time/DST, localization integrity & Android unit tests (174 tests)
+# Pure-JVM protocol, memory-core, Phase 3.8.2 Execution Authority lifecycle / AutonomousGrantLedger / fail-closed JSON model migration, end-to-end APP instanceGeneration race tests, global credential persistence failure state machine (PERSISTENCE_UNCERTAIN), linearized CloudRequestPermit / TaskAuthorizationHandle / credentialRevision, Phase 3.1 remote P1 closure, HybridModelRouter (Cloud / Local), LocalContextBudgetManager, immutable model-file crash recovery, SecureToolExecutor, Agent Runtime, SSE streaming, proactive scheduler/DST/policy, real mTLS HTTPS, Desktop Gateway/CLI, Calendar time/DST, localization integrity & Android unit tests (182 tests)
 ./scripts/test.sh --jvm-only
 
 # Full automated E2E suite on dedicated Android 35 emulator + real Qwen2.5-1.5B-Instruct LiteRT-LM (strict 6/6 fixed + 3/3 open-ended) + genuine OS offline check + real macOS Desktop Gateway/CLI + real WorkManager auto-trigger + real mTLS + pm clear replay rejection + real Android memory privacy closure: Phase 0–3.8.1 (80 distinct / 82 executed passes)
@@ -174,5 +174,5 @@ Interactive Phase 1 walkthrough:
 - [Phase 3.7.2 (`v0.4.7.2`) Request-Level Authorization & Transaction Safety Closure Report](docs/PHASE3_7_2_REPORT.md)
 - [Phase 3.8 (`v0.4.8`) Mobile Productization & Legacy Security Closure Report](docs/PHASE3_8_REPORT.md)
 - [Phase 3.8.1 (`v0.4.8.1`) Mobile MVP Final Delivery & Security Acceptance Report](docs/PHASE3_8_1_REPORT.md)
-- [User Installation & Setup Guide (`v0.4.8.1`)](docs/USER_GUIDE.md)
+- [User Installation & Setup Guide (`v0.4.8.2`)](docs/USER_GUIDE.md)
 - [Physical Android Phone Self-Acceptance Guide (`v0.4.8.1`)](docs/DEVICE_ACCEPTANCE_GUIDE.md)

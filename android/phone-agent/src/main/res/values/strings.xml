@@ -800,4 +800,18 @@
     <string name="chat_banner_authority_full">Full Autonomous Mode · AI acts directly (Tap to switch)</string>
     <string name="chat_banner_authority_auto_writes">Auto-Write Mode · Writes run directly (Tap to switch)</string>
     <string name="chat_simple_welcome_prompt">How can I help you today?</string>
+
+    <!-- Phase 3.8.2 Execution Authority Lifecycle, Provenance & Privacy Migration -->
+    <string name="chat_banner_authority_auto_writes_simple">Auto-Write · Tap to adjust</string>
+    <string name="authority_reconfirm_banner">Full Autonomous Mode was safely reset to Standard Mode after restart. Re-confirm in Settings if needed.</string>
+    <string name="authority_reconfirm_btn_open">Re-confirm</string>
+    <string name="authority_legacy_migration_banner">%1$d legacy grant(s) with unverified provenance were reset during security upgrade. Re-enable needed permissions in Permission Center.</string>
+    <string name="authority_legacy_migration_btn_review">Review</string>
+    <string name="model_auto_migration_banner">Legacy Auto mode was safely migrated to Local Mode. Switch to Cloud Mode if you want to use cloud models.</string>
+    <string name="model_auto_migration_btn_cloud">Use Cloud</string>
+    <string name="authority_origin_user">User</string>
+    <string name="authority_origin_autonomous">Auto</string>
+    <string name="authority_origin_legacy">Legacy</string>
+    <string name="authority_full_confirm_body_v2">When enabled, first-party PAOS APPs (Notes, Todo, Calendar) receive traceable automatic tool permissions, and non-sensitive app data may be used per-run without permanent cloud upload grants.\n\nSensitive data still requires single-use confirmation. Any permission you actively revoke will never be re-granted automatically. Disabling this mode or restarting the app reclaims all automatic permissions while preserving your manual grants.</string>
+    <string name="action_dismiss">Dismiss</string>
 </resources>

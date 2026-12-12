@@ -170,6 +170,18 @@ Goal: Close the final P1 security audit findings from Phase 3.8 (end-to-end APP 
 
 ---
 
+## Phase 3.8.2 (`v0.4.8.2`) — Execution Authority & Privacy Migration Closure — COMPLETED (Pending Review)
+
+Goal: Close execution-authority lifecycle, Full Autonomous grant provenance/reclamation, active user revocation precedence, authority persistence safety, legacy model-mode migration, Simple Mode safety visibility, and BuildConfig version parity gaps without altering AAP protocols, remote device approval, or `ProactiveTaskEngine` isolation.
+
+- **P1 Grant Provenance & Reclamation (`AutonomousGrantLedger`)**: Introduced durable write-ahead provenance tracking (`USER_GRANTED` / `AUTONOMOUS_GRANTED` / `LEGACY_UNVERIFIED`), strict first-party whitelist (`paos.notes`, `paos.todo`, `paos.calendar`) excluding third-party and remote APPs, durable user revocation overrides across local APP perms / cloud egress / revoke-all / memory cloud grants, crash-safe `pendingCleanup` reclamation preserving `USER_GRANTED` grants, and one-time fail-closed `LEGACY_UNVERIFIED` upgrade migration.
+- **P1 Run-Scoped Full Autonomous Cloud & Memory Egress**: Replaced permanent `ALLOW_ALWAYS` / `ALLOW_PERSISTENT` auto-grants with run-scoped `ALLOW_ONCE` for non-sensitive data and eligible non-revoked memories; enforced mandatory explicit single-use confirmation for `SENSITIVE_ONE_TIME_ONLY` and preserved all `MemorySecretGuard` / revision / provenance checks.
+- **P1 Fail-Closed Authority Persistence & Process-Restart Reset**: Checked `SharedPreferences.commit()` in `ThemeSettingsStore.setAuthorityLevel(...)`, converged runtime immediately on downgrade, prevented fail-open on commit errors, and required explicit in-process reconfirmation after restarts instead of auto-restoring `FULL_AUTONOMOUS`.
+- **P1 Reliable Fail-Closed JSON Model Mode Migration**: Replaced string replacement in `LocalModelSettingsStore` with structured JSON AST migration (`CLOUD -> CLOUD`, `LOCAL -> LOCAL`, `LOCAL_FIRST -> LOCAL`, `AUTO -> LOCAL` with one-time opt-in notice, unknown/corrupted/commit-failed -> fail-closed `LOCAL`) while preserving all other runtime parameters.
+- **P2 Simple Mode Safety Banner & Unified BuildConfig Versioning**: Kept Full Autonomous warning banner and simplified Auto-Write indicator visible in Simple Mode; bumped official versions (`Phone Agent 0.4.8.2 / 17`, `Notes 0.1.4 / 5`, `Todo 0.1.3 / 4`, `Calendar 0.1.3 / 4`) and bound AAP `APP_VERSION` directly to Gradle `BuildConfig.VERSION_NAME`.
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

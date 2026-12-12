@@ -86,8 +86,12 @@ class Phase38ProductizationAndSecurityE2eTest {
         app.onboardingStore.autoCompleteIfUpgradedUser(hasExistingUserState = true)
         assertTrue("Upgraded users must automatically skip onboarding", app.onboardingStore.isCompleted())
 
-        // Now trigger replay explicitly from Settings -> About & Help -> Replay Setup Guide
+        // Now trigger replay explicitly from Settings -> About & Help (expand collapsed section) -> Replay Setup Guide
         composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag("header_settings_about").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("header_settings_about").performScrollTo().performClick()
         composeRule.waitUntil(5_000L) {
             composeRule.onAllNodesWithTag("btn_open_onboarding_guide").fetchSemanticsNodes().isNotEmpty()
         }
@@ -110,6 +114,13 @@ class Phase38ProductizationAndSecurityE2eTest {
 
         // 2. Also verify Skip from Step 1 returns straight to Chat without expanding any permissions
         composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag("header_settings_about").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("header_settings_about").performScrollTo().performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag("btn_open_onboarding_guide").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("btn_open_onboarding_guide").performScrollTo().performClick()
         composeRule.waitUntil(5_000L) {
             composeRule.onAllNodesWithTag("btn_onboarding_skip").fetchSemanticsNodes().isNotEmpty()
@@ -122,8 +133,12 @@ class Phase38ProductizationAndSecurityE2eTest {
         assertEquals("Onboarding must NEVER expand local APP permissions", grantsBefore, app.gateway.permissionStore.grants.value)
         assertEquals("Onboarding must NEVER expand cloud egress permissions", egressBefore, app.cloudEgressStore.grants.value)
 
-        // Verify About & Version displays v0.4.8
+        // Verify About & Version displays v0.4.8.x
         composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.onNodeWithTag("header_settings_about").performScrollTo().performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag("txt_app_version").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("txt_app_version").performScrollTo().assertIsDisplayed()
         assertTrue("Expected version 0.4.8.x, got ${BuildConfig.VERSION_NAME}", BuildConfig.VERSION_NAME.startsWith("0.4.8"))
         Log.i("PAOS_PHASE38_E2E", "test1_onboardingSkipCompleteAndUpgradePreservation PASS (v${BuildConfig.VERSION_NAME})")
@@ -159,15 +174,25 @@ class Phase38ProductizationAndSecurityE2eTest {
         composeRule.onNodeWithTag("card_home_todos").assertIsDisplayed()
         composeRule.onNodeWithTag("card_home_calendar").assertIsDisplayed()
 
-        // 2. Apps Center -> APP Detail -> Expand Raw Schema
+        // 2. Apps Center -> Expand Notes Card -> APP Detail -> Expand Raw Schema
         composeRule.onNodeWithTag("tab_apps").performClick()
         composeRule.waitUntil(5_000L) {
             composeRule.onAllNodesWithTag("screen_apps").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("header_app_paos.notes"))
+        composeRule.onNodeWithTag("header_app_paos.notes").performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag("btn_app_detail_paos.notes").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("btn_app_detail_paos.notes"))
         composeRule.onNodeWithTag("btn_app_detail_paos.notes").performClick()
         composeRule.waitUntil(5_000L) {
             composeRule.onAllNodesWithTag("list_app_detail").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("list_app_detail").performScrollToNode(hasTestTag("header_detail_read_tools"))
+        composeRule.onNodeWithTag("header_detail_read_tools").performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag("btn_toggle_schema_notes.list").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("list_app_detail").performScrollToNode(hasTestTag("btn_toggle_schema_notes.list"))
         composeRule.onNodeWithTag("btn_toggle_schema_notes.list").performClick()
@@ -195,8 +220,12 @@ class Phase38ProductizationAndSecurityE2eTest {
         }
         composeRule.onNodeWithTag("txt_memory_stats").assertIsDisplayed()
 
-        // 5. Settings -> Unified Permission Center -> Real Revocation of `notes.read`
+        // 5. Settings -> Expand Privacy Section -> Unified Permission Center -> Real Revocation of `notes.read`
         composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag("header_settings_privacy").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("header_settings_privacy").performScrollTo().performClick()
         composeRule.waitUntil(5_000L) {
             composeRule.onAllNodesWithTag("btn_open_permission_center").fetchSemanticsNodes().isNotEmpty()
         }
@@ -218,7 +247,14 @@ class Phase38ProductizationAndSecurityE2eTest {
         )
         composeRule.onNodeWithTag("btn_perm_center_back").performClick()
 
-        // 6. Dark / Light / System Theme switching & persistence
+        // 6. Dark / Light / System Theme switching & persistence (expand Appearance section)
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag("header_settings_appearance").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("header_settings_appearance").performScrollTo().performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithTag("theme_dark").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("theme_dark").performScrollTo().performClick()
         composeRule.waitUntil(5_000L) { app.themeSettingsStore.preference.value == ThemePreference.DARK }
         composeRule.onNodeWithTag("theme_light").performScrollTo().performClick()

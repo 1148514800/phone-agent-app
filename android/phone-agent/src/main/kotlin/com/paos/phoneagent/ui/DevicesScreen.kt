@@ -69,6 +69,7 @@ import com.paos.network.DeviceTrustStore
 import com.paos.network.PairingBundle
 import com.paos.network.ToolDefinitionDigest
 import com.paos.network.TrustedPeerDevice
+import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
 import com.paos.phoneagent.security.ModelConfigState
 import com.paos.phoneagent.service.PhoneNetworkForegroundService
@@ -665,11 +666,18 @@ private fun PairedDeviceCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.weight(1f)
                                 )
+                                val devContext = LocalContext.current
+                                val paosApp = devContext.applicationContext as? PhoneAgentApplication
                                 Switch(
                                     checked = privGranted,
                                     onCheckedChange = { enable ->
-                                        if (enable) cloudEgressStore.grant(firstToolRef.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
-                                        else cloudEgressStore.revoke(firstToolRef.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                        if (paosApp != null) {
+                                            paosApp.userSetCloudEgress(firstToolRef.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT, enable)
+                                        } else if (enable) {
+                                            cloudEgressStore.grant(firstToolRef.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                        } else {
+                                            cloudEgressStore.revoke(firstToolRef.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                        }
                                     }
                                 )
                             }

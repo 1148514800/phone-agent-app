@@ -58,6 +58,7 @@ import com.paos.phoneagent.proactive.CoordinatedActiveRun
 import com.paos.phoneagent.proactive.CoordinatedRunKind
 import com.paos.phoneagent.proactive.RunAcquireResult
 import com.paos.phoneagent.proactive.RunCoordinator
+import com.paos.phoneagent.security.AutonomousGrantLedger
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.session.storage.ConversationSummary
 import com.paos.phoneagent.session.storage.SessionRepository
@@ -194,7 +195,8 @@ class AgentSessionController(
     private val isZhLocaleProvider: () -> Boolean = { false },
     private val modelRoutingPolicy: ModelRoutingPolicy? = null,
     private val authorityLevelProvider: () -> ExecutionAuthorityLevel = { ExecutionAuthorityLevel.STANDARD },
-    private val autoGrantLocalPermissionsForAutonomous: (suspend () -> Unit)? = null
+    private val autoGrantLocalPermissionsForAutonomous: (suspend () -> Unit)? = null,
+    private val autonomousGrantLedger: AutonomousGrantLedger? = null
 ) {
     /**
      * Backward-compatible constructor for existing instrumentation tests.
@@ -304,11 +306,21 @@ class AgentSessionController(
 
     private val egressPrompt = object : CloudEgressPrompt {
         override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
-            if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
-                return if (request.dataScope == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) {
-                    CloudEgressPromptDecision.ALLOW_ONCE
-                } else {
-                    CloudEgressPromptDecision.ALLOW_ALWAYS
+            if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS &&
+                request.dataScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY
+            ) {
+                val fp = request.providerFingerprint.ifBlank {
+                    activeCloudProvider?.providerFingerprint
+                        ?: modelConfigStore.state.value.config?.computeFingerprint().orEmpty()
+                }
+                val userRevoked = autonomousGrantLedger?.isCloudEgressRevokedByUser(
+                    appGrantScopeKey = request.trustRef.grantScopeKey,
+                    providerFingerprint = fp,
+                    scope = request.dataScope
+                ) == true
+                if (!userRevoked) {
+                    // Phase 3.8.2 Section 3: Run-scoped ALLOW_ONCE only — NEVER creates permanent CloudEgressStore grant!
+                    return CloudEgressPromptDecision.ALLOW_ONCE
                 }
             }
             val deferred = CompletableDeferred<CloudEgressPromptDecision>()
@@ -1914,8 +1926,23 @@ class AgentSessionController(
         var usedOneTime = access.usedOneTimeGrant
 
         if (access.requiringConfirmation.isNotEmpty()) {
-            val decision = if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
-                MemoryCloudEgressDecision.ALLOW_PERSISTENT
+            if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+                // Phase 3.8.2 Sections 2.5 & 3:
+                // - Run-scoped ALLOW_ONCE only (never creates permanent memory cloud grants).
+                // - Respects user revocation overrides, MemorySecretGuard, SENSITIVE restriction, and revision checks.
+                val nowForAuto = System.currentTimeMillis()
+                for (mem in access.requiringConfirmation) {
+                    if (autonomousGrantLedger?.isMemoryCloudRevokedByUser(mem.memoryId, providerFingerprint) == true) {
+                        continue
+                    }
+                    val live = runCatching { mgr.repository.getById(mem.memoryId) }.getOrNull() ?: continue
+                    if (!live.isActiveAt(nowForAuto)) continue
+                    if (live.revision != mem.revision) continue
+                    if (live.dataClassification == com.paos.protocol.DataClassification.SENSITIVE) continue
+                    if (!MemorySecretGuard.checkEntry(live).allowed) continue
+                    authorized.add(live)
+                    usedOneTime = true
+                }
             } else {
                 val deferred = CompletableDeferred<MemoryCloudEgressDecision>()
                 _pendingMemoryEgress.value = PendingMemoryEgressUi(
@@ -1924,45 +1951,46 @@ class AgentSessionController(
                     memories = access.requiringConfirmation,
                     deferred = deferred
                 )
-                try {
+                val decision = try {
                     deferred.await()
                 } finally {
                     if (_pendingMemoryEgress.value?.deferred === deferred) {
                         _pendingMemoryEgress.value = null
                     }
                 }
-            }
-            val nowAfterPrompt = System.currentTimeMillis()
-            when (decision) {
-                MemoryCloudEgressDecision.ALLOW_ONCE -> {
-                    // Phase 3.8.1 Section 6.2: Re-verify live entry + exact revision after confirmation!
-                    // If the memory was edited/disabled/deleted while the dialog was open, DO NOT send!
-                    for (mem in access.requiringConfirmation) {
-                        val live = runCatching { mgr.repository.getById(mem.memoryId) }.getOrNull() ?: continue
-                        if (!live.isActiveAt(nowAfterPrompt)) continue
-                        if (live.revision != mem.revision) continue
-                        if (live.dataClassification == com.paos.protocol.DataClassification.SENSITIVE) continue
-                        if (!MemorySecretGuard.checkEntry(live).allowed) continue
-                        authorized.add(live)
-                        usedOneTime = true
-                    }
-                }
-                MemoryCloudEgressDecision.ALLOW_PERSISTENT -> {
-                    for (mem in access.requiringConfirmation) {
-                        val savedGrant = mgr.grantForegroundCloudAccess(
-                            memoryId = mem.memoryId,
-                            providerFingerprint = providerFingerprint,
-                            oneTimeOnly = false,
-                            expectedRevision = mem.revision,
-                            nowEpochMs = nowAfterPrompt
-                        ).getOrNull()
-                        if (savedGrant != null) {
-                            authorized.add(mem)
-                            usedGrantIds.add(savedGrant.grantId)
+                val nowAfterPrompt = System.currentTimeMillis()
+                when (decision) {
+                    MemoryCloudEgressDecision.ALLOW_ONCE -> {
+                        // Phase 3.8.1 Section 6.2: Re-verify live entry + exact revision after confirmation!
+                        // If the memory was edited/disabled/deleted while the dialog was open, DO NOT send!
+                        for (mem in access.requiringConfirmation) {
+                            val live = runCatching { mgr.repository.getById(mem.memoryId) }.getOrNull() ?: continue
+                            if (!live.isActiveAt(nowAfterPrompt)) continue
+                            if (live.revision != mem.revision) continue
+                            if (live.dataClassification == com.paos.protocol.DataClassification.SENSITIVE) continue
+                            if (!MemorySecretGuard.checkEntry(live).allowed) continue
+                            authorized.add(live)
+                            usedOneTime = true
                         }
                     }
+                    MemoryCloudEgressDecision.ALLOW_PERSISTENT -> {
+                        for (mem in access.requiringConfirmation) {
+                            val savedGrant = mgr.grantForegroundCloudAccess(
+                                memoryId = mem.memoryId,
+                                providerFingerprint = providerFingerprint,
+                                oneTimeOnly = false,
+                                expectedRevision = mem.revision,
+                                nowEpochMs = nowAfterPrompt
+                            ).getOrNull()
+                            if (savedGrant != null) {
+                                autonomousGrantLedger?.recordUserMemoryCloudGranted(mem.memoryId, providerFingerprint)
+                                authorized.add(mem)
+                                usedGrantIds.add(savedGrant.grantId)
+                            }
+                        }
+                    }
+                    MemoryCloudEgressDecision.DENY -> Unit
                 }
-                MemoryCloudEgressDecision.DENY -> Unit
             }
         }
 
@@ -2208,6 +2236,21 @@ class AgentSessionController(
     fun resolveCloudEgress(decision: CloudEgressPromptDecision) {
         val pending = _pendingEgress.value ?: return
         _pendingEgress.value = null
+        if (decision == CloudEgressPromptDecision.ALLOW_ALWAYS &&
+            pending.request.dataScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY
+        ) {
+            val fp = pending.request.providerFingerprint.ifBlank {
+                activeCloudProvider?.providerFingerprint
+                    ?: modelConfigStore.state.value.config?.computeFingerprint().orEmpty()
+            }
+            if (fp.isNotBlank()) {
+                autonomousGrantLedger?.recordUserCloudEgressGranted(
+                    appGrantScopeKey = pending.request.trustRef.grantScopeKey,
+                    providerFingerprint = fp,
+                    scope = pending.request.dataScope
+                )
+            }
+        }
         pending.deferred.complete(decision)
     }
 

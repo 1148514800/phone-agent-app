@@ -608,6 +608,8 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
 
             composeRule.onNodeWithTag("tab_settings").performClick()
             composeRule.waitForIdle()
+            composeRule.onNodeWithTag("header_settings_models").performScrollTo().performClick()
+            composeRule.waitForIdle()
             composeRule.onNodeWithTag("card_routing_mode").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("card_local_model").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("txt_local_model_name").performScrollTo().assertIsDisplayed()

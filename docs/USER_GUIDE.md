@@ -1,11 +1,11 @@
-# PAOS User Guide (v0.4.8.1)
+# PAOS User Guide (v0.4.8.2)
 
 This guide explains how to install, upgrade, configure, and use **PAOS (Personal Agent OS)** on Android, including its four standalone apps:
 
-- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.8.1`) — Unified assistant, APP capability gateway, task center, memory manager, and permission hub.
-- **PAOS Notes** (`com.paos.notes`, `v0.1.3`) — Standalone offline notes app with AAP tools.
-- **PAOS Todo** (`com.paos.todo`, `v0.1.2`) — Standalone offline task list app with AAP tools.
-- **PAOS Calendar** (`com.paos.calendar`, `v0.1.2`) — Standalone offline calendar app with conflict-safe AAP tools.
+- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.8.2`, `versionCode=17`) — Unified assistant, APP capability gateway, task center, memory manager, execution authority controls, and permission hub.
+- **PAOS Notes** (`com.paos.notes`, `v0.1.4`, `versionCode=5`) — Standalone offline notes app with read/write/delete AAP tools.
+- **PAOS Todo** (`com.paos.todo`, `v0.1.3`, `versionCode=4`) — Standalone offline task list app with read/write/delete AAP tools.
+- **PAOS Calendar** (`com.paos.calendar`, `v0.1.3`, `versionCode=4`) — Standalone offline calendar app with conflict-safe read/write/delete AAP tools.
 
 For physical Android phone step-by-step self-acceptance, also see [`docs/DEVICE_ACCEPTANCE_GUIDE.md`](DEVICE_ACCEPTANCE_GUIDE.md).
 
@@ -27,11 +27,13 @@ Install **PAOS Phone Agent first**, then **Notes**, **Todo**, and **Calendar**. 
 ./scripts/install.sh --serial <device-serial> --launch
 ```
 
-### Upgrading from Earlier Versions (e.g., `v0.4.7.2` -> `v0.4.8.1`)
+### Upgrading from Earlier Versions (e.g., `v0.4.7.2` / `v0.4.8.1` -> `v0.4.8.2`)
 - `./scripts/install.sh` always uses `adb install -r` (in-place upgrade) and **never uninstalls or clears data**.
-- Your notes, todos, calendar events, encrypted chat history, encrypted memories, scheduled tasks, model configuration, and valid local permissions are preserved.
+- Your notes, todos, calendar events, encrypted chat history, encrypted memories, scheduled tasks, model configuration, and verified user permissions are preserved.
 - Existing users are **not** forced back through the first-launch onboarding wizard.
-- Any legacy v1 remote device grants lacking full v2 identity binding are automatically invalidated (default-deny) and can be reviewed or cleaned up in **Settings -> Privacy & Security -> Unified Permission Center**.
+- **Legacy Model Routing Mode Migration**: PAOS now uses two explicit model running modes (**Cloud** and **Local**). If your previous installation used `LOCAL_FIRST` or `AUTO`, it is safely migrated to strict **Local** mode (never silently expanding cloud access). Users migrating from `AUTO` see a one-time notice allowing them to actively switch to **Cloud** mode if desired.
+- **Legacy Full Autonomous Privacy Migration**: If upgrading from a pre-`v0.4.8.2` build that had Full Autonomous Mode persisted without grant provenance tracking, pre-existing grants are marked `LEGACY_UNVERIFIED` and reset fail-closed with a one-time upgrade notice so you can explicitly re-enable only the permissions you want.
+- Any legacy v1 remote device grants lacking full v2 identity binding are automatically invalidated (default-deny) and can be reviewed or cleaned up in **Settings -> Privacy, Permissions & Memory -> Unified Permission Center**.
 
 ---
 
@@ -41,7 +43,7 @@ When opening PAOS for the first time on a fresh install, a concise 5-step skippa
 1. Choose your language (**Follow System**, **简体中文**, or **English**).
 2. Review how PAOS isolates apps and enforces explicit permissions.
 3. Discover installed PAOS APPs (`Notes`, `Todo`, `Calendar`, or any future signed AAP APP).
-4. Optionally select an AI running mode (**Skip**, **Local**, **Cloud**, **Local-First**, or **Auto**).
+4. Optionally select an AI running mode (**Skip**, **Local**, or **Cloud**).
 5. Enter **Chat Home** immediately — you are never forced to download a local model or enter a cloud API key.
 
 Completing setup **never** auto-grants APP, cloud egress, memory, or remote device permissions. You can replay the setup guide anytime in **Settings -> General -> Replay First-Launch Setup Guide**.
@@ -52,7 +54,8 @@ Completing setup **never** auto-grants APP, cloud egress, memory, or remote devi
 
 1. **Chat (`聊天`)**:
    - **New-Session Home**: Displays PAOS status, current model mode, connected APPs, live AAP-sourced summaries for Today's Todos, Today's Schedule, and Recent Notes (strictly respecting existing read permissions; zero direct DB reads and zero unapproved cloud calls), and quick prompt chips.
-   - **Conversation**: Text or voice input, streaming responses, collapsible tool execution details, explicit write-approval & cloud-egress dialogs, and safe-only retry on failed read requests.
+   - **Conversation**: Multi-turn context-retaining text chat, streaming responses, collapsible tool execution details, explicit write/delete approval & cloud-egress dialogs (with **Always Allow** or **Allow Once** for non-sensitive data), and safe-only retry on failed read requests.
+   - **Simple Mode (`简洁模式`)**: Available at the top of **Settings** to hide technical details, model banners, and empty dashboard cards while **always** keeping Execution Authority safety warnings visible.
 2. **Apps (`应用`)**:
    - Dynamically lists all discovered signed AAP APPs (not hardcoded to 3), with status, version, read/write capability counts, authorization summary, **Open APP**, and **Details** (expandable raw JSON Schema, per-APP permissions, cloud egress, and recent call history).
 3. **Tasks (`任务`)**:
@@ -60,10 +63,29 @@ Completing setup **never** auto-grants APP, cloud egress, memory, or remote devi
 4. **Memory (`记忆`)**:
    - Manage encrypted long-term personal preferences and facts, search/filter by category, enable/disable/edit/delete, and clearly inspect whether each memory is **Local Only** or **Cloud Authorized** (bound to memory revision and cloud provider).
 5. **Settings (`设置`)**:
-   - **AI Models**: Running mode (`CLOUD`, `LOCAL`, `AUTO`, `LOCAL_FIRST`), On-Device Local Model manager, Cloud OpenAI-Compatible config & connection test.
-   - **Privacy & Security**: **Unified Permission Center** aggregating all 6 independent permission domains for inspection and real revocation without merging them.
-   - **Device Management**: Local device identity, mTLS pairing, LAN server toggle (default OFF), and per-device v2 remote grants.
-   - **General**: Language, Appearance (**Follow System / Light / Dark**), App version, Setup Guide, User Guide, Privacy & Security overview, and Advanced Diagnostics.
+   - **Simple Mode (`简洁模式`)** and **Execution Authority Mode (`执行权限模式`)**: Choose between **Standard Safety Mode (Default)**, **Auto-Approve Writes**, and **Full Autonomous Mode**.
+   - **AI Models**: Running mode (**Cloud** or **Local**), On-Device Local Model manager, Cloud OpenAI-Compatible config & connection test.
+   - **Privacy, Permissions & Memory**: **Unified Permission Center** aggregating all 6 independent permission domains (displaying `User` / `Auto` / `Legacy` provenance tags) for inspection and immediate real revocation without merging them.
+   - **Device Interconnect**: Local device identity, mTLS pairing, LAN server toggle (default OFF), and per-device v2 remote grants.
+   - **Language & Appearance / About & Help**: Language, Appearance (**Follow System / Light / Dark**), App version, Setup Guide, User Guide, Privacy & Security overview, and Advanced Diagnostics.
+
+---
+
+## 3.1 Execution Authority Modes & Grant Lifecycle
+
+PAOS provides three explicit foreground-chat authority levels under **Settings -> Execution Authority**:
+
+1. **Standard Safety Mode (Default)**: Every `WRITE`, `DESTRUCTIVE` (delete), and first-time cloud upload requires explicit confirmation.
+2. **Auto-Approve Writes**: Foreground `local:agent` `WRITE` operations execute directly without prompting; `DESTRUCTIVE` (delete) operations and ungranted cloud uploads still require explicit confirmation.
+3. **Full Autonomous Mode (Max Authority)**:
+   - Requires explicit confirmation in Settings before enabling.
+   - Automatically grants traceable (`AUTONOMOUS_GRANTED`) local tool permissions **only** to whitelisted first-party PAOS APPs (`paos.notes`, `paos.todo`, `paos.calendar`); third-party and remote APPs are strictly excluded.
+   - Uses **run-scoped** (`ALLOW_ONCE`) authorization for non-sensitive cloud egress and eligible memories — never creating permanent `CloudEgressStore` or `MemoryCloudGrant` entries.
+   - **`SENSITIVE` data always requires explicit single-use confirmation** even in Full Autonomous Mode.
+   - **Active User Revocation Always Wins**: Any permission, cloud egress grant, or memory cloud grant you actively revoke (including **Revoke All Cloud Egress**) is recorded as a revocation override and is never automatically re-granted or bypassed by Full Autonomous Mode until you explicitly re-grant it.
+   - **Automatic Reclamation & Restart Safety**: Switching back to Standard / Auto-Write stops any active run and reclaims **only** `AUTONOMOUS_GRANTED` permissions while preserving every `USER_GRANTED` permission. Restarting the app always resets Full Autonomous Mode back to **Standard** and reclaims leftover autonomous grants until you explicitly re-confirm in-process.
+   - **Always-Visible Safety Banner**: The Full Autonomous warning banner remains visible in Chat even when **Simple Mode** is enabled.
+   - Remote device requests, Manual Debug Console calls, and Proactive Scheduled Tasks continue enforcing their own independent approval and authorization rules regardless of foreground authority mode.
 
 ---
 
@@ -74,8 +96,8 @@ Completing setup **never** auto-grants APP, cloud egress, memory, or remote devi
    - Model: `Qwen2.5-1.5B-Instruct` INT8 (`Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm`, ~1.49 GiB, Apache-2.0)
 2. Open **Settings -> AI Models -> On-Device Local Model -> Import Model** and select the `.litertlm` file.
 3. Tap **Load** and **Test Model**.
-4. Choose **Local (Strict Offline)**, **Local-First**, or **Auto** mode.
-   - *Note*: The on-device model currently supports verified read-only tool calls (Notes, Todo, Calendar) and general conversation. Write/destructive actions are safely blocked in Strict Local mode.
+4. Choose **Local (Strict Offline)** mode.
+   - *Note*: The on-device model currently supports verified read-only tool calls (Notes, Todo, Calendar) and general conversation. Write/destructive actions are safely blocked in Strict Local mode with zero cloud fallback.
 
 ### Option B: Cloud Model (OpenAI-Compatible)
 1. Open **Settings -> AI Models -> Cloud Model Configuration**.

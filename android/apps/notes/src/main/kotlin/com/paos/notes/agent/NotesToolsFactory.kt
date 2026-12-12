@@ -1,5 +1,6 @@
 package com.paos.notes.agent
 
+import com.paos.notes.BuildConfig
 import com.paos.notes.data.NotesRepository
 import com.paos.protocol.AapDispatcher
 import com.paos.protocol.AapErrorType
@@ -21,7 +22,7 @@ import kotlinx.serialization.json.put
 object NotesToolsFactory {
     const val APP_ID = "paos.notes"
     const val APP_NAME = "PAOS Notes"
-    const val APP_VERSION = "0.1.0"
+    const val APP_VERSION = BuildConfig.VERSION_NAME
 
     const val PERM_READ = "notes.read"
     const val PERM_WRITE = "notes.write"

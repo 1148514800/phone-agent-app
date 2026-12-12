@@ -1,6 +1,7 @@
 package com.paos.phoneagent.ui
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -35,43 +36,131 @@ enum class ExecutionAuthorityLevel(val storageId: String) {
     }
 }
 
-class ThemeSettingsStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+class ThemeSettingsStore(
+    context: Context?,
+    prefsOverride: SharedPreferences? = null
+) {
+    private val prefs: SharedPreferences? =
+        prefsOverride ?: context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val authorityLock = Any()
+
     private val _preference = MutableStateFlow(
-        ThemePreference.fromStorageId(prefs.getString(KEY_THEME_PREF, ThemePreference.SYSTEM.storageId))
+        ThemePreference.fromStorageId(prefs?.getString(KEY_THEME_PREF, ThemePreference.SYSTEM.storageId))
     )
     val preference: StateFlow<ThemePreference> = _preference.asStateFlow()
 
-    private val _simpleMode = MutableStateFlow(prefs.getBoolean(KEY_SIMPLE_MODE, false))
+    private val _simpleMode = MutableStateFlow(prefs?.getBoolean(KEY_SIMPLE_MODE, false) ?: false)
     val simpleMode: StateFlow<Boolean> = _simpleMode.asStateFlow()
 
-    private val _authorityLevel = MutableStateFlow(
-        ExecutionAuthorityLevel.fromStorageId(
-            prefs.getString(KEY_AUTHORITY_LEVEL, ExecutionAuthorityLevel.STANDARD.storageId)
+    /** True if the previous process left `full_autonomous` persisted; never auto-restores max authority! */
+    val persistedWasFullAutonomousOnStartup: Boolean
+
+    private val _authorityLevel: MutableStateFlow<ExecutionAuthorityLevel>
+    val authorityLevel: StateFlow<ExecutionAuthorityLevel>
+
+    private val _needsFullAutonomousReconfirmation: MutableStateFlow<Boolean>
+    val needsFullAutonomousReconfirmation: StateFlow<Boolean>
+
+    private val _authorityPersistenceError = MutableStateFlow<String?>(null)
+    val authorityPersistenceError: StateFlow<String?> = _authorityPersistenceError.asStateFlow()
+
+    init {
+        val storedLevel = ExecutionAuthorityLevel.fromStorageId(
+            prefs?.getString(KEY_AUTHORITY_LEVEL, ExecutionAuthorityLevel.STANDARD.storageId)
         )
-    )
-    val authorityLevel: StateFlow<ExecutionAuthorityLevel> = _authorityLevel.asStateFlow()
+        persistedWasFullAutonomousOnStartup = storedLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS
+        // Phase 3.8.2 Section 4: Never auto-restore FULL_AUTONOMOUS across process restarts;
+        // converge to STANDARD and require explicit in-process reconfirmation.
+        val initialRuntimeLevel = if (persistedWasFullAutonomousOnStartup) {
+            ExecutionAuthorityLevel.STANDARD
+        } else {
+            storedLevel
+        }
+        _authorityLevel = MutableStateFlow(initialRuntimeLevel)
+        authorityLevel = _authorityLevel.asStateFlow()
+        _needsFullAutonomousReconfirmation = MutableStateFlow(persistedWasFullAutonomousOnStartup)
+        needsFullAutonomousReconfirmation = _needsFullAutonomousReconfirmation.asStateFlow()
+    }
 
     fun setPreference(pref: ThemePreference) {
-        prefs.edit().putString(KEY_THEME_PREF, pref.storageId).commit()
+        prefs?.edit()?.putString(KEY_THEME_PREF, pref.storageId)?.commit()
         _preference.value = pref
     }
 
     fun setSimpleMode(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_SIMPLE_MODE, enabled).commit()
+        prefs?.edit()?.putBoolean(KEY_SIMPLE_MODE, enabled)?.commit()
         _simpleMode.value = enabled
     }
 
-    fun setAuthorityLevel(level: ExecutionAuthorityLevel) {
-        prefs.edit().putString(KEY_AUTHORITY_LEVEL, level.storageId).commit()
+    /**
+     * Updates [ExecutionAuthorityLevel] with fail-closed persistence semantics (Phase 3.8.2 Section 4):
+     * - Enabling FULL_AUTONOMOUS or AUTO_APPROVE_WRITES requires durable `commit() == true`;
+     *   if commit fails, runtime stays fail-closed at STANDARD (never silently enabled).
+     * - Downgrading from FULL_AUTONOMOUS converges runtime IMMEDIATELY; if commit fails,
+     *   runtime converges to STANDARD (never reverting back to FULL_AUTONOMOUS) and records an error.
+     */
+    fun setAuthorityLevel(level: ExecutionAuthorityLevel): Result<ExecutionAuthorityLevel> = synchronized(authorityLock) {
+        val previous = _authorityLevel.value
+        val isDowngradeFromFull = previous == ExecutionAuthorityLevel.FULL_AUTONOMOUS &&
+            level != ExecutionAuthorityLevel.FULL_AUTONOMOUS
+
+        if (isDowngradeFromFull) {
+            // Immediately stop Full Autonomous execution BEFORE disk persistence completes
+            _authorityLevel.value = level
+        }
+
+        val committed = try {
+            prefs?.edit()?.putString(KEY_AUTHORITY_LEVEL, level.storageId)?.commit() ?: true
+        } catch (_: Throwable) {
+            false
+        }
+
+        if (!committed) {
+            // Fail-closed: NEVER leave FULL_AUTONOMOUS enabled when persistence fails!
+            _authorityLevel.value = ExecutionAuthorityLevel.STANDARD
+            val errMsg = if (level == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+                "Failed to persist Full Autonomous Mode. Reverted safely to Standard Safety Mode."
+            } else {
+                "Authority converged to Standard Mode in memory, but persisting change failed."
+            }
+            _authorityPersistenceError.value = errMsg
+            return Result.failure(IllegalStateException(errMsg))
+        }
+
         _authorityLevel.value = level
+        _needsFullAutonomousReconfirmation.value = false
+        _authorityPersistenceError.value = null
+        Result.success(level)
+    }
+
+    /**
+     * Fail-closed runtime convergence used when ledger persistence or cleanup fails.
+     */
+    fun forceConvergeToStandardOnError(errorMessage: String) = synchronized(authorityLock) {
+        _authorityLevel.value = ExecutionAuthorityLevel.STANDARD
+        _needsFullAutonomousReconfirmation.value = false
+        _authorityPersistenceError.value = errorMessage
+        runCatching {
+            prefs?.edit()?.putString(KEY_AUTHORITY_LEVEL, ExecutionAuthorityLevel.STANDARD.storageId)?.commit()
+        }
+    }
+
+    fun recordAuthorityError(errorMessage: String?) = synchronized(authorityLock) {
+        _authorityPersistenceError.value = errorMessage
+    }
+
+    fun dismissFullAutonomousReconfirmation(): Boolean = synchronized(authorityLock) {
+        _needsFullAutonomousReconfirmation.value = false
+        runCatching {
+            prefs?.edit()?.putString(KEY_AUTHORITY_LEVEL, _authorityLevel.value.storageId)?.commit() ?: true
+        }.getOrDefault(false)
     }
 
     companion object {
-        private const val PREFS_NAME = "paos_ui_preferences_v1"
-        private const val KEY_THEME_PREF = "theme_preference_v1"
-        private const val KEY_SIMPLE_MODE = "simple_mode_v1"
-        private const val KEY_AUTHORITY_LEVEL = "execution_authority_level_v1"
+        const val PREFS_NAME = "paos_ui_preferences_v1"
+        const val KEY_THEME_PREF = "theme_preference_v1"
+        const val KEY_SIMPLE_MODE = "simple_mode_v1"
+        const val KEY_AUTHORITY_LEVEL = "execution_authority_level_v1"
     }
 }
 

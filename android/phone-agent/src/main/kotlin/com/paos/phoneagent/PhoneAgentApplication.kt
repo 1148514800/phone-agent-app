@@ -34,6 +34,7 @@ import com.paos.gateway.SharedPrefsDevicePermissionStore
 import com.paos.gateway.SharedPrefsDeviceTrustStore
 import com.paos.gateway.SharedPrefsPermissionStore
 import com.paos.gateway.SharedPrefsRemoteOperationLedger
+import com.paos.gateway.TrustedAppIdentity
 import com.paos.locale.AppLocaleManager
 import com.paos.memory.MemoryLifecycleManager
 import com.paos.phoneagent.memory.MemoryDatabase
@@ -47,6 +48,7 @@ import com.paos.phoneagent.proactive.ScheduleRepository
 import com.paos.phoneagent.proactive.ScheduledTaskPolicy
 import com.paos.phoneagent.proactive.TaskNotificationManager
 import com.paos.phoneagent.proactive.TaskScheduler
+import com.paos.phoneagent.security.AutonomousGrantLedger
 import com.paos.phoneagent.security.KeystoreSecretStore
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.security.SharedPrefsCloudEgressStore
@@ -57,6 +59,7 @@ import com.paos.phoneagent.session.SharedUiInteractionCoordinator
 import com.paos.phoneagent.session.storage.AndroidKeystoreChatCipher
 import com.paos.phoneagent.session.storage.SessionDatabase
 import com.paos.phoneagent.session.storage.SessionRepository
+import com.paos.phoneagent.ui.ExecutionAuthorityLevel
 import com.paos.phoneagent.ui.OnboardingStore
 import com.paos.phoneagent.ui.ThemeSettingsStore
 import com.paos.transport.https.CompositeDeviceToolExecutor
@@ -109,6 +112,9 @@ class PhoneAgentApplication : Application() {
                 }
             }
         })
+        appLifecycleScope.launch {
+            runCatching { reconcileAuthorityOnStartup() }
+        }
     }
 
     private fun startWakeActivityFromForeground(wakeIntent: Intent): Boolean = synchronized(wakeActivityLock) {
@@ -175,6 +181,7 @@ class PhoneAgentApplication : Application() {
 
     val secretStore: KeystoreSecretStore by lazy { KeystoreSecretStore(this) }
     val themeSettingsStore: ThemeSettingsStore by lazy { ThemeSettingsStore(this) }
+    val autonomousGrantLedger: AutonomousGrantLedger by lazy { AutonomousGrantLedger(this) }
     val onboardingStore: OnboardingStore by lazy { OnboardingStore(this) }
     val localModelSettingsStore: LocalModelSettingsStore by lazy { LocalModelSettingsStore(this) }
     val modelRoutingPolicy: DefaultModelRoutingPolicy by lazy {
@@ -277,19 +284,144 @@ class PhoneAgentApplication : Application() {
     @Volatile
     var testNotificationPermissionOverride: Boolean? = null
 
-    suspend fun grantAllLocalPermissionsForAutonomousMode() {
+    /**
+     * Startup security reconciliation (Phase 3.8.2):
+     * 1. Runs one-time legacy privacy migration if upgrading from pre-3.8.2 Full Autonomous without a ledger.
+     * 2. Reclaims any leftover `AUTONOMOUS_GRANTED` permissions from an interrupted cleanup or prior process
+     *    (since Full Autonomous NEVER auto-restores across restarts!).
+     */
+    suspend fun reconcileAuthorityOnStartup() {
+        autonomousGrantLedger.reconcileLegacyMigrationOnStartup(
+            hadLegacyPersistedFullAutonomous = themeSettingsStore.persistedWasFullAutonomousOnStartup,
+            permissionStore = gateway.permissionStore,
+            cloudEgressStore = cloudEgressStore
+        )
+        if (themeSettingsStore.authorityLevel.value != ExecutionAuthorityLevel.FULL_AUTONOMOUS &&
+            autonomousGrantLedger.hasPendingCleanup()
+        ) {
+            val cleanup = autonomousGrantLedger.revokeAllAutonomousGrants(
+                permissionStore = gateway.permissionStore,
+                cloudEgressStore = cloudEgressStore,
+                memoryRevoker = { memId, fp ->
+                    runCatching { memoryLifecycleManager.revokeForegroundGrant(memId, fp) }
+                }
+            )
+            if (!cleanup.completedCleanly && cleanup.errorMessage != null) {
+                themeSettingsStore.recordAuthorityError(cleanup.errorMessage)
+            }
+        }
+    }
+
+    /**
+     * Authoritative execution-authority state transition (Phase 3.8.2 Sections 2 & 4):
+     * - Enabling FULL_AUTONOMOUS commits the mode first, then write-ahead grants ONLY whitelisted
+     *   first-party local APP permissions (respecting user revocations and never creating permanent
+     *   cloud egress or memory cloud grants). Fails closed to STANDARD on any persistence error.
+     * - Disabling FULL_AUTONOMOUS converges runtime authority immediately, stops active runs,
+     *   and reclaims ONLY `AUTONOMOUS_GRANTED` permissions while preserving all `USER_GRANTED` grants.
+     */
+    suspend fun changeExecutionAuthorityLevel(targetLevel: ExecutionAuthorityLevel): Result<ExecutionAuthorityLevel> {
+        val previous = themeSettingsStore.authorityLevel.value
+        val persisted = themeSettingsStore.setAuthorityLevel(targetLevel)
+
+        if (previous == ExecutionAuthorityLevel.FULL_AUTONOMOUS && targetLevel != ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+            sessionController.stopActiveRun()
+            val cleanup = autonomousGrantLedger.revokeAllAutonomousGrants(
+                permissionStore = gateway.permissionStore,
+                cloudEgressStore = cloudEgressStore,
+                memoryRevoker = { memId, fp ->
+                    runCatching { memoryLifecycleManager.revokeForegroundGrant(memId, fp) }
+                }
+            )
+            if (!cleanup.completedCleanly) {
+                val msg = cleanup.errorMessage ?: "Autonomous grant cleanup did not finish cleanly; will retry on next startup."
+                themeSettingsStore.recordAuthorityError(msg)
+                return Result.failure(IllegalStateException(msg))
+            }
+            return persisted
+        }
+
+        if (persisted.isFailure) {
+            return persisted
+        }
+
+        if (targetLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+            val grantOutcome = grantAllLocalPermissionsForAutonomousMode()
+            if (grantOutcome.persistenceFailed) {
+                val errMsg = grantOutcome.errorMessage ?: "Failed to persist autonomous grant ledger; reverted to Standard Mode."
+                themeSettingsStore.forceConvergeToStandardOnError(errMsg)
+                autonomousGrantLedger.revokeAllAutonomousGrants(
+                    permissionStore = gateway.permissionStore,
+                    cloudEgressStore = cloudEgressStore
+                )
+                return Result.failure(IllegalStateException(errMsg))
+            }
+        }
+        return persisted
+    }
+
+    suspend fun grantAllLocalPermissionsForAutonomousMode(): com.paos.phoneagent.security.AutonomousGrantBatchResult {
         val apps = gateway.apps.value.ifEmpty {
             runCatching { gateway.rescanApps() }.getOrDefault(emptyList())
         }
-        val activeCloudFp = modelConfigStore.state.value.config?.computeFingerprint()
-        for (app in apps) {
-            for (perm in app.allRequiredPermissions) {
-                gateway.permissionStore.grant(app.identity, perm)
+        return autonomousGrantLedger.grantEligibleFirstPartyAppPermissions(
+            apps = apps,
+            permissionStore = gateway.permissionStore
+        )
+    }
+
+    // --- User-initiated permission mutation wrappers (authoritative provenance + revocation overrides) ---
+
+    fun userSetLocalAppPermission(identity: TrustedAppIdentity, permission: String, granted: Boolean) {
+        if (granted) {
+            autonomousGrantLedger.recordUserAppPermGranted(identity.grantScopeKey, permission)
+            gateway.permissionStore.grant(identity, permission)
+        } else {
+            autonomousGrantLedger.recordUserAppPermRevoked(identity.grantScopeKey, permission)
+            gateway.permissionStore.revoke(identity, permission)
+        }
+    }
+
+    fun userRevokeAllLocalAppPermissions(identity: TrustedAppIdentity) {
+        val currentPerms = gateway.permissionStore.grantedFor(identity)
+        val appDeclared = gateway.apps.value
+            .firstOrNull { it.identity.grantScopeKey == identity.grantScopeKey }
+            ?.allRequiredPermissions
+            ?.toSet()
+            .orEmpty()
+        autonomousGrantLedger.recordUserAppAllPermsRevoked(identity.grantScopeKey, currentPerms + appDeclared)
+        gateway.permissionStore.revokeAll(identity)
+    }
+
+    fun userSetCloudEgress(
+        appGrantScopeKey: String,
+        providerFingerprint: String,
+        scope: CloudEgressDataScope,
+        granted: Boolean
+    ) {
+        if (granted) {
+            autonomousGrantLedger.recordUserCloudEgressGranted(appGrantScopeKey, providerFingerprint, scope)
+            cloudEgressStore.grant(appGrantScopeKey, providerFingerprint, scope)
+        } else {
+            autonomousGrantLedger.recordUserCloudEgressRevoked(appGrantScopeKey, providerFingerprint, scope)
+            cloudEgressStore.revoke(appGrantScopeKey, providerFingerprint, scope)
+        }
+    }
+
+    fun userRevokeAllCloudEgress() {
+        autonomousGrantLedger.recordUserCloudEgressRevokedAll()
+        cloudEgressStore.revokeAll()
+    }
+
+    suspend fun userSetMemoryCloudAccess(memoryId: String, providerFingerprint: String, granted: Boolean) {
+        if (granted) {
+            val res = memoryLifecycleManager.grantForegroundCloudAccess(memoryId, providerFingerprint)
+            if (res.isSuccess) {
+                autonomousGrantLedger.recordUserMemoryCloudGranted(memoryId, providerFingerprint)
             }
-            if (activeCloudFp != null) {
-                cloudEgressStore.grant(app.identity.grantScopeKey, activeCloudFp, CloudEgressDataScope.APP_SUMMARY)
-                cloudEgressStore.grant(app.identity.grantScopeKey, activeCloudFp, CloudEgressDataScope.PRIVATE_CONTENT)
-            }
+        } else {
+            autonomousGrantLedger.recordUserMemoryCloudRevoked(memoryId, providerFingerprint)
+            memoryLifecycleManager.revokeForegroundGrant(memoryId, providerFingerprint)
         }
     }
 
@@ -316,7 +448,15 @@ class PhoneAgentApplication : Application() {
             },
             modelRoutingPolicy = modelRoutingPolicy,
             authorityLevelProvider = { themeSettingsStore.authorityLevel.value },
-            autoGrantLocalPermissionsForAutonomous = ::grantAllLocalPermissionsForAutonomousMode
+            autoGrantLocalPermissionsForAutonomous = {
+                val outcome = grantAllLocalPermissionsForAutonomousMode()
+                if (outcome.persistenceFailed) {
+                    themeSettingsStore.forceConvergeToStandardOnError(
+                        outcome.errorMessage ?: "Autonomous grant ledger commit failed; reverted to Standard Mode."
+                    )
+                }
+            },
+            autonomousGrantLedger = autonomousGrantLedger
         )
     }
 

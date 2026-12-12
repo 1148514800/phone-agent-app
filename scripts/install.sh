@@ -109,7 +109,7 @@ install_one() {
   fi
 }
 
-echo "=== Installing / Upgrading PAOS v0.4.8.1 Suite on $SERIAL ==="
+echo "=== Installing / Upgrading PAOS v0.4.8.2 Suite on $SERIAL ==="
 echo "Order: Phone Agent -> Notes -> Todo -> Calendar (in-place adb install -r, preserves user data)"
 echo ""
 echo "=== Pre-install Versions ==="

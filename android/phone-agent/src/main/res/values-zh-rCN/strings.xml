@@ -797,4 +797,18 @@
     <string name="chat_banner_authority_full">最高权限模式 · AI 操作直接执行（点击切换）</string>
     <string name="chat_banner_authority_auto_writes">自动写入模式 · 写入直接执行（点击切换）</string>
     <string name="chat_simple_welcome_prompt">有什么可以帮你？</string>
+
+    <!-- Phase 3.8.2 Execution Authority Lifecycle, Provenance & Privacy Migration -->
+    <string name="chat_banner_authority_auto_writes_simple">自动写入中 · 点击调整</string>
+    <string name="authority_reconfirm_banner">应用重启后已将最高权限模式安全重置为标准模式，如需恢复请在设置中重新确认。</string>
+    <string name="authority_reconfirm_btn_open">去确认</string>
+    <string name="authority_legacy_migration_banner">安全升级已重置 %1$d 项无法确认来源的旧版授权，请在权限中心按需重新开启。</string>
+    <string name="authority_legacy_migration_btn_review">去查看</string>
+    <string name="model_auto_migration_banner">旧版自动模式已安全迁移为严格本地模式，如需使用云端模型可主动切换。</string>
+    <string name="model_auto_migration_btn_cloud">切到云端</string>
+    <string name="authority_origin_user">用户授权</string>
+    <string name="authority_origin_autonomous">自动授权</string>
+    <string name="authority_origin_legacy">旧版未验证</string>
+    <string name="authority_full_confirm_body_v2">开启后，仅第一方 PAOS 应用（笔记、待办、日历）会自动获得可追踪的工具权限，普通应用数据仅按当前任务范围使用，不会写入永久云端外传授权。\n\n高敏感数据仍须手动单次确认；你主动撤销的任何权限都不会被自动恢复。关闭本模式或重启应用后，将自动回收全部自动授权，并保留你原本手动开启的权限。</string>
+    <string name="action_dismiss">知道了</string>
 </resources>
