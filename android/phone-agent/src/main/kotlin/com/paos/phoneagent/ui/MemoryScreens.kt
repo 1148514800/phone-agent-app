@@ -72,7 +72,6 @@ import com.paos.memory.MemoryGrantScope
 import com.paos.memory.MemoryLifecycleManager
 import com.paos.memory.MemorySourceType
 import com.paos.memory.MemoryStatus
-import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
 import com.paos.phoneagent.memory.MemorySettingsStore
 import com.paos.phoneagent.memory.RoomMemoryRepository
@@ -102,6 +101,7 @@ fun MemoryManagementScreen(
     val memoryEnabled by memorySettingsStore.memoryEnabled.collectAsState()
     val cryptoError by memoryRepository.lastCryptoError.collectAsState()
     val scope = rememberCoroutineScope()
+    val permissions = LocalPermissions.current
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<MemoryCategory?>(null) }
@@ -268,9 +268,8 @@ fun MemoryManagementScreen(
                 items(filteredEntries, key = { it.memoryId }) { entry ->
                     val fgCloudGrantCount = grants.count { g ->
                         g.memoryId == entry.memoryId &&
-                            g.enabled &&
-                            g.scope == MemoryGrantScope.FOREGROUND_CLOUD &&
-                            g.memoryRevision == entry.revision
+                            g.memoryRevision == entry.revision && entry.isActiveAt(now) &&
+                            permissions.memoryAllowed(g)
                     }
                     val bgGrantCount = grants.count { g ->
                         g.memoryId == entry.memoryId &&
@@ -383,8 +382,6 @@ fun MemoryManagementScreen(
     }
 
     if (detailEntry != null) {
-        val memContext = LocalContext.current
-        val paosApp = memContext.applicationContext as? PhoneAgentApplication
         val entryGrants = grants.filter { it.memoryId == detailEntry.memoryId }
         MemoryDetailDialog(
             entry = detailEntry,
@@ -392,25 +389,15 @@ fun MemoryManagementScreen(
             modelState = modelState,
             onToggleCloudGrant = { enabled ->
                 val fp = modelState.config?.computeFingerprint() ?: return@MemoryDetailDialog
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        if (paosApp != null) {
-                            paosApp.userSetMemoryCloudAccess(detailEntry.memoryId, fp, enabled)
-                        } else if (enabled) {
-                            memoryManager.grantForegroundCloudAccess(detailEntry.memoryId, fp)
-                        } else {
-                            memoryManager.revokeForegroundGrant(detailEntry.memoryId, fp)
-                        }
-                    }
+                permissions.actions.change(enabled) {
+                    userSetMemoryCloudAccess(
+                        detailEntry.memoryId, fp, enabled,
+                        expectedRevision = if (enabled) detailEntry.revision else null
+                    )
                 }
             },
             onRevokeAllGrants = {
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        paosApp?.autonomousGrantLedger?.recordUserMemoryCloudRevoked(detailEntry.memoryId)
-                        memoryManager.revokeAllGrantsForMemory(detailEntry.memoryId)
-                    }
-                }
+                permissions.actions.change(false) { userRevokeAllMemoryCloudAccess(detailEntry.memoryId) }
             },
             onToggleEnabled = { enable ->
                 scope.launch {
@@ -646,11 +633,9 @@ private fun MemoryDetailDialog(
     val context = LocalContext.current
     val providerCfg = modelState.config
     val providerFp = providerCfg?.computeFingerprint()
+    val permissions = LocalPermissions.current
     val hasForegroundGrant = providerFp != null && grants.any { g ->
-        g.enabled &&
-            g.scope == MemoryGrantScope.FOREGROUND_CLOUD &&
-            g.memoryRevision == entry.revision &&
-            g.providerFingerprint == providerFp
+        g.memoryRevision == entry.revision && g.providerFingerprint == providerFp && permissions.memoryAllowed(g)
     }
     val bgGrantCount = grants.count { g ->
         g.enabled && g.scope == MemoryGrantScope.BACKGROUND_TASK && g.memoryRevision == entry.revision
@@ -660,7 +645,10 @@ private fun MemoryDetailDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("dialog_memory_detail"),
         title = {
-            Text(stringResource(R.string.memory_detail_title), fontWeight = FontWeight.Bold)
+            Column {
+                Text(stringResource(R.string.memory_detail_title), fontWeight = FontWeight.Bold)
+                PermissionFeedback()
+            }
         },
         text = {
             Column(
@@ -705,7 +693,7 @@ private fun MemoryDetailDialog(
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
-                if (providerCfg != null && entry.status == MemoryStatus.ACTIVE) {
+                if (providerCfg != null && entry.isActiveAt(System.currentTimeMillis())) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -718,6 +706,7 @@ private fun MemoryDetailDialog(
                         )
                         Switch(
                             checked = hasForegroundGrant,
+                            enabled = permissions.canGrant,
                             onCheckedChange = onToggleCloudGrant,
                             modifier = Modifier.testTag("switch_memory_cloud_grant")
                         )
@@ -744,13 +733,12 @@ private fun MemoryDetailDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (grants.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = onRevokeAllGrants,
-                        modifier = Modifier.testTag("btn_memory_revoke_all")
-                    ) {
-                        Text(stringResource(R.string.memory_detail_revoke_all))
-                    }
+                OutlinedButton(
+                    enabled = permissions.idle,
+                    onClick = onRevokeAllGrants,
+                    modifier = Modifier.testTag("btn_memory_revoke_all")
+                ) {
+                    Text(stringResource(R.string.memory_detail_revoke_all))
                 }
             }
         },
@@ -1057,6 +1045,7 @@ fun MemoryCloudEgressDialog(
                 }
                 OutlinedButton(
                     onClick = { onResolve(MemoryCloudEgressDecision.ALLOW_PERSISTENT) },
+                    enabled = LocalPermissions.current.canGrant,
                     modifier = Modifier.testTag("btn_memory_egress_persistent")
                 ) {
                     Text(stringResource(R.string.memory_egress_btn_allow_persistent))

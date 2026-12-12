@@ -1,6 +1,6 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3.8.2 (`v0.4.8.2`): Execution Authority & Privacy Migration Closure (Durable `AutonomousGrantLedger` Provenance Tracking `USER_GRANTED`/`AUTONOMOUS_GRANTED`/`LEGACY_UNVERIFIED`, First-Party Whitelist, Active User Revocation Precedence, Run-Scoped Full Autonomous Cloud/Memory Egress, Mandatory `SENSITIVE` Confirmation, Fail-Closed Authority Persistence & Process-Restart Reset, Reliable Fail-Closed JSON Model Mode Migration `CLOUD`/`LOCAL`, Simple Mode Safety Banners, and Unified BuildConfig APK/AAP Versioning)** + 5-Tab Product IA (`Chat / Apps / Tasks / Memory / Settings`), On-Device LLM (`LiteRT-LM 0.8.0` + `Qwen2.5-1.5B-Instruct`), Long-Term Memory Engine, Proactive Scheduled Tasks (`WorkManager` + `RunCoordinator`), SSE Streaming, Encrypted Local History, Three-APP Collaboration (`Notes + Todo + Calendar`), Multi-Language Support (`zh-CN` / `en`), and Mac <-> Android mTLS Interconnect
+**Phase 3.8.3 — Phone Agent `v0.4.8.3` (`versionCode=18`): Permission Revocation Reliability & Legacy Authorization Migration.** Local tools, APP cloud data and foreground memory now require live authorization at use. Unverified historical grants, including ambiguous entries from the first ledger format, require confirmation after upgrade. Scheduled tasks keep their separate grants. See the [upgrade guide](docs/USER_GUIDE.md) and [acceptance report](docs/PHASE3_8_3_REPORT.md).
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -36,7 +36,7 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.8.2, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.8.3, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
@@ -72,7 +72,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.4.8.2`, `versionCode=17`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.4.8.3`, `versionCode=18`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
@@ -90,13 +90,15 @@ See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for the complete installation, se
 ### 3. Run Automated Tests
 
 ```bash
-# Pure-JVM protocol, memory-core, Phase 3.8.2 Execution Authority lifecycle / AutonomousGrantLedger / fail-closed JSON model migration, end-to-end APP instanceGeneration race tests, global credential persistence failure state machine (PERSISTENCE_UNCERTAIN), linearized CloudRequestPermit / TaskAuthorizationHandle / credentialRevision, Phase 3.1 remote P1 closure, HybridModelRouter (Cloud / Local), LocalContextBudgetManager, immutable model-file crash recovery, SecureToolExecutor, Agent Runtime, SSE streaming, proactive scheduler/DST/policy, real mTLS HTTPS, Desktop Gateway/CLI, Calendar time/DST, localization integrity & Android unit tests (182 tests)
+# JVM and Android unit tests, including real loopback HTTP, mTLS, crash and commit-failure tests
 ./scripts/test.sh --jvm-only
 
-# Full automated E2E suite on dedicated Android 35 emulator + real Qwen2.5-1.5B-Instruct LiteRT-LM (strict 6/6 fixed + 3/3 open-ended) + genuine OS offline check + real macOS Desktop Gateway/CLI + real WorkManager auto-trigger + real mTLS + pm clear replay rejection + real Android memory privacy closure: Phase 0–3.8.1 (80 distinct / 82 executed passes)
+# Dedicated project AVD ONLY. Reinstalls test apps and clears test Notes data.
+# Checks successful completions, exact counts and instrumentation status. Local-model stages
+# require the pinned LiteRT-LM weights; screenshots and logs go under .dev-env/logs.
 ./scripts/e2e-verify.sh
 
-# Reproducible real cross-version in-place upgrade test: builds historical commit v0.4.7.2 (3256103) via git worktree, seeds real user data + legacy v1 grant, upgrades in-place via ./scripts/install.sh to v0.4.8.1, and verifies all 10 persistence/security checks
+# Separate historical v0.4.7.2 upgrade fixture (not part of the E2E command above)
 ./scripts/verify-upgrade-v0472.sh
 
 # Mac Desktop Gateway & CLI shortcuts
@@ -174,5 +176,5 @@ Interactive Phase 1 walkthrough:
 - [Phase 3.7.2 (`v0.4.7.2`) Request-Level Authorization & Transaction Safety Closure Report](docs/PHASE3_7_2_REPORT.md)
 - [Phase 3.8 (`v0.4.8`) Mobile Productization & Legacy Security Closure Report](docs/PHASE3_8_REPORT.md)
 - [Phase 3.8.1 (`v0.4.8.1`) Mobile MVP Final Delivery & Security Acceptance Report](docs/PHASE3_8_1_REPORT.md)
-- [User Installation & Setup Guide (`v0.4.8.2`)](docs/USER_GUIDE.md)
+- [User Installation & Setup Guide (`v0.4.8.3`)](docs/USER_GUIDE.md)
 - [Physical Android Phone Self-Acceptance Guide (`v0.4.8.1`)](docs/DEVICE_ACCEPTANCE_GUIDE.md)

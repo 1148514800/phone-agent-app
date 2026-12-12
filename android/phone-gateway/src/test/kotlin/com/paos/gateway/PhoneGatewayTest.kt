@@ -1,5 +1,13 @@
 package com.paos.gateway
 
+import com.paos.agent.core.AgentToolCallRequest
+import com.paos.agent.core.ApprovalGate
+import com.paos.agent.core.ApprovalReceipt
+import com.paos.agent.core.ApprovalRequest
+import com.paos.agent.core.SecureToolExecutionRequest
+import com.paos.agent.core.SecureToolExecutor
+import com.paos.agent.core.ToolExecutionStatus
+import com.paos.agent.core.TrustedCallerPrincipal
 import com.paos.protocol.AapCodec
 import com.paos.protocol.AapDispatcher
 import com.paos.protocol.AapErrorType
@@ -146,6 +154,111 @@ class PhoneGatewayTest {
         )
         assertTrue(revoked.envelope.isError)
         assertEquals(AapErrorType.PERMISSION_DENIED.name, revoked.envelope.error?.data?.errorType)
+        assertEquals(1, writes)
+    }
+
+    @Test
+    fun liveVetoOverridesStaleGrantsForDiscoveryCachedCallsAndFinalDispatch() = runTest {
+        var writes = 0
+        val calls = mutableListOf<CallerContext>()
+        val transport = object : AapTransport {
+            val delegate = InMemoryAapTransport(sampleDispatcher { writes++ })
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                if (AapCodec.parseRequest(requestJson).getOrThrow().method == "tools/call") calls.add(caller)
+                return delegate.sendRaw(requestJson, caller, timeoutMs)
+            }
+        }
+        val perms = InMemoryPermissionStore()
+        var allowed = true
+        val gateway = PhoneGateway(
+            discovery = discoveryOf(endpointFor("com.paos.notes", "certA", transport)),
+            permissionStore = perms,
+            historyStore = InMemoryCallHistoryStore(),
+            permissionAllowed = { identity, permission ->
+                identity.principalId == "pkg=com.paos.notes;cert=certA" && permission == "notes.write" && allowed
+            }
+        )
+        val app = gateway.rescanApps().single()
+        val adapter = GatewayAgentToolExecutor(gateway)
+        assertTrue(adapter.listAuthorizedTools().isEmpty()) // callback alone cannot grant
+        perms.grant(app.identity, "notes.write")
+        perms.grant(app.identity, "notes.read")
+        val cached = adapter.listAuthorizedTools().single()
+        val request = AgentToolCallRequest(
+            trustRef = cached.trustRef,
+            aapToolName = cached.aapToolName,
+            arguments = buildJsonObject { put("title", "T"); put("content", "C") },
+            idempotencyKey = "idem-cache-001"
+        )
+
+        allowed = false
+        assertTrue(perms.isGranted(app.identity, "notes.write"))
+        assertTrue(adapter.listAuthorizedTools().isEmpty())
+        assertEquals(ToolExecutionStatus.DENIED_PERMISSION, adapter.executeTool(request).status)
+        val direct = gateway.callTool(app.appId, cached.aapToolName, request.arguments, request.idempotencyKey)
+        assertEquals(AapErrorType.PERMISSION_DENIED.name, direct.envelope.error?.data?.errorType)
+
+        allowed = true
+        gateway.onBeforeToolCallDispatchForTests = { _, _ -> allowed = false }
+        assertEquals(ToolExecutionStatus.DENIED_PERMISSION, adapter.executeTool(request).status)
+        assertTrue(calls.isEmpty())
+        assertEquals(0, writes)
+        gateway.onBeforeToolCallDispatchForTests = null
+        allowed = true
+        assertTrue(adapter.executeTool(request).isSuccess)
+        assertEquals(setOf("notes.write"), calls.single().grantedPermissions)
+        assertEquals(1, writes)
+    }
+
+    @Test
+    fun secureWriteRechecksVetoAfterApprovalAndBeforeRetryOfUncertainWrite() = runTest {
+        var writes = 0
+        val transport = InMemoryAapTransport(sampleDispatcher {
+            writes++
+            error("Simulated provider failure after write")
+        })
+        var allowed = true
+        val gateway = PhoneGateway(
+            discovery = discoveryOf(endpointFor("com.paos.notes", "certA", transport)),
+            permissionStore = InMemoryPermissionStore(),
+            historyStore = InMemoryCallHistoryStore(),
+            permissionAllowed = { _, _ -> allowed }
+        )
+        val app = gateway.rescanApps().single()
+        gateway.permissionStore.grant(app.identity, "notes.write")
+        var approvals = 0
+        val secure = SecureToolExecutor(GatewayAgentToolExecutor(gateway), object : ApprovalGate {
+            override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
+                if (++approvals == 1) allowed = false
+                return request.approve()
+            }
+        })
+        val tool = secure.listAuthorizedTools().single()
+        val request = SecureToolExecutionRequest(
+            caller = TrustedCallerPrincipal.localAgent(),
+            runId = "run-approval",
+            trustRef = tool.trustRef,
+            aapToolName = tool.aapToolName,
+            expectedToolDefinition = tool,
+            arguments = buildJsonObject { put("title", "T"); put("content", "C") }
+        )
+        val blocked = secure.execute(request)
+        assertEquals(1, approvals)
+        assertEquals(ToolExecutionStatus.DENIED_PERMISSION, blocked.toolResult.status)
+        assertFalse(secure.hasUnresolvedWrite())
+        assertTrue(gateway.historyStore.history.value.isEmpty())
+        assertEquals(0, writes)
+
+        allowed = true
+        val uncertain = secure.execute(request.copy(runId = "run-retry"))
+        assertEquals(ToolExecutionStatus.OUTCOME_UNKNOWN, uncertain.toolResult.status)
+        assertEquals(1, writes)
+        allowed = false
+        val retry = secure.retryUnresolvedWrite(checkNotNull(uncertain.pendingWriteRetry))
+        assertEquals(ToolExecutionStatus.DENIED_PERMISSION, retry.status)
+        assertTrue(secure.hasUnresolvedWrite())
+        assertTrue(gateway.permissionStore.isGranted(app.identity, "notes.write"))
+        assertEquals(1, gateway.historyStore.history.value.size)
         assertEquals(1, writes)
     }
 

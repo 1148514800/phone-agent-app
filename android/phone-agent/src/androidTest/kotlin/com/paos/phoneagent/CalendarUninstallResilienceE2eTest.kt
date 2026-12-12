@@ -30,8 +30,8 @@ class CalendarUninstallResilienceE2eTest {
 
         val notes = apps.first { it.appId == "paos.notes" }
         val todo = apps.first { it.appId == "paos.todo" }
-        app.gateway.permissionStore.grant(notes.identity, "notes.read")
-        app.gateway.permissionStore.grant(todo.identity, "todo.read")
+        app.userSetLocalAppPermission(notes.identity, "notes.read", true).getOrThrow()
+        app.userSetLocalAppPermission(todo.identity, "todo.read", true).getOrThrow()
 
         val calCall = app.gateway.callTool(
             "paos.calendar",

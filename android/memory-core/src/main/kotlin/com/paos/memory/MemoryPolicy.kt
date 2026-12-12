@@ -34,7 +34,8 @@ class MemoryPolicy {
         providerFingerprint: String,
         grants: List<MemoryGrant>,
         oneTimeApprovedTokens: Set<String> = emptySet(),
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        persistentGrantValidator: (MemoryEntry) -> Boolean = { false }
     ): ForegroundMemoryAccessResult {
         if (providerFingerprint.isBlank()) {
             return ForegroundMemoryAccessResult(
@@ -75,18 +76,18 @@ class MemoryPolicy {
             }
 
             val matchingGrant = grants.firstOrNull { g ->
-                g.enabled &&
+                g.enabled && !g.oneTimeOnly &&
                     g.scope == MemoryGrantScope.FOREGROUND_CLOUD &&
+                    g.taskId == null && g.taskRevision == null &&
+                    g.grantId == foregroundGrantId(entry.memoryId, providerFingerprint) &&
                     g.memoryId == entry.memoryId &&
                     g.memoryRevision == entry.revision &&
                     g.providerFingerprint == providerFingerprint
             }
-            if (matchingGrant != null) {
+            // A persisted "one time" row is not proof of consent for this run.
+            if (matchingGrant != null && runCatching { persistentGrantValidator(entry) }.getOrDefault(false)) {
                 authorized.add(entry)
                 usedGrantIds.add(matchingGrant.grantId)
-                if (matchingGrant.oneTimeOnly) {
-                    usedOneTime = true
-                }
             } else {
                 needingConfirm.add(entry)
             }

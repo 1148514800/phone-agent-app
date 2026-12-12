@@ -1,8 +1,8 @@
-# PAOS User Guide (v0.4.8.2)
+# PAOS User Guide (v0.4.8.3)
 
 This guide explains how to install, upgrade, configure, and use **PAOS (Personal Agent OS)** on Android, including its four standalone apps:
 
-- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.8.2`, `versionCode=17`) — Unified assistant, APP capability gateway, task center, memory manager, execution authority controls, and permission hub.
+- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.8.3`, `versionCode=18`) — Unified assistant, APP capability gateway, task center, memory manager, execution authority controls, and permission hub.
 - **PAOS Notes** (`com.paos.notes`, `v0.1.4`, `versionCode=5`) — Standalone offline notes app with read/write/delete AAP tools.
 - **PAOS Todo** (`com.paos.todo`, `v0.1.3`, `versionCode=4`) — Standalone offline task list app with read/write/delete AAP tools.
 - **PAOS Calendar** (`com.paos.calendar`, `v0.1.3`, `versionCode=4`) — Standalone offline calendar app with conflict-safe read/write/delete AAP tools.
@@ -27,12 +27,13 @@ Install **PAOS Phone Agent first**, then **Notes**, **Todo**, and **Calendar**. 
 ./scripts/install.sh --serial <device-serial> --launch
 ```
 
-### Upgrading from Earlier Versions (e.g., `v0.4.7.2` / `v0.4.8.1` -> `v0.4.8.2`)
+### Upgrading to `v0.4.8.3` (including from `v0.4.8.2`)
 - `./scripts/install.sh` always uses `adb install -r` (in-place upgrade) and **never uninstalls or clears data**.
 - Your notes, todos, calendar events, encrypted chat history, encrypted memories, scheduled tasks, model configuration, and verified user permissions are preserved.
 - Existing users are **not** forced back through the first-launch onboarding wizard.
 - **Legacy Model Routing Mode Migration**: PAOS now uses two explicit model running modes (**Cloud** and **Local**). If your previous installation used `LOCAL_FIRST` or `AUTO`, it is safely migrated to strict **Local** mode (never silently expanding cloud access). Users migrating from `AUTO` see a one-time notice allowing them to actively switch to **Cloud** mode if desired.
-- **Legacy Full Autonomous Privacy Migration**: If upgrading from a pre-`v0.4.8.2` build that had Full Autonomous Mode persisted without grant provenance tracking, pre-existing grants are marked `LEGACY_UNVERIFIED` and reset fail-closed with a one-time upgrade notice so you can explicitly re-enable only the permissions you want.
+- **Review old grants**: All three previous modes could leave grants of uncertain origin. Even the first ledger format sometimes marked these as user grants. PAOS now checks local APP permissions, APP cloud scopes and foreground memory grants on startup. An unverifiable grant is removed and blocked from automatic reuse. Dismissing the notice does not authorize anything.
+- After verification completes, use **Apps → Details** to confirm selected local permissions and cloud scopes. In **Memory**, open an entry and confirm cloud use for its current revision and provider. Editing the entry invalidates the old authorization. Scheduled task access remains separate; review it in **Tasks**.
 - Any legacy v1 remote device grants lacking full v2 identity binding are automatically invalidated (default-deny) and can be reviewed or cleaned up in **Settings -> Privacy, Permissions & Memory -> Unified Permission Center**.
 
 ---
@@ -81,7 +82,7 @@ PAOS provides three explicit foreground-chat authority levels under **Settings -
    - Requires explicit confirmation in Settings before enabling.
    - Automatically grants traceable (`AUTONOMOUS_GRANTED`) local tool permissions **only** to whitelisted first-party PAOS APPs (`paos.notes`, `paos.todo`, `paos.calendar`); third-party and remote APPs are strictly excluded.
    - Uses **run-scoped** (`ALLOW_ONCE`) authorization for non-sensitive cloud egress and eligible memories — never creating permanent `CloudEgressStore` or `MemoryCloudGrant` entries.
-   - **`SENSITIVE` data always requires explicit single-use confirmation** even in Full Autonomous Mode.
+    - **`SENSITIVE` APP data always requires explicit single-use confirmation** even in Full Autonomous Mode. Sensitive memories and entries rejected by the secret guard cannot be uploaded.
    - **Active User Revocation Always Wins**: Any permission, cloud egress grant, or memory cloud grant you actively revoke (including **Revoke All Cloud Egress**) is recorded as a revocation override and is never automatically re-granted or bypassed by Full Autonomous Mode until you explicitly re-grant it.
    - **Automatic Reclamation & Restart Safety**: Switching back to Standard / Auto-Write stops any active run and reclaims **only** `AUTONOMOUS_GRANTED` permissions while preserving every `USER_GRANTED` permission. Restarting the app always resets Full Autonomous Mode back to **Standard** and reclaims leftover autonomous grants until you explicitly re-confirm in-process.
    - **Always-Visible Safety Banner**: The Full Autonomous warning banner remains visible in Chat even when **Simple Mode** is enabled.
@@ -137,6 +138,7 @@ PAOS provides three explicit foreground-chat authority levels under **Settings -
 
 ## 8. Troubleshooting
 
+- **Revoking / revocation failed / permission state uncertain**: Wait for the final result. A disabled switch alone does not prove the stored grant was removed. If verification fails, the app stops the affected run, disables Full Autonomous and blocks unverified access. Restore writable storage, restart PAOS, and check the permission center before resuming work. Do not clear business app data. If the warning persists, keep cloud use off. If no storage location could be updated, recheck and repeat the revocation after restart; the app cannot prove it survived a process death.
 - **APP shows "Not Installed" or "Permission Required"**: Install all 4 APKs with `./scripts/install.sh` (Phone Agent first), then open **Apps -> Rescan** and enable the desired permissions.
 - **Strict Local Mode blocks a write request**: Expected safety behavior — local 1.5B inference currently supports verified read-only tools only. Switch to a configured cloud/hybrid mode or perform the edit directly in the standalone APP (`Apps -> Open APP`).
 - **Cloud connection test fails**: Check network connectivity, HTTPS Base URL, API key validity, and ensure Model Routing Mode is not set to Strict Local.

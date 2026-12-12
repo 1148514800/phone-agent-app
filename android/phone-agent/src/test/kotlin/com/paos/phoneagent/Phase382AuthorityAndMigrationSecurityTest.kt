@@ -87,7 +87,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
     // Test Doubles
     // =========================================================================
 
-    private class FakeSharedPreferences : SharedPreferences {
+    internal class FakeSharedPreferences : SharedPreferences {
         private val memoryMap = ConcurrentHashMap<String, Any>()
         private val diskMap = ConcurrentHashMap<String, Any>()
         val failNextCommit = AtomicBoolean(false)
@@ -175,7 +175,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
         }
     }
 
-    private class FakeSecretStore(private var key: String = "sk-test-382") : KeystoreSecretStore(context = null) {
+    internal class FakeSecretStore(private var key: String = "sk-test-382") : KeystoreSecretStore(context = null) {
         private var rev = 1L
         private var boundUrl: String? = null
         override fun credentialRevision(): Long = rev
@@ -207,7 +207,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
         }
     }
 
-    private class ScriptedLoopbackOpenAiServer(
+    internal class ScriptedLoopbackOpenAiServer(
         private val responses: List<String>
     ) : AutoCloseable {
         private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
@@ -281,7 +281,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
         }
     }
 
-    private fun makeDiscoveredApp(
+    internal fun makeDiscoveredApp(
         appId: String,
         pkg: String,
         perms: List<String>,
@@ -390,6 +390,8 @@ class Phase382AuthorityAndMigrationSecurityTest {
         val notesApp = makeDiscoveredApp("paos.notes", "com.paos.notes", listOf("notes.read", "notes.write", "notes.delete"))
         val todoApp = makeDiscoveredApp("paos.todo", "com.paos.todo", listOf("todo.read", "todo.write", "todo.delete"))
 
+        val memories = InMemoryMemoryRepository()
+        assertTrue(ledger.reconcileLegacyMigrationOnStartup(false, permStore, egressStore, memories).commitSucceeded)
         // 1. User manually grants notes.read & notes.write BEFORE enabling Full Autonomous
         ledger.recordUserAppPermGranted(notesApp.identity.grantScopeKey, "notes.read")
         permStore.grant(notesApp.identity, "notes.read")
@@ -409,7 +411,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
         assertTrue(permStore.isGranted(todoApp.identity, "todo.write"))
 
         // 3. Disable Full Autonomous -> ONLY AUTONOMOUS_GRANTED reclaimed; USER_GRANTED preserved!
-        val cleanup = ledger.revokeAllAutonomousGrants(permStore, egressStore)
+        val cleanup = ledger.revokeAllAutonomousGrants(permStore, egressStore, memories)
         assertTrue(cleanup.completedCleanly)
         assertEquals(4, cleanup.revokedAppPermCount)
         assertFalse(ledger.hasPendingCleanup())
@@ -423,7 +425,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
     }
 
     @Test
-    fun legacyUpgradeMigration_marksAndRevokesUnverifiableGrantsFromOldFullAutonomous() {
+    fun legacyUpgradeMigration_marksAndRevokesUnverifiableGrantsFromOldFullAutonomous() = runBlocking {
         val ledgerPrefs = FakeSharedPreferences()
         val ledger = AutonomousGrantLedger(null, prefsOverride = ledgerPrefs)
         val permStore = InMemoryPermissionStore()
@@ -436,7 +438,8 @@ class Phase382AuthorityAndMigrationSecurityTest {
         val report = ledger.reconcileLegacyMigrationOnStartup(
             hadLegacyPersistedFullAutonomous = true,
             permissionStore = permStore,
-            cloudEgressStore = egressStore
+            cloudEgressStore = egressStore,
+            memoryRepository = InMemoryMemoryRepository()
         )
         assertTrue(report.commitSucceeded)
         assertEquals(2, report.migratedLegacyUnverifiedCount)
@@ -455,11 +458,12 @@ class Phase382AuthorityAndMigrationSecurityTest {
     // =========================================================================
 
     @Test
-    fun activeUserRevocation_overridesFullAutonomousForAppPermsAndNeverRegrants() {
+    fun activeUserRevocation_overridesFullAutonomousForAppPermsAndNeverRegrants() = runBlocking {
         val ledger = AutonomousGrantLedger(null, prefsOverride = FakeSharedPreferences())
         val permStore = InMemoryPermissionStore()
         val notesApp = makeDiscoveredApp("paos.notes", "com.paos.notes", listOf("notes.read", "notes.write"))
 
+        assertTrue(ledger.reconcileLegacyMigrationOnStartup(false, permStore, InMemoryCloudEgressStore(), InMemoryMemoryRepository()).commitSucceeded)
         // Full Autonomous grants notes.read & notes.write
         ledger.grantEligibleFirstPartyAppPermissions(listOf(notesApp), permStore)
         assertTrue(permStore.isGranted(notesApp.identity, "notes.read"))
@@ -488,7 +492,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
     // =========================================================================
 
     @Test
-    fun thirdPartyAndRemoteApps_areStrictlyExcludedFromFullAutonomousAutoGrants() {
+    fun thirdPartyAndRemoteApps_areStrictlyExcludedFromFullAutonomousAutoGrants() = runBlocking {
         val ledger = AutonomousGrantLedger(null, prefsOverride = FakeSharedPreferences())
         val permStore = InMemoryPermissionStore()
 
@@ -496,6 +500,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
         val thirdPartyApp = makeDiscoveredApp("thirdparty.bank", "com.evil.bank", listOf("bank.transfer"))
         val remoteNotesApp = makeDiscoveredApp("paos.notes", "com.paos.notes", listOf("notes.read"), deviceId = "mac-peer-1")
 
+        assertTrue(ledger.reconcileLegacyMigrationOnStartup(false, permStore, InMemoryCloudEgressStore(), InMemoryMemoryRepository()).commitSucceeded)
         val res = ledger.grantEligibleFirstPartyAppPermissions(listOf(notesApp, thirdPartyApp, remoteNotesApp), permStore)
         assertFalse(res.persistenceFailed)
         assertEquals(1, res.newlyGrantedCount)
@@ -556,11 +561,13 @@ class Phase382AuthorityAndMigrationSecurityTest {
     @Test
     fun writeAheadLedgerFailureAndMidCleanupCrashRecovery() = runBlocking {
         val prefs = FakeSharedPreferences()
-        val ledger = AutonomousGrantLedger(null, prefsOverride = prefs)
+        var ledger = AutonomousGrantLedger(null, prefsOverride = prefs)
         val permStore = InMemoryPermissionStore()
         val egressStore = InMemoryCloudEgressStore()
         val notesApp = makeDiscoveredApp("paos.notes", "com.paos.notes", listOf("notes.read", "notes.write"))
 
+        val memories = InMemoryMemoryRepository()
+        assertTrue(ledger.reconcileLegacyMigrationOnStartup(false, permStore, egressStore, memories).commitSucceeded)
         // 1. Write-ahead commit failure -> MUST NOT grant in PermissionStore!
         prefs.failNextCommit.set(true)
         val failedGrant = ledger.grantEligibleFirstPartyAppPermissions(listOf(notesApp), permStore)
@@ -568,7 +575,11 @@ class Phase382AuthorityAndMigrationSecurityTest {
         assertEquals(0, failedGrant.newlyGrantedCount)
         assertFalse("PermissionStore must NOT be mutated when ledger commit fails", permStore.isGranted(notesApp.identity, "notes.read"))
 
-        // 2. Normal grant succeeds
+        // 2. Normal grant succeeds only after a restart and successful verification.
+        assertTrue(ledger.grantEligibleFirstPartyAppPermissions(listOf(notesApp), permStore).persistenceFailed)
+        val recoveredPrefs = prefs.simulateProcessRestart()
+        ledger = AutonomousGrantLedger(null, prefsOverride = recoveredPrefs)
+        assertTrue(ledger.reconcileLegacyMigrationOnStartup(false, permStore, egressStore, memories).commitSucceeded)
         val okGrant = ledger.grantEligibleFirstPartyAppPermissions(listOf(notesApp), permStore)
         assertFalse(okGrant.persistenceFailed)
         assertEquals(2, okGrant.newlyGrantedCount)
@@ -579,15 +590,15 @@ class Phase382AuthorityAndMigrationSecurityTest {
             revokesBeforeCrash++
             if (revokesBeforeCrash == 2) throw RuntimeException("Simulated crash mid-cleanup")
         }
-        val interrupted = ledger.revokeAllAutonomousGrants(permStore, egressStore)
+        val interrupted = ledger.revokeAllAutonomousGrants(permStore, egressStore, memories)
         assertFalse(interrupted.completedCleanly)
         assertEquals(1, interrupted.revokedAppPermCount)
         assertTrue("pendingCleanup must remain true after interrupted cleanup", ledger.hasPendingCleanup())
 
         // 4. Simulate process restart -> startup recovery resumes cleanup and revokes the remaining permission!
-        val restartedLedger = AutonomousGrantLedger(null, prefsOverride = prefs.simulateProcessRestart())
+        val restartedLedger = AutonomousGrantLedger(null, prefsOverride = recoveredPrefs.simulateProcessRestart())
         assertTrue("Restarted ledger must still report pendingCleanup", restartedLedger.hasPendingCleanup())
-        val resumed = restartedLedger.revokeAllAutonomousGrants(permStore, egressStore)
+        val resumed = restartedLedger.revokeAllAutonomousGrants(permStore, egressStore, memories)
         assertTrue(resumed.completedCleanly)
         assertEquals(1, resumed.revokedAppPermCount)
         assertFalse(restartedLedger.hasPendingCleanup())
@@ -684,6 +695,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
             modelConfigStore.saveConfig(cfg, "sk-test-382").getOrThrow()
             val fp = cfg.computeFingerprint()
 
+            assertTrue(ledger.reconcileLegacyMigrationOnStartup(false, InMemoryPermissionStore(), egressStore, memRepo).commitSucceeded)
             // Mark memRevoked as revoked by user BEFORE chat
             ledger.recordUserMemoryCloudRevoked(memRevoked.memoryId, fp)
 

@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -151,7 +153,8 @@ data class AgentRunExecutionPolicy(
      * Phase 3.8.1 Section 6.1: Live validator for prior-message `memoryProvenance` tokens.
      * Any prior message carrying memory provenance is DROPPED unless this returns true (default-deny).
      */
-    val priorMemoryTokenValidator: ((Set<String>) -> Boolean)? = null
+    val priorMemoryTokenValidator: ((Set<String>) -> Boolean)? = null,
+    val foregroundCloudEgress: ForegroundCloudEgress? = null
 ) {
     fun bindingKeyFor(tool: AgentCallableTool): String =
         "${tool.trustRef.grantScopeKey}|${tool.aapToolName}|${tool.toolDefinitionHash()}"
@@ -205,7 +208,8 @@ class AgentRuntime(
     private val cloudEgressStore: CloudEgressStore,
     private val cloudEgressPrompt: CloudEgressPrompt = DenyByDefaultEgressPrompt,
     private val limits: AgentRunLimits = AgentRunLimits(),
-    private val localCaller: TrustedCallerPrincipal = TrustedCallerPrincipal.localAgent()
+    private val localCaller: TrustedCallerPrincipal = TrustedCallerPrincipal.localAgent(),
+    private val requireCloudPolicy: Boolean = false
 ) {
     /**
      * Backward-compatible constructor wrapping [toolExecutor], [approvalGate], and [pendingWriteJournal]
@@ -318,12 +322,97 @@ class AgentRuntime(
         var activeToolAlias: String? = null
         var committedLocalWritePendingEgress: ToolExecutionRecord? = null
         val runPersistentGrantsUsed = mutableSetOf<CloudEgressGrantKey>()
+        val runOneTimeGrants = mutableSetOf<CloudEgressGrantKey>()
+        val taskEgressTools = mutableSetOf<AgentCallableTool>()
         var runUsedOneTimeEgress = false
         var hadSideEffects = false
         var producedVisibleOutput = false
         val partialTurnText = StringBuilder()
         val isLocalOnDeviceModel = modelProvider.capabilities.kind == ModelProviderKind.LOCAL
         val localSupportsWriteTools = modelProvider.capabilities.supportsWriteTools
+        val fingerprint = modelProvider.providerFingerprint
+        val taskEvaluator = executionPolicy.taskCloudEgressEvaluator
+        val foreground = executionPolicy.foregroundCloudEgress
+
+        fun persistentAllowed(key: CloudEgressGrantKey): Boolean = runCatching {
+            taskEvaluator == null && executionPolicy.allowInteractivePrompts &&
+                key.providerFingerprint == fingerprint && fingerprint.isNotBlank() &&
+                key.dataScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY &&
+                cloudEgressStore.isAllowed(key.appGrantScopeKey, fingerprint, key.dataScope) &&
+                foreground?.allowsPersistent(key) != false
+        }.getOrDefault(false)
+
+        fun taskAllows(tool: AgentCallableTool): Boolean {
+            val classification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
+            val scope = CloudEgressClassifier.requiredScopeForClassification(classification) ?: return true
+            return classification != DataClassification.SENSITIVE &&
+                taskEvaluator?.invoke(tool, classification, scope) == true
+        }
+
+        fun liveDenial(): String? = runCatching {
+            when {
+                !isLocalOnDeviceModel && modelProvider.providerFingerprint != fingerprint -> "PROVIDER_CHANGED"
+                !isLocalOnDeviceModel && (requireCloudPolicy || cloudEgressStore !is InMemoryCloudEgressStore) &&
+                    (executionPolicy.livePolicyRecheck == null ||
+                    (foreground == null && taskEvaluator == null)) -> "MISSING_CLOUD_POLICY"
+                else -> executionPolicy.livePolicyRecheck?.invoke()
+            }
+        }.getOrDefault("POLICY_CHECK_FAILED")
+
+        // The same gate handles successful output and business-rejection details. Background
+        // tasks never consult interactive grants, even if their own evaluator is absent.
+        suspend fun authorizeOutput(tool: AgentCallableTool, callId: String, preview: String): Boolean {
+            val classification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
+            val scope = CloudEgressClassifier.requiredScopeForClassification(classification) ?: return true
+            if (isLocalOnDeviceModel) return true
+            if (liveDenial() != null || fingerprint.isBlank()) return false
+            if (taskEvaluator != null) {
+                if (!runCatching { taskAllows(tool) }.getOrDefault(false)) return false
+                taskEgressTools.add(tool)
+                return true
+            }
+            if (!executionPolicy.allowInteractivePrompts) return false
+            val key = CloudEgressGrantKey(tool.trustRef.grantScopeKey, fingerprint, scope)
+            if (persistentAllowed(key)) {
+                runPersistentGrantsUsed.add(key)
+                return true
+            }
+            emitEvent { ts, seq ->
+                AgentRunEvent.DataEgressRequired(
+                    runId = runId, timestampMs = ts, sequence = seq, toolCallId = callId,
+                    appId = tool.trustRef.appId, appName = tool.trustRef.appName,
+                    aapToolName = tool.aapToolName, dataScope = scope
+                )
+            }
+            _status.value = AgentRunStatusSnapshot(
+                runId = runId, state = RunState.WAITING_APPROVAL, activeToolName = tool.aapToolName,
+                hasUncertainWrite = hasUncertainWrite, statusMessage = "Waiting for cloud data egress confirmation..."
+            )
+            val decision = (foreground ?: cloudEgressPrompt).requestOneTimeEgress(
+                CloudEgressPromptRequest(
+                    runId = runId, trustRef = tool.trustRef, aapToolName = tool.aapToolName,
+                    providerName = modelProvider.providerName, endpointHost = modelProvider.endpointHost,
+                    dataScope = scope, classification = classification, outputPreviewSummary = preview,
+                    providerFingerprint = fingerprint
+                )
+            )
+            currentCoroutineContext().ensureActive()
+            if (decision == CloudEgressPromptDecision.DENY || liveDenial() != null) return false
+            if (decision == CloudEgressPromptDecision.ALLOW_ALWAYS && scope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) {
+                // Standalone JVM fixtures can grant only in memory. Production never writes here.
+                if (foreground == null) {
+                    if (cloudEgressStore !is InMemoryCloudEgressStore || requireCloudPolicy) return false
+                    cloudEgressStore.grant(key.appGrantScopeKey, fingerprint, scope)
+                }
+                if (!persistentAllowed(key)) return false
+                runPersistentGrantsUsed.add(key)
+            } else {
+                if (foreground?.allowsOnce(key) == false) return false
+                runOneTimeGrants.add(key)
+                runUsedOneTimeEgress = true
+            }
+            return true
+        }
 
         try {
             currentCoroutineContext().ensureActive()
@@ -356,9 +445,12 @@ class AgentRuntime(
             val safePrior = filterValidPriorMessages(
                 priorMessages = priorMessages,
                 activeProviderFingerprint = modelProvider.providerFingerprint,
+                persistentAllowed = ::persistentAllowed,
+                interactive = taskEvaluator == null && executionPolicy.allowInteractivePrompts,
                 priorMemoryTokenValidator = executionPolicy.priorMemoryTokenValidator
             )
             safePrior.forEach { msg -> runPersistentGrantsUsed.addAll(msg.egressProvenance) }
+            val priorMemoryTokens = safePrior.flatMapTo(mutableSetOf()) { it.memoryProvenance }
 
             val workingMessages = mutableListOf<ModelMessage>()
             workingMessages.add(ModelMessage(role = ChatRole.SYSTEM, content = systemPrompt))
@@ -370,7 +462,7 @@ class AgentRuntime(
             while (!hasModelTurnLimit || modelTurns < effectiveMaxModelTurns) {
                 currentCoroutineContext().ensureActive()
 
-                executionPolicy.livePolicyRecheck?.invoke()?.let { denialReason ->
+                liveDenial()?.let { denialReason ->
                     val errMsg = "POLICY_REVOKED: $denialReason"
                     emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "POLICY_REVOKED", hasUncertainWrite) }
                     _status.value = AgentRunStatusSnapshot(
@@ -408,7 +500,7 @@ class AgentRuntime(
                 // On-device local models never transmit data off-device, so cloud egress checks apply strictly to CLOUD providers.
                 if (!isLocalOnDeviceModel && executionPolicy.taskCloudEgressEvaluator == null) {
                     val revokedGrant = runPersistentGrantsUsed.firstOrNull { grant ->
-                        !cloudEgressStore.isAllowed(grant.appGrantScopeKey, modelProvider.providerFingerprint, grant.dataScope)
+                        !persistentAllowed(grant)
                     }
                     if (revokedGrant != null) {
                         val revokedMsg = "Cloud data egress authorization (${revokedGrant.dataScope.id}) was revoked; aborted model request before transmitting context."
@@ -452,16 +544,50 @@ class AgentRuntime(
 
                 val modelTurnTimeout = limits.modelTimeoutMs.coerceAtMost(remainingRunMs)
                 val modelStartNs = System.nanoTime()
+                val turnGrants = runPersistentGrantsUsed.toSet()
+                val turnOnce = runOneTimeGrants.toSet()
+                val taskTools = taskEgressTools.toSet()
+                val cloudSendRecheck: (() -> String?)? = if (isLocalOnDeviceModel) null else {
+                    {
+                        runCatching {
+                            val appKeys = turnGrants + turnOnce
+                            val identityValid = if (foreground == null || appKeys.isEmpty()) true else {
+                                val liveTools = runBlocking { secureExecutor.listAuthorizedTools() }
+                                appKeys.all { key -> liveTools.any { tool ->
+                                    tool.trustRef.grantScopeKey == key.appGrantScopeKey &&
+                                        CloudEgressClassifier.requiredScopeForClassification(
+                                            CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
+                                        ) == key.dataScope
+                                } }
+                            }
+                            when {
+                                !identityValid || !turnGrants.all(::persistentAllowed) -> "CLOUD_EGRESS_REVOKED"
+                                turnOnce.any { foreground?.allowsOnce(it) == false } -> "ONE_TIME_EGRESS_REVOKED"
+                                !taskTools.all(::taskAllows) -> "TASK_EGRESS_REVOKED"
+                                priorMemoryTokens.isNotEmpty() && executionPolicy.priorMemoryTokenValidator?.invoke(priorMemoryTokens) != true -> "PRIOR_MEMORY_REVOKED"
+                                else -> liveDenial()
+                            }
+                        }.getOrDefault("POLICY_CHECK_FAILED")
+                    }
+                }
                 val modelRequest = ModelRequest(
                     messages = trimWorkingMessages(workingMessages),
                     tools = registry.toModelDefinitions(),
                     maxOutputTokens = limits.maxOutputTokens,
-                    timeoutMs = modelTurnTimeout
+                    timeoutMs = modelTurnTimeout,
+                    cloudSendRecheck = cloudSendRecheck
                 )
                 val modelResult = try {
                     withTimeout(modelTurnTimeout) {
+                        val turnJob = currentCoroutineContext().job
+                        val checkedRequest = if (cloudSendRecheck == null) modelRequest else modelRequest.copy(
+                            cloudSendRecheck = { if (turnJob.isActive) cloudSendRecheck() else "MODEL_TURN_ENDED" }
+                        )
+                        checkedRequest.cloudSendRecheck?.invoke()?.let {
+                            return@withTimeout ModelResult.Failure(ModelError(ModelErrorType.AUTHORIZATION_REVOKED, it))
+                        }
                         if (useStreaming) {
-                            modelProvider.completeStream(modelRequest) { delta ->
+                            modelProvider.completeStream(checkedRequest) { delta ->
                                 if (delta.isNotEmpty()) {
                                     producedVisibleOutput = true
                                     partialTurnText.append(delta)
@@ -471,7 +597,7 @@ class AgentRuntime(
                                 }
                             }
                         } else {
-                            modelProvider.complete(modelRequest)
+                            modelProvider.complete(checkedRequest)
                         }
                     }
                 } catch (_: TimeoutCancellationException) {
@@ -602,7 +728,7 @@ class AgentRuntime(
                                 usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
                                 egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
                                 usedOneTimeEgress = runUsedOneTimeEgress,
-                                memoryProvenanceUsed = executionPolicy.memoryProvenanceTokens,
+                                memoryProvenanceUsed = executionPolicy.memoryProvenanceTokens + priorMemoryTokens,
                                 usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
                                 hadSideEffects = hadSideEffects,
                                 producedVisibleOutput = producedVisibleOutput || baseAnswer.isNotBlank()
@@ -732,7 +858,7 @@ class AgentRuntime(
                                 )
                             }
 
-                            executionPolicy.livePolicyRecheck?.invoke()?.let { denialReason ->
+                            liveDenial()?.let { denialReason ->
                                 val errMsg = "POLICY_REVOKED: $denialReason"
                                 emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "POLICY_REVOKED", hasUncertainWrite) }
                                 _status.value = AgentRunStatusSnapshot(
@@ -1038,90 +1164,12 @@ class AgentRuntime(
                             var cloudEgressBlocked = false
                             val toolMessageContent: String = if (execResult.isBusinessRejected) {
                                 val rawDetails = execResult.errorDetails
-                                val effectiveClassification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
-                                val requiredScope = CloudEgressClassifier.requiredScopeForClassification(effectiveClassification)
-                                val detailsAllowedToSend = if (isLocalOnDeviceModel || rawDetails == null || rawDetails.isEmpty() || requiredScope == null) {
-                                    true
-                                } else {
-                                    val persistentlyAllowed = cloudEgressStore.isAllowed(
-                                        appGrantScopeKey = tool.trustRef.grantScopeKey,
-                                        providerFingerprint = modelProvider.providerFingerprint,
-                                        scope = requiredScope
+                                val hasDetails = !rawDetails.isNullOrEmpty()
+                                cloudEgressBlocked = (hasDetails || !execResult.safeErrorMessage.isNullOrBlank()) &&
+                                    !authorizeOutput(
+                                        tool, toolCall.id,
+                                        "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Business rejection metadata | Fields: ${rawDetails?.keys?.sorted()?.joinToString().orEmpty()}"
                                     )
-                                    if (persistentlyAllowed) {
-                                        runPersistentGrantsUsed.add(
-                                            CloudEgressGrantKey(
-                                                appGrantScopeKey = tool.trustRef.grantScopeKey,
-                                                providerFingerprint = modelProvider.providerFingerprint,
-                                                dataScope = requiredScope
-                                            )
-                                        )
-                                        true
-                                    } else {
-                                        emitEvent { ts, seq ->
-                                            AgentRunEvent.DataEgressRequired(
-                                                runId = runId,
-                                                timestampMs = ts,
-                                                sequence = seq,
-                                                toolCallId = toolCall.id,
-                                                appId = tool.trustRef.appId,
-                                                appName = tool.trustRef.appName,
-                                                aapToolName = tool.aapToolName,
-                                                dataScope = requiredScope
-                                            )
-                                        }
-                                        _status.value = AgentRunStatusSnapshot(
-                                            runId = runId,
-                                            state = RunState.WAITING_APPROVAL,
-                                            activeToolName = tool.aapToolName,
-                                            hasUncertainWrite = hasUncertainWrite,
-                                            statusMessage = "Waiting for cloud data egress confirmation..."
-                                        )
-                                        val egressDecision = cloudEgressPrompt.requestOneTimeEgress(
-                                            CloudEgressPromptRequest(
-                                                runId = runId,
-                                                trustRef = tool.trustRef,
-                                                aapToolName = tool.aapToolName,
-                                                providerName = modelProvider.providerName,
-                                                endpointHost = modelProvider.endpointHost,
-                                                dataScope = requiredScope,
-                                                classification = effectiveClassification,
-                                                outputPreviewSummary = "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Business rejection metadata | Fields: ${rawDetails.keys.sorted().joinToString()}",
-                                                providerFingerprint = modelProvider.providerFingerprint
-                                            )
-                                        )
-                                        currentCoroutineContext().ensureActive()
-                                        if (executionPolicy.livePolicyRecheck?.invoke() != null) {
-                                            false
-                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ALWAYS &&
-                                            requiredScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY
-                                        ) {
-                                            cloudEgressStore.grant(
-                                                appGrantScopeKey = tool.trustRef.grantScopeKey,
-                                                providerFingerprint = modelProvider.providerFingerprint,
-                                                scope = requiredScope
-                                            )
-                                            runPersistentGrantsUsed.add(
-                                                CloudEgressGrantKey(
-                                                    appGrantScopeKey = tool.trustRef.grantScopeKey,
-                                                    providerFingerprint = modelProvider.providerFingerprint,
-                                                    dataScope = requiredScope
-                                                )
-                                            )
-                                            true
-                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE ||
-                                            egressDecision == CloudEgressPromptDecision.ALLOW_ALWAYS
-                                        ) {
-                                            runUsedOneTimeEgress = true
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                }
-                                if (rawDetails != null && rawDetails.isNotEmpty() && !detailsAllowedToSend) {
-                                    cloudEgressBlocked = true
-                                }
                                 val rejectionPayload = buildJsonObject {
                                     put("status", "BUSINESS_REJECTED")
                                     put("writeCommitted", false)
@@ -1167,95 +1215,10 @@ class AgentRuntime(
                                 val effectiveClassification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
                                 val requiredScope = CloudEgressClassifier.requiredScopeForClassification(effectiveClassification)
 
-                                val allowedToSend = if (isLocalOnDeviceModel || requiredScope == null) {
-                                    true
-                                } else if (executionPolicy.taskCloudEgressEvaluator != null) {
-                                    // Background AI task uses its own independent task-scoped cloud authorization
-                                    // (never inherits foreground chat grants, never prompts interactively, never allows SENSITIVE).
-                                    if (executionPolicy.livePolicyRecheck?.invoke() != null) {
-                                        false
-                                    } else {
-                                        executionPolicy.taskCloudEgressEvaluator.invoke(tool, effectiveClassification, requiredScope)
-                                    }
-                                } else {
-                                    val persistentlyAllowed = cloudEgressStore.isAllowed(
-                                        appGrantScopeKey = tool.trustRef.grantScopeKey,
-                                        providerFingerprint = modelProvider.providerFingerprint,
-                                        scope = requiredScope
-                                    )
-                                    if (persistentlyAllowed) {
-                                        runPersistentGrantsUsed.add(
-                                            CloudEgressGrantKey(
-                                                appGrantScopeKey = tool.trustRef.grantScopeKey,
-                                                providerFingerprint = modelProvider.providerFingerprint,
-                                                dataScope = requiredScope
-                                            )
-                                        )
-                                        true
-                                    } else if (!executionPolicy.allowInteractivePrompts) {
-                                        false
-                                    } else {
-                                        emitEvent { ts, seq ->
-                                            AgentRunEvent.DataEgressRequired(
-                                                runId = runId,
-                                                timestampMs = ts,
-                                                sequence = seq,
-                                                toolCallId = toolCall.id,
-                                                appId = tool.trustRef.appId,
-                                                appName = tool.trustRef.appName,
-                                                aapToolName = tool.aapToolName,
-                                                dataScope = requiredScope
-                                            )
-                                        }
-                                        _status.value = AgentRunStatusSnapshot(
-                                            runId = runId,
-                                            state = RunState.WAITING_APPROVAL,
-                                            activeToolName = tool.aapToolName,
-                                            hasUncertainWrite = hasUncertainWrite,
-                                            statusMessage = "Waiting for cloud data egress confirmation..."
-                                        )
-                                        val egressDecision = cloudEgressPrompt.requestOneTimeEgress(
-                                            CloudEgressPromptRequest(
-                                                runId = runId,
-                                                trustRef = tool.trustRef,
-                                                aapToolName = tool.aapToolName,
-                                                providerName = modelProvider.providerName,
-                                                endpointHost = modelProvider.endpointHost,
-                                                dataScope = requiredScope,
-                                                classification = effectiveClassification,
-                                                outputPreviewSummary = "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Classification: ${effectiveClassification.name.lowercase()} | Fields: ${execResult.output.keys.sorted().joinToString()}",
-                                                providerFingerprint = modelProvider.providerFingerprint
-                                            )
-                                        )
-                                        currentCoroutineContext().ensureActive()
-                                        if (executionPolicy.livePolicyRecheck?.invoke() != null) {
-                                            false
-                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ALWAYS &&
-                                            requiredScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY
-                                        ) {
-                                            cloudEgressStore.grant(
-                                                appGrantScopeKey = tool.trustRef.grantScopeKey,
-                                                providerFingerprint = modelProvider.providerFingerprint,
-                                                scope = requiredScope
-                                            )
-                                            runPersistentGrantsUsed.add(
-                                                CloudEgressGrantKey(
-                                                    appGrantScopeKey = tool.trustRef.grantScopeKey,
-                                                    providerFingerprint = modelProvider.providerFingerprint,
-                                                    dataScope = requiredScope
-                                                )
-                                            )
-                                            true
-                                        } else if (egressDecision == CloudEgressPromptDecision.ALLOW_ONCE ||
-                                            egressDecision == CloudEgressPromptDecision.ALLOW_ALWAYS
-                                        ) {
-                                            runUsedOneTimeEgress = true
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                }
+                                val allowedToSend = authorizeOutput(
+                                    tool, toolCall.id,
+                                    "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Classification: ${effectiveClassification.name.lowercase()} | Fields: ${execResult.output.keys.sorted().joinToString()}"
+                                )
 
                                 if (allowedToSend) {
                                     CloudEgressClassifier.wrapUntrustedToolOutput(
@@ -1503,23 +1466,22 @@ class AgentRuntime(
     private fun filterValidPriorMessages(
         priorMessages: List<ModelMessage>,
         activeProviderFingerprint: String,
+        persistentAllowed: (CloudEgressGrantKey) -> Boolean,
+        interactive: Boolean,
         priorMemoryTokenValidator: ((Set<String>) -> Boolean)? = null
     ): List<ModelMessage> {
         return priorMessages.filter { msg ->
             if (msg.providerFingerprint != null && msg.providerFingerprint != activeProviderFingerprint) {
                 return@filter false
             }
-            if (msg.oneTimeEgressScoped || msg.oneTimeMemoryScoped) {
+            if (!interactive || msg.oneTimeEgressScoped || msg.oneTimeMemoryScoped) {
                 return@filter false
             }
             if (msg.memoryProvenance.isNotEmpty()) {
-                val allowed = priorMemoryTokenValidator?.invoke(msg.memoryProvenance) ?: false
+                val allowed = runCatching { priorMemoryTokenValidator?.invoke(msg.memoryProvenance) == true }.getOrDefault(false)
                 if (!allowed) return@filter false
             }
-            msg.egressProvenance.all { grant ->
-                grant.providerFingerprint == activeProviderFingerprint &&
-                    cloudEgressStore.isAllowed(grant.appGrantScopeKey, activeProviderFingerprint, grant.dataScope)
-            }
+            msg.egressProvenance.all(persistentAllowed)
         }
     }
 

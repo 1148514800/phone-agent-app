@@ -62,13 +62,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.paos.agent.core.CloudEgressDataScope
-import com.paos.agent.core.CloudEgressStore
 import com.paos.gateway.AppConnectionStatus
 import com.paos.gateway.CallHistoryEntry
 import com.paos.gateway.DiscoveredApp
 import com.paos.gateway.RejectedEndpoint
-import com.paos.gateway.TrustedAppIdentity
-import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
 import com.paos.phoneagent.security.ModelConfigState
 import com.paos.protocol.DataClassification
@@ -137,16 +134,14 @@ fun AppsCenterTab(
     egressGrants: Set<String>,
     callHistory: List<CallHistoryEntry>,
     modelState: ModelConfigState,
-    cloudEgressStore: CloudEgressStore,
     onRescan: () -> Unit,
-    onToggleLocalPerm: (identity: TrustedAppIdentity, permission: String, enabled: Boolean) -> Unit,
-    onRevokeAllLocalPerms: (identity: TrustedAppIdentity) -> Unit,
     onOpenAppDetail: (appId: String) -> Unit
 ) {
     val context = LocalContext.current
     val simpleMode = LocalSimpleMode.current
     val providerCfg = modelState.config
     val providerFp = providerCfg?.computeFingerprint()
+    val permissions = LocalPermissions.current
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("screen_apps"),
@@ -219,7 +214,8 @@ fun AppsCenterTab(
             val writeCount = app.tools.size - readCount
             val authSummaryRes = when {
                 app.allRequiredPermissions.isEmpty() -> R.string.apps_auth_none_needed
-                appGrants.size >= app.allRequiredPermissions.size -> R.string.apps_auth_full
+                !permissions.ready -> R.string.perm_unverified
+                appGrants.containsAll(app.allRequiredPermissions) -> R.string.apps_auth_full
                 appGrants.isNotEmpty() -> R.string.apps_auth_partial
                 else -> R.string.apps_auth_none
             }
@@ -376,7 +372,8 @@ fun AppsCenterTab(
                                     )
                                     if (appGrants.isNotEmpty()) {
                                         TextButton(
-                                            onClick = { onRevokeAllLocalPerms(app.identity) },
+                                            enabled = permissions.idle,
+                                            onClick = { permissions.actions.change(false) { userRevokeAllLocalAppPermissions(app.identity) } },
                                             modifier = Modifier.testTag("btn_revoke_all_${app.appId}")
                                         ) {
                                             Text(stringResource(R.string.apps_btn_revoke_all))
@@ -398,14 +395,21 @@ fun AppsCenterTab(
                                                 fontWeight = FontWeight.Medium
                                             )
                                             Text(
-                                                text = stringResource(if (checked) R.string.apps_perm_granted else R.string.apps_perm_denied),
+                                                text = stringResource(when {
+                                                    !permissions.ready -> R.string.perm_unverified
+                                                    checked -> R.string.apps_perm_granted
+                                                    else -> R.string.apps_perm_denied
+                                                }),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = if (checked) paosSuccessContentColor() else paosDangerContentColor()
                                             )
                                         }
                                         Switch(
                                             checked = checked,
-                                            onCheckedChange = { onToggleLocalPerm(app.identity, perm, it) },
+                                            enabled = permissions.canGrant,
+                                            onCheckedChange = { enabled ->
+                                                permissions.actions.change(enabled) { userSetLocalAppPermission(app.identity, perm, enabled) }
+                                            },
                                             modifier = Modifier.testTag("switch_perm_${app.appId}_$perm")
                                         )
                                     }
@@ -436,64 +440,7 @@ fun AppsCenterTab(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
 
-                                if (providerFp != null) {
-                                    val summaryKey = "${app.identity.grantScopeKey}|$providerFp|${CloudEgressDataScope.APP_SUMMARY.id}"
-                                    val contentKey = "${app.identity.grantScopeKey}|$providerFp|${CloudEgressDataScope.PRIVATE_CONTENT.id}"
-                                    val summaryAllowed = summaryKey in egressGrants
-                                    val contentAllowed = contentKey in egressGrants
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            stringResource(R.string.apps_cloud_allow_summary),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Switch(
-                                            checked = summaryAllowed,
-                                            onCheckedChange = { enabled ->
-                                                val paosApp = context.applicationContext as? PhoneAgentApplication
-                                                if (paosApp != null) {
-                                                    paosApp.userSetCloudEgress(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY, enabled)
-                                                } else if (enabled) {
-                                                    cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
-                                                } else {
-                                                    cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
-                                                }
-                                            },
-                                            modifier = Modifier.testTag("switch_egress_${app.appId}_summary")
-                                        )
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            stringResource(R.string.apps_cloud_allow_private),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Switch(
-                                            checked = contentAllowed,
-                                            onCheckedChange = { enabled ->
-                                                val paosApp = context.applicationContext as? PhoneAgentApplication
-                                                if (paosApp != null) {
-                                                    paosApp.userSetCloudEgress(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT, enabled)
-                                                } else if (enabled) {
-                                                    cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
-                                                } else {
-                                                    cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
-                                                }
-                                            },
-                                            modifier = Modifier.testTag("switch_egress_${app.appId}_content")
-                                        )
-                                    }
-                                }
+                                AppCloudControls(app, providerFp, egressGrants)
                             }
                         }
                     }
@@ -529,6 +476,38 @@ fun AppsCenterTab(
     }
 }
 
+@Composable
+private fun AppCloudControls(app: DiscoveredApp, providerFp: String?, grants: Set<String>) {
+    val permissions = LocalPermissions.current
+    val scopeKey = app.identity.grantScopeKey
+    if (providerFp != null) {
+        listOf(CloudEgressDataScope.APP_SUMMARY, CloudEgressDataScope.PRIVATE_CONTENT).forEach { scope ->
+            val summary = scope == CloudEgressDataScope.APP_SUMMARY
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(if (summary) R.string.apps_cloud_allow_summary else R.string.apps_cloud_allow_private),
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = permissions.cloudAllowed(grants, scopeKey, providerFp, scope),
+                    enabled = permissions.canGrant,
+                    onCheckedChange = { enabled ->
+                        permissions.actions.change(enabled) { userSetCloudEgress(scopeKey, providerFp, scope, enabled) }
+                    },
+                    modifier = Modifier.testTag("switch_egress_${app.appId}_${if (summary) "summary" else "content"}")
+                )
+            }
+        }
+    }
+    // Also available without a current provider or persisted grants: this records a
+    // user override for future automatic egress, not just the two visible switches.
+    TextButton(
+        enabled = permissions.idle,
+        onClick = { permissions.actions.change(false) { userRevokeCloudEgressForApp(scopeKey) } },
+        modifier = Modifier.testTag("btn_revoke_app_egress_${app.appId}")
+    ) { Text(stringResource(R.string.perm_revoke_app_cloud)) }
+}
+
 /**
  * Dedicated APP Detail Screen (Phase 3.8 Section 6.2):
  * Overview, Open APP, Read-Only vs Write capabilities with expandable raw JSON Schema,
@@ -542,14 +521,12 @@ fun AppDetailScreen(
     egressGrants: Set<String>,
     recentCalls: List<CallHistoryEntry>,
     modelState: ModelConfigState,
-    cloudEgressStore: CloudEgressStore,
     onRescan: () -> Unit,
-    onToggleLocalPerm: (identity: TrustedAppIdentity, permission: String, enabled: Boolean) -> Unit,
-    onRevokeAllLocalPerms: (identity: TrustedAppIdentity) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val simpleMode = LocalSimpleMode.current
+    val permissions = LocalPermissions.current
     val readTools = remember(app.tools) { app.tools.filter { it.sideEffect == SideEffect.READ_ONLY } }
     val writeTools = remember(app.tools) { app.tools.filter { it.sideEffect != SideEffect.READ_ONLY } }
     val providerCfg = modelState.config
@@ -678,7 +655,10 @@ fun AppDetailScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             if (appGrants.isNotEmpty()) {
-                                TextButton(onClick = { onRevokeAllLocalPerms(app.identity) }) {
+                                TextButton(
+                                    enabled = permissions.idle,
+                                    onClick = { permissions.actions.change(false) { userRevokeAllLocalAppPermissions(app.identity) } }
+                                ) {
                                     Text(stringResource(R.string.apps_btn_revoke_all))
                                 }
                             }
@@ -697,55 +677,15 @@ fun AppDetailScreen(
                                 )
                                 Switch(
                                     checked = checked,
-                                    onCheckedChange = { onToggleLocalPerm(app.identity, perm, it) }
-                                )
-                            }
-                        }
-                        if (providerFp != null) {
-                            HorizontalDivider()
-                            val summaryKey = "${app.identity.grantScopeKey}|$providerFp|${CloudEgressDataScope.APP_SUMMARY.id}"
-                            val contentKey = "${app.identity.grantScopeKey}|$providerFp|${CloudEgressDataScope.PRIVATE_CONTENT.id}"
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(stringResource(R.string.apps_cloud_allow_summary), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                Switch(
-                                    checked = summaryKey in egressGrants,
+                                    enabled = permissions.canGrant,
                                     onCheckedChange = { enabled ->
-                                        val paosApp = context.applicationContext as? PhoneAgentApplication
-                                        if (paosApp != null) {
-                                            paosApp.userSetCloudEgress(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY, enabled)
-                                        } else if (enabled) {
-                                            cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
-                                        } else {
-                                            cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.APP_SUMMARY)
-                                        }
-                                    }
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(stringResource(R.string.apps_cloud_allow_private), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                Switch(
-                                    checked = contentKey in egressGrants,
-                                    onCheckedChange = { enabled ->
-                                        val paosApp = context.applicationContext as? PhoneAgentApplication
-                                        if (paosApp != null) {
-                                            paosApp.userSetCloudEgress(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT, enabled)
-                                        } else if (enabled) {
-                                            cloudEgressStore.grant(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
-                                        } else {
-                                            cloudEgressStore.revoke(app.identity.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
-                                        }
+                                        permissions.actions.change(enabled) { userSetLocalAppPermission(app.identity, perm, enabled) }
                                     }
                                 )
                             }
                         }
+                        HorizontalDivider()
+                        AppCloudControls(app, providerFp, egressGrants)
                     }
                 }
             }

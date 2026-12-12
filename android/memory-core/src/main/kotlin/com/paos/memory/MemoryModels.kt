@@ -156,7 +156,8 @@ data class MemoryMutationEvent(
     val memoryId: String,
     val previousRevision: Int?,
     val newRevision: Int?,
-    val kind: MemoryMutationKind
+    val kind: MemoryMutationKind,
+    val foregroundOnly: Boolean = false
 )
 
 enum class MemoryMutationKind {

@@ -90,23 +90,7 @@ class Phase35ProactiveAndPreFixesE2eTest {
         app.proactiveTaskEngine.setCalculatorForTests(ScheduleCalculator())
         runBlocking {
             app.proactiveTaskEngine.setGlobalPaused(false)
-            app.gateway.rescanApps()
-            for (a in app.gateway.apps.value) {
-                when (a.appId) {
-                    "paos.notes" -> {
-                        app.gateway.permissionStore.grant(a.identity, "notes.read")
-                        app.gateway.permissionStore.grant(a.identity, "notes.write")
-                    }
-                    "paos.todo" -> {
-                        app.gateway.permissionStore.grant(a.identity, "todo.read")
-                        app.gateway.permissionStore.grant(a.identity, "todo.write")
-                    }
-                    "paos.calendar" -> {
-                        app.gateway.permissionStore.grant(a.identity, "calendar.read")
-                        app.gateway.permissionStore.grant(a.identity, "calendar.write")
-                    }
-                }
-            }
+            app.grantFirstPartyReadWriteForTest()
         }
     }
 
@@ -618,12 +602,12 @@ class Phase35ProactiveAndPreFixesE2eTest {
 
             // 4. Revoking APP permission marks task NEEDS_AUTHORIZATION (never executes or uploads!)
             val calApp = app.gateway.apps.value.first { it.appId == "paos.calendar" }
-            app.gateway.permissionStore.revoke(calApp.identity, "calendar.read")
+            runBlocking { app.userSetLocalAppPermission(calApp.identity, "calendar.read", false).getOrThrow() }
             val unauthRun = runBlocking { app.proactiveTaskEngine.runTaskNow(savedA.taskId) }
             assertEquals(TaskRunStatus.NEEDS_AUTHORIZATION, unauthRun!!.status)
             assertEquals("APP_PERMISSION_OR_TOOL_DRIFT", unauthRun.errorCode)
             // Restore permission for cold-restart UI check & screenshots
-            app.gateway.permissionStore.grant(calApp.identity, "calendar.read")
+            runBlocking { app.userSetLocalAppPermission(calApp.identity, "calendar.read", true).getOrThrow() }
         } finally {
             mockServer.close()
         }

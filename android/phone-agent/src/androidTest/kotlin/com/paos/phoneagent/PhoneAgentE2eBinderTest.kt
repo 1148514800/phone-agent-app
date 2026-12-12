@@ -57,10 +57,10 @@ class PhoneAgentE2eBinderTest {
             assertNotNull("Expected paos.notes to be discovered (installed?)", notesApp)
             assertEquals(AppConnectionStatus.CONNECTED, notesApp!!.status)
             assertEquals("com.paos.notes", notesApp.packageName)
-            assertEquals("0.1.0", notesApp.appVersion)
+            assertEquals("0.1.4", notesApp.appVersion)
             assertEquals(listOf("0.1"), notesApp.supportedProtocolVersions)
             assertEquals(
-                setOf("notes.create", "notes.list", "notes.get"),
+                setOf("notes.create", "notes.list", "notes.get", "notes.delete"),
                 notesApp.tools.map { it.name }.toSet()
             )
 

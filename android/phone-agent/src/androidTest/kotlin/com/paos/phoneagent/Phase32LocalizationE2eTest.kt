@@ -72,6 +72,7 @@ class Phase32LocalizationE2eTest {
 
         // 2. Navigate to Settings and switch to Simplified Chinese
         composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.onNodeWithTag("header_settings_appearance").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("card_app_language").fetchSemanticsNodes().isNotEmpty()
         }
@@ -111,10 +112,10 @@ class Phase32LocalizationE2eTest {
             app.gateway.rescanApps()
             val notes = app.gateway.apps.value.first { it.appId == "paos.notes" }
             val todo = app.gateway.apps.value.first { it.appId == "paos.todo" }
-            app.gateway.permissionStore.grant(notes.identity, "notes.read")
-            app.gateway.permissionStore.grant(todo.identity, "todo.read")
-            app.gateway.permissionStore.grant(todo.identity, "todo.write")
-            app.cloudEgressStore.revokeAll()
+            app.userSetLocalAppPermission(notes.identity, "notes.read", true).getOrThrow()
+            app.userSetLocalAppPermission(todo.identity, "todo.read", true).getOrThrow()
+            app.userSetLocalAppPermission(todo.identity, "todo.write", true).getOrThrow()
+            app.userRevokeAllCloudEgress().getOrThrow()
         }
 
         // Baseline todo count before test

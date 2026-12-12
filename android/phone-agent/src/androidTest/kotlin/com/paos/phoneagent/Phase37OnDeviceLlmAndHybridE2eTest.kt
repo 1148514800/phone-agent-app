@@ -86,23 +86,7 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
         app.networkConnectivityChecker.testNetworkAvailableOverride = null
         app.testNotificationPermissionOverride = true
         runBlocking {
-            app.gateway.rescanApps()
-            for (a in app.gateway.apps.value) {
-                when (a.appId) {
-                    "paos.notes" -> {
-                        app.gateway.permissionStore.grant(a.identity, "notes.read")
-                        app.gateway.permissionStore.grant(a.identity, "notes.write")
-                    }
-                    "paos.todo" -> {
-                        app.gateway.permissionStore.grant(a.identity, "todo.read")
-                        app.gateway.permissionStore.grant(a.identity, "todo.write")
-                    }
-                    "paos.calendar" -> {
-                        app.gateway.permissionStore.grant(a.identity, "calendar.read")
-                        app.gateway.permissionStore.grant(a.identity, "calendar.write")
-                    }
-                }
-            }
+            app.grantFirstPartyReadWriteForTest()
         }
     }
 
@@ -520,7 +504,7 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
                 )
 
                 // 2. Permission revocation still strictly enforced for on-device model!
-                app.gateway.permissionStore.revoke(notesApp.identity, "notes.read")
+                app.userSetLocalAppPermission(notesApp.identity, "notes.read", false).getOrThrow()
                 app.sessionController.startNewChat()
                 app.sessionController.sendMessage("请调用笔记工具列出我的笔记")
                 waitForChatIdle()
@@ -529,7 +513,7 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
                     "Revoked notes.read must NEVER succeed via on-device LLM!",
                     deniedNotesMsg.toolRecords.none { it.aapToolName == "notes.list" && it.status == "SUCCESS" }
                 )
-                app.gateway.permissionStore.grant(notesApp.identity, "notes.read")
+                app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
 
                 // 3. Write task in strict LOCAL mode never executes any write tool & makes ZERO cloud calls!
                 app.sessionController.startNewChat()
@@ -542,9 +526,9 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
                     writeAttemptMsg.toolRecords.none { it.aapToolName == "notes.create" && (it.status == "SUCCESS" || it.status == "REPLAYED") }
                 )
             } finally {
-                app.gateway.permissionStore.grant(todoApp.identity, "todo.read")
-                app.gateway.permissionStore.grant(calApp.identity, "calendar.read")
-                app.gateway.permissionStore.grant(notesApp.identity, "notes.read")
+                app.userSetLocalAppPermission(todoApp.identity, "todo.read", true).getOrThrow()
+                app.userSetLocalAppPermission(calApp.identity, "calendar.read", true).getOrThrow()
+                app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
             }
         }
     }

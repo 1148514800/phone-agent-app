@@ -62,23 +62,7 @@ class Phase372SecurityAndToolRegressionE2eTest {
         app.networkConnectivityChecker.testNetworkAvailableOverride = null
         app.testNotificationPermissionOverride = true
         runBlocking {
-            app.gateway.rescanApps()
-            for (a in app.gateway.apps.value) {
-                when (a.appId) {
-                    "paos.notes" -> {
-                        app.gateway.permissionStore.grant(a.identity, "notes.read")
-                        app.gateway.permissionStore.grant(a.identity, "notes.write")
-                    }
-                    "paos.todo" -> {
-                        app.gateway.permissionStore.grant(a.identity, "todo.read")
-                        app.gateway.permissionStore.grant(a.identity, "todo.write")
-                    }
-                    "paos.calendar" -> {
-                        app.gateway.permissionStore.grant(a.identity, "calendar.read")
-                        app.gateway.permissionStore.grant(a.identity, "calendar.write")
-                    }
-                }
-            }
+            app.grantFirstPartyReadWriteForTest()
         }
     }
 
@@ -154,6 +138,8 @@ class Phase372SecurityAndToolRegressionE2eTest {
             interactionCoordinator = app.interactionCoordinator,
             modelConfigStore = app.modelConfigStore,
             cloudEgressStore = app.cloudEgressStore,
+            autonomousGrantLedger = app.autonomousGrantLedger,
+            permissionCoordinator = app.permissionCoordinator,
             runCoordinator = app.runCoordinator,
             localModelManager = app.localModelManager,
             localModelProvider = fakeLocal,

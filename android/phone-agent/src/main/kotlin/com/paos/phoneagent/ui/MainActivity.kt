@@ -175,7 +175,7 @@ class MainActivity : AppCompatActivity() {
             val themePref by app.themeSettingsStore.preference.collectAsState()
             val simpleMode by app.themeSettingsStore.simpleMode.collectAsState()
             PaosTheme(preference = themePref, simpleMode = simpleMode) {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+                PermissionHost(app) {
                     PhoneAgentAppRoot(
                         gateway = app.gateway,
                         modelConfigStore = app.modelConfigStore,
@@ -263,7 +263,8 @@ private fun PhoneAgentAppRoot(
 ) {
     val apps by gateway.apps.collectAsState()
     val rejected by gateway.rejectedEndpoints.collectAsState()
-    val grants by gateway.permissionStore.grants.collectAsState()
+    val storedGrants by gateway.permissionStore.grants.collectAsState()
+    val grants = LocalPermissions.current.effectiveLocalGrants(apps, storedGrants)
     val callHistory by gateway.historyStore.history.collectAsState()
     val egressGrants by cloudEgressStore.grants.collectAsState()
     val modelState by modelConfigStore.state.collectAsState()
@@ -286,7 +287,7 @@ private fun PhoneAgentAppRoot(
     // Upgrade detection (Phase 3.8 Section 10): never force upgraded users through onboarding
     val hasExistingUserState = modelState.config != null ||
         localModelStatus.isInstalled ||
-        grants.values.any { it.isNotEmpty() } ||
+        storedGrants.values.any { it.isNotEmpty() } ||
         callHistory.isNotEmpty() ||
         peers.isNotEmpty() ||
         egressGrants.isNotEmpty() ||
@@ -378,7 +379,6 @@ private fun PhoneAgentAppRoot(
             apps = apps,
             cloudEgressStore = cloudEgressStore,
             memoryRepository = memoryRepository,
-            memoryManager = memoryManager,
             proactiveTaskEngine = proactiveTaskEngine,
             trustStore = trustStore,
             devicePermissionStore = devicePermissionStore,
@@ -444,24 +444,13 @@ private fun PhoneAgentAppRoot(
             }
         }
     } else if (selectedDetailApp != null) {
-        val paosApp = LocalContext.current.applicationContext as? PhoneAgentApplication
         AppDetailScreen(
             app = selectedDetailApp,
             appGrants = grants[selectedDetailApp.identity.grantScopeKey].orEmpty(),
             egressGrants = egressGrants,
             recentCalls = callHistory.filter { it.appId == selectedDetailApp.appId },
             modelState = modelState,
-            cloudEgressStore = cloudEgressStore,
             onRescan = { triggerRescan() },
-            onToggleLocalPerm = { identity, perm, enabled ->
-                if (paosApp != null) paosApp.userSetLocalAppPermission(identity, perm, enabled)
-                else if (enabled) gateway.permissionStore.grant(identity, perm)
-                else gateway.permissionStore.revoke(identity, perm)
-            },
-            onRevokeAllLocalPerms = { identity ->
-                if (paosApp != null) paosApp.userRevokeAllLocalAppPermissions(identity)
-                else gateway.permissionStore.revokeAll(identity)
-            },
             onBack = { detailAppId = null }
         )
     } else {
@@ -654,7 +643,6 @@ private fun PhoneAgentAppRoot(
                         onOpenPermissions = { showPermissionCenter = true }
                     )
                     1 -> {
-                        val paosApp = LocalContext.current.applicationContext as? PhoneAgentApplication
                         AppsCenterTab(
                             apps = apps,
                             rejected = rejected,
@@ -662,17 +650,7 @@ private fun PhoneAgentAppRoot(
                             egressGrants = egressGrants,
                             callHistory = callHistory,
                             modelState = modelState,
-                            cloudEgressStore = cloudEgressStore,
                             onRescan = { triggerRescan() },
-                            onToggleLocalPerm = { identity, perm, enabled ->
-                                if (paosApp != null) paosApp.userSetLocalAppPermission(identity, perm, enabled)
-                                else if (enabled) gateway.permissionStore.grant(identity, perm)
-                                else gateway.permissionStore.revoke(identity, perm)
-                            },
-                            onRevokeAllLocalPerms = { identity ->
-                                if (paosApp != null) paosApp.userRevokeAllLocalAppPermissions(identity)
-                                else gateway.permissionStore.revokeAll(identity)
-                            },
                             onOpenAppDetail = { id -> detailAppId = id }
                         )
                     }
@@ -701,7 +679,6 @@ private fun PhoneAgentAppRoot(
                         modelState = modelState,
                         localModelManager = localModelManager,
                         localModelStatus = localModelStatus,
-                        cloudEgressStore = cloudEgressStore,
                         themeSettingsStore = themeSettingsStore,
                         pairedDeviceCount = peers.size,
                         serverRunning = serverRunning,
@@ -752,7 +729,7 @@ private fun PhoneAgentAppRoot(
     if (memEgress != null) {
         MemoryCloudEgressDialog(
             pending = memEgress,
-            onResolve = { decision -> sessionController.resolveMemoryEgress(decision) }
+            onResolve = { decision -> sessionController.resolveMemoryEgress(decision, memEgress) }
         )
     }
 
@@ -978,7 +955,8 @@ private fun ChatHomeTab(
     val activeCoordinatedRun by sessionController.activeCoordinatedRun.collectAsState()
     val authorityLevel by app.themeSettingsStore.authorityLevel.collectAsState()
     val needsFullReconfirm by app.themeSettingsStore.needsFullAutonomousReconfirmation.collectAsState()
-    val ledgerState by app.autonomousGrantLedger.state.collectAsState()
+    val permissions = LocalPermissions.current
+    val ledgerState = permissions.state
     val pendingAutoMigrationNotice by app.localModelSettingsStore.pendingAutoModeMigrationNotice.collectAsState()
 
     var inputText by rememberSaveable { mutableStateOf("") }
@@ -1151,7 +1129,10 @@ private fun ChatHomeTab(
                     Text(stringResource(R.string.authority_reconfirm_btn_open))
                 }
                 TextButton(
-                    onClick = { app.themeSettingsStore.dismissFullAutonomousReconfirmation() },
+                    enabled = permissions.idle,
+                    onClick = {
+                        permissions.actions.submit(PermissionOperation.DISMISS) { userDismissFullAutonomousReconfirmation() }
+                    },
                     modifier = Modifier.testTag("btn_authority_reconfirm_dismiss")
                 ) {
                     Text(stringResource(R.string.action_dismiss))
@@ -1170,22 +1151,23 @@ private fun ChatHomeTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stringResource(R.string.authority_legacy_migration_banner, ledgerState.legacyUnverifiedCount),
+                    text = if (ledgerState.explicitOnly) stringResource(R.string.authority_recovery_banner)
+                        else stringResource(R.string.authority_legacy_migration_banner, ledgerState.legacyUnverifiedCount),
                     style = MaterialTheme.typography.labelSmall,
                     color = paosWarningContentColor(),
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
-                    onClick = {
-                        app.autonomousGrantLedger.dismissLegacyMigrationNotice()
-                        onOpenPermissions()
-                    },
+                    onClick = onOpenPermissions,
                     modifier = Modifier.testTag("btn_legacy_migration_review")
                 ) {
                     Text(stringResource(R.string.authority_legacy_migration_btn_review))
                 }
                 TextButton(
-                    onClick = { app.autonomousGrantLedger.dismissLegacyMigrationNotice() },
+                    enabled = permissions.canGrant,
+                    onClick = {
+                        permissions.actions.submit(PermissionOperation.DISMISS) { userDismissLegacyMigrationNotice() }
+                    },
                     modifier = Modifier.testTag("btn_legacy_migration_dismiss")
                 ) {
                     Text(stringResource(R.string.action_dismiss))
@@ -1502,7 +1484,7 @@ private fun ChatHomeTab(
         val req = egress.request
         val canRemember = req.dataScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY
         AlertDialog(
-            onDismissRequest = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.DENY) },
+            onDismissRequest = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.DENY, egress) },
             modifier = Modifier.testTag("dialog_egress"),
             title = { Text(stringResource(R.string.cloud_egress_title), fontWeight = FontWeight.Bold) },
             text = {
@@ -1532,7 +1514,7 @@ private fun ChatHomeTab(
                     )
                     if (canRemember) {
                         OutlinedButton(
-                            onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ONCE) },
+                            onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ONCE, egress) },
                             modifier = Modifier.fillMaxWidth().testTag("btn_egress_allow_once")
                         ) {
                             Text(stringResource(R.string.action_allow_once))
@@ -1543,14 +1525,15 @@ private fun ChatHomeTab(
             confirmButton = {
                 if (canRemember) {
                     Button(
-                        onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ALWAYS) },
+                        onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ALWAYS, egress) },
+                        enabled = permissions.canGrant,
                         modifier = Modifier.testTag("btn_egress_allow_always")
                     ) {
                         Text(stringResource(R.string.action_allow_always_keep_context))
                     }
                 } else {
                     Button(
-                        onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ONCE) },
+                        onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ONCE, egress) },
                         modifier = Modifier.testTag("btn_egress_allow_once")
                     ) {
                         Text(stringResource(R.string.action_allow_once))
@@ -1559,7 +1542,7 @@ private fun ChatHomeTab(
             },
             dismissButton = {
                 OutlinedButton(
-                    onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.DENY) },
+                    onClick = { sessionController.resolveCloudEgress(CloudEgressPromptDecision.DENY, egress) },
                     modifier = Modifier.testTag("btn_egress_deny")
                 ) {
                     Text(stringResource(R.string.action_deny))
@@ -1777,7 +1760,6 @@ private fun SettingsTab(
     modelState: ModelConfigState,
     localModelManager: LocalModelManager,
     localModelStatus: LocalModelStatusSnapshot,
-    cloudEgressStore: CloudEgressStore,
     themeSettingsStore: ThemeSettingsStore,
     pairedDeviceCount: Int,
     serverRunning: Boolean,
@@ -1798,6 +1780,7 @@ private fun SettingsTab(
     var currentLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
     val currentTheme by themeSettingsStore.preference.collectAsState()
     val simpleMode by themeSettingsStore.simpleMode.collectAsState()
+    val permissions = LocalPermissions.current
     val authorityLevel by themeSettingsStore.authorityLevel.collectAsState()
     var showFullAuthorityConfirmDialog by remember { mutableStateOf(false) }
     var showCloudAdvanced by rememberSaveable { mutableStateOf(false) }
@@ -1929,22 +1912,6 @@ private fun SettingsTab(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            val app = context.applicationContext as PhoneAgentApplication
-            val authorityError by themeSettingsStore.authorityPersistenceError.collectAsState()
-            if (authorityError != null) {
-                Surface(
-                    color = paosDangerContainerColor(),
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth().testTag("banner_authority_error")
-                ) {
-                    Text(
-                        text = authorityError!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = paosDangerContentColor(),
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
             val options = listOf(
                 Triple(
                     ExecutionAuthorityLevel.STANDARD,
@@ -1964,29 +1931,26 @@ private fun SettingsTab(
             )
             options.forEach { (level, titleRes, descRes) ->
                 val selected = authorityLevel == level
+                val enabled = permissions.idle && (permissions.ready || level == ExecutionAuthorityLevel.STANDARD)
+                val choose: () -> Unit = {
+                    if (!selected && level == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+                        showFullAuthorityConfirmDialog = true
+                    } else if (!selected) {
+                        permissions.actions.submit(PermissionOperation.AUTHORITY) { changeExecutionAuthorityLevel(level) }
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            if (level == ExecutionAuthorityLevel.FULL_AUTONOMOUS && !selected) {
-                                showFullAuthorityConfirmDialog = true
-                            } else if (!selected) {
-                                scope.launch { app.changeExecutionAuthorityLevel(level) }
-                            }
-                        }
+                        .clickable(enabled = enabled, onClick = choose)
                         .padding(vertical = 4.dp)
                         .testTag("opt_authority_${level.storageId}"),
                     verticalAlignment = Alignment.Top
                 ) {
                     RadioButton(
                         selected = selected,
-                        onClick = {
-                            if (level == ExecutionAuthorityLevel.FULL_AUTONOMOUS && !selected) {
-                                showFullAuthorityConfirmDialog = true
-                            } else if (!selected) {
-                                scope.launch { app.changeExecutionAuthorityLevel(level) }
-                            }
-                        }
+                        enabled = enabled,
+                        onClick = choose
                     )
                     Column(modifier = Modifier.weight(1f).padding(top = 8.dp)) {
                         Text(
@@ -2027,10 +1991,11 @@ private fun SettingsTab(
                         Button(
                             onClick = {
                                 showFullAuthorityConfirmDialog = false
-                                scope.launch {
-                                    app.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.FULL_AUTONOMOUS)
+                                permissions.actions.submit(PermissionOperation.AUTHORITY) {
+                                    changeExecutionAuthorityLevel(ExecutionAuthorityLevel.FULL_AUTONOMOUS)
                                 }
                             },
+                            enabled = permissions.canGrant,
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                             modifier = Modifier.testTag("btn_confirm_full_authority")
                         ) {
@@ -2312,11 +2277,8 @@ private fun SettingsTab(
                     Text(stringResource(R.string.settings_btn_open_permission_center))
                 }
                 OutlinedButton(
-                    onClick = {
-                        val paosApp = context.applicationContext as? PhoneAgentApplication
-                        if (paosApp != null) paosApp.userRevokeAllCloudEgress()
-                        else cloudEgressStore.revokeAll()
-                    },
+                    enabled = permissions.idle,
+                    onClick = { permissions.actions.change(false) { userRevokeAllCloudEgress() } },
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = paosDangerContentColor()),
                     modifier = Modifier.fillMaxWidth().testTag("btn_revoke_all_egress")
                 ) {

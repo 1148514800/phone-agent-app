@@ -390,9 +390,11 @@ class ModelConfigStore(
  * Strictly independent from local APP read/write permissions.
  * SENSITIVE_ONE_TIME_ONLY is never persisted or auto-allowed.
  */
-class SharedPrefsCloudEgressStore(context: Context) : CloudEgressStore {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val _grants = MutableStateFlow(load())
+class SharedPrefsCloudEgressStore internal constructor(private val prefs: SharedPreferences) : CloudEgressStore {
+    constructor(context: Context) : this(context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+    private val loaded = runCatching { prefs.getStringSet(KEY_GRANTS, emptySet()).orEmpty().toSet() }
+    val loadFailed = loaded.isFailure
+    private val _grants = MutableStateFlow(loaded.getOrDefault(emptySet()))
     override val grants: StateFlow<Set<String>> = _grants.asStateFlow()
 
     override fun isAllowed(
@@ -407,28 +409,29 @@ class SharedPrefsCloudEgressStore(context: Context) : CloudEgressStore {
     override fun grant(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope) {
         if (scope == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) return
         val updated = _grants.value + CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
-        prefs.edit().putStringSet(KEY_GRANTS, updated).commit()
-        _grants.value = updated
+        publish(updated)
     }
 
     override fun revoke(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope) {
         val updated = _grants.value - CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
-        prefs.edit().putStringSet(KEY_GRANTS, updated).commit()
-        _grants.value = updated
+        publish(updated)
     }
 
     override fun revokeAllForApp(appGrantScopeKey: String) {
         val updated = _grants.value.filterNot { it.startsWith("$appGrantScopeKey|") }.toSet()
-        prefs.edit().putStringSet(KEY_GRANTS, updated).commit()
-        _grants.value = updated
+        publish(updated)
     }
 
     override fun revokeAll() {
-        prefs.edit().remove(KEY_GRANTS).commit()
-        _grants.value = emptySet()
+        publish(emptySet())
     }
 
-    private fun load(): Set<String> = prefs.getStringSet(KEY_GRANTS, emptySet()).orEmpty().toSet()
+    private fun publish(updated: Set<String>) {
+        check(!loadFailed)
+        check(prefs.edit().putStringSet(KEY_GRANTS, updated)
+            .putString("commit_id", java.util.UUID.randomUUID().toString()).commit())
+        _grants.value = updated
+    }
 
     companion object {
         private const val PREFS_NAME = "paos_cloud_egress_v1"

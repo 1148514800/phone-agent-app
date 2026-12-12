@@ -220,7 +220,7 @@ class PhoneAgentLifecycleE2eTest {
         assertEquals(AppConnectionStatus.IDENTITY_CONFLICT, dupFixture!!.status)
 
         // Grant notes.write to realNotes and verify duplicate fixture holds ZERO permissions
-        gateway.permissionStore.grant(realNotes.identity, "notes.write")
+        app.userSetLocalAppPermission(realNotes.identity, "notes.write", true).getOrThrow()
         try {
             assertTrue(
                 "Duplicate appId fixture MUST NOT inherit com.paos.notes permissions",
@@ -241,7 +241,7 @@ class PhoneAgentLifecycleE2eTest {
             val noteId = createRes.envelope.result!!["output"]!!.jsonObject["noteId"]!!.jsonPrimitive.content
             assertNotEquals("Route was hijacked by DuplicateAppIdFixtureService!", "hijacked-id", noteId)
         } finally {
-            gateway.permissionStore.revokeAll(realNotes.identity)
+            app.userRevokeAllLocalAppPermissions(realNotes.identity).getOrThrow()
         }
     }
 

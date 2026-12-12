@@ -44,11 +44,13 @@ class PhoneGateway(
     val permissionStore: PermissionStore,
     val historyStore: CallHistoryStore,
     val identityRegistryStore: AppIdentityRegistryStore = InMemoryAppIdentityRegistryStore(),
-    private val gatewayCallerId: String = "paos.phone-gateway"
+    private val gatewayCallerId: String = "paos.phone-gateway",
+    private val permissionAllowed: (TrustedAppIdentity, String) -> Boolean = { _, _ -> true }
 ) {
     private data class BoundRoute(
         val endpoint: DiscoveredEndpoint,
-        val identity: TrustedAppIdentity
+        val identity: TrustedAppIdentity,
+        val toolsList: ToolsListResult
     )
 
     private data class VerifiedCandidate(
@@ -67,6 +69,18 @@ class PhoneGateway(
 
     private val _rejectedEndpoints = MutableStateFlow<List<RejectedEndpoint>>(emptyList())
     val rejectedEndpoints: StateFlow<List<RejectedEndpoint>> = _rejectedEndpoints.asStateFlow()
+
+    /** A policy veto can narrow a stored grant, never create one. Do not cache across calls or approvals. */
+    internal fun effectiveGrantsFor(identity: TrustedAppIdentity): Set<String> {
+        if (permissionStore.loadFailed) return emptySet()
+        return permissionStore.grantedFor(identity).filterTo(mutableSetOf()) { permission ->
+            try {
+                permissionAllowed(identity, permission)
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
 
     suspend fun rescanApps(timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS): List<DiscoveredApp> =
         registryMutex.withLock {
@@ -227,7 +241,7 @@ class PhoneGateway(
 
                     for (cand in candidates) {
                         if (cand == ownerWinner) {
-                            routesByAppId[appId] = BoundRoute(cand.endpoint, cand.identity)
+                            routesByAppId[appId] = BoundRoute(cand.endpoint, cand.identity, cand.toolsList)
                             discoveredApps.add(
                                 DiscoveredApp(
                                     appId = cand.describe.appId,
@@ -269,7 +283,7 @@ class PhoneGateway(
                 } else if (candidates.size == 1) {
                     val only = candidates.first()
                     identityRegistryStore.pinOwner(deviceId, appId, only.endpoint.principalId)
-                    routesByAppId[appId] = BoundRoute(only.endpoint, only.identity)
+                    routesByAppId[appId] = BoundRoute(only.endpoint, only.identity, only.toolsList)
                     discoveredApps.add(
                         DiscoveredApp(
                             appId = only.describe.appId,
@@ -355,11 +369,20 @@ class PhoneGateway(
         expectedAppInstanceGeneration: String? = null
     ): GatewayCallResult {
         val startedNs = System.nanoTime()
-        val route = registryMutex.withLock { routesByAppId[appId] }
-        val appRecord = _apps.value.firstOrNull {
-            it.appId == appId && it.status == AppConnectionStatus.CONNECTED
+        fun reject(type: AapErrorType, message: String, details: JsonObject? = null): GatewayCallResult {
+            val env = AapResponseEnvelope.error(
+                id = JsonPrimitive("gw-${UUID.randomUUID()}"),
+                errorType = type,
+                message = message,
+                details = details
+            )
+            val dur = elapsedMs(startedNs)
+            recordHistory(appId, toolName, arguments, env, dur)
+            return GatewayCallResult(env, AapCodec.encodeResponse(env), dur)
         }
 
+        // Resolve the trusted manifest and endpoint together, including when retrying an unavailable route.
+        val route = registryMutex.withLock { routesByAppId[appId] }
         if (route == null) {
             val conflictExists = _apps.value.any {
                 it.appId == appId && it.status == AppConnectionStatus.IDENTITY_CONFLICT
@@ -369,56 +392,40 @@ class PhoneGateway(
             } else {
                 "App '$appId' is not installed or not currently connected"
             }
-            val env = AapResponseEnvelope.error(
-                id = JsonPrimitive("gw-${UUID.randomUUID()}"),
-                errorType = AapErrorType.APP_UNAVAILABLE,
-                message = msg
-            )
-            val raw = AapCodec.encodeResponse(env)
-            val dur = elapsedMs(startedNs)
-            recordHistory(appId, toolName, arguments, env, dur)
-            return GatewayCallResult(env, raw, dur)
+            return reject(AapErrorType.APP_UNAVAILABLE, msg)
         }
 
-        // Authoritative Gateway-side permission + inputSchema enforcement bound to TrustedAppIdentity
-        val granted = permissionStore.grantedFor(route.identity)
-        val knownTool = appRecord?.tools?.firstOrNull { it.name == toolName }
-        if (knownTool != null && protocolVersion == AapConstants.PROTOCOL_VERSION) {
-            val missing = knownTool.requiredPermissions.filterNot { it in granted }
-            if (missing.isNotEmpty()) {
-                val env = AapResponseEnvelope.error(
-                    id = JsonPrimitive("gw-${UUID.randomUUID()}"),
-                    errorType = AapErrorType.PERMISSION_DENIED,
-                    message = "Gateway denied call: missing permission(s) ${missing.joinToString()} for '$appId'",
-                    details = buildJsonObject {
-                        put("missingPermissions", JsonArray(missing.map { JsonPrimitive(it) }))
-                    }
-                )
-                val raw = AapCodec.encodeResponse(env)
-                val dur = elapsedMs(startedNs)
-                recordHistory(appId, toolName, arguments, env, dur)
-                return GatewayCallResult(env, raw, dur)
-            }
+        if (protocolVersion != AapConstants.PROTOCOL_VERSION) {
+            return reject(AapErrorType.UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocolVersion '$protocolVersion'")
+        }
+        val knownTool = route.toolsList.tools.firstOrNull { it.name == toolName }
+            ?: return reject(AapErrorType.TOOL_NOT_FOUND, "Tool '$toolName' is not registered by '$appId'")
 
-            // Validate arguments against trusted discovered inputSchema before crossing IPC
-            val inputViolations = JsonSchemaValidator.validate(knownTool.inputSchema, arguments)
-            if (inputViolations.isNotEmpty()) {
-                val first = inputViolations.first()
-                val env = AapResponseEnvelope.error(
-                    id = JsonPrimitive("gw-${UUID.randomUUID()}"),
-                    errorType = AapErrorType.INVALID_ARGUMENTS,
-                    message = "Gateway inputSchema check failed at ${first.path}: ${first.message}",
-                    details = buildJsonObject { put("path", first.path) }
-                )
-                val raw = AapCodec.encodeResponse(env)
-                val dur = elapsedMs(startedNs)
-                recordHistory(appId, toolName, arguments, env, dur)
-                return GatewayCallResult(env, raw, dur)
-            }
+        fun checkPermissions(granted: Set<String>): GatewayCallResult? {
+            val missing = knownTool.requiredPermissions.filterNot { it in granted }
+            if (missing.isEmpty()) return null
+            return reject(
+                AapErrorType.PERMISSION_DENIED,
+                "Gateway denied call: missing permission(s) ${missing.joinToString()} for '$appId'",
+                buildJsonObject { put("missingPermissions", JsonArray(missing.map { JsonPrimitive(it) })) }
+            )
+        }
+
+        checkPermissions(effectiveGrantsFor(route.identity))?.let { return it }
+        val first = JsonSchemaValidator.validate(knownTool.inputSchema, arguments).firstOrNull()
+        if (first != null) {
+            return reject(
+                AapErrorType.INVALID_ARGUMENTS,
+                "Gateway inputSchema check failed at ${first.path}: ${first.message}",
+                buildJsonObject { put("path", first.path) }
+            )
         }
 
         onBeforeToolCallDispatchForTests?.invoke(appId, toolName)
 
+        // A grant may have been revoked during validation. Never forward vetoed grants to the provider.
+        val granted = effectiveGrantsFor(route.identity)
+        checkPermissions(granted)?.let { return it }
         val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = granted)
         val client = AapClient(route.endpoint.transport)
         val verified = client.callToolDetailed(
@@ -434,7 +441,7 @@ class PhoneGateway(
         var rawResponse = verified.rawResponseJson
 
         // Gateway-side outputSchema verification against trusted tool descriptor (Phase 1 4.2)
-        if (envelope.isSuccess && knownTool != null) {
+        if (envelope.isSuccess) {
             val outputObj = envelope.result?.get("output") as? JsonObject
             val outputViolations = if (outputObj == null) {
                 listOf(com.paos.protocol.SchemaViolation("$.output", "missing JSON object output"))

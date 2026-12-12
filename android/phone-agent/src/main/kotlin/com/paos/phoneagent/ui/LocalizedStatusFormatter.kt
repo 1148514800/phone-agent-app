@@ -139,6 +139,8 @@ object LocalizedStatusFormatter {
     }
 
     fun formatSessionNotice(context: Context, code: SessionNoticeCode, detail: String? = null): String = when (code) {
+        SessionNoticeCode.CLOUD_GRANT_FAILED -> context.getString(R.string.perm_grant_failed)
+        SessionNoticeCode.CLOUD_GRANT_SAVED -> context.getString(R.string.perm_granted)
         SessionNoticeCode.PROVIDER_CHANGED -> context.getString(R.string.session_notice_provider_changed)
         SessionNoticeCode.TASK_ALREADY_RUNNING -> context.getString(R.string.session_notice_already_running)
         SessionNoticeCode.MODEL_NOT_CONFIGURED -> context.getString(R.string.session_notice_model_unconfigured)

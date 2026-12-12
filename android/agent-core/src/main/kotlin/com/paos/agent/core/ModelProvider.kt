@@ -30,7 +30,9 @@ data class ModelMessage(
     @Transient val egressProvenance: Set<CloudEgressGrantKey> = emptySet(),
     @Transient val oneTimeEgressScoped: Boolean = false,
     @Transient val memoryProvenance: Set<String> = emptySet(),
-    @Transient val oneTimeMemoryScoped: Boolean = false
+    @Transient val oneTimeMemoryScoped: Boolean = false,
+    /** A revoke/regrant must not resurrect an earlier run's derived context. */
+    @Transient val grantEpoch: Long? = null
 )
 
 data class ModelToolDefinition(
@@ -43,7 +45,9 @@ data class ModelRequest(
     val messages: List<ModelMessage>,
     val tools: List<ModelToolDefinition>,
     val maxOutputTokens: Int = 1024,
-    val timeoutMs: Long = 30_000L
+    val timeoutMs: Long = 30_000L,
+    /** Revalidate this exact run's data immediately before every network send, including retries. */
+    val cloudSendRecheck: (() -> String?)? = null
 )
 
 @Serializable

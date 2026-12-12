@@ -176,9 +176,12 @@ class MemoryEngineUnitTest {
 
         // Foreground grant for fp-1 works ONLY for fp-1 and NEVER for fp-2 or background tasks!
         mgr.grantForegroundCloudAccess(mem.memoryId, "fp-1").getOrThrow()
-        val fgFp1 = mgr.policy.evaluateForegroundCloudAccess(listOf(mem), "fp-1", repo.listAllGrants())
+        val unverified = mgr.policy.evaluateForegroundCloudAccess(listOf(mem), "fp-1", repo.listAllGrants())
+        assertTrue("Enabled row alone is not proof of user approval", unverified.authorized.isEmpty())
+        assertEquals(listOf(mem), unverified.requiringConfirmation)
+        val fgFp1 = mgr.policy.evaluateForegroundCloudAccess(listOf(mem), "fp-1", repo.listAllGrants()) { it == mem }
         assertEquals(1, fgFp1.authorized.size)
-        val fgFp2 = mgr.policy.evaluateForegroundCloudAccess(listOf(mem), "fp-2", repo.listAllGrants())
+        val fgFp2 = mgr.policy.evaluateForegroundCloudAccess(listOf(mem), "fp-2", repo.listAllGrants()) { it == mem }
         assertTrue("Provider switch MUST invalidate foreground memory access", fgFp2.authorized.isEmpty())
 
         val (bgWithoutTaskGrant, _) = mgr.policy.filterAuthorizedForBackgroundTask(

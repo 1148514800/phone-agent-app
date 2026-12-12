@@ -49,6 +49,7 @@ import com.paos.phoneagent.proactive.ScheduledTaskPolicy
 import com.paos.phoneagent.proactive.TaskNotificationManager
 import com.paos.phoneagent.proactive.TaskScheduler
 import com.paos.phoneagent.security.AutonomousGrantLedger
+import com.paos.phoneagent.security.PermissionCoordinator
 import com.paos.phoneagent.security.KeystoreSecretStore
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.security.SharedPrefsCloudEgressStore
@@ -113,7 +114,10 @@ class PhoneAgentApplication : Application() {
             }
         })
         appLifecycleScope.launch {
-            runCatching { reconcileAuthorityOnStartup() }
+            runCatching { reconcileAuthorityOnStartup() }.onFailure {
+                autonomousGrantLedger.uncertain()
+                themeSettingsStore.forceConvergeToStandardOnError("PERMISSION_RECHECK_REQUIRED")
+            }
         }
     }
 
@@ -173,6 +177,9 @@ class PhoneAgentApplication : Application() {
                 wakePackageStarter = ::startWakeActivityFromForeground
             ),
             permissionStore = SharedPrefsPermissionStore(this),
+            permissionAllowed = { identity, permission ->
+                autonomousGrantLedger.allowsLocal(identity, permission, effectiveAuthority() == ExecutionAuthorityLevel.FULL_AUTONOMOUS)
+            },
             historyStore = SharedPrefsCallHistoryStore(this),
             identityRegistryStore = SharedPrefsAppIdentityRegistryStore(this),
             gatewayCallerId = "android:pkg=$packageName"
@@ -209,7 +216,7 @@ class PhoneAgentApplication : Application() {
 
     val interactionCoordinator: SharedUiInteractionCoordinator by lazy {
         SharedUiInteractionCoordinator(
-            authorityLevelProvider = { themeSettingsStore.authorityLevel.value }
+            authorityLevelProvider = ::effectiveAuthority
         )
     }
 
@@ -284,146 +291,46 @@ class PhoneAgentApplication : Application() {
     @Volatile
     var testNotificationPermissionOverride: Boolean? = null
 
-    /**
-     * Startup security reconciliation (Phase 3.8.2):
-     * 1. Runs one-time legacy privacy migration if upgrading from pre-3.8.2 Full Autonomous without a ledger.
-     * 2. Reclaims any leftover `AUTONOMOUS_GRANTED` permissions from an interrupted cleanup or prior process
-     *    (since Full Autonomous NEVER auto-restores across restarts!).
-     */
-    suspend fun reconcileAuthorityOnStartup() {
-        autonomousGrantLedger.reconcileLegacyMigrationOnStartup(
-            hadLegacyPersistedFullAutonomous = themeSettingsStore.persistedWasFullAutonomousOnStartup,
-            permissionStore = gateway.permissionStore,
-            cloudEgressStore = cloudEgressStore
-        )
-        if (themeSettingsStore.authorityLevel.value != ExecutionAuthorityLevel.FULL_AUTONOMOUS &&
-            autonomousGrantLedger.hasPendingCleanup()
-        ) {
-            val cleanup = autonomousGrantLedger.revokeAllAutonomousGrants(
-                permissionStore = gateway.permissionStore,
-                cloudEgressStore = cloudEgressStore,
-                memoryRevoker = { memId, fp ->
-                    runCatching { memoryLifecycleManager.revokeForegroundGrant(memId, fp) }
-                }
-            )
-            if (!cleanup.completedCleanly && cleanup.errorMessage != null) {
-                themeSettingsStore.recordAuthorityError(cleanup.errorMessage)
-            }
-        }
+    private fun effectiveAuthority() = if (autonomousGrantLedger.isReady()) themeSettingsStore.authorityLevel.value
+        else ExecutionAuthorityLevel.STANDARD
+
+    internal val permissionCoordinator: PermissionCoordinator by lazy {
+        PermissionCoordinator(autonomousGrantLedger, gateway.permissionStore, cloudEgressStore, memoryRepository,
+            themeSettingsStore, stopRun = {
+                sessionController.stopActiveRun()
+            }, memoryManager = memoryLifecycleManager)
     }
 
-    /**
-     * Authoritative execution-authority state transition (Phase 3.8.2 Sections 2 & 4):
-     * - Enabling FULL_AUTONOMOUS commits the mode first, then write-ahead grants ONLY whitelisted
-     *   first-party local APP permissions (respecting user revocations and never creating permanent
-     *   cloud egress or memory cloud grants). Fails closed to STANDARD on any persistence error.
-     * - Disabling FULL_AUTONOMOUS converges runtime authority immediately, stops active runs,
-     *   and reclaims ONLY `AUTONOMOUS_GRANTED` permissions while preserving all `USER_GRANTED` grants.
-     */
+    suspend fun reconcileAuthorityOnStartup() = permissionCoordinator.startup()
+
+    private suspend fun discoveredApps() = gateway.apps.value.ifEmpty { gateway.rescanApps() }
+
     suspend fun changeExecutionAuthorityLevel(targetLevel: ExecutionAuthorityLevel): Result<ExecutionAuthorityLevel> {
-        val previous = themeSettingsStore.authorityLevel.value
-        val persisted = themeSettingsStore.setAuthorityLevel(targetLevel)
-
-        if (previous == ExecutionAuthorityLevel.FULL_AUTONOMOUS && targetLevel != ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
-            sessionController.stopActiveRun()
-            val cleanup = autonomousGrantLedger.revokeAllAutonomousGrants(
-                permissionStore = gateway.permissionStore,
-                cloudEgressStore = cloudEgressStore,
-                memoryRevoker = { memId, fp ->
-                    runCatching { memoryLifecycleManager.revokeForegroundGrant(memId, fp) }
-                }
-            )
-            if (!cleanup.completedCleanly) {
-                val msg = cleanup.errorMessage ?: "Autonomous grant cleanup did not finish cleanly; will retry on next startup."
-                themeSettingsStore.recordAuthorityError(msg)
-                return Result.failure(IllegalStateException(msg))
-            }
-            return persisted
-        }
-
-        if (persisted.isFailure) {
-            return persisted
-        }
-
-        if (targetLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
-            val grantOutcome = grantAllLocalPermissionsForAutonomousMode()
-            if (grantOutcome.persistenceFailed) {
-                val errMsg = grantOutcome.errorMessage ?: "Failed to persist autonomous grant ledger; reverted to Standard Mode."
-                themeSettingsStore.forceConvergeToStandardOnError(errMsg)
-                autonomousGrantLedger.revokeAllAutonomousGrants(
-                    permissionStore = gateway.permissionStore,
-                    cloudEgressStore = cloudEgressStore
-                )
-                return Result.failure(IllegalStateException(errMsg))
-            }
-        }
-        return persisted
+        val apps = if (targetLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+            runCatching { discoveredApps() }.getOrElse { return Result.failure(it) }
+        } else emptyList()
+        return permissionCoordinator.changeAuthority(targetLevel, apps)
     }
 
-    suspend fun grantAllLocalPermissionsForAutonomousMode(): com.paos.phoneagent.security.AutonomousGrantBatchResult {
-        val apps = gateway.apps.value.ifEmpty {
-            runCatching { gateway.rescanApps() }.getOrDefault(emptyList())
-        }
-        return autonomousGrantLedger.grantEligibleFirstPartyAppPermissions(
-            apps = apps,
-            permissionStore = gateway.permissionStore
-        )
-    }
+    suspend fun grantAllLocalPermissionsForAutonomousMode() = permissionCoordinator.autoGrant(discoveredApps())
 
-    // --- User-initiated permission mutation wrappers (authoritative provenance + revocation overrides) ---
+    suspend fun userSetLocalAppPermission(identity: TrustedAppIdentity, permission: String, granted: Boolean) =
+        permissionCoordinator.setLocal(identity, permission, granted)
 
-    fun userSetLocalAppPermission(identity: TrustedAppIdentity, permission: String, granted: Boolean) {
-        if (granted) {
-            autonomousGrantLedger.recordUserAppPermGranted(identity.grantScopeKey, permission)
-            gateway.permissionStore.grant(identity, permission)
-        } else {
-            autonomousGrantLedger.recordUserAppPermRevoked(identity.grantScopeKey, permission)
-            gateway.permissionStore.revoke(identity, permission)
-        }
-    }
+    suspend fun userRevokeAllLocalAppPermissions(identity: TrustedAppIdentity) = permissionCoordinator.revokeLocalApp(identity)
 
-    fun userRevokeAllLocalAppPermissions(identity: TrustedAppIdentity) {
-        val currentPerms = gateway.permissionStore.grantedFor(identity)
-        val appDeclared = gateway.apps.value
-            .firstOrNull { it.identity.grantScopeKey == identity.grantScopeKey }
-            ?.allRequiredPermissions
-            ?.toSet()
-            .orEmpty()
-        autonomousGrantLedger.recordUserAppAllPermsRevoked(identity.grantScopeKey, currentPerms + appDeclared)
-        gateway.permissionStore.revokeAll(identity)
-    }
+    suspend fun userSetCloudEgress(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope, granted: Boolean) =
+        permissionCoordinator.setCloud(appGrantScopeKey, providerFingerprint, scope, granted)
 
-    fun userSetCloudEgress(
-        appGrantScopeKey: String,
-        providerFingerprint: String,
-        scope: CloudEgressDataScope,
-        granted: Boolean
-    ) {
-        if (granted) {
-            autonomousGrantLedger.recordUserCloudEgressGranted(appGrantScopeKey, providerFingerprint, scope)
-            cloudEgressStore.grant(appGrantScopeKey, providerFingerprint, scope)
-        } else {
-            autonomousGrantLedger.recordUserCloudEgressRevoked(appGrantScopeKey, providerFingerprint, scope)
-            cloudEgressStore.revoke(appGrantScopeKey, providerFingerprint, scope)
-        }
-    }
+    suspend fun userRevokeCloudEgressForApp(appGrantScopeKey: String) = permissionCoordinator.revokeCloud(appGrantScopeKey)
+    suspend fun userRevokeAllCloudEgress() = permissionCoordinator.revokeCloud()
 
-    fun userRevokeAllCloudEgress() {
-        autonomousGrantLedger.recordUserCloudEgressRevokedAll()
-        cloudEgressStore.revokeAll()
-    }
+    suspend fun userSetMemoryCloudAccess(memoryId: String, providerFingerprint: String, granted: Boolean, expectedRevision: Int? = null) =
+        permissionCoordinator.setMemory(memoryId, providerFingerprint, granted, expectedRevision)
 
-    suspend fun userSetMemoryCloudAccess(memoryId: String, providerFingerprint: String, granted: Boolean) {
-        if (granted) {
-            val res = memoryLifecycleManager.grantForegroundCloudAccess(memoryId, providerFingerprint)
-            if (res.isSuccess) {
-                autonomousGrantLedger.recordUserMemoryCloudGranted(memoryId, providerFingerprint)
-            }
-        } else {
-            autonomousGrantLedger.recordUserMemoryCloudRevoked(memoryId, providerFingerprint)
-            memoryLifecycleManager.revokeForegroundGrant(memoryId, providerFingerprint)
-        }
-    }
+    suspend fun userRevokeAllMemoryCloudAccess(memoryId: String) = permissionCoordinator.revokeMemory(memoryId)
+    suspend fun userDismissLegacyMigrationNotice() = permissionCoordinator.dismissMigrationNotice()
+    suspend fun userDismissFullAutonomousReconfirmation() = permissionCoordinator.dismissReconfirmation()
 
     /**
      * Single shared AgentSessionController (holds ONLY [secureToolExecutor], never PhoneGateway/PermissionStore).
@@ -447,16 +354,10 @@ class PhoneAgentApplication : Application() {
                 AppLocaleManager.createLocalizedContext(this).resources.configuration.locales[0]?.language == "zh"
             },
             modelRoutingPolicy = modelRoutingPolicy,
-            authorityLevelProvider = { themeSettingsStore.authorityLevel.value },
-            autoGrantLocalPermissionsForAutonomous = {
-                val outcome = grantAllLocalPermissionsForAutonomousMode()
-                if (outcome.persistenceFailed) {
-                    themeSettingsStore.forceConvergeToStandardOnError(
-                        outcome.errorMessage ?: "Autonomous grant ledger commit failed; reverted to Standard Mode."
-                    )
-                }
-            },
-            autonomousGrantLedger = autonomousGrantLedger
+            authorityLevelProvider = ::effectiveAuthority,
+            autoGrantLocalPermissionsForAutonomous = { grantAllLocalPermissionsForAutonomousMode() },
+            autonomousGrantLedger = autonomousGrantLedger,
+            permissionCoordinator = permissionCoordinator
         )
     }
 
@@ -485,7 +386,8 @@ class PhoneAgentApplication : Application() {
             memoryManager = memoryLifecycleManager,
             memorySettingsStore = memorySettingsStore,
             localModelManager = localModelManager,
-            modelRoutingPolicy = modelRoutingPolicy
+            modelRoutingPolicy = modelRoutingPolicy,
+            permissionLedger = autonomousGrantLedger
         )
     }
 

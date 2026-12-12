@@ -63,7 +63,7 @@ class Phase2PreHardeningRestartTest {
         val slowApp = apps.firstOrNull { it.appId == "paos.test.slow" }
         assertNotNull("Expected paos.test.slow fixture connected", slowApp)
         assertEquals(AppConnectionStatus.CONNECTED, slowApp!!.status)
-        app.gateway.permissionStore.grant(slowApp.identity, "slow.write")
+        app.userSetLocalAppPermission(slowApp.identity, "slow.write", true).getOrThrow()
 
         val runtime = AgentRuntime(
             toolExecutor = GatewayAgentToolExecutor(app.gateway),
@@ -120,8 +120,10 @@ class Phase2PreHardeningRestartTest {
             app.gateway.apps.value.any { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED }
         }
         val notesApp = app.gateway.apps.value.first { it.appId == "paos.notes" }
-        app.gateway.permissionStore.grant(notesApp.identity, "notes.write")
-        app.gateway.permissionStore.grant(notesApp.identity, "notes.read")
+        runBlocking {
+            app.userSetLocalAppPermission(notesApp.identity, "notes.write", true).getOrThrow()
+            app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
+        }
 
         // 2. Starting new chat MUST NOT clear the persisted unresolved write lock!
         app.sessionController.startNewChat()
@@ -198,7 +200,7 @@ class Phase2PreHardeningRestartTest {
             val listRes = app.gateway.callTool("paos.notes", "notes.list", buildJsonObject { put("limit", 50); put("offset", 0) })
             val items = listRes.envelope.result!!["output"]!!.jsonObject["items"]!!.jsonArray
             assertTrue(items.any { it.jsonObject["title"]!!.jsonPrimitive.content == "AllowedAfterResolveNote" })
-            app.gateway.permissionStore.revokeAll(notesApp.identity)
+            app.userRevokeAllLocalAppPermissions(notesApp.identity).getOrThrow()
         }
     }
 }

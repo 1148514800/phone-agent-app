@@ -160,9 +160,9 @@ class Phase38ProductizationAndSecurityE2eTest {
         val todo = app.gateway.apps.value.first { it.appId == "paos.todo" && it.status == AppConnectionStatus.CONNECTED }
         val calendar = app.gateway.apps.value.first { it.appId == "paos.calendar" && it.status == AppConnectionStatus.CONNECTED }
 
-        app.gateway.permissionStore.grant(notes.identity, "notes.read")
-        app.gateway.permissionStore.grant(todo.identity, "todo.read")
-        app.gateway.permissionStore.grant(calendar.identity, "calendar.read")
+        app.userSetLocalAppPermission(notes.identity, "notes.read", true).getOrThrow()
+        app.userSetLocalAppPermission(todo.identity, "todo.read", true).getOrThrow()
+        app.userSetLocalAppPermission(calendar.identity, "calendar.read", true).getOrThrow()
 
         // 1. Chat Home Dashboard (empty new chat)
         app.sessionController.startNewChat()
@@ -263,7 +263,7 @@ class Phase38ProductizationAndSecurityE2eTest {
         composeRule.waitUntil(5_000L) { app.themeSettingsStore.preference.value == ThemePreference.SYSTEM }
 
         // Restore notes.read for downstream tests
-        app.gateway.permissionStore.grant(notes.identity, "notes.read")
+        app.userSetLocalAppPermission(notes.identity, "notes.read", true).getOrThrow()
         Log.i("PAOS_PHASE38_E2E", "test2_fiveTabsDashboardAppsDetailTasksMemoryPermissionCenterAndTheme PASS")
     }
 
@@ -305,8 +305,8 @@ class Phase38ProductizationAndSecurityE2eTest {
 
         // Seed a remote operation ledger record tied to the pre-pm-clear instanceGeneration
         val notes = app.gateway.apps.value.first { it.appId == "paos.notes" }
-        app.gateway.permissionStore.grant(notes.identity, "notes.write")
-        app.gateway.permissionStore.grant(notes.identity, "notes.read")
+        app.userSetLocalAppPermission(notes.identity, "notes.write", true).getOrThrow()
+        app.userSetLocalAppPermission(notes.identity, "notes.read", true).getOrThrow()
         val callable = app.compositeToolExecutor.listAuthorizedTools()
             .first { it.trustRef.appId == "paos.notes" && it.aapToolName == "notes.create" }
         val opKey = "r2-p38-pmclear-${UUID.randomUUID()}"
@@ -355,8 +355,8 @@ class Phase38ProductizationAndSecurityE2eTest {
         }
         app.gateway.rescanApps()
         val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
-        app.gateway.permissionStore.grant(cal.identity, "calendar.read")
-        app.gateway.permissionStore.grant(cal.identity, "calendar.write")
+        app.userSetLocalAppPermission(cal.identity, "calendar.read", true).getOrThrow()
+        app.userSetLocalAppPermission(cal.identity, "calendar.write", true).getOrThrow()
 
         val marker = "AfternoonSync380"
         val zone = ZoneId.systemDefault()
@@ -466,7 +466,7 @@ class Phase38ProductizationAndSecurityE2eTest {
     /**
      * Test 7: Captures genuine Android emulator screenshots of all 5 top-level tabs,
      * Dark Mode, Unified Permission Center, APP Detail, and Onboarding into external app files
-     * so `scripts/e2e-verify.sh` pulls them cleanly to `docs/screenshots/phase3_8/`.
+     * so `scripts/e2e-verify.sh` can collect them under the current run's log directory.
      */
     @Test
     fun test7_captureAllPhase38EmulatorScreenshots(): Unit = runBlocking {
@@ -488,8 +488,8 @@ class Phase38ProductizationAndSecurityE2eTest {
         // Seed a realistic Note so all 3 Home Dashboard cards (Todos, Calendar, Notes) show real AAP data
         app.gateway.rescanApps()
         app.gateway.apps.value.firstOrNull { it.appId == "paos.notes" }?.let { notes ->
-            app.gateway.permissionStore.grant(notes.identity, "notes.read")
-            app.gateway.permissionStore.grant(notes.identity, "notes.write")
+            app.userSetLocalAppPermission(notes.identity, "notes.read", true).getOrThrow()
+            app.userSetLocalAppPermission(notes.identity, "notes.write", true).getOrThrow()
             app.gateway.callTool(
                 appId = "paos.notes",
                 toolName = "notes.create",
@@ -525,6 +525,8 @@ class Phase38ProductizationAndSecurityE2eTest {
         }
         snap("02-apps-center-zh.png")
 
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("header_app_paos.notes"))
+        composeRule.onNodeWithTag("header_app_paos.notes").performClick()
         composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("btn_app_detail_paos.notes"))
         composeRule.onNodeWithTag("btn_app_detail_paos.notes").performClick()
         composeRule.waitUntil(5_000L) {
@@ -554,6 +556,7 @@ class Phase38ProductizationAndSecurityE2eTest {
         }
         snap("06-settings-zh.png")
 
+        composeRule.onNodeWithTag("header_settings_privacy").performScrollTo().performClick()
         composeRule.onNodeWithTag("btn_open_permission_center").performScrollTo().performClick()
         composeRule.waitUntil(5_000L) {
             composeRule.onAllNodesWithTag("screen_permission_center").fetchSemanticsNodes().isNotEmpty()
@@ -562,6 +565,7 @@ class Phase38ProductizationAndSecurityE2eTest {
         composeRule.onNodeWithTag("btn_perm_center_back").performClick()
 
         // 8. Onboarding Wizard
+        composeRule.onNodeWithTag("header_settings_about").performScrollTo().performClick()
         composeRule.onNodeWithTag("btn_open_onboarding_guide").performScrollTo().performClick()
         composeRule.waitUntil(5_000L) {
             composeRule.onAllNodesWithTag("screen_onboarding").fetchSemanticsNodes().isNotEmpty()

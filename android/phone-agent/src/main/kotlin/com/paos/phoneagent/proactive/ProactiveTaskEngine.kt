@@ -20,6 +20,7 @@ import com.paos.memory.MemoryMutationEvent
 import com.paos.memory.MemoryMutationKind
 import com.paos.phoneagent.localmodel.LocalModelManager
 import com.paos.phoneagent.memory.MemorySettingsStore
+import com.paos.phoneagent.security.AutonomousGrantLedger
 import com.paos.phoneagent.security.ModelConfigStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -62,7 +63,8 @@ class ProactiveTaskEngine(
     private val memoryManager: MemoryLifecycleManager? = null,
     private val memorySettingsStore: MemorySettingsStore? = null,
     private val localModelManager: LocalModelManager? = null,
-    private val modelRoutingPolicy: ModelRoutingPolicy? = null
+    private val modelRoutingPolicy: ModelRoutingPolicy? = null,
+    private val permissionLedger: AutonomousGrantLedger? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val localRuleExecutor = LocalRuleTaskExecutor(secureToolExecutor)
@@ -179,6 +181,8 @@ class ProactiveTaskEngine(
         memoryManager?.let { mgr ->
             scope.launch {
                 mgr.mutations.collect { event ->
+                    // A foreground grant is not a task grant. Do not redact independently authorized task history.
+                    if (event.foregroundOnly) return@collect
                     when (event.kind) {
                         MemoryMutationKind.UPDATED,
                         MemoryMutationKind.DISABLED,
@@ -637,9 +641,10 @@ class ProactiveTaskEngine(
 
         val runId = "ptask-run-${UUID.randomUUID().toString().take(10)}"
         val startRevocationEpoch = policyRevocationEpoch.get()
+        val permissionEpoch = permissionLedger?.epoch ?: 0L
         val maxDurationMs = (task.authConfig.maxDurationSec.coerceIn(10, 120)) * 1000L
         val liveRecheck: () -> String? = {
-            if (policyRevocationEpoch.get() != startRevocationEpoch) {
+            if (permissionLedger?.runDenialReason(permissionEpoch) != null || policyRevocationEpoch.get() != startRevocationEpoch) {
                 "POLICY_REVOKED_DURING_RUN"
             } else {
                 checkLiveTaskValiditySync(taskId = task.taskId, expectedRevision = task.revision, isManualRun = isManualRun)
@@ -752,7 +757,7 @@ class ProactiveTaskEngine(
                                                 expectedRevision = capturedPolicyRev
                                             )?.takeIf { !it.allowed }?.reasonCode
                                         }
-                                        routingDenial ?: liveRecheck() ?: if (usedMemoryEntries.isEmpty()) {
+                                        val denial = routingDenial ?: liveRecheck() ?: if (usedMemoryEntries.isEmpty()) {
                                             null
                                         } else {
                                             checkLiveBackgroundMemoryValiditySync(
@@ -761,6 +766,8 @@ class ProactiveTaskEngine(
                                                 providerFingerprint = provider.providerFingerprint
                                             )
                                         }
+                                        // Room reads above may overlap a downgrade or a failed local revocation.
+                                        denial ?: permissionLedger?.runDenialReason(permissionEpoch)
                                     }
 
                                     val aiPolicy = AgentRunExecutionPolicy(

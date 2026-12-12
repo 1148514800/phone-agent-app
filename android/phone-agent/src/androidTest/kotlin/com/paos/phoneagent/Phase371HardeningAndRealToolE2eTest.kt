@@ -78,23 +78,7 @@ class Phase371HardeningAndRealToolE2eTest {
         app.networkConnectivityChecker.testNetworkAvailableOverride = null
         app.testNotificationPermissionOverride = true
         runBlocking {
-            app.gateway.rescanApps()
-            for (a in app.gateway.apps.value) {
-                when (a.appId) {
-                    "paos.notes" -> {
-                        app.gateway.permissionStore.grant(a.identity, "notes.read")
-                        app.gateway.permissionStore.grant(a.identity, "notes.write")
-                    }
-                    "paos.todo" -> {
-                        app.gateway.permissionStore.grant(a.identity, "todo.read")
-                        app.gateway.permissionStore.grant(a.identity, "todo.write")
-                    }
-                    "paos.calendar" -> {
-                        app.gateway.permissionStore.grant(a.identity, "calendar.read")
-                        app.gateway.permissionStore.grant(a.identity, "calendar.write")
-                    }
-                }
-            }
+            app.grantFirstPartyReadWriteForTest()
         }
     }
 
@@ -180,7 +164,7 @@ class Phase371HardeningAndRealToolE2eTest {
 
             // Grant cloud egress for notes so multi-turn tests reach turn 2 unless revoked by ModelRoutingPolicy
             val notesTool = app.secureToolExecutor.listAuthorizedTools().first { it.trustRef.appId == "paos.notes" }
-            app.cloudEgressStore.grant(notesTool.trustRef.grantScopeKey, cloudFp, CloudEgressDataScope.PRIVATE_CONTENT)
+            app.userSetCloudEgress(notesTool.trustRef.grantScopeKey, cloudFp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
 
             val eligible = app.proactiveTaskEngine.listEligibleTools()
             val todoTool = eligible.first { it.aapToolName == "todo.list" }
@@ -290,6 +274,8 @@ class Phase371HardeningAndRealToolE2eTest {
                     interactionCoordinator = app.interactionCoordinator,
                     modelConfigStore = app.modelConfigStore,
                     cloudEgressStore = app.cloudEgressStore,
+                    autonomousGrantLedger = app.autonomousGrantLedger,
+                    permissionCoordinator = app.permissionCoordinator,
                     runCoordinator = app.runCoordinator,
                     localModelManager = app.localModelManager,
                     localModelProvider = failingLocalProvider,

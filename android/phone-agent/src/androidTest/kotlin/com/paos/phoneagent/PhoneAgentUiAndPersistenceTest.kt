@@ -54,7 +54,7 @@ class PhoneAgentUiAndPersistenceTest {
         }
 
         val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
-        gateway.permissionStore.revokeAll(notesApp.identity)
+        runBlocking { app.userRevokeAllLocalAppPermissions(notesApp.identity).getOrThrow() }
         gateway.historyStore.clear()
         composeRule.waitForIdle()
 
@@ -63,17 +63,21 @@ class PhoneAgentUiAndPersistenceTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("screen_apps").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("header_app_paos.notes"))
+        composeRule.onNodeWithTag("header_app_paos.notes").performClick()
         composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("switch_perm_paos.notes_notes.write"))
         composeRule.onNodeWithTag("switch_perm_paos.notes_notes.write").performClick()
+        composeRule.waitUntil(5_000L) { gateway.permissionStore.isGranted(notesApp.identity, "notes.write") }
         composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("switch_perm_paos.notes_notes.read"))
         composeRule.onNodeWithTag("switch_perm_paos.notes_notes.read").performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(5_000L) { gateway.permissionStore.isGranted(notesApp.identity, "notes.read") }
 
         assertTrue(gateway.permissionStore.isGranted(notesApp.identity, "notes.write"))
         assertTrue(gateway.permissionStore.isGranted(notesApp.identity, "notes.read"))
 
         // 2. Navigate to Settings -> Advanced Tool Console -> invoke notes.create manually
         composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.onNodeWithTag("header_settings_about").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("btn_open_debug_console").fetchSemanticsNodes().isNotEmpty()
         }
@@ -163,9 +167,11 @@ class PhoneAgentUiAndPersistenceTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("screen_apps").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("header_app_paos.notes"))
+        composeRule.onNodeWithTag("header_app_paos.notes").performClick()
         composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("btn_revoke_all_paos.notes"))
         composeRule.onNodeWithTag("btn_revoke_all_paos.notes").performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(5_000L) { gateway.permissionStore.grantedFor(notesApp.identity).isEmpty() }
 
         assertFalse(gateway.permissionStore.isGranted(notesApp.identity, "notes.write"))
         assertFalse(gateway.permissionStore.isGranted(notesApp.identity, "notes.read"))

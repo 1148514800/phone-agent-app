@@ -110,7 +110,8 @@ class PhoneNetworkServer(
                     appName = app.appName,
                     deviceName = if (app.identity.deviceId == "local-android") "Android" else app.identity.deviceId
                 )
-                val tools = app.tools.map { t ->
+                val effective = gateway.effectiveGrantsFor(app.identity)
+                val tools = app.tools.filter { effective.containsAll(it.requiredPermissions) }.map { t ->
                     AgentCallableTool(
                         trustRef = trustRef,
                         aapToolName = t.name,

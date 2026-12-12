@@ -182,6 +182,15 @@ Goal: Close execution-authority lifecycle, Full Autonomous grant provenance/recl
 
 ---
 
+## Phase 3.8.3 (`v0.4.8.3`, code 18) — Permission Revocation Reliability & Legacy Authorization Migration
+
+- Serialize user actions and mode transitions, verify underlying revocation, and block access when persistence is uncertain.
+- Recheck cached tools, cloud scopes, foreground memory and historical provenance at use and HTTP dispatch. Keep task-bound memory separate.
+- Recover interrupted or corrupt ledgers by scanning all grant stores. Never infer user intent from an old execution level.
+- Review [acceptance results, failure injection and remaining limits](PHASE3_8_3_REPORT.md) before advancing. Business APK versions and AAP v0.1 are unchanged.
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

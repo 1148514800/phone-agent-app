@@ -60,7 +60,8 @@ class TodoRoomAndToolsTest {
         val listToolsEnv = client.listTools(fullCaller, expectedAppId = "paos.todo")
         assertTrue(listToolsEnv.isSuccess)
         val tools = client.decodeToolsList(listToolsEnv).tools.associateBy { it.name }
-        assertEquals(setOf("todo.create", "todo.list", "todo.get", "todo.complete"), tools.keys)
+        assertEquals(setOf("todo.create", "todo.list", "todo.get", "todo.complete", "todo.delete"), tools.keys)
+        assertEquals(listOf("todo.delete"), tools.getValue("todo.delete").requiredPermissions)
         assertEquals(DataClassification.METADATA, tools["todo.create"]!!.outputDataClassification)
         assertEquals(DataClassification.METADATA, tools["todo.complete"]!!.outputDataClassification)
         assertEquals(DataClassification.PRIVATE_CONTENT, tools["todo.list"]!!.outputDataClassification)

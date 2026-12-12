@@ -74,7 +74,8 @@ class CalendarRoomAndToolsTest {
         val toolsEnv = client.listTools(fullCaller, expectedAppId = "paos.calendar")
         assertTrue(toolsEnv.isSuccess)
         val tools = client.decodeToolsList(toolsEnv).tools.associateBy { it.name }
-        assertEquals(setOf("calendar.list", "calendar.get", "calendar.create", "calendar.update"), tools.keys)
+        assertEquals(setOf("calendar.list", "calendar.get", "calendar.create", "calendar.update", "calendar.delete"), tools.keys)
+        assertEquals(listOf("calendar.delete"), tools.getValue("calendar.delete").requiredPermissions)
         assertEquals(DataClassification.PRIVATE_CONTENT, tools["calendar.list"]!!.outputDataClassification)
         assertEquals(DataClassification.PRIVATE_CONTENT, tools["calendar.get"]!!.outputDataClassification)
         assertEquals(DataClassification.METADATA, tools["calendar.create"]!!.outputDataClassification)

@@ -8,13 +8,16 @@ import com.paos.agent.core.AgentRunStatusSnapshot
 import com.paos.agent.core.AgentRuntime
 import com.paos.agent.core.AgentToolExecutor
 import com.paos.agent.core.ChatRole
+import com.paos.agent.core.CloudDispatchTestHooks
 import com.paos.agent.core.CloudEgressDataScope
-import com.paos.agent.core.CloudEgressPrompt
+import com.paos.agent.core.CloudEgressGrantKey
 import com.paos.agent.core.CloudEgressPromptDecision
 import com.paos.agent.core.CloudEgressPromptRequest
 import com.paos.agent.core.CloudEgressStore
 import com.paos.agent.core.ExecutionRouteTarget
+import com.paos.agent.core.ForegroundCloudEgress
 import com.paos.agent.core.HybridModelRouter
+import com.paos.agent.core.InMemoryCloudEgressStore
 import com.paos.agent.core.InMemoryPendingWriteJournal
 import com.paos.agent.core.ModelAvailabilityState
 import com.paos.agent.core.ModelMessage
@@ -38,6 +41,7 @@ import com.paos.agent.core.ToolCallingSupport
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.agent.core.TrustedCallerPrincipal
+import com.paos.memory.InMemoryMemoryRepository
 import com.paos.memory.MemoryCandidate
 import com.paos.memory.MemoryCategory
 import com.paos.memory.MemoryConflict
@@ -45,6 +49,7 @@ import com.paos.memory.MemoryConflictResolution
 import com.paos.memory.MemoryContextPayload
 import com.paos.memory.MemoryEntry
 import com.paos.memory.MemoryExtractor
+import com.paos.memory.MemoryGrantScope
 import com.paos.memory.MemoryLifecycleManager
 import com.paos.memory.MemoryMutationEvent
 import com.paos.memory.MemoryMutationKind
@@ -60,6 +65,7 @@ import com.paos.phoneagent.proactive.RunAcquireResult
 import com.paos.phoneagent.proactive.RunCoordinator
 import com.paos.phoneagent.security.AutonomousGrantLedger
 import com.paos.phoneagent.security.ModelConfigStore
+import com.paos.phoneagent.security.PermissionCoordinator
 import com.paos.phoneagent.session.storage.ConversationSummary
 import com.paos.phoneagent.session.storage.SessionRepository
 import com.paos.phoneagent.ui.ExecutionAuthorityLevel
@@ -70,7 +76,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -101,6 +109,8 @@ enum class SessionNoticeCode {
     LOCAL_MODEL_UNAVAILABLE,
     LOCAL_FALLBACK_BLOCKED,
     CLOUD_AUTH_REVOKED,
+    CLOUD_GRANT_FAILED,
+    CLOUD_GRANT_SAVED,
     CLOUD_BLOCKED_BY_MODE,
     LOCAL_TASK_UNSUPPORTED
 }
@@ -196,7 +206,8 @@ class AgentSessionController(
     private val modelRoutingPolicy: ModelRoutingPolicy? = null,
     private val authorityLevelProvider: () -> ExecutionAuthorityLevel = { ExecutionAuthorityLevel.STANDARD },
     private val autoGrantLocalPermissionsForAutonomous: (suspend () -> Unit)? = null,
-    private val autonomousGrantLedger: AutonomousGrantLedger? = null
+    private val autonomousGrantLedger: AutonomousGrantLedger? = null,
+    private val permissionCoordinator: PermissionCoordinator? = null
 ) {
     /**
      * Backward-compatible constructor for existing instrumentation tests.
@@ -215,6 +226,20 @@ class AgentSessionController(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    internal var dispatchTestHooks: CloudDispatchTestHooks? = null
+
+    internal suspend fun awaitActiveRunForTests() { activeJob?.join() }
+
+    private val _cloudGrantNotice = MutableStateFlow<SessionNoticeCode?>(null)
+    val cloudGrantNotice = _cloudGrantNotice.asStateFlow()
+
+    fun clearCloudGrantNotice() { _cloudGrantNotice.value = null }
+
+    private fun reportGrantResult(saved: Boolean) {
+        _cloudGrantNotice.value = if (saved) SessionNoticeCode.CLOUD_GRANT_SAVED else SessionNoticeCode.CLOUD_GRANT_FAILED
+    }
 
     private val _messages = MutableStateFlow<List<ChatUiMessage>>(emptyList())
     val messages: StateFlow<List<ChatUiMessage>> = _messages.asStateFlow()
@@ -304,41 +329,107 @@ class AgentSessionController(
     @Volatile
     private var streamFlushJob: Job? = null
 
-    private val egressPrompt = object : CloudEgressPrompt {
+    // Keep legacy fixtures usable without ever treating a production store as a trusted ledger.
+    private val inMemoryFixture = autonomousGrantLedger == null && cloudEgressStore is InMemoryCloudEgressStore &&
+        (memoryManager == null || memoryManager.repository is InMemoryMemoryRepository)
+
+    private fun ledgerDenial(epoch: Long?): String? = when {
+        inMemoryFixture -> null
+        autonomousGrantLedger == null || epoch == null -> "GRANT_LEDGER_UNAVAILABLE"
+        else -> autonomousGrantLedger.runDenialReason(epoch)
+    }
+
+    /** Exists only for a single provider phase. Nothing in these sets is a durable permission. */
+    private inner class CloudRun(
+        val fingerprint: String,
+        val epoch: Long?,
+        private val generation: Long,
+        private val startedAutonomous: Boolean,
+        private val taskAuth: TaskAuthorizationHandle?,
+        private val origin: ModelRequestOrigin
+    ) : ForegroundCloudEgress {
+        private val manual = mutableSetOf<CloudEgressGrantKey>()
+        private val automatic = mutableSetOf<CloudEgressGrantKey>()
+        val manualMemory = mutableSetOf<String>()
+        val automaticMemory = mutableSetOf<String>()
+
+        fun autonomous() = startedAutonomous && authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS
+
+        fun denial(): String? {
+            if (generation != sessionGeneration.get() || fingerprint.isBlank() ||
+                modelConfigStore.state.value.config?.computeFingerprint() != fingerprint
+            ) return "PROVIDER_CHANGED"
+            if (modelRoutingPolicy != null && taskAuth != null) {
+                val gate = taskAuth.evaluateAgainst(modelRoutingPolicy.currentSnapshot(), origin, fingerprint)
+                if (!gate.allowed) return gate.reasonCode
+            }
+            return ledgerDenial(epoch)
+        }
+
+        override fun allowsPersistent(key: CloudEgressGrantKey): Boolean =
+            key.providerFingerprint == fingerprint && key.dataScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY &&
+                cloudEgressStore.isAllowed(key.appGrantScopeKey, fingerprint, key.dataScope) &&
+                autonomousGrantLedger?.allowsPersistentCloud(key.appGrantScopeKey, fingerprint, key.dataScope) != false &&
+                denial() == null
+
+        private fun canAuto(key: CloudEgressGrantKey): Boolean = autonomous() &&
+            key.dataScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY &&
+            !cloudEgressStore.isAllowed(key.appGrantScopeKey, fingerprint, key.dataScope) &&
+            autonomousGrantLedger?.canAutoCloud(key.appGrantScopeKey, fingerprint, key.dataScope) != false
+
+        override fun allowsOnce(key: CloudEgressGrantKey): Boolean = key.providerFingerprint == fingerprint &&
+            (key in manual || (key in automatic && canAuto(key))) && denial() == null
+
+        fun allowsMemory(entry: MemoryEntry): Boolean =
+            autonomousGrantLedger?.allowsPersistentMemory(entry.memoryId, entry.revision, fingerprint) != false &&
+                denial() == null
+
+        fun canAutoMemory(entry: MemoryEntry): Boolean = autonomous() &&
+            autonomousGrantLedger?.canAutoMemory(entry.memoryId, entry.revision, fingerprint) != false && denial() == null
+
         override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
-            if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS &&
-                request.dataScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY
-            ) {
-                val fp = request.providerFingerprint.ifBlank {
-                    activeCloudProvider?.providerFingerprint
-                        ?: modelConfigStore.state.value.config?.computeFingerprint().orEmpty()
-                }
-                val userRevoked = autonomousGrantLedger?.isCloudEgressRevokedByUser(
-                    appGrantScopeKey = request.trustRef.grantScopeKey,
-                    providerFingerprint = fp,
-                    scope = request.dataScope
-                ) == true
-                if (!userRevoked) {
-                    // Phase 3.8.2 Section 3: Run-scoped ALLOW_ONCE only — NEVER creates permanent CloudEgressStore grant!
-                    return CloudEgressPromptDecision.ALLOW_ONCE
-                }
+            if (request.providerFingerprint != fingerprint || denial() != null) return CloudEgressPromptDecision.DENY
+            val key = CloudEgressGrantKey(request.trustRef.grantScopeKey, fingerprint, request.dataScope)
+            if (canAuto(key)) {
+                automatic.add(key)
+                return CloudEgressPromptDecision.ALLOW_ONCE
             }
             val deferred = CompletableDeferred<CloudEgressPromptDecision>()
             _pendingEgress.value = PendingEgressUi(request, deferred)
-            return try {
+            val decision = try {
                 deferred.await()
             } finally {
-                if (_pendingEgress.value?.request?.runId == request.runId) {
+                if (_pendingEgress.value?.deferred === deferred) {
                     _pendingEgress.value = null
                 }
             }
+            currentCoroutineContext().ensureActive()
+            if (decision == CloudEgressPromptDecision.ALLOW_ALWAYS) {
+                val saved = runCatching {
+                    if (denial() != null || key.dataScope == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) return@runCatching false
+                    if (inMemoryFixture) {
+                        cloudEgressStore.grant(key.appGrantScopeKey, fingerprint, key.dataScope)
+                    } else {
+                        val coordinator = permissionCoordinator ?: return@runCatching false
+                        coordinator.setCloud(
+                            key.appGrantScopeKey, fingerprint, key.dataScope, true, expectedEpoch = epoch
+                        ).getOrThrow()
+                    }
+                    allowsPersistent(key)
+                }.getOrDefault(false)
+                reportGrantResult(saved)
+                if (!saved) return CloudEgressPromptDecision.DENY
+            } else if (decision == CloudEgressPromptDecision.ALLOW_ONCE && denial() == null) {
+                manual.add(key)
+            }
+            return decision
         }
     }
 
     private val runtime = sharedRuntime ?: AgentRuntime(
         secureExecutor = secureToolExecutor,
         cloudEgressStore = cloudEgressStore,
-        cloudEgressPrompt = egressPrompt,
+        requireCloudPolicy = !inMemoryFixture,
         limits = AgentRunLimits(
             allowDestructiveTools = true,
             maxModelTurns = Int.MAX_VALUE,
@@ -882,9 +973,11 @@ class AgentSessionController(
         _pendingMemoryCandidate.value = null
     }
 
-    fun resolveMemoryEgress(decision: MemoryCloudEgressDecision) {
-        val pending = _pendingMemoryEgress.value ?: return
-        _pendingMemoryEgress.value = null
+    fun resolveMemoryEgress(
+        decision: MemoryCloudEgressDecision,
+        pending: PendingMemoryEgressUi? = _pendingMemoryEgress.value
+    ) {
+        if (pending == null || !_pendingMemoryEgress.compareAndSet(pending, null)) return
         pending.deferred.complete(decision)
     }
 
@@ -971,6 +1064,8 @@ class AgentSessionController(
         // Phase 3.7.2 Section 4.2: Capture immutable TaskAuthorizationContext AT TASK CREATION TIME!
         // Runtime policy updates may ONLY restrict/revoke this task's cloud authority — NEVER expand it retroactively!
         val taskRunId = "chat-${UUID.randomUUID().toString().take(10)}"
+        val grantEpoch = autonomousGrantLedger?.epoch
+        val startedAutonomous = authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS
         val taskAuth: TaskAuthorizationHandle? = modelRoutingPolicy?.createTaskAuthorization(
             taskRunId = taskRunId,
             origin = ModelRequestOrigin.FOREGROUND_CHAT
@@ -989,6 +1084,7 @@ class AgentSessionController(
             origin = ModelRequestOrigin.FOREGROUND_CHAT,
             expectedRevision = taskAuth?.context?.createdPolicyRevision ?: initialPolicySnap?.revision,
             policyOverride = modelRoutingPolicy,
+            dispatchTestHooks = dispatchTestHooks,
             taskAuthorization = taskAuth
         )
         val networkAvailable = networkConnectivityChecker?.isNetworkAvailable() ?: true
@@ -1039,6 +1135,11 @@ class AgentSessionController(
                 }
             }
             ExecutionRouteTarget.CLOUD_LLM -> {
+                if (ledgerDenial(grantEpoch) != null) {
+                    _lastError.value = "Cloud authorization unavailable."
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.CLOUD_AUTH_REVOKED, "GRANT_LEDGER_UNAVAILABLE")
+                    return
+                }
                 val cloudProv = cloudProviderCandidate ?: run {
                     _lastError.value = "Model API is not configured. Open Settings to configure Base URL, Model ID, and API Key."
                     _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.MODEL_NOT_CONFIGURED)
@@ -1172,14 +1273,19 @@ class AgentSessionController(
             boundProviderFingerprint = provider.providerFingerprint
         }
 
-        val liveGrants = cloudEgressStore.grants.value
         val isInitialLocalProvider = provider.capabilities.kind == ModelProviderKind.LOCAL
+        val myGen = sessionGeneration.get()
+        val initialCloudRun = if (isInitialLocalProvider) null else CloudRun(
+            provider.providerFingerprint, grantEpoch, myGen, startedAutonomous, taskAuth, ModelRequestOrigin.FOREGROUND_CHAT
+        )
         val priorSnapshot = synchronized(sessionHistory) {
             val valid = sessionHistory.filter { msg ->
-                (msg.providerFingerprint == null || msg.providerFingerprint == provider.providerFingerprint) &&
+                val derived = msg.egressProvenance.isNotEmpty() || msg.memoryProvenance.isNotEmpty()
+                (msg.providerFingerprint == provider.providerFingerprint || (!derived && msg.providerFingerprint == null)) &&
+                    (!derived || isInitialLocalProvider || msg.grantEpoch == grantEpoch) &&
                     !msg.oneTimeEgressScoped &&
                     !msg.oneTimeMemoryScoped &&
-                    msg.egressProvenance.all { it.storageKey in liveGrants } &&
+                    msg.egressProvenance.all { initialCloudRun?.allowsPersistent(it) == true } &&
                     (msg.memoryProvenance.isEmpty() || verifyMemoryProvenanceTokensLiveSync(
                         tokens = msg.memoryProvenance,
                         providerFingerprint = provider.providerFingerprint,
@@ -1203,7 +1309,6 @@ class AgentSessionController(
 
         _lastError.value = null
         _lastErrorNotice.value = null
-        val myGen = sessionGeneration.get()
         activeRunGeneration = myGen
         activeEventRunId = null
         _liveToolSteps.value = emptyList()
@@ -1294,17 +1399,13 @@ class AgentSessionController(
                 resolveAuthorizedMemoryContextForTurn(
                     query = text,
                     providerName = provider.providerName,
-                    providerFingerprint = provider.providerFingerprint
+                    cloud = requireNotNull(initialCloudRun)
                 )
             }
             var effectiveMemoryProvenanceTokens: Set<String> = priorMemoryProvenanceTokens + memoryPayload.provenanceTokens
             val priorMemIds = priorMemoryProvenanceTokens.mapTo(LinkedHashSet()) { parseMemoryTokenId(it) }
             activeRunMemoryIds = memoryPayload.usedMemories.mapTo(LinkedHashSet()) { it.memoryId } + priorMemIds
-            val runOneTimeMemoryIds = if (memoryPayload.usedOneTimeGrant) {
-                memoryPayload.usedMemories.map { it.memoryId }.toSet()
-            } else {
-                emptySet()
-            }
+            var activeCloudRun = initialCloudRun
 
             // Phase 3.7.1 & 3.7.2: Re-verify taskAuth + live policy RIGHT AFTER async confirmation before sending!
             val preRunCloudCheck = if (provider.capabilities.kind == ModelProviderKind.CLOUD && modelRoutingPolicy != null && taskAuth != null) {
@@ -1317,55 +1418,8 @@ class AgentSessionController(
                 null
             }
 
-            val combinedLivePolicyRecheck: (() -> String?)? = run {
-                val isCloudProv = provider.capabilities.kind == ModelProviderKind.CLOUD
-                val capturedFp = provider.providerFingerprint
-                val memEntries = memoryPayload.usedMemories
-                val priorTokensForRun = priorMemoryProvenanceTokens
-                if (!isCloudProv && memEntries.isEmpty() && priorTokensForRun.isEmpty()) {
-                    null
-                } else {
-                    {
-                        val cloudDenial = if (isCloudProv && modelRoutingPolicy != null && taskAuth != null) {
-                            taskAuth.evaluateAgainst(
-                                liveSnapshot = modelRoutingPolicy.currentSnapshot(),
-                                requestOrigin = ModelRequestOrigin.FOREGROUND_CHAT,
-                                expectedProviderFingerprint = capturedFp
-                            ).takeIf { !it.allowed }?.reasonCode
-                        } else {
-                            null
-                        }
-                        cloudDenial ?: if (memEntries.isEmpty() && priorTokensForRun.isEmpty()) {
-                            null
-                        } else {
-                            checkLiveForegroundMemoryValiditySync(
-                                usedMemories = memEntries,
-                                priorProvenanceTokens = priorTokensForRun,
-                                oneTimeApprovedIds = runOneTimeMemoryIds,
-                                providerFingerprint = capturedFp,
-                                expectedRevocationEpoch = runStartRevocationEpoch,
-                                isLocalProvider = !isCloudProv
-                            )
-                        }
-                    }
-                }
-            }
-
-            val capturedFpForPrior = provider.providerFingerprint
-            val isLocalForPrior = provider.capabilities.kind == ModelProviderKind.LOCAL
-            val runExecutionPolicy = AgentRunExecutionPolicy(
-                readOnlyOnly = !provider.capabilities.supportsWriteTools,
-                memoryContextBlock = memoryPayload.contextBlock.ifBlank { null },
-                memoryProvenanceTokens = effectiveMemoryProvenanceTokens,
-                usedOneTimeMemoryGrant = memoryPayload.usedOneTimeGrant,
-                livePolicyRecheck = combinedLivePolicyRecheck,
-                priorMemoryTokenValidator = { tokens ->
-                    verifyMemoryProvenanceTokensLiveSync(
-                        tokens = tokens,
-                        providerFingerprint = capturedFpForPrior,
-                        isLocalProvider = isLocalForPrior
-                    )
-                }
+            val runExecutionPolicy = foregroundPolicy(
+                provider, initialCloudRun, memoryPayload, priorMemoryProvenanceTokens, runStartRevocationEpoch
             )
 
             var result = if (preRunCloudCheck != null && !preRunCloudCheck.allowed) {
@@ -1378,7 +1432,9 @@ class AgentSessionController(
                     errorMessage = "CLOUD_AUTH_REVOKED: ${preRunCloudCheck.reasonCode}"
                 )
             } else {
-                if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
+                if (startedAutonomous && authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS &&
+                    ledgerDenial(grantEpoch) == null
+                ) {
                     runCatching { autoGrantLocalPermissionsForAutonomous?.invoke() }
                 }
                 runtime.executeRun(
@@ -1420,11 +1476,12 @@ class AgentSessionController(
                 }
                 val taskCeilingAllowsFallback = taskCeilingCheck == null || taskCeilingCheck.allowed
 
-                val liveCloudProvider = if (taskCeilingAllowsFallback) {
+                val liveCloudProvider = if (taskCeilingAllowsFallback && ledgerDenial(grantEpoch) == null) {
                     modelConfigStore.buildProvider(
                         origin = ModelRequestOrigin.FOREGROUND_FALLBACK,
                         expectedRevision = taskAuth?.context?.createdPolicyRevision ?: livePolicySnap?.revision,
                         policyOverride = modelRoutingPolicy,
+                        dispatchTestHooks = dispatchTestHooks,
                         taskAuthorization = taskAuth
                     )
                 } else {
@@ -1470,10 +1527,14 @@ class AgentSessionController(
                     activeEventRunId = null
 
                     // Re-evaluate memory authorization strictly for Cloud (never reuse local-only memories unapproved!)
+                    val fallbackCloudRun = CloudRun(
+                        provider.providerFingerprint, grantEpoch, myGen, startedAutonomous, taskAuth, ModelRequestOrigin.FOREGROUND_FALLBACK
+                    )
+                    activeCloudRun = fallbackCloudRun
                     memoryPayload = resolveAuthorizedMemoryContextForTurn(
                         query = text,
                         providerName = provider.providerName,
-                        providerFingerprint = provider.providerFingerprint
+                        cloud = fallbackCloudRun
                     )
                     // Never auto-upload local model history context when switching/falling back to cloud!
                     val cloudPrior = priorSnapshot.filter {
@@ -1488,11 +1549,6 @@ class AgentSessionController(
                     effectiveMemoryProvenanceTokens = cloudPriorTokens + memoryPayload.provenanceTokens
                     activeRunMemoryIds = memoryPayload.usedMemories.mapTo(LinkedHashSet()) { it.memoryId } +
                         cloudPriorTokens.mapTo(LinkedHashSet()) { parseMemoryTokenId(it) }
-                    val cloudOneTimeIds = if (memoryPayload.usedOneTimeGrant) {
-                        memoryPayload.usedMemories.map { it.memoryId }.toSet()
-                    } else {
-                        emptySet()
-                    }
 
                     // Re-check taskAuth + live policy RIGHT AFTER async memory confirmation before calling Cloud!
                     val postPromptFallbackCheck = if (modelRoutingPolicy != null && taskAuth != null) {
@@ -1514,47 +1570,12 @@ class AgentSessionController(
                             errorMessage = "CLOUD_AUTH_REVOKED: ${postPromptFallbackCheck.reasonCode}"
                         )
                     } else {
-                        val fbFp = provider.providerFingerprint
-                        val fbMemEntries = memoryPayload.usedMemories
-                        val cloudCombinedRecheck: () -> String? = {
-                            val cloudDenial = if (modelRoutingPolicy != null && taskAuth != null) {
-                                taskAuth.evaluateAgainst(
-                                    liveSnapshot = modelRoutingPolicy.currentSnapshot(),
-                                    requestOrigin = ModelRequestOrigin.FOREGROUND_FALLBACK,
-                                    expectedProviderFingerprint = fbFp
-                                ).takeIf { !it.allowed }?.reasonCode
-                            } else {
-                                null
-                            }
-                            cloudDenial ?: if (fbMemEntries.isEmpty() && cloudPriorTokens.isEmpty()) {
-                                null
-                            } else {
-                                checkLiveForegroundMemoryValiditySync(
-                                    usedMemories = fbMemEntries,
-                                    priorProvenanceTokens = cloudPriorTokens,
-                                    oneTimeApprovedIds = cloudOneTimeIds,
-                                    providerFingerprint = fbFp,
-                                    expectedRevocationEpoch = runStartRevocationEpoch,
-                                    isLocalProvider = false
-                                )
-                            }
-                        }
                         result = runtime.executeRun(
                             userMessage = text,
                             priorMessages = cloudPrior,
                             modelProvider = provider,
-                            executionPolicy = AgentRunExecutionPolicy(
-                                memoryContextBlock = memoryPayload.contextBlock.ifBlank { null },
-                                memoryProvenanceTokens = effectiveMemoryProvenanceTokens,
-                                usedOneTimeMemoryGrant = memoryPayload.usedOneTimeGrant,
-                                livePolicyRecheck = cloudCombinedRecheck,
-                                priorMemoryTokenValidator = { tokens ->
-                                    verifyMemoryProvenanceTokensLiveSync(
-                                        tokens = tokens,
-                                        providerFingerprint = fbFp,
-                                        isLocalProvider = false
-                                    )
-                                }
+                            executionPolicy = foregroundPolicy(
+                                provider, fallbackCloudRun, memoryPayload, cloudPriorTokens, runStartRevocationEpoch
                             )
                         )
                     }
@@ -1582,7 +1603,8 @@ class AgentSessionController(
             activeRunMemoryIds = emptySet()
 
             val grantsStillValid = revocationEpoch.get() == runStartRevocationEpoch &&
-                result.egressProvenanceUsed.all { it.storageKey in cloudEgressStore.grants.value }
+                result.egressProvenanceUsed.all { activeCloudRun?.allowsPersistent(it) == true } &&
+                activeCloudRun?.denial() == null
 
             if (sessionGeneration.get() != myGen) {
                 // Phase 3.6 Section 2.4: If revocation occurred, force-redact the placeholder with "" (zero partial residue!)
@@ -1667,6 +1689,7 @@ class AgentSessionController(
                                     content = reply,
                                     providerFingerprint = provider.providerFingerprint,
                                     egressProvenance = result.egressProvenanceUsed,
+                                    grantEpoch = activeCloudRun?.epoch,
                                     oneTimeEgressScoped = result.usedOneTimeEgress,
                                     memoryProvenance = effectiveMemoryProvenanceTokens,
                                     oneTimeMemoryScoped = memoryPayload.usedOneTimeGrant
@@ -1792,7 +1815,9 @@ class AgentSessionController(
                         pending.deferred.complete(MemoryCloudEgressDecision.DENY)
                         _pendingMemoryEgress.value = null
                     }
-                    if (revocationEpoch.get() != runStartRevocationEpoch) {
+                    if (revocationEpoch.get() != runStartRevocationEpoch ||
+                        (provider.capabilities.kind == ModelProviderKind.CLOUD && autonomousGrantLedger?.epoch != grantEpoch)
+                    ) {
                         sessionRepository?.let { repo ->
                             runCatching { repo.forceRedactMessage(convId, assistantMsgId) }
                         }
@@ -1903,203 +1928,154 @@ class AgentSessionController(
     private suspend fun resolveAuthorizedMemoryContextForTurn(
         query: String,
         providerName: String,
-        providerFingerprint: String
+        cloud: CloudRun
     ): MemoryContextPayload {
         val mgr = memoryManager ?: return MemoryContextPayload.EMPTY
-        if (memorySettingsStore?.memoryEnabled?.value == false) return MemoryContextPayload.EMPTY
-
+        if (memorySettingsStore?.memoryEnabled?.value == false || cloud.denial() != null) return MemoryContextPayload.EMPTY
         val activeEntries = runCatching { mgr.repository.listActive() }.getOrElse { return MemoryContextPayload.EMPTY }
-        if (activeEntries.isEmpty()) return MemoryContextPayload.EMPTY
-
         val retrieved = mgr.retriever.retrieve(query = query, candidates = activeEntries)
         if (retrieved.isEmpty()) return MemoryContextPayload.EMPTY
-
-        val allGrants = runCatching { mgr.repository.listAllGrants() }.getOrDefault(emptyList())
+        // A read failure is not an empty grant table. Never convert it to autonomous approval.
+        val grants = runCatching { mgr.repository.listAllGrants() }.getOrElse { return MemoryContextPayload.EMPTY }
         val access = mgr.policy.evaluateForegroundCloudAccess(
-            retrieved = retrieved.map { it.entry },
-            providerFingerprint = providerFingerprint,
-            grants = allGrants
+            retrieved = retrieved.map { it.entry }, providerFingerprint = cloud.fingerprint,
+            grants = grants, persistentGrantValidator = cloud::allowsMemory
         )
-
         val authorized = access.authorized.toMutableList()
         val usedGrantIds = access.usedGrantIds.toMutableSet()
-        var usedOneTime = access.usedOneTimeGrant
-
-        if (access.requiringConfirmation.isNotEmpty()) {
-            if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
-                // Phase 3.8.2 Sections 2.5 & 3:
-                // - Run-scoped ALLOW_ONCE only (never creates permanent memory cloud grants).
-                // - Respects user revocation overrides, MemorySecretGuard, SENSITIVE restriction, and revision checks.
-                val nowForAuto = System.currentTimeMillis()
-                for (mem in access.requiringConfirmation) {
-                    if (autonomousGrantLedger?.isMemoryCloudRevokedByUser(mem.memoryId, providerFingerprint) == true) {
-                        continue
-                    }
-                    val live = runCatching { mgr.repository.getById(mem.memoryId) }.getOrNull() ?: continue
-                    if (!live.isActiveAt(nowForAuto)) continue
-                    if (live.revision != mem.revision) continue
-                    if (live.dataClassification == com.paos.protocol.DataClassification.SENSITIVE) continue
-                    if (!MemorySecretGuard.checkEntry(live).allowed) continue
-                    authorized.add(live)
-                    usedOneTime = true
+        val prompt = mutableListOf<MemoryEntry>()
+        for (entry in access.requiringConfirmation) {
+            val raw = grants.any { it.scope == MemoryGrantScope.FOREGROUND_CLOUD && it.memoryId == entry.memoryId }
+            when {
+                cloud.autonomous() && autonomousGrantLedger?.isMemoryCloudRevokedByUser(entry.memoryId, cloud.fingerprint) == true -> continue
+                !raw && cloud.canAutoMemory(entry) -> {
+                    cloud.automaticMemory.add(entry.provenanceToken())
+                    authorized.add(entry)
                 }
-            } else {
-                val deferred = CompletableDeferred<MemoryCloudEgressDecision>()
-                _pendingMemoryEgress.value = PendingMemoryEgressUi(
-                    providerName = providerName,
-                    providerFingerprint = providerFingerprint,
-                    memories = access.requiringConfirmation,
-                    deferred = deferred
-                )
-                val decision = try {
-                    deferred.await()
-                } finally {
-                    if (_pendingMemoryEgress.value?.deferred === deferred) {
-                        _pendingMemoryEgress.value = null
-                    }
-                }
-                val nowAfterPrompt = System.currentTimeMillis()
-                when (decision) {
-                    MemoryCloudEgressDecision.ALLOW_ONCE -> {
-                        // Phase 3.8.1 Section 6.2: Re-verify live entry + exact revision after confirmation!
-                        // If the memory was edited/disabled/deleted while the dialog was open, DO NOT send!
-                        for (mem in access.requiringConfirmation) {
-                            val live = runCatching { mgr.repository.getById(mem.memoryId) }.getOrNull() ?: continue
-                            if (!live.isActiveAt(nowAfterPrompt)) continue
-                            if (live.revision != mem.revision) continue
-                            if (live.dataClassification == com.paos.protocol.DataClassification.SENSITIVE) continue
-                            if (!MemorySecretGuard.checkEntry(live).allowed) continue
-                            authorized.add(live)
-                            usedOneTime = true
-                        }
-                    }
-                    MemoryCloudEgressDecision.ALLOW_PERSISTENT -> {
-                        for (mem in access.requiringConfirmation) {
-                            val savedGrant = mgr.grantForegroundCloudAccess(
-                                memoryId = mem.memoryId,
-                                providerFingerprint = providerFingerprint,
-                                oneTimeOnly = false,
-                                expectedRevision = mem.revision,
-                                nowEpochMs = nowAfterPrompt
-                            ).getOrNull()
-                            if (savedGrant != null) {
-                                autonomousGrantLedger?.recordUserMemoryCloudGranted(mem.memoryId, providerFingerprint)
-                                authorized.add(mem)
-                                usedGrantIds.add(savedGrant.grantId)
-                            }
-                        }
-                    }
-                    MemoryCloudEgressDecision.DENY -> Unit
-                }
+                else -> prompt.add(entry)
             }
         }
-
-        if (authorized.isEmpty()) return MemoryContextPayload.EMPTY
+        if (prompt.isNotEmpty() && cloud.denial() == null) {
+            val deferred = CompletableDeferred<MemoryCloudEgressDecision>()
+            _pendingMemoryEgress.value = PendingMemoryEgressUi(providerName, cloud.fingerprint, prompt.toList(), deferred)
+            val decision = try {
+                deferred.await()
+            } finally {
+                if (_pendingMemoryEgress.value?.deferred === deferred) _pendingMemoryEgress.value = null
+            }
+            currentCoroutineContext().ensureActive()
+            var savedCount = 0
+            if (decision != MemoryCloudEgressDecision.DENY) for (entry in prompt) {
+                val live = runCatching { mgr.repository.getById(entry.memoryId) }.getOrNull() ?: continue
+                if (live.revision != entry.revision || !mgr.policy.isEligibleForLocalUse(live) ||
+                    live.dataClassification == com.paos.protocol.DataClassification.SENSITIVE ||
+                    memorySettingsStore?.memoryEnabled?.value == false || cloud.denial() != null
+                ) continue
+                if (decision == MemoryCloudEgressDecision.ALLOW_ONCE) {
+                    cloud.manualMemory.add(live.provenanceToken())
+                } else {
+                    val saved = runCatching {
+                        if (inMemoryFixture) {
+                            mgr.grantForegroundCloudAccess(live.memoryId, cloud.fingerprint, expectedRevision = live.revision).getOrThrow()
+                        } else {
+                            val coordinator = permissionCoordinator ?: return@runCatching false
+                            coordinator.setMemory(
+                                live.memoryId, cloud.fingerprint, true,
+                                expectedRevision = live.revision, expectedEpoch = cloud.epoch
+                            ).getOrThrow()
+                        }
+                        cloud.allowsMemory(live)
+                    }.getOrDefault(false)
+                    if (!saved) continue
+                    usedGrantIds.add(MemoryPolicy.foregroundGrantId(live.memoryId, cloud.fingerprint))
+                    savedCount++
+                }
+                authorized.add(live)
+            }
+            if (decision == MemoryCloudEgressDecision.ALLOW_PERSISTENT) reportGrantResult(savedCount == prompt.size)
+        }
+        if (authorized.isEmpty() || cloud.denial() != null) return MemoryContextPayload.EMPTY
         return mgr.contextBuilder.build(
             authorizedMemories = authorized,
             usedGrantIds = usedGrantIds,
-            usedOneTimeGrant = usedOneTime
+            usedOneTimeGrant = cloud.manualMemory.isNotEmpty() || cloud.automaticMemory.isNotEmpty()
         )
     }
 
-    private fun parseMemoryTokenId(token: String): String = token.substringBefore(":r")
+    private fun parseMemoryTokenId(token: String): String = token.substringBeforeLast(":r")
 
-    private fun parseMemoryTokenRevision(token: String): Int? =
-        token.substringAfter(":r", "").toIntOrNull()
+    private fun foregroundPolicy(
+        provider: ModelProvider,
+        cloud: CloudRun?,
+        memory: MemoryContextPayload,
+        priorTokens: Set<String>,
+        expectedRevocationEpoch: Long
+    ): AgentRunExecutionPolicy {
+        val local = provider.capabilities.kind == ModelProviderKind.LOCAL
+        val fingerprint = provider.providerFingerprint
+        val tokens = priorTokens + memory.provenanceTokens
+        return AgentRunExecutionPolicy(
+            readOnlyOnly = !provider.capabilities.supportsWriteTools,
+            memoryContextBlock = memory.contextBlock.ifBlank { null },
+            memoryProvenanceTokens = tokens,
+            usedOneTimeMemoryGrant = memory.usedOneTimeGrant,
+            foregroundCloudEgress = cloud,
+            priorMemoryTokenValidator = { verifyMemoryProvenanceTokensLiveSync(it, fingerprint, local) },
+            livePolicyRecheck = {
+                when {
+                    !local && cloud == null -> "CLOUD_AUTH_UNAVAILABLE"
+                    tokens.isNotEmpty() && !verifyMemoryProvenanceTokensLiveSync(
+                        tokens, fingerprint, local, cloud, memory.provenanceTokens - priorTokens
+                    ) -> "MEMORY_AUTH_REVOKED"
+                    tokens.isNotEmpty() && revocationEpoch.get() != expectedRevocationEpoch -> "MEMORY_REVOKED_OR_MODIFIED"
+                    // Check epoch last: repository reads above can suspend while a user revokes access.
+                    else -> cloud?.denial()
+                }
+            }
+        )
+    }
 
-    /**
-     * Phase 3.8.1 Section 6.1 & 6.2:
-     * Live verification of memory provenance tokens (`"memoryId:rN"`) before reusing ANY
-     * prior conversation turn in model context.
-     * - For CLOUD models: requires global memory enabled, live entry ACTIVE, exact revision match,
-     *   non-SENSITIVE, secret-guard clean, AND an active `FOREGROUND_CLOUD` grant bound to
-     *   `(memoryId, revision, providerFingerprint)`.
-     * - For LOCAL models: requires global memory enabled, live entry ACTIVE, exact revision match.
-     */
+    /** Historical content always requires a durable grant. A one-time decision can cover only
+     * an exact token newly injected in this run, never another memory or a previous reply. */
     private fun verifyMemoryProvenanceTokensLiveSync(
         tokens: Set<String>,
         providerFingerprint: String,
-        isLocalProvider: Boolean
+        isLocalProvider: Boolean,
+        cloud: CloudRun? = null,
+        freshTokens: Set<String> = emptySet()
     ): Boolean {
         if (tokens.isEmpty()) return true
         if (memorySettingsStore?.memoryEnabled?.value == false) return false
         val mgr = memoryManager ?: return false
-        return runBlocking {
-            val now = System.currentTimeMillis()
-            val grants = if (isLocalProvider) emptyList() else runCatching { mgr.repository.listAllGrants() }.getOrElse { return@runBlocking false }
-            for (tok in tokens) {
-                val memId = parseMemoryTokenId(tok)
-                val rev = parseMemoryTokenRevision(tok) ?: return@runBlocking false
-                val live = runCatching { mgr.repository.getById(memId) }.getOrNull() ?: return@runBlocking false
-                if (!live.isActiveAt(now)) return@runBlocking false
-                if (live.revision != rev) return@runBlocking false
-                if (!MemorySecretGuard.checkEntry(live).allowed) return@runBlocking false
-                if (!isLocalProvider) {
-                    if (live.dataClassification == com.paos.protocol.DataClassification.SENSITIVE) return@runBlocking false
-                    val granted = grants.any { g ->
-                        g.enabled &&
-                            g.scope == com.paos.memory.MemoryGrantScope.FOREGROUND_CLOUD &&
-                            g.memoryId == live.memoryId &&
-                            g.memoryRevision == live.revision &&
-                            g.providerFingerprint == providerFingerprint &&
-                            !g.oneTimeOnly
-                    }
-                    if (!granted) return@runBlocking false
-                }
-            }
-            true
-        }
-    }
-
-    private fun checkLiveForegroundMemoryValiditySync(
-        usedMemories: List<MemoryEntry>,
-        priorProvenanceTokens: Set<String> = emptySet(),
-        oneTimeApprovedIds: Set<String>,
-        providerFingerprint: String,
-        expectedRevocationEpoch: Long,
-        isLocalProvider: Boolean = false
-    ): String? {
-        if (revocationEpoch.get() != expectedRevocationEpoch) return "MEMORY_REVOKED_OR_MODIFIED"
-        if (memorySettingsStore?.memoryEnabled?.value == false) return "MEMORY_GLOBALLY_DISABLED"
-        val mgr = memoryManager ?: return "MEMORY_MANAGER_UNAVAILABLE"
-        return runBlocking {
-            val grants = if (isLocalProvider) emptyList() else mgr.repository.listAllGrants()
-            val now = System.currentTimeMillis()
-            for (mem in usedMemories) {
-                val live = mgr.repository.getById(mem.memoryId) ?: return@runBlocking "MEMORY_DELETED:${mem.memoryId}"
-                if (!live.isActiveAt(now)) return@runBlocking "MEMORY_DISABLED:${mem.memoryId}"
-                if (live.revision != mem.revision) return@runBlocking "MEMORY_REVISION_CHANGED:${mem.memoryId}"
-                if (isLocalProvider || mem.memoryId in oneTimeApprovedIds) continue
-                val stillGranted = grants.any { g ->
-                    g.enabled &&
-                        g.scope == com.paos.memory.MemoryGrantScope.FOREGROUND_CLOUD &&
-                        g.memoryId == live.memoryId &&
-                        g.memoryRevision == live.revision &&
-                        g.providerFingerprint == providerFingerprint
-                }
-                if (!stillGranted) return@runBlocking "MEMORY_GRANT_REVOKED:${mem.memoryId}"
-            }
-            if (priorProvenanceTokens.isNotEmpty()) {
-                for (tok in priorProvenanceTokens) {
-                    val memId = parseMemoryTokenId(tok)
-                    val rev = parseMemoryTokenRevision(tok) ?: return@runBlocking "PRIOR_MEMORY_INVALID_TOKEN:$tok"
-                    val live = mgr.repository.getById(memId) ?: return@runBlocking "PRIOR_MEMORY_DELETED:$memId"
-                    if (!live.isActiveAt(now)) return@runBlocking "PRIOR_MEMORY_DISABLED:$memId"
-                    if (live.revision != rev) return@runBlocking "PRIOR_MEMORY_REVISION_CHANGED:$memId"
+        return runCatching {
+            runBlocking {
+                val grants = if (isLocalProvider) emptyList() else mgr.repository.listAllGrants()
+                for (token in tokens) {
+                    val id = parseMemoryTokenId(token)
+                    val entry = mgr.repository.getById(id) ?: return@runBlocking false
+                    if (entry.provenanceToken() != token || !mgr.policy.isEligibleForLocalUse(entry)) return@runBlocking false
                     if (isLocalProvider) continue
-                    val stillGranted = grants.any { g ->
-                        g.enabled &&
-                            g.scope == com.paos.memory.MemoryGrantScope.FOREGROUND_CLOUD &&
-                            g.memoryId == live.memoryId &&
-                            g.memoryRevision == live.revision &&
-                            g.providerFingerprint == providerFingerprint &&
-                            !g.oneTimeOnly
+                    if (entry.dataClassification == com.paos.protocol.DataClassification.SENSITIVE) return@runBlocking false
+                    if (cloud != null && token in freshTokens) {
+                        if (token in cloud.manualMemory) continue
+                        if (token in cloud.automaticMemory) {
+                            if (!cloud.canAutoMemory(entry) || grants.any {
+                                    it.memoryId == id && it.scope == MemoryGrantScope.FOREGROUND_CLOUD
+                                }) return@runBlocking false
+                            continue
+                        }
                     }
-                    if (!stillGranted) return@runBlocking "PRIOR_MEMORY_GRANT_REVOKED:$memId"
+                    val access = mgr.policy.evaluateForegroundCloudAccess(
+                        listOf(entry), providerFingerprint, grants,
+                        persistentGrantValidator = {
+                            autonomousGrantLedger?.allowsPersistentMemory(id, it.revision, providerFingerprint) != false
+                        }
+                    )
+                    if (access.authorized.isEmpty()) return@runBlocking false
                 }
+                memorySettingsStore?.memoryEnabled?.value != false
             }
-            null
-        }
+        }.getOrDefault(false)
     }
 
     private fun replaceMessageByIdOrAppend(id: String, replacement: ChatUiMessage) {
@@ -2233,24 +2209,11 @@ class AgentSessionController(
         )
     }
 
-    fun resolveCloudEgress(decision: CloudEgressPromptDecision) {
-        val pending = _pendingEgress.value ?: return
-        _pendingEgress.value = null
-        if (decision == CloudEgressPromptDecision.ALLOW_ALWAYS &&
-            pending.request.dataScope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY
-        ) {
-            val fp = pending.request.providerFingerprint.ifBlank {
-                activeCloudProvider?.providerFingerprint
-                    ?: modelConfigStore.state.value.config?.computeFingerprint().orEmpty()
-            }
-            if (fp.isNotBlank()) {
-                autonomousGrantLedger?.recordUserCloudEgressGranted(
-                    appGrantScopeKey = pending.request.trustRef.grantScopeKey,
-                    providerFingerprint = fp,
-                    scope = pending.request.dataScope
-                )
-            }
-        }
+    fun resolveCloudEgress(
+        decision: CloudEgressPromptDecision,
+        pending: PendingEgressUi? = _pendingEgress.value
+    ) {
+        if (pending == null || !_pendingEgress.compareAndSet(pending, null)) return
         pending.deferred.complete(decision)
     }
 

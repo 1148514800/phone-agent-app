@@ -149,6 +149,12 @@ interface CloudEgressPrompt {
     suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision
 }
 
+/** Run-bound foreground authority. ALLOW_ALWAYS means the prompt has already committed both stores. */
+interface ForegroundCloudEgress : CloudEgressPrompt {
+    fun allowsPersistent(key: CloudEgressGrantKey): Boolean
+    fun allowsOnce(key: CloudEgressGrantKey): Boolean
+}
+
 /** Default strict prompt that denies whenever persistent cloud egress is not granted. */
 object DenyByDefaultEgressPrompt : CloudEgressPrompt {
     override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision =

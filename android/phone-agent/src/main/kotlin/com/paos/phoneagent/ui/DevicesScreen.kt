@@ -69,7 +69,6 @@ import com.paos.network.DeviceTrustStore
 import com.paos.network.PairingBundle
 import com.paos.network.ToolDefinitionDigest
 import com.paos.network.TrustedPeerDevice
-import com.paos.phoneagent.PhoneAgentApplication
 import com.paos.phoneagent.R
 import com.paos.phoneagent.security.ModelConfigState
 import com.paos.phoneagent.service.PhoneNetworkForegroundService
@@ -317,7 +316,6 @@ fun DevicesTabScreen(
                 connectedLocalApps = connectedLocalApps,
                 permissionStore = permissionStore,
                 permSnapshot = permSnapshot,
-                cloudEgressStore = cloudEgressStore,
                 cloudGrants = cloudGrants,
                 modelState = modelState,
                 onRefresh = {
@@ -543,7 +541,6 @@ private fun PairedDeviceCard(
     connectedLocalApps: List<DiscoveredApp>,
     permissionStore: DevicePermissionStore,
     permSnapshot: com.paos.network.DevicePermissionSnapshot,
-    cloudEgressStore: CloudEgressStore,
     cloudGrants: Set<String>,
     modelState: ModelConfigState,
     onRefresh: () -> Unit,
@@ -651,8 +648,9 @@ private fun PairedDeviceCard(
                         )
                         val firstToolRef = remoteApp.tools.firstOrNull()?.trustRef
                         if (firstToolRef != null && providerFp != null) {
-                            val privKey = "${firstToolRef.grantScopeKey}|$providerFp|${CloudEgressDataScope.PRIVATE_CONTENT.id}"
-                            val privGranted = privKey in cloudGrants
+                            val permissions = LocalPermissions.current
+                            val scopeKey = firstToolRef.grantScopeKey
+                            val dataScope = CloudEgressDataScope.PRIVATE_CONTENT
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -666,17 +664,12 @@ private fun PairedDeviceCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.weight(1f)
                                 )
-                                val devContext = LocalContext.current
-                                val paosApp = devContext.applicationContext as? PhoneAgentApplication
                                 Switch(
-                                    checked = privGranted,
+                                    checked = permissions.cloudAllowed(cloudGrants, scopeKey, providerFp, dataScope),
+                                    enabled = permissions.canGrant,
                                     onCheckedChange = { enable ->
-                                        if (paosApp != null) {
-                                            paosApp.userSetCloudEgress(firstToolRef.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT, enable)
-                                        } else if (enable) {
-                                            cloudEgressStore.grant(firstToolRef.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
-                                        } else {
-                                            cloudEgressStore.revoke(firstToolRef.grantScopeKey, providerFp, CloudEgressDataScope.PRIVATE_CONTENT)
+                                        permissions.actions.change(enable) {
+                                            userSetCloudEgress(scopeKey, providerFp, dataScope, enable)
                                         }
                                     }
                                 )

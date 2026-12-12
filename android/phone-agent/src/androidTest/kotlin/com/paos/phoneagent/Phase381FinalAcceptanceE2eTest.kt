@@ -96,8 +96,8 @@ class Phase381FinalAcceptanceE2eTest {
         val notesApp = app.gateway.apps.value.firstOrNull {
             it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED
         } ?: error("paos.notes must be installed and connected")
-        app.gateway.permissionStore.grant(notesApp.identity, "notes.read")
-        app.gateway.permissionStore.grant(notesApp.identity, "notes.write")
+        app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
+        app.userSetLocalAppPermission(notesApp.identity, "notes.write", true).getOrThrow()
 
         val genBefore = app.gateway.queryLiveAppInstanceGeneration("paos.notes")
         assertNotNull("Notes APP must expose live instanceGeneration before pm clear", genBefore)
@@ -352,7 +352,7 @@ class Phase381FinalAcceptanceE2eTest {
             val fp = cfg.computeFingerprint()
 
             // 1. Authorized cloud turn persists derived reply in encrypted Room history
-            app.memoryLifecycleManager.grantForegroundCloudAccess(mHist.memoryId, fp, oneTimeOnly = false).getOrThrow()
+            app.userSetMemoryCloudAccess(mHist.memoryId, fp, true, mHist.revision).getOrThrow()
             app.sessionController.sendMessage("What tea do I prefer?")
             waitForChatIdle(app)
             val convId = app.sessionController.activeConversationId.value
@@ -360,7 +360,7 @@ class Phase381FinalAcceptanceE2eTest {
             assertTrue("Authorized turn should send mHist", capturedBodies.any { it.contains(markerHist) })
 
             // 2. Revoke grant + reload conversation from Room -> read-only mode MUST NOT auto-upload old derived history!
-            app.memoryLifecycleManager.revokeForegroundGrant(mHist.memoryId, fp)
+            app.userSetMemoryCloudAccess(mHist.memoryId, fp, false).getOrThrow()
             delay(150L)
             app.sessionController.openConversation(convId!!)
             delay(150L)

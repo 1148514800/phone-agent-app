@@ -33,6 +33,7 @@ class Phase36ColdRestartMemoryVerifyTest {
         assertTrue("Encrypted long-term memories in paos_memory.db must survive cold force-stop!", entries.isNotEmpty())
 
         composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.onNodeWithTag("header_settings_privacy").performScrollTo().performClick()
         composeRule.waitUntil(8_000L) {
             composeRule.onAllNodesWithTag("btn_open_memory_manager").fetchSemanticsNodes().isNotEmpty()
         }

@@ -5,67 +5,65 @@ import android.content.SharedPreferences
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressGrantKey
 import com.paos.agent.core.CloudEgressStore
+import com.paos.gateway.AppConnectionStatus
 import com.paos.gateway.DiscoveredApp
 import com.paos.gateway.PermissionStore
 import com.paos.gateway.TrustedAppIdentity
+import com.paos.memory.MemoryGrantScope
+import com.paos.memory.MemoryPolicy
+import com.paos.memory.MemoryRepository
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 
-/**
- * Authoritative provenance of a persisted permission or cloud-egress grant.
- */
 @Serializable
-enum class GrantOrigin {
-    /** Explicitly granted by the user. Preserved when Full Autonomous Mode is disabled. */
-    USER_GRANTED,
+enum class GrantOrigin { USER_GRANTED, AUTONOMOUS_GRANTED, LEGACY_UNVERIFIED }
 
-    /** Newly granted by Full Autonomous Mode. Reclaimed when Full Autonomous Mode is disabled. */
-    AUTONOMOUS_GRANTED,
+enum class LedgerHealth { READY, MUTATING, CLEANUP_PENDING, MIGRATION_PENDING, PERSISTENCE_UNCERTAIN, RECOVERY_REQUIRED }
 
-    /** Pre-3.8.2 grant whose provenance cannot be verified after upgrading from legacy Full Autonomous. */
-    LEGACY_UNVERIFIED
-}
+@Serializable
+enum class MigrationPhase { NOT_STARTED, REVOKING, VERIFYING, COMPLETED, RECOVERY_REQUIRED }
 
 @Serializable
 data class AutonomousLedgerState(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
-    val initialized: Boolean = false,
+    val initialized: Boolean = false, // v1 compatibility only; never a readiness check
+    val migration: MigrationPhase = MigrationPhase.NOT_STARTED,
     val pendingCleanup: Boolean = false,
     val legacyMigrationNoticePending: Boolean = false,
     val legacyUnverifiedCount: Int = 0,
-    /** Key: "$grantScopeKey|$permission" */
     val appPermOrigins: Map<String, GrantOrigin> = emptyMap(),
-    /** Key: CloudEgressGrantKey.storageKey ("$appGrantScopeKey|$providerFingerprint|${scope.id}") */
     val cloudEgressOrigins: Map<String, GrantOrigin> = emptyMap(),
-    /** Key: "$memoryId|$providerFingerprint" */
     val memoryCloudOrigins: Map<String, GrantOrigin> = emptyMap(),
-    /** User-initiated revocation overrides that ALWAYS take precedence over Full Autonomous auto-grants. */
+    val memoryRevisions: Map<String, Int> = emptyMap(),
     val revokedAppPerms: Set<String> = emptySet(),
+    val revokedLocalApps: Set<String> = emptySet(),
     val revokedCloudEgressKeys: Set<String> = emptySet(),
     val revokedCloudEgressApps: Set<String> = emptySet(),
     val revokedCloudEgressAll: Boolean = false,
     val revokedMemoryCloudKeys: Set<String> = emptySet(),
-    val revokedMemoryIds: Set<String> = emptySet()
+    val revokedMemoryIds: Set<String> = emptySet(),
+    // Corruption can destroy even tombstones for keys no longer in the underlying stores.
+    val explicitOnly: Boolean = false,
+    val pendingMemoryGrantIds: Set<String> = emptySet(),
+    val mutationPending: Boolean = false
 ) {
-    val autonomousGrantCount: Int
-        get() = appPermOrigins.values.count { it == GrantOrigin.AUTONOMOUS_GRANTED } +
-            cloudEgressOrigins.values.count { it == GrantOrigin.AUTONOMOUS_GRANTED } +
-            memoryCloudOrigins.values.count { it == GrantOrigin.AUTONOMOUS_GRANTED }
+    val autonomousGrantCount: Int get() = listOf(appPermOrigins, cloudEgressOrigins, memoryCloudOrigins)
+        .sumOf { map -> map.values.count { it == GrantOrigin.AUTONOMOUS_GRANTED } }
 
-    companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
-    }
+    companion object { const val CURRENT_SCHEMA_VERSION = 2 }
 }
 
-data class LegacyMigrationReport(
-    val migratedLegacyUnverifiedCount: Int,
-    val preservedUserGrantCount: Int,
-    val commitSucceeded: Boolean
-)
+data class LegacyMigrationReport(val migratedLegacyUnverifiedCount: Int, val preservedUserGrantCount: Int, val commitSucceeded: Boolean)
 
 data class AutonomousGrantBatchResult(
     val newlyGrantedCount: Int,
@@ -85,558 +83,442 @@ data class AutonomousCleanupResult(
 )
 
 /**
- * Durable, write-ahead provenance ledger for Execution Authority & Full Autonomous Mode (Phase 3.8.2).
- *
- * Security invariants:
- * 1. Only first-party whitelisted local APPs (`paos.notes`, `paos.todo`, `paos.calendar`) may receive
- *    automatic local tool permissions under Full Autonomous Mode; third-party and remote APPs are excluded.
- * 2. Write-ahead persistence: `AUTONOMOUS_GRANTED` provenance MUST be durably committed via synchronous
- *    `SharedPreferences.commit()` BEFORE mutating [PermissionStore]; if commit fails, fail-closed.
- * 3. Pre-existing user grants are preserved as [GrantOrigin.USER_GRANTED] and NEVER misclassified or revoked
- *    when Full Autonomous Mode is disabled.
- * 4. User-initiated revocations (local app permissions, cloud egress, memory cloud grants, or revoke-all)
- *    are recorded as durable revocation overrides that ALWAYS override Full Autonomous auto-grants until
- *    the user explicitly re-grants them.
- * 5. Disabling Full Autonomous Mode sets `pendingCleanup = true` before revoking all `AUTONOMOUS_GRANTED`
- *    entries; if interrupted or if persistence fails, `pendingCleanup` remains true and startup recovery
- *    resumes reclamation automatically.
- * 6. Pre-3.8.2 upgrades where legacy Full Autonomous was persisted mark ambiguous existing grants as
- *    [GrantOrigin.LEGACY_UNVERIFIED] and revoke them fail-closed, surfacing a clear one-time notice.
+ * One writer across Room suspensions, grant batches and authority transitions. Readers never wait
+ * for disk: non-READY states are a global deny overlay. A failed commit may already have changed
+ * SharedPreferences' memory map, so only publish a verified commit, never re-read it as proof.
  */
 class AutonomousGrantLedger(
     context: Context?,
-    prefsOverride: SharedPreferences? = null
+    prefsOverride: SharedPreferences? = null,
+    guardOverride: SharedPreferences? = null
 ) {
-    private val prefs: SharedPreferences? =
-        prefsOverride ?: context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-    private val lock = Any()
-
-    private val _state = MutableStateFlow(loadState())
-    val state: StateFlow<AutonomousLedgerState> = _state.asStateFlow()
-
-    /** Optional deterministic test hook invoked right before each entry is revoked during cleanup. */
-    @Volatile
+    private val prefs = prefsOverride ?: runCatching {
+        context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }.getOrNull()
+    private val guard = guardOverride ?: runCatching {
+        context?.applicationContext?.getSharedPreferences(GUARD_NAME, Context.MODE_PRIVATE)
+    }.getOrNull()
+    private val singleStoreFixture = context == null && prefsOverride != null && guardOverride == null
+    private val json = Json { encodeDefaults = true }
+    internal val writer = Mutex()
+    private val generation = AtomicLong()
+    private val queuedRevocations = AtomicInteger()
+    val epoch: Long get() = generation.get()
+    private val _state = MutableStateFlow(load())
+    val state = _state.asStateFlow()
+    private val _health = MutableStateFlow(when {
+        prefs == null || (guard == null && !singleStoreFixture) -> LedgerHealth.PERSISTENCE_UNCERTAIN
+        state.value.migration == MigrationPhase.RECOVERY_REQUIRED -> LedgerHealth.RECOVERY_REQUIRED
+        state.value.pendingCleanup -> LedgerHealth.CLEANUP_PENDING
+        else -> LedgerHealth.MIGRATION_PENDING
+    })
+    val health = _health.asStateFlow()
     internal var onBeforeRevokeKeyForTests: ((String) -> Unit)? = null
+    internal var migrationCheckpointForTests: ((String) -> Unit)? = null
 
-    private fun loadState(): AutonomousLedgerState {
-        val raw = prefs?.getString(KEY_LEDGER_STATE, null) ?: return AutonomousLedgerState()
-        return runCatching {
-            json.decodeFromString(AutonomousLedgerState.serializer(), raw)
-        }.getOrElse {
-            // Corrupted ledger -> fail-closed by keeping pendingCleanup=true so startup reconciles safely
-            AutonomousLedgerState(initialized = true, pendingCleanup = true)
+    private fun digest(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+    private fun load(): AutonomousLedgerState = runCatching {
+        val raw = prefs?.getString(KEY_LEDGER_STATE, null)
+        val seal = guard?.getString(KEY_SEAL, null)
+        if (raw == null && seal == null) return AutonomousLedgerState()
+        requireNotNull(raw)
+        require("schemaVersion" in json.parseToJsonElement(raw).jsonObject)
+        val decoded = json.decodeFromString<AutonomousLedgerState>(raw)
+        when (decoded.schemaVersion) {
+            1 -> require(seal == null) // v1 USER_GRANTED included inferred origins, so reverify all
+            AutonomousLedgerState.CURRENT_SCHEMA_VERSION -> {
+                require(singleStoreFixture || seal == digest(raw))
+                require(!decoded.mutationPending)
+            }
+            else -> error("Unsupported ledger")
         }
+        decoded
+    }.getOrElse {
+        AutonomousLedgerState(migration = MigrationPhase.RECOVERY_REQUIRED, explicitOnly = true, pendingCleanup = true)
     }
 
-    private fun persistStateLocked(next: AutonomousLedgerState): Boolean {
-        val p = prefs ?: run {
-            _state.value = next
-            return true
-        }
-        val encoded = json.encodeToString(AutonomousLedgerState.serializer(), next)
+    // Separate preferences file: a torn/missing pair or an interrupted user mutation invalidates
+    // the entire provenance snapshot. Nonces prevent Android eliding a retry after a failed commit.
+    private fun seal(value: String): Boolean = runCatching {
+        guard?.edit()?.putString(KEY_SEAL, value)?.putString(NONCE, UUID.randomUUID().toString())?.commit() ?: singleStoreFixture
+    }.getOrDefault(false)
+
+    internal fun persist(next: AutonomousLedgerState): Boolean {
         val ok = runCatching {
-            p.edit().putString(KEY_LEDGER_STATE, encoded).commit()
+            val raw = json.encodeToString(next)
+            prefs?.edit()?.putString(KEY_LEDGER_STATE, raw)?.putString(NONCE, UUID.randomUUID().toString())?.commit() == true &&
+                (next.mutationPending || seal(digest(raw)))
         }.getOrDefault(false)
-        if (ok) {
-            _state.value = next
-        }
+        if (ok) _state.value = next else uncertain()
         return ok
     }
 
-    /**
-     * One-time startup initialization & privacy migration for upgrades from pre-3.8.2 installs.
-     * - If upgrading from an install that had legacy Full Autonomous persisted WITHOUT a ledger,
-     *   all existing local & cloud egress grants have unverifiable provenance -> record as
-     *   [GrantOrigin.LEGACY_UNVERIFIED], revoke them fail-closed, and flag a one-time UI notice.
-     * - Otherwise, record any existing grants as [GrantOrigin.USER_GRANTED] with zero disruption.
-     */
-    fun reconcileLegacyMigrationOnStartup(
+    internal fun uncertain() {
+        _health.value = LedgerHealth.PERSISTENCE_UNCERTAIN
+        generation.incrementAndGet()
+        seal("uncertain")
+    }
+
+    /** Veto readers immediately, even while waiting behind a slow automatic grant or Room write. */
+    internal suspend fun <T> withRevocationBarrier(block: suspend () -> T): T {
+        queuedRevocations.incrementAndGet()
+        generation.incrementAndGet()
+        return try {
+            block()
+        } finally {
+            queuedRevocations.decrementAndGet()
+        }
+    }
+
+    internal fun beginMutation(): Boolean {
+        if (health.value != LedgerHealth.READY) return false
+        _health.value = LedgerHealth.MUTATING
+        // Still attempt the primary tombstone and physical revoke if the guard is unwritable.
+        return seal("mutating")
+    }
+
+    internal fun finishMutation(): Boolean {
+        if (health.value != LedgerHealth.MUTATING || !persist(state.value.copy(mutationPending = false))) return false
+        _health.value = LedgerHealth.READY
+        return true
+    }
+
+    internal fun startDowngrade() {
+        _health.value = LedgerHealth.CLEANUP_PENDING
+        generation.incrementAndGet()
+    }
+
+    fun isReady() = health.value == LedgerHealth.READY && queuedRevocations.get() == 0
+    fun runDenialReason(capturedEpoch: Long): String? =
+        if (isReady() && epoch == capturedEpoch) null else "PERMISSION_RECHECK_REQUIRED"
+
+    fun hasPendingCleanup(): Boolean {
+        val s = state.value
+        // Verified legacy entries remain as deny tombstones, not outstanding physical grants.
+        return !isReady() || s.pendingCleanup || s.autonomousGrantCount > 0 ||
+            s.migration != MigrationPhase.COMPLETED || s.pendingMemoryGrantIds.isNotEmpty()
+    }
+
+    fun originOfAppPerm(scopeKey: String, permission: String) = state.value.appPermOrigins[appPermKey(scopeKey, permission)]
+    fun originOfCloudEgress(storageKey: String) = state.value.cloudEgressOrigins[storageKey]
+
+    private fun localDenied(s: AutonomousLedgerState, scope: String, key: String) =
+        key in s.revokedAppPerms || s.appPermOrigins[key] == GrantOrigin.LEGACY_UNVERIFIED ||
+            ((s.explicitOnly || scope in s.revokedLocalApps) && s.appPermOrigins[key] != GrantOrigin.USER_GRANTED)
+
+    fun isAppPermRevokedByUser(scopeKey: String, permission: String) =
+        !isReady() || localDenied(state.value, scopeKey, appPermKey(scopeKey, permission))
+
+    fun allowsLocal(identity: TrustedAppIdentity, permission: String, fullAutonomous: Boolean): Boolean {
+        val before = epoch
+        val s = state.value
+        val key = appPermKey(identity.grantScopeKey, permission)
+        if (localDenied(s, identity.grantScopeKey, key)) return false
+        return runDenialReason(before) == null && when (s.appPermOrigins[key]) {
+            GrantOrigin.USER_GRANTED -> true
+            GrantOrigin.AUTONOMOUS_GRANTED -> fullAutonomous && isFirstPartyIdentity(identity)
+            else -> false
+        }
+    }
+
+    private fun cloudDenied(s: AutonomousLedgerState, scopeKey: String, key: String) =
+        key in s.revokedCloudEgressKeys || s.cloudEgressOrigins[key] == GrantOrigin.LEGACY_UNVERIFIED ||
+            ((s.explicitOnly || s.revokedCloudEgressAll || scopeKey in s.revokedCloudEgressApps) &&
+                s.cloudEgressOrigins[key] != GrantOrigin.USER_GRANTED)
+
+    fun isCloudEgressRevokedByUser(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope) =
+        !isReady() || cloudDenied(state.value, appGrantScopeKey, CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey)
+
+    fun allowsPersistentCloud(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope): Boolean {
+        val s = state.value
+        val key = CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
+        return isReady() && providerFingerprint.isNotBlank() && scope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY &&
+            s.cloudEgressOrigins[key] == GrantOrigin.USER_GRANTED && !cloudDenied(s, appGrantScopeKey, key)
+    }
+
+    fun canAutoCloud(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope): Boolean {
+        val id = parseIdentity(appGrantScopeKey) ?: return false
+        return isFirstPartyIdentity(id) && providerFingerprint.isNotBlank() &&
+            scope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY &&
+            !isCloudEgressRevokedByUser(appGrantScopeKey, providerFingerprint, scope) &&
+            originOfCloudEgress(CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey) == null
+    }
+
+    private fun memoryDenied(s: AutonomousLedgerState, id: String, key: String) =
+        key in s.revokedMemoryCloudKeys || s.memoryCloudOrigins[key] == GrantOrigin.LEGACY_UNVERIFIED ||
+            ((s.explicitOnly || id in s.revokedMemoryIds) && s.memoryCloudOrigins[key] != GrantOrigin.USER_GRANTED)
+
+    fun isMemoryCloudRevokedByUser(memoryId: String, providerFingerprint: String) =
+        !isReady() || memoryDenied(state.value, memoryId, memoryCloudKey(memoryId, providerFingerprint))
+
+    fun allowsPersistentMemory(memoryId: String, revision: Int, providerFingerprint: String): Boolean {
+        val key = memoryCloudKey(memoryId, providerFingerprint)
+        val s = state.value
+        return isReady() && providerFingerprint.isNotBlank() && s.memoryRevisions[key] == revision &&
+            s.memoryCloudOrigins[key] == GrantOrigin.USER_GRANTED && !memoryDenied(s, memoryId, key)
+    }
+
+    fun canAutoMemory(memoryId: String, revision: Int, providerFingerprint: String) =
+        revision > 0 && providerFingerprint.isNotBlank() && !isMemoryCloudRevokedByUser(memoryId, providerFingerprint) &&
+            state.value.memoryCloudOrigins.keys.none { it.startsWith("$memoryId|") }
+
+    internal fun dismissLegacyMigrationNotice(): Boolean = isReady() && persist(state.value.copy(legacyMigrationNoticePending = false))
+
+    // Production calls these only inside PermissionCoordinator's writer transaction. Direct calls
+    // in JVM fixtures also publish an epoch change for a simulated out-of-band tombstone.
+    private fun record(revoke: Boolean, change: (AutonomousLedgerState) -> AutonomousLedgerState): Boolean {
+        val pending = health.value == LedgerHealth.MUTATING
+        if (!pending && !isReady()) return false
+        if (!pending && revoke) generation.incrementAndGet()
+        return persist(change(state.value).copy(mutationPending = pending))
+    }
+
+    internal fun recordUserAppPermGranted(scopeKey: String, permission: String) = record(false) { s ->
+        val key = appPermKey(scopeKey, permission)
+        s.copy(appPermOrigins = s.appPermOrigins + (key to GrantOrigin.USER_GRANTED), revokedAppPerms = s.revokedAppPerms - key)
+    }
+
+    internal fun recordUserAppPermRevoked(scopeKey: String, permission: String) = record(true) { s ->
+        val key = appPermKey(scopeKey, permission)
+        s.copy(appPermOrigins = s.appPermOrigins - key, revokedAppPerms = s.revokedAppPerms + key)
+    }
+
+    internal fun recordUserAppAllPermsRevoked(scopeKey: String) = record(true) { s ->
+        s.copy(appPermOrigins = s.appPermOrigins.filterKeys { !it.startsWith("$scopeKey|") },
+            revokedLocalApps = s.revokedLocalApps + scopeKey)
+    }
+
+    internal fun recordUserCloudEgressGranted(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope) =
+        scope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY && record(false) { s ->
+            val key = CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
+            s.copy(cloudEgressOrigins = s.cloudEgressOrigins + (key to GrantOrigin.USER_GRANTED),
+                revokedCloudEgressKeys = s.revokedCloudEgressKeys - key)
+        }
+
+    internal fun recordUserCloudEgressRevoked(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope) = record(true) { s ->
+        val key = CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
+        s.copy(cloudEgressOrigins = s.cloudEgressOrigins - key, revokedCloudEgressKeys = s.revokedCloudEgressKeys + key)
+    }
+
+    internal fun recordUserCloudEgressRevokedAllForApp(appGrantScopeKey: String) = record(true) { s ->
+        s.copy(cloudEgressOrigins = s.cloudEgressOrigins.filterKeys { !it.startsWith("$appGrantScopeKey|") },
+            revokedCloudEgressApps = s.revokedCloudEgressApps + appGrantScopeKey)
+    }
+
+    internal fun recordUserCloudEgressRevokedAll() = record(true) { it.copy(cloudEgressOrigins = emptyMap(), revokedCloudEgressAll = true) }
+
+    internal fun recordUserMemoryCloudGranted(memoryId: String, providerFingerprint: String, revision: Int) = record(false) { s ->
+        val key = memoryCloudKey(memoryId, providerFingerprint)
+        s.copy(memoryCloudOrigins = s.memoryCloudOrigins + (key to GrantOrigin.USER_GRANTED),
+            memoryRevisions = s.memoryRevisions + (key to revision), revokedMemoryCloudKeys = s.revokedMemoryCloudKeys - key)
+    }
+
+    internal fun recordUserMemoryCloudRevoked(memoryId: String, providerFingerprint: String? = null) = record(true) { s ->
+        if (providerFingerprint != null) {
+            val key = memoryCloudKey(memoryId, providerFingerprint)
+            s.copy(memoryCloudOrigins = s.memoryCloudOrigins - key, memoryRevisions = s.memoryRevisions - key,
+                revokedMemoryCloudKeys = s.revokedMemoryCloudKeys + key)
+        } else s.copy(memoryCloudOrigins = s.memoryCloudOrigins.filterKeys { !it.startsWith("$memoryId|") },
+            memoryRevisions = s.memoryRevisions.filterKeys { !it.startsWith("$memoryId|") }, revokedMemoryIds = s.revokedMemoryIds + memoryId)
+    }
+
+    internal fun grantEligibleFirstPartyAppPermissions(apps: List<DiscoveredApp>, permissionStore: PermissionStore): AutonomousGrantBatchResult {
+        var added = 0
+        var revoked = 0
+        var excluded = 0
+        var preserved = 0
+        val result = runCatching {
+            check(isReady())
+            for (app in apps) {
+                if (app.status != AppConnectionStatus.CONNECTED || app.identity.appId != app.appId ||
+                    app.packageName != "com.${app.appId}" || !isFirstPartyIdentity(app.identity)) {
+                    excluded++
+                    continue
+                }
+                val scope = app.identity.grantScopeKey
+                for (permission in app.allRequiredPermissions) {
+                    if (isAppPermRevokedByUser(scope, permission)) { revoked++; continue }
+                    val key = appPermKey(scope, permission)
+                    val s = state.value
+                    if (permissionStore.isGranted(app.identity, permission)) {
+                        check(s.appPermOrigins[key] != null) // never infer a USER origin from a raw grant
+                        if (s.appPermOrigins[key] == GrantOrigin.USER_GRANTED) preserved++
+                        continue
+                    }
+                    check(s.appPermOrigins[key] == null)
+                    check(persist(s.copy(appPermOrigins = s.appPermOrigins + (key to GrantOrigin.AUTONOMOUS_GRANTED))))
+                    permissionStore.grant(app.identity, permission)
+                    check(permissionStore.isGranted(app.identity, permission))
+                    added++
+                }
+            }
+        }
+        if (result.isFailure && isReady()) uncertain()
+        return AutonomousGrantBatchResult(added, revoked, excluded, preserved, result.isFailure, result.exceptionOrNull()?.message)
+    }
+
+    // Migration and mode cleanup share the same physical enumeration and verification path.
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun reconcileLegacyMigrationOnStartup(
         hadLegacyPersistedFullAutonomous: Boolean,
         permissionStore: PermissionStore,
-        cloudEgressStore: CloudEgressStore
-    ): LegacyMigrationReport = synchronized(lock) {
-        val current = _state.value
-        if (current.initialized) {
-            return LegacyMigrationReport(0, 0, true)
-        }
-
-        val existingLocal = permissionStore.grants.value
-        val existingEgress = cloudEgressStore.grants.value
-        val localKeys = mutableListOf<Pair<String, String>>()
-        for ((scopeKey, perms) in existingLocal) {
-            for (perm in perms) {
-                localKeys.add(scopeKey to perm)
-            }
-        }
-        val totalExisting = localKeys.size + existingEgress.size
-
-        if (hadLegacyPersistedFullAutonomous && totalExisting > 0) {
-            val appOrigins = localKeys.associate { (scopeKey, perm) ->
-                appPermKey(scopeKey, perm) to GrantOrigin.LEGACY_UNVERIFIED
-            }
-            val egressOrigins = existingEgress.associateWith { GrantOrigin.LEGACY_UNVERIFIED }
-            val next = current.copy(
-                initialized = true,
-                legacyMigrationNoticePending = true,
-                legacyUnverifiedCount = totalExisting,
-                appPermOrigins = appOrigins,
-                cloudEgressOrigins = egressOrigins
-            )
-            val committed = persistStateLocked(next)
-            // Fail-closed: revoke unverifiable pre-3.8.2 grants even if ledger commit failed
-            for ((scopeKey, perm) in localKeys) {
-                parseIdentity(scopeKey)?.let { id ->
-                    runCatching { permissionStore.revoke(id, perm) }
-                }
-            }
-            if (existingEgress.isNotEmpty()) {
-                runCatching { cloudEgressStore.revokeAll() }
-            }
-            return LegacyMigrationReport(
-                migratedLegacyUnverifiedCount = totalExisting,
-                preservedUserGrantCount = 0,
-                commitSucceeded = committed
-            )
-        }
-
-        // Normal install or upgrade from Standard/Auto-Write: preserve existing grants as USER_GRANTED
-        val appOrigins = localKeys.associate { (scopeKey, perm) ->
-            appPermKey(scopeKey, perm) to GrantOrigin.USER_GRANTED
-        }
-        val egressOrigins = existingEgress.associateWith { GrantOrigin.USER_GRANTED }
-        val next = current.copy(
-            initialized = true,
-            appPermOrigins = appOrigins,
-            cloudEgressOrigins = egressOrigins
-        )
-        val committed = persistStateLocked(next)
-        LegacyMigrationReport(
-            migratedLegacyUnverifiedCount = 0,
-            preservedUserGrantCount = totalExisting,
-            commitSucceeded = committed
-        )
-    }
-
-    fun dismissLegacyMigrationNotice(): Boolean = synchronized(lock) {
-        val cur = _state.value
-        if (!cur.legacyMigrationNoticePending) return true
-        persistStateLocked(cur.copy(legacyMigrationNoticePending = false))
-    }
-
-    // =========================================================================
-    // User-Initiated Grant & Revocation Override Tracking
-    // =========================================================================
-
-    fun recordUserAppPermGranted(scopeKey: String, permission: String): Boolean = synchronized(lock) {
-        val key = appPermKey(scopeKey, permission)
-        val cur = _state.value
-        val next = cur.copy(
-            initialized = true,
-            appPermOrigins = cur.appPermOrigins + (key to GrantOrigin.USER_GRANTED),
-            revokedAppPerms = cur.revokedAppPerms - key
-        )
-        persistStateLocked(next)
-    }
-
-    fun recordUserAppPermRevoked(scopeKey: String, permission: String): Boolean = synchronized(lock) {
-        val key = appPermKey(scopeKey, permission)
-        val cur = _state.value
-        val next = cur.copy(
-            initialized = true,
-            appPermOrigins = cur.appPermOrigins - key,
-            revokedAppPerms = cur.revokedAppPerms + key
-        )
-        persistStateLocked(next)
-    }
-
-    fun recordUserAppAllPermsRevoked(scopeKey: String, permissions: Set<String>): Boolean = synchronized(lock) {
-        val cur = _state.value
-        val prefix = "$scopeKey|"
-        val existingForScope = cur.appPermOrigins.keys.filter { it.startsWith(prefix) }
-        val keysToRevoke = permissions.map { appPermKey(scopeKey, it) }.toSet() + existingForScope
-        val next = cur.copy(
-            initialized = true,
-            appPermOrigins = cur.appPermOrigins - keysToRevoke,
-            revokedAppPerms = cur.revokedAppPerms + keysToRevoke
-        )
-        persistStateLocked(next)
-    }
-
-    fun recordUserCloudEgressGranted(
-        appGrantScopeKey: String,
-        providerFingerprint: String,
-        scope: CloudEgressDataScope
-    ): Boolean = synchronized(lock) {
-        if (scope == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) return false
-        val storageKey = CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
-        val cur = _state.value
-        val next = cur.copy(
-            initialized = true,
-            cloudEgressOrigins = cur.cloudEgressOrigins + (storageKey to GrantOrigin.USER_GRANTED),
-            revokedCloudEgressKeys = cur.revokedCloudEgressKeys - storageKey,
-            revokedCloudEgressApps = cur.revokedCloudEgressApps - appGrantScopeKey
-        )
-        persistStateLocked(next)
-    }
-
-    fun recordUserCloudEgressRevoked(
-        appGrantScopeKey: String,
-        providerFingerprint: String,
-        scope: CloudEgressDataScope
-    ): Boolean = synchronized(lock) {
-        val storageKey = CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
-        val cur = _state.value
-        val next = cur.copy(
-            initialized = true,
-            cloudEgressOrigins = cur.cloudEgressOrigins - storageKey,
-            revokedCloudEgressKeys = cur.revokedCloudEgressKeys + storageKey
-        )
-        persistStateLocked(next)
-    }
-
-    fun recordUserCloudEgressRevokedAllForApp(appGrantScopeKey: String): Boolean = synchronized(lock) {
-        val cur = _state.value
-        val prefix = "$appGrantScopeKey|"
-        val next = cur.copy(
-            initialized = true,
-            cloudEgressOrigins = cur.cloudEgressOrigins.filterKeys { !it.startsWith(prefix) },
-            revokedCloudEgressApps = cur.revokedCloudEgressApps + appGrantScopeKey
-        )
-        persistStateLocked(next)
-    }
-
-    fun recordUserCloudEgressRevokedAll(): Boolean = synchronized(lock) {
-        val cur = _state.value
-        val next = cur.copy(
-            initialized = true,
-            cloudEgressOrigins = emptyMap(),
-            revokedCloudEgressAll = true
-        )
-        persistStateLocked(next)
-    }
-
-    fun recordUserMemoryCloudGranted(memoryId: String, providerFingerprint: String): Boolean = synchronized(lock) {
-        val key = memoryCloudKey(memoryId, providerFingerprint)
-        val cur = _state.value
-        val next = cur.copy(
-            initialized = true,
-            memoryCloudOrigins = cur.memoryCloudOrigins + (key to GrantOrigin.USER_GRANTED),
-            revokedMemoryCloudKeys = cur.revokedMemoryCloudKeys - key,
-            revokedMemoryIds = cur.revokedMemoryIds - memoryId
-        )
-        persistStateLocked(next)
-    }
-
-    fun recordUserMemoryCloudRevoked(memoryId: String, providerFingerprint: String? = null): Boolean = synchronized(lock) {
-        val cur = _state.value
-        val next = if (providerFingerprint != null) {
-            val key = memoryCloudKey(memoryId, providerFingerprint)
-            cur.copy(
-                initialized = true,
-                memoryCloudOrigins = cur.memoryCloudOrigins - key,
-                revokedMemoryCloudKeys = cur.revokedMemoryCloudKeys + key
-            )
-        } else {
-            val prefix = "$memoryId|"
-            cur.copy(
-                initialized = true,
-                memoryCloudOrigins = cur.memoryCloudOrigins.filterKeys { !it.startsWith(prefix) },
-                revokedMemoryIds = cur.revokedMemoryIds + memoryId
-            )
-        }
-        persistStateLocked(next)
-    }
-
-    // =========================================================================
-    // Precedence Checks (User Revocation ALWAYS Overrides Full Autonomous)
-    // =========================================================================
-
-    fun isAppPermRevokedByUser(scopeKey: String, permission: String): Boolean = synchronized(lock) {
-        appPermKey(scopeKey, permission) in _state.value.revokedAppPerms
-    }
-
-    fun isCloudEgressRevokedByUser(
-        appGrantScopeKey: String,
-        providerFingerprint: String,
-        scope: CloudEgressDataScope
-    ): Boolean = synchronized(lock) {
-        val cur = _state.value
-        val storageKey = CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, scope).storageKey
-        if (storageKey in cur.revokedCloudEgressKeys) return true
-        if (appGrantScopeKey in cur.revokedCloudEgressApps) return true
-        if (cur.revokedCloudEgressAll && cur.cloudEgressOrigins[storageKey] != GrantOrigin.USER_GRANTED) return true
-        false
-    }
-
-    fun isMemoryCloudRevokedByUser(memoryId: String, providerFingerprint: String): Boolean = synchronized(lock) {
-        val cur = _state.value
-        if (memoryId in cur.revokedMemoryIds) return true
-        memoryCloudKey(memoryId, providerFingerprint) in cur.revokedMemoryCloudKeys
-    }
-
-    fun originOfAppPerm(scopeKey: String, permission: String): GrantOrigin? = synchronized(lock) {
-        _state.value.appPermOrigins[appPermKey(scopeKey, permission)]
-    }
-
-    fun originOfCloudEgress(storageKey: String): GrantOrigin? = synchronized(lock) {
-        _state.value.cloudEgressOrigins[storageKey]
-    }
-
-    fun hasPendingCleanup(): Boolean = synchronized(lock) {
-        val cur = _state.value
-        cur.pendingCleanup || cur.autonomousGrantCount > 0
-    }
-
-    // =========================================================================
-    // Write-Ahead First-Party Autonomous Granting (Section 2.2)
-    // =========================================================================
-
-    /**
-     * Grants ONLY eligible local tool permissions for first-party whitelisted APPs
-     * (`paos.notes`, `paos.todo`, `paos.calendar`).
-     *
-     * - NEVER grants third-party or remote APPs.
-     * - NEVER creates permanent [CloudEgressStore] or memory cloud grants.
-     * - NEVER re-grants permissions actively revoked by the user.
-     * - NEVER overwrites existing [GrantOrigin.USER_GRANTED] permissions.
-     * - Persists [GrantOrigin.AUTONOMOUS_GRANTED] via synchronous `commit()` BEFORE granting in
-     *   [permissionStore] (write-ahead durability; fails closed on commit failure).
-     */
-    fun grantEligibleFirstPartyAppPermissions(
-        apps: List<DiscoveredApp>,
-        permissionStore: PermissionStore
-    ): AutonomousGrantBatchResult = synchronized(lock) {
-        var newlyGranted = 0
-        var skippedRevoked = 0
-        var skippedNonWhitelisted = 0
-        var preservedUser = 0
-
-        for (app in apps) {
-            if (!isFirstPartyWhitelisted(app.appId, app.identity.deviceId)) {
-                skippedNonWhitelisted++
-                continue
-            }
-            val scopeKey = app.identity.grantScopeKey
-            for (perm in app.allRequiredPermissions) {
-                val key = appPermKey(scopeKey, perm)
-                val cur = _state.value
-                if (key in cur.revokedAppPerms) {
-                    skippedRevoked++
-                    continue
-                }
-                if (permissionStore.isGranted(app.identity, perm)) {
-                    // Existing grant -> ensure it is preserved as USER_GRANTED if untracked
-                    if (key !in cur.appPermOrigins) {
-                        persistStateLocked(
-                            cur.copy(
-                                initialized = true,
-                                appPermOrigins = cur.appPermOrigins + (key to GrantOrigin.USER_GRANTED)
-                            )
-                        )
-                    }
-                    if (_state.value.appPermOrigins[key] == GrantOrigin.USER_GRANTED) {
-                        preservedUser++
-                    }
-                    continue
-                }
-
-                // Write-ahead durability: commit AUTONOMOUS_GRANTED BEFORE mutating PermissionStore!
-                val next = cur.copy(
-                    initialized = true,
-                    appPermOrigins = cur.appPermOrigins + (key to GrantOrigin.AUTONOMOUS_GRANTED)
-                )
-                if (!persistStateLocked(next)) {
-                    return AutonomousGrantBatchResult(
-                        newlyGrantedCount = newlyGranted,
-                        skippedUserRevokedCount = skippedRevoked,
-                        skippedNonWhitelistedCount = skippedNonWhitelisted,
-                        preservedExistingUserCount = preservedUser,
-                        persistenceFailed = true,
-                        errorMessage = "Failed to persist autonomous grant ledger before granting $perm for ${app.appId}."
-                    )
-                }
-                permissionStore.grant(app.identity, perm)
-                newlyGranted++
-            }
-        }
-
-        AutonomousGrantBatchResult(
-            newlyGrantedCount = newlyGranted,
-            skippedUserRevokedCount = skippedRevoked,
-            skippedNonWhitelistedCount = skippedNonWhitelisted,
-            preservedExistingUserCount = preservedUser,
-            persistenceFailed = false
-        )
-    }
-
-    /**
-     * Marks cleanup as pending durably BEFORE reclaiming grants (for crash-recovery safety).
-     */
-    fun markCleanupPending(): Boolean = synchronized(lock) {
-        val cur = _state.value
-        if (cur.pendingCleanup) return true
-        persistStateLocked(cur.copy(initialized = true, pendingCleanup = true))
-    }
-
-    /**
-     * Reclaims ALL [GrantOrigin.AUTONOMOUS_GRANTED] permissions across [permissionStore],
-     * [cloudEgressStore], and optional [memoryRevoker], while strictly preserving every
-     * [GrantOrigin.USER_GRANTED] permission.
-     *
-     * Crash/exception safe:
-     * - Persists `pendingCleanup = true` BEFORE revoking.
-     * - If any exception occurs or final commit fails, leaves `pendingCleanup = true` and retains
-     *   all un-reclaimed `AUTONOMOUS_GRANTED` entries so next startup automatically retries cleanup.
-     */
-    suspend fun revokeAllAutonomousGrants(
-        permissionStore: PermissionStore,
         cloudEgressStore: CloudEgressStore,
-        memoryRevoker: (suspend (memoryId: String, providerFingerprint: String) -> Unit)? = null
-    ): AutonomousCleanupResult {
-        val snapshot = synchronized(lock) {
-            val cur = _state.value
-            val hasAuto = cur.autonomousGrantCount > 0
-            if (!hasAuto && !cur.pendingCleanup) {
-                return AutonomousCleanupResult(0, 0, 0, completedCleanly = true)
+        memoryRepository: MemoryRepository
+    ): LegacyMigrationReport = writer.withLock {
+        reconcileLocked(permissionStore, cloudEgressStore, memoryRepository).first
+    }
+
+    internal suspend fun revokeAllAutonomousGrants(permissionStore: PermissionStore, cloudEgressStore: CloudEgressStore,
+        memoryRepository: MemoryRepository): AutonomousCleanupResult = writer.withLock {
+        reconcileLocked(permissionStore, cloudEgressStore, memoryRepository).second
+    }
+
+    internal suspend fun reconcileLocked(permissions: PermissionStore, cloud: CloudEgressStore, memories: MemoryRepository): Pair<LegacyMigrationReport, AutonomousCleanupResult> {
+        val original = state.value
+        val recovery = original.migration == MigrationPhase.RECOVERY_REQUIRED || health.value == LedgerHealth.PERSISTENCE_UNCERTAIN
+        _health.value = if (recovery) LedgerHealth.RECOVERY_REQUIRED else LedgerHealth.MIGRATION_PENDING
+        generation.incrementAndGet()
+        var localCount = 0
+        var cloudCount = 0
+        var memoryCount = 0
+        var legacy = 0
+        var preserved = 0
+        val outcome = runCatching {
+            check(!permissions.loadFailed && (cloud as? SharedPrefsCloudEgressStore)?.loadFailed != true)
+            val base = if (recovery) AutonomousLedgerState(explicitOnly = true) else original
+            val v1 = base.schemaVersion == 1
+            // Include tombstones left by interrupted migrations even when their rows are already gone.
+            fun reclassify(origins: Map<String, GrantOrigin>) = origins.mapValues { (_, origin) ->
+                if (v1 && origin == GrantOrigin.USER_GRANTED) GrantOrigin.LEGACY_UNVERIFIED else origin
+            }.toMutableMap()
+            val apps = reclassify(base.appPermOrigins)
+            val egress = reclassify(base.cloudEgressOrigins)
+            val memory = reclassify(base.memoryCloudOrigins)
+            fun localKeys() = permissions.grants.value.flatMap { (scope, perms) -> perms.map { appPermKey(scope, it) } }.toSet()
+            val rawApps = localKeys()
+            val rawCloud = cloud.grants.value
+            val rawMemory = memories.listAllGrants().filter { it.scope == MemoryGrantScope.FOREGROUND_CLOUD }
+            for (key in rawApps) {
+                val scope = requireNotNull(splitAppPermKey(key)).first
+                if (apps[key] == null || localDenied(base, scope, key)) apps[key] = GrantOrigin.LEGACY_UNVERIFIED
             }
-            // Mark cleanup pending first (best-effort if already failing storage; still proceed to revoke!)
-            val marked = cur.copy(initialized = true, pendingCleanup = true)
-            if (!persistStateLocked(marked)) {
-                // Keep in-memory state aware that cleanup is pending even if disk commit failed
-                _state.value = marked
+            for (key in rawCloud) {
+                val parsed = requireNotNull(parseCloudEgressKey(key))
+                if (egress[key] == null || cloudDenied(base, parsed.appGrantScopeKey, key) ||
+                    parsed.dataScope == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) egress[key] = GrantOrigin.LEGACY_UNVERIFIED
             }
-            marked
-        }
-
-        val autoAppKeys = snapshot.appPermOrigins.filterValues { it == GrantOrigin.AUTONOMOUS_GRANTED }.keys.toList()
-        val autoEgressKeys = snapshot.cloudEgressOrigins.filterValues { it == GrantOrigin.AUTONOMOUS_GRANTED }.keys.toList()
-        val autoMemoryKeys = snapshot.memoryCloudOrigins.filterValues { it == GrantOrigin.AUTONOMOUS_GRANTED }.keys.toList()
-
-        val revokedAppKeys = mutableSetOf<String>()
-        val revokedEgressKeys = mutableSetOf<String>()
-        val revokedMemoryKeys = mutableSetOf<String>()
-        var failureMessage: String? = null
-
-        try {
-            for (key in autoAppKeys) {
+            for (g in rawMemory) {
+                val key = memoryCloudKey(g.memoryId, g.providerFingerprint)
+                if (memory[key] != GrantOrigin.USER_GRANTED || memoryDenied(base, g.memoryId, key) || !g.enabled || g.oneTimeOnly ||
+                    g.taskId != null || g.taskRevision != null || g.providerFingerprint.isBlank() ||
+                    g.grantId != MemoryPolicy.foregroundGrantId(g.memoryId, g.providerFingerprint) ||
+                    base.memoryRevisions[key] != g.memoryRevision || memories.getById(g.memoryId)?.revision != g.memoryRevision) {
+                    memory[key] = GrantOrigin.LEGACY_UNVERIFIED
+                }
+            }
+            // A disappeared user grant is not permission to auto-grant it again (including after edits).
+            val rawMemKeys = rawMemory.map { memoryCloudKey(it.memoryId, it.providerFingerprint) }.toSet()
+            fun quarantineMissing(origins: MutableMap<String, GrantOrigin>, keys: Set<String>) {
+                for ((key, origin) in origins) if (origin == GrantOrigin.USER_GRANTED && key !in keys) origins[key] = GrantOrigin.LEGACY_UNVERIFIED
+            }
+            quarantineMissing(apps, rawApps); quarantineMissing(egress, rawCloud); quarantineMissing(memory, rawMemKeys)
+            val badApps = rawApps.filter { apps[it] != GrantOrigin.USER_GRANTED }
+            val badCloud = rawCloud.filter { egress[it] != GrantOrigin.USER_GRANTED }
+            val badMemory = rawMemory.filter { memory[memoryCloudKey(it.memoryId, it.providerFingerprint)] != GrantOrigin.USER_GRANTED }
+            legacy = badApps.count { apps[it] == GrantOrigin.LEGACY_UNVERIFIED } + badCloud.count { egress[it] == GrantOrigin.LEGACY_UNVERIFIED } + badMemory.size
+            preserved = rawApps.size + rawCloud.size + rawMemory.size - badApps.size - badCloud.size - badMemory.size
+            // Package replacement can start and immediately kill a short-lived worker. Never
+            // rewrite an already verified snapshot through REVOKING on an ordinary clean boot:
+            // a kill between the ledger and seal commits would invalidate unrelated user grants.
+            if (!recovery && !v1 && base.migration == MigrationPhase.COMPLETED && !base.pendingCleanup &&
+                base.autonomousGrantCount == 0 && base.pendingMemoryGrantIds.isEmpty() &&
+                badApps.isEmpty() && badCloud.isEmpty() && badMemory.isEmpty() &&
+                apps == base.appPermOrigins && egress == base.cloudEgressOrigins && memory == base.memoryCloudOrigins) {
+                // Probe durability with a new nonce only. Neither the JSON nor its digest changes.
+                val raw = requireNotNull(prefs?.getString(KEY_LEDGER_STATE, null))
+                check(json.decodeFromString<AutonomousLedgerState>(raw) == base)
+                check(singleStoreFixture || guard?.getString(KEY_SEAL, null) == digest(raw))
+                check(prefs?.edit()?.putString(NONCE, UUID.randomUUID().toString())?.commit() == true)
+                check(singleStoreFixture || guard?.edit()?.putString(NONCE, UUID.randomUUID().toString())?.commit() == true)
+                _health.value = LedgerHealth.READY
+                return@runCatching
+            }
+            val plan = base.copy(schemaVersion = AutonomousLedgerState.CURRENT_SCHEMA_VERSION, initialized = false,
+                migration = MigrationPhase.REVOKING, pendingCleanup = true, appPermOrigins = apps, cloudEgressOrigins = egress,
+                memoryCloudOrigins = memory, pendingMemoryGrantIds = badMemory.map { it.grantId }.toSet(),
+                legacyMigrationNoticePending = base.legacyMigrationNoticePending || legacy > 0 || recovery,
+                legacyUnverifiedCount = maxOf(base.legacyUnverifiedCount, legacy))
+            migrationCheckpointForTests?.invoke("before_plan")
+            check(persist(plan))
+            migrationCheckpointForTests?.invoke("after_plan")
+            for (key in badApps) {
                 onBeforeRevokeKeyForTests?.invoke(key)
-                val (scopeKey, perm) = splitAppPermKey(key) ?: continue
-                val identity = parseIdentity(scopeKey)
-                    ?: throw IllegalStateException("Unparseable grantScopeKey in autonomous ledger: $scopeKey")
-                permissionStore.revoke(identity, perm)
-                revokedAppKeys.add(key)
+                val (scope, permission) = requireNotNull(splitAppPermKey(key))
+                val identity = requireNotNull(parseIdentity(scope))
+                permissions.revoke(identity, permission)
+                check(!permissions.isGranted(identity, permission))
+                localCount++
             }
-
-            for (storageKey in autoEgressKeys) {
-                onBeforeRevokeKeyForTests?.invoke(storageKey)
-                val parsed = parseCloudEgressKey(storageKey)
-                if (parsed != null) {
-                    cloudEgressStore.revoke(parsed.appGrantScopeKey, parsed.providerFingerprint, parsed.dataScope)
-                }
-                revokedEgressKeys.add(storageKey)
+            for (key in badCloud) {
+                onBeforeRevokeKeyForTests?.invoke(key)
+                val parsed = requireNotNull(parseCloudEgressKey(key))
+                cloud.revoke(parsed.appGrantScopeKey, parsed.providerFingerprint, parsed.dataScope)
+                check(!cloud.isAllowed(parsed.appGrantScopeKey, parsed.providerFingerprint, parsed.dataScope))
+                cloudCount++
             }
-
-            for (memKey in autoMemoryKeys) {
-                onBeforeRevokeKeyForTests?.invoke(memKey)
-                val idx = memKey.lastIndexOf('|')
-                if (idx > 0 && memoryRevoker != null) {
-                    val memoryId = memKey.substring(0, idx)
-                    val fp = memKey.substring(idx + 1)
-                    memoryRevoker(memoryId, fp)
-                }
-                revokedMemoryKeys.add(memKey)
+            for (id in plan.pendingMemoryGrantIds) {
+                onBeforeRevokeKeyForTests?.invoke(id)
+                memories.revokeGrantById(id)
+                memoryCount++
             }
-        } catch (t: Throwable) {
-            failureMessage = t.message ?: t::class.java.simpleName
+            migrationCheckpointForTests?.invoke("after_revoke")
+            check(persist(plan.copy(migration = MigrationPhase.VERIFYING)))
+            check(localKeys() == rawApps - badApps.toSet())
+            check(cloud.grants.value == rawCloud - badCloud.toSet())
+            check(memories.listAllGrants().filter { it.scope == MemoryGrantScope.FOREGROUND_CLOUD }.toSet() == rawMemory.toSet() - badMemory.toSet())
+            migrationCheckpointForTests?.invoke("before_complete")
+            check(persist(plan.copy(initialized = true, migration = MigrationPhase.COMPLETED, pendingCleanup = false,
+                pendingMemoryGrantIds = emptySet(), appPermOrigins = apps.filterValues { it != GrantOrigin.AUTONOMOUS_GRANTED },
+                cloudEgressOrigins = egress.filterValues { it != GrantOrigin.AUTONOMOUS_GRANTED },
+                memoryCloudOrigins = memory.filterValues { it != GrantOrigin.AUTONOMOUS_GRANTED })))
+            _health.value = LedgerHealth.READY
         }
-
-        val allRevoked = failureMessage == null &&
-            revokedAppKeys.size == autoAppKeys.size &&
-            revokedEgressKeys.size == autoEgressKeys.size &&
-            revokedMemoryKeys.size == autoMemoryKeys.size
-
-        val finalCommitOk = synchronized(lock) {
-            val latest = _state.value
-            val updated = latest.copy(
-                initialized = true,
-                appPermOrigins = latest.appPermOrigins - revokedAppKeys,
-                cloudEgressOrigins = latest.cloudEgressOrigins - revokedEgressKeys,
-                memoryCloudOrigins = latest.memoryCloudOrigins - revokedMemoryKeys,
-                pendingCleanup = !allRevoked
-            )
-            val ok = persistStateLocked(updated)
-            if (!ok) {
-                // Keep pendingCleanup=true in memory so callers know disk commit did not complete
-                _state.value = updated.copy(pendingCleanup = true)
-            }
-            ok
-        }
-
-        val completedCleanly = allRevoked && finalCommitOk
-        val err = failureMessage ?: if (!finalCommitOk) {
-            "Autonomous grants were revoked in memory, but committing ledger cleanup failed; cleanup will retry on next startup."
-        } else {
-            null
-        }
-        return AutonomousCleanupResult(
-            revokedAppPermCount = revokedAppKeys.size,
-            revokedCloudEgressCount = revokedEgressKeys.size,
-            revokedMemoryGrantCount = revokedMemoryKeys.size,
-            completedCleanly = completedCleanly,
-            errorMessage = err
-        )
+        if (outcome.isFailure && health.value != LedgerHealth.PERSISTENCE_UNCERTAIN) _health.value = LedgerHealth.RECOVERY_REQUIRED
+        return LegacyMigrationReport(legacy, preserved, outcome.isSuccess) to
+            AutonomousCleanupResult(localCount, cloudCount, memoryCount, outcome.isSuccess, outcome.exceptionOrNull()?.message)
     }
 
     companion object {
         const val PREFS_NAME = "paos_autonomous_grant_ledger_v1"
         const val KEY_LEDGER_STATE = "ledger_state_json_v1"
-
-        /** Strict first-party PAOS APP whitelist eligible for Full Autonomous auto-grants. */
-        val FIRST_PARTY_WHITELIST_APP_IDS: Set<String> = setOf(
-            "paos.notes",
-            "paos.todo",
-            "paos.calendar"
-        )
-
-        fun isFirstPartyWhitelisted(appId: String, deviceId: String): Boolean =
+        private const val GUARD_NAME = "paos_permission_recovery_guard"
+        private const val KEY_SEAL = "seal"
+        private const val NONCE = "commit_id"
+        val FIRST_PARTY_WHITELIST_APP_IDS = setOf("paos.notes", "paos.todo", "paos.calendar")
+        fun isFirstPartyWhitelisted(appId: String, deviceId: String) =
             deviceId == TrustedAppIdentity.LOCAL_DEVICE_ID && appId in FIRST_PARTY_WHITELIST_APP_IDS
-
-        fun appPermKey(scopeKey: String, permission: String): String = "$scopeKey|$permission"
-
-        fun memoryCloudKey(memoryId: String, providerFingerprint: String): String = "$memoryId|$providerFingerprint"
-
+        // PackageIdentityVerifier has already checked the signing certificate before Binder discovery.
+        // Never extend authority to a different verified package claiming the same AAP appId.
+        fun isFirstPartyIdentity(id: TrustedAppIdentity): Boolean =
+            isFirstPartyWhitelisted(id.appId, id.deviceId) && id.transportKind == TrustedAppIdentity.TRANSPORT_ANDROID_BINDER &&
+                id.principalId.startsWith("pkg=com.${id.appId};cert=") && id.principalId.substringAfter(";cert=").isNotBlank()
+        fun appPermKey(scopeKey: String, permission: String) = "$scopeKey|$permission"
+        fun memoryCloudKey(memoryId: String, providerFingerprint: String) = "$memoryId|$providerFingerprint"
         fun splitAppPermKey(key: String): Pair<String, String>? {
             val idx = key.lastIndexOf('|')
-            if (idx <= 0 || idx >= key.length - 1) return null
-            return key.substring(0, idx) to key.substring(idx + 1)
+            return if (idx <= 0 || idx >= key.lastIndex) null else key.substring(0, idx) to key.substring(idx + 1)
         }
-
         fun parseIdentity(grantScopeKey: String): TrustedAppIdentity? {
-            val parts = grantScopeKey.split("|")
-            if (parts.size != 4) return null
-            return TrustedAppIdentity(
-                deviceId = parts[0],
-                transportKind = parts[1],
-                principalId = parts[2],
-                appId = parts[3]
-            )
+            val parts = grantScopeKey.split('|')
+            if (parts.size != 4 || parts.any { it.isBlank() }) return null
+            return TrustedAppIdentity(deviceId = parts[0], transportKind = parts[1], principalId = parts[2], appId = parts[3])
         }
-
         fun parseCloudEgressKey(storageKey: String): CloudEgressGrantKey? {
-            val lastSep = storageKey.lastIndexOf('|')
-            if (lastSep <= 0 || lastSep >= storageKey.length - 1) return null
-            val scopeId = storageKey.substring(lastSep + 1)
-            val dataScope = CloudEgressDataScope.entries.firstOrNull { it.id == scopeId } ?: return null
-            val withoutScope = storageKey.substring(0, lastSep)
-            val fpSep = withoutScope.lastIndexOf('|')
-            if (fpSep <= 0 || fpSep >= withoutScope.length - 1) return null
-            val appScope = withoutScope.substring(0, fpSep)
-            val fp = withoutScope.substring(fpSep + 1)
-            return CloudEgressGrantKey(appScope, fp, dataScope)
+            val (prefix, scopeId) = splitAppPermKey(storageKey) ?: return null
+            val (scope, fp) = splitAppPermKey(prefix) ?: return null
+            return CloudEgressGrantKey(scope, fp, CloudEgressDataScope.entries.firstOrNull { it.id == scopeId } ?: return null)
         }
     }
 }

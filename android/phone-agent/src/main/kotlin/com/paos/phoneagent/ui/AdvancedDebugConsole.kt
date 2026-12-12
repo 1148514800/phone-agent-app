@@ -103,7 +103,8 @@ fun AdvancedDebugConsoleScreen(
     onBack: () -> Unit
 ) {
     val apps by gateway.apps.collectAsState()
-    val grants by gateway.permissionStore.grants.collectAsState()
+    val storedGrants by gateway.permissionStore.grants.collectAsState()
+    val grants = LocalPermissions.current.effectiveLocalGrants(apps, storedGrants)
     val history by gateway.historyStore.history.collectAsState()
 
     var subTab by rememberSaveable { mutableIntStateOf(0) }

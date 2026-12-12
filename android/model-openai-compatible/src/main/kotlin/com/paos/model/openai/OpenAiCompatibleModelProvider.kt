@@ -254,6 +254,7 @@ class OpenAiCompatibleModelProvider(
             apiKey = apiKey,
             bodyJson = payloadJson,
             timeoutMs = effectiveTimeoutMs,
+            cloudSendRecheck = request.cloudSendRecheck,
             permitSpec = permitSpec
         )
 
@@ -346,6 +347,7 @@ class OpenAiCompatibleModelProvider(
             bodyJson = payloadJson,
             timeoutMs = effectiveTimeoutMs,
             toolsWereRequested = request.tools.isNotEmpty(),
+            cloudSendRecheck = request.cloudSendRecheck,
             permitSpec = permitSpec,
             onTextDelta = onTextDelta
         )
@@ -662,12 +664,24 @@ class OpenAiCompatibleModelProvider(
         var sawArgumentsField: Boolean = false
     )
 
+    // Routing permits and permission to disclose the payload are independent. Recheck the latter
+    // after permit hooks (including on retries), before even opening the connection's output stream.
+    private fun sendDenial(permit: CloudRequestPermit?, recheck: (() -> String?)?): ModelError? {
+        val allowed = runCatching {
+            recheck?.invoke() == null && permit?.isStillValid() != false
+        }.getOrDefault(false)
+        return if (allowed) null else ModelError(
+            ModelErrorType.AUTHORIZATION_REVOKED, "Cloud data authorization revoked before send.", retryable = false
+        )
+    }
+
     private suspend fun executeStreamingHttpPost(
         url: String,
         apiKey: String,
         bodyJson: String,
         timeoutMs: Long,
         toolsWereRequested: Boolean,
+        cloudSendRecheck: (() -> String?)?,
         permitSpec: PermitRequestSpec? = null,
         onTextDelta: (String) -> Unit
     ): StreamHttpOutcome = withContext(Dispatchers.IO) {
@@ -788,8 +802,21 @@ class OpenAiCompatibleModelProvider(
                     }
                 }
 
+                val body = bodyJson.toByteArray(Charsets.UTF_8)
+                sendDenial(permit, cloudSendRecheck)?.let { error ->
+                    if (cont.isActive) cont.resume(StreamHttpOutcome.Completed(ModelResult.Failure(error)))
+                    return@suspendCancellableCoroutine
+                }
+                if (!cont.isActive) return@suspendCancellableCoroutine
                 conn.outputStream.use { out ->
-                    out.write(bodyJson.toByteArray(Charsets.UTF_8))
+                    // DNS, TLS and connection setup may have blocked since the first check.
+                    val denial = sendDenial(permit, cloudSendRecheck)
+                    if (denial != null || !cont.isActive) {
+                        runCatching { conn.disconnect() }
+                        if (denial != null && cont.isActive) cont.resume(StreamHttpOutcome.Completed(ModelResult.Failure(denial)))
+                        return@suspendCancellableCoroutine
+                    }
+                    out.write(body)
                 }
 
                 val status = conn.responseCode
@@ -830,6 +857,7 @@ class OpenAiCompatibleModelProvider(
                 if (contentType.contains("application/json") && !contentType.contains("text/event-stream")) {
                     // Provider returned standard JSON completion instead of SSE
                     val body = readBoundedBody(conn.inputStream)
+                    if (!cont.isActive) return@suspendCancellableCoroutine
                     val parsed = parseCompletionResponse(status, body, toolsWereRequested)
                     if (parsed is ModelResult.Success && parsed.toolCalls.isEmpty()) {
                         parsed.assistantText?.takeIf { it.isNotEmpty() }?.let { onTextDelta(it) }
@@ -887,6 +915,15 @@ class OpenAiCompatibleModelProvider(
                             return@suspendCancellableCoroutine
                         }
                         val line = reader.readLine() ?: break
+                        // disconnect() can wait behind a blocking read. Cancellation during that
+                        // read must not publish the just-returned chunk, even without a permit.
+                        if (!cont.isActive) return@suspendCancellableCoroutine
+                        if (permit?.isStillValid() == false) {
+                            cont.resume(StreamHttpOutcome.Completed(ModelResult.Failure(
+                                ModelError(ModelErrorType.AUTHORIZATION_REVOKED, "Authorization revoked during stream.")
+                            )))
+                            return@suspendCancellableCoroutine
+                        }
                         totalChars += line.length + 1
                         if (totalChars > MAX_HTTP_RESPONSE_CHARS) {
                             throw IOException("SSE stream exceeded maximum allowed size ($MAX_HTTP_RESPONSE_CHARS chars)")
@@ -901,6 +938,7 @@ class OpenAiCompatibleModelProvider(
                                 append(trimmed)
                                 while (true) {
                                     val next = reader.readLine() ?: break
+                                    if (!cont.isActive) return@suspendCancellableCoroutine
                                     totalChars += next.length + 1
                                     if (totalChars > MAX_HTTP_RESPONSE_CHARS) {
                                         throw IOException("HTTP response exceeded maximum allowed size")
@@ -908,6 +946,7 @@ class OpenAiCompatibleModelProvider(
                                     append('\n').append(next)
                                 }
                             }
+                            if (!cont.isActive) return@suspendCancellableCoroutine
                             val parsed = parseCompletionResponse(status, rest, toolsWereRequested)
                             if (parsed is ModelResult.Success && parsed.toolCalls.isEmpty()) {
                                 parsed.assistantText?.takeIf { it.isNotEmpty() }?.let { onTextDelta(it) }
@@ -978,6 +1017,7 @@ class OpenAiCompatibleModelProvider(
                         // Explicitly ignore hidden reasoning/thinking fields (e.g. reasoning_content, reasoning)
                         val deltaContent = (delta["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                         if (!deltaContent.isNullOrEmpty()) {
+                            if (!cont.isActive) return@suspendCancellableCoroutine
                             emittedAnyOutput = true
                             textBuilder.append(deltaContent)
                             onTextDelta(deltaContent)
@@ -1320,6 +1360,7 @@ class OpenAiCompatibleModelProvider(
         apiKey: String,
         bodyJson: String,
         timeoutMs: Long,
+        cloudSendRecheck: (() -> String?)?,
         permitSpec: PermitRequestSpec? = null
     ): HttpOutcome = withContext(Dispatchers.IO) {
         preRequestAuthorizationGate?.invoke()?.let { denialReason ->
@@ -1431,8 +1472,20 @@ class OpenAiCompatibleModelProvider(
                     }
                 }
 
+                val body = bodyJson.toByteArray(Charsets.UTF_8)
+                sendDenial(permit, cloudSendRecheck)?.let { error ->
+                    if (cont.isActive) cont.resume(HttpOutcome.TransportError(error))
+                    return@suspendCancellableCoroutine
+                }
+                if (!cont.isActive) return@suspendCancellableCoroutine
                 conn.outputStream.use { out ->
-                    out.write(bodyJson.toByteArray(Charsets.UTF_8))
+                    val denial = sendDenial(permit, cloudSendRecheck)
+                    if (denial != null || !cont.isActive) {
+                        runCatching { conn.disconnect() }
+                        if (denial != null && cont.isActive) cont.resume(HttpOutcome.TransportError(denial))
+                        return@suspendCancellableCoroutine
+                    }
+                    out.write(body)
                 }
 
                 val status = conn.responseCode

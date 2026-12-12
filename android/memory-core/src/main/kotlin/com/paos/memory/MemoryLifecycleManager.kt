@@ -310,7 +310,8 @@ class MemoryLifecycleManager(
                 memoryId = memoryId,
                 previousRevision = existing?.revision,
                 newRevision = existing?.revision,
-                kind = MemoryMutationKind.GRANT_REVOKED
+                kind = MemoryMutationKind.GRANT_REVOKED,
+                foregroundOnly = true
             )
         )
     }

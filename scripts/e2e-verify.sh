@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Executes the complete Phase 0 + Phase 0.1 end-to-end acceptance verification suite
+# Executes the Phase 0 through 3.8.3 end-to-end acceptance verification suite
 # strictly on the verified project-scoped PAOS Android emulator.
 #
 # Safety guarantees:
 # - Auto-builds ALL required debug and androidTest APKs before running.
-# - Refuses to run any `adb uninstall` on any device that fails `emulator.sh verify-serial`.
+# - Rechecks emulator identity before each device operation, including cleanup and host watchers.
 # - Strictly verifies BOTH instrumentation success status AND exact expected test count.
 
 set -euo pipefail
@@ -16,21 +16,47 @@ source "$SCRIPT_DIR/env.sh"
 cd "$PAOS_PROJECT_ROOT"
 mkdir -p "$PAOS_LOGS_DIR"
 LOG_FILE="$PAOS_LOGS_DIR/e2e-verify-$(date +%Y%m%d-%H%M%S).log"
-exec > >(tee -a "$LOG_FILE") 2>&1
+# Use a pipeline rather than /dev/fd process substitution (not available in all macOS sandboxes).
+# pipefail propagates the inner runner's status. Keep generated screenshots out of tracked docs.
+if [ "${1:-}" != --logged-run ]; then
+  bash "$SCRIPT_DIR/e2e-verify.sh" --logged-run "$LOG_FILE" "$@" 2>&1 | tee -a "$LOG_FILE"
+  exit $?
+fi
+LOG_FILE="$2"
+shift 2
+SCREENSHOTS="${LOG_FILE%.log}-screenshots"
 
 KEEP_EMULATOR=0
+SERIAL=""
+P381_WATCHER_PID=""
 for arg in "$@"; do
   [ "$arg" = "--keep-emulator" ] && KEEP_EMULATOR=1
 done
 
+# Never inherit a device from the environment. The emulator serial can be reused during a long
+# test run, so verify both the AVD name and path again before each command. The verifier runs in
+# another process and uses the real adb. Explicit returns are required even under `set +e`.
+adb() {
+  if [[ -z "$SERIAL" || "${1:-}" != -s || "${2:-}" != "$SERIAL" ]]; then
+    echo "ERROR: E2E requires the verified PAOS emulator serial." >&2
+    return 1
+  fi
+  ./scripts/emulator.sh verify-serial "$SERIAL" >/dev/null || return 1
+  command adb "$@"
+}
+
 cleanup() {
+  if [ -n "$P381_WATCHER_PID" ]; then
+    kill "$P381_WATCHER_PID" 2>/dev/null || true
+    wait "$P381_WATCHER_PID" 2>/dev/null || true
+  fi
   ./scripts/desktop.sh stop >/dev/null 2>&1 || true
   if [ -n "${SERIAL:-}" ]; then
     adb -s "$SERIAL" shell svc wifi enable >/dev/null 2>&1 || true
     adb -s "$SERIAL" shell svc data enable >/dev/null 2>&1 || true
     adb -s "$SERIAL" forward --remove tcp:18444 >/dev/null 2>&1 || true
   fi
-  if [ "$KEEP_EMULATOR" != "1" ]; then
+  if [ -n "$SERIAL" ] && [ "$KEEP_EMULATOR" != "1" ]; then
     echo ""
     echo "=== Cleanup: Stopping PAOS Emulator ==="
     ./scripts/emulator.sh stop || true
@@ -42,8 +68,20 @@ trap cleanup EXIT
 safe_uninstall() {
   local serial="$1"
   local pkg="$2"
-  ./scripts/emulator.sh verify-serial "$serial" >/dev/null
-  adb -s "$serial" uninstall "$pkg" >/dev/null 2>&1 || true
+  local installed
+  installed="$(adb -s "$serial" shell pm list packages "$pkg" | tr -d '\r')"
+  if grep -Fxq "package:$pkg" <<< "$installed"; then
+    adb -s "$serial" uninstall "$pkg"
+  fi
+}
+
+safe_clear_notes() {
+  local result
+  result="$(adb -s "$SERIAL" shell pm clear com.paos.notes | tr -d '\r')"
+  if [ "$result" != "Success" ]; then
+    echo "ERROR: pm clear com.paos.notes did not report success." >&2
+    return 1
+  fi
 }
 
 # Strict instrumentation runner: requires exact expected test count + OK + zero failure/crash markers
@@ -63,7 +101,8 @@ run_instrument() {
     echo "ERROR: adb shell am instrument exited with code $rc" >&2
     return 1
   fi
-  if echo "$out" | grep -qE "FAILURES!!!|Process crashed|INSTRUMENTATION_FAILED|shortMsg=Process crashed|Tests run: 0|INSTRUMENTATION_CODE: 0"; then
+  out="${out//$'\r'/}"
+  if grep -qE 'FAILURES!!!|Process crashed|INSTRUMENTATION_FAILED|Tests run: 0|INSTRUMENTATION_CODE: 0|^INSTRUMENTATION_STATUS_CODE: -' <<< "$out"; then
     echo "ERROR: Instrumentation reported failure, crash, or zero tests!" >&2
     adb -s "$serial" logcat -b crash -d -t 80 || true
     return 1
@@ -76,14 +115,15 @@ run_instrument() {
     expected_ok="OK (${expected_count} tests)"
   fi
 
-  if ! echo "$out" | grep -Fq "$expected_ok"; then
-    echo "ERROR: Expected exact instrumentation summary '$expected_ok' not found!" >&2
+  if ! grep -Fxq "$expected_ok" <<< "$out" || ! grep -Fxq 'INSTRUMENTATION_CODE: -1' <<< "$out" ||
+      [ "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' <<< "$out")" -ne "$expected_count" ]; then
+    echo "ERROR: Expected '$expected_ok', $expected_count successful test completions and instrumentation success!" >&2
     return 1
   fi
   echo "[PASS] Verified exact instrumentation summary: $expected_ok"
 }
 
-echo "=== PAOS Phase 0 + 0.1 + 1 + 1.1 + 2 + 3 + 3.2 + 3.3 + 3.4 + 3.5 End-to-End Acceptance Verification ==="
+echo "=== PAOS Phase 0 through 3.8.3 End-to-End Acceptance Verification ==="
 echo "Git HEAD : $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "Log file : $LOG_FILE"
 
@@ -176,6 +216,19 @@ echo "Phone Agent UID: $AGENT_UID | Notes UID: $NOTES_UID | Todo UID: $TODO_UID 
 [ -n "$AGENT_UID" ] && [ -n "$NOTES_UID" ] && [ -n "$TODO_UID" ] && [ -n "$CALENDAR_UID" ] \
   && [ "$AGENT_UID" != "$NOTES_UID" ] && [ "$AGENT_UID" != "$TODO_UID" ] && [ "$AGENT_UID" != "$CALENDAR_UID" ] \
   && [ "$NOTES_UID" != "$TODO_UID" ] && [ "$NOTES_UID" != "$CALENDAR_UID" ] && [ "$TODO_UID" != "$CALENDAR_UID" ]
+
+echo ""
+# Always run the authority gates, regardless of local model availability. Phase 3.8.2 needs a
+# clean install before any earlier test can record an explicit grant or user revocation veto.
+echo "=== [Phase 3.8.2] Authority lifecycle, version parity and Simple Mode warning ==="
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase382AuthorityAndBannerE2eTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+echo "=== [Phase 3.8.3] Revoke commit failure, historical MemoryGrant migration and corrupt ledger recovery ==="
+run_instrument "$SERIAL" 3 \
+  -e class com.paos.phoneagent.Phase383AuthorityRecoveryE2eTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
 echo ""
 echo "=== [Notes Room + Atomic Transaction Test] ==="
@@ -433,7 +486,7 @@ adb -s "$SERIAL" forward tcp:18444 tcp:18444
 adb -s "$SERIAL" shell rm -f "$EXCHANGE_EMU_DIR/phone_server_ready" "$EXCHANGE_EMU_DIR/mac_cli_phase1_done" "$EXCHANGE_EMU_DIR/phone_revoked_ready" "$EXCHANGE_EMU_DIR/mac_cli_all_done"
 
 P3_STEP3_LOG="$EXCHANGE_HOST_DIR/phase3_step3_instrument.log"
-adb -s "$SERIAL" shell am instrument -w -r \
+run_instrument "$SERIAL" 1 \
   -e class com.paos.phoneagent.Phase3CrossDeviceE2eTest#step3ServePhoneNetworkForRealMacCliWithLiveApprovalAndRevocation \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner > "$P3_STEP3_LOG" 2>&1 &
 STEP3_PID=$!
@@ -516,10 +569,11 @@ fi
 echo "[PASS] Unpaired/Revoked Mac immediately rejected over mTLS!"
 
 adb -s "$SERIAL" shell touch "$EXCHANGE_EMU_DIR/mac_cli_all_done"
-wait "$STEP3_PID"
+if ! wait "$STEP3_PID"; then
+  cat "$P3_STEP3_LOG" >&2
+  exit 1
+fi
 cat "$P3_STEP3_LOG"
-grep -Fq "OK (1 test)" "$P3_STEP3_LOG"
-echo "[PASS] Verified exact instrumentation summary: OK (1 test)"
 
 # Confirm Mac CLI-created todo is visibly rendered in PAOS Todo Compose UI!
 adb -s "$SERIAL" shell am start -W -n com.paos.todo/.ui.MainActivity
@@ -552,7 +606,7 @@ run_instrument "$SERIAL" 2 \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
 # Real cold-restart persistence (am force-stop) & 3-APP independent per-app language verification + real screenshots!
-SCREENSHOT_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_2"
+SCREENSHOT_DIR="$SCREENSHOTS/phase3_2"
 mkdir -p "$SCREENSHOT_DIR"
 
 # 1. Set independent per-app locales: Phone Agent=zh-CN, Notes=en, Todo=zh-CN -> cold restart all 3 APPs!
@@ -654,7 +708,7 @@ run_instrument "$SERIAL" 1 \
   -e class com.paos.calendar.CalendarUiAndLocalizationE2eTest \
   com.paos.calendar.test/androidx.test.runner.AndroidJUnitRunner
 
-SCREENSHOT_P33_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_3"
+SCREENSHOT_P33_DIR="$SCREENSHOTS/phase3_3"
 mkdir -p "$SCREENSHOT_P33_DIR"
 
 adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.calendar --locales zh-CN
@@ -682,13 +736,13 @@ echo "[PASS] Calendar persisted English after cold force-stop restart (screensho
 adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.calendar --locales ""
 
 echo ""
-echo "=== [Phase 3.4 Streaming, Real-Time Events, Encrypted Session History, Voice Input & Bilingual Screenshots] ==="
+echo "=== [Phase 3.4 Streaming, Real-Time Events, Encrypted Session History, IME Draft Privacy & Bilingual Screenshots] ==="
 run_instrument "$SERIAL" 3 \
   -e class com.paos.phoneagent.Phase34SessionHistoryStreamingAndVoiceE2eTest \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
 # Cold-restart history persistence check & Phase 3.4 Chinese/English Chat & History screenshots
-SCREENSHOT_P34_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_4"
+SCREENSHOT_P34_DIR="$SCREENSHOTS/phase3_4"
 mkdir -p "$SCREENSHOT_P34_DIR"
 
 adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales zh-CN
@@ -719,7 +773,7 @@ run_instrument "$SERIAL" 3 \
   -e class com.paos.phoneagent.Phase35ProactiveAndPreFixesE2eTest \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
-SCREENSHOT_P35_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_5"
+SCREENSHOT_P35_DIR="$SCREENSHOTS/phase3_5"
 mkdir -p "$SCREENSHOT_P35_DIR"
 
 adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales zh-CN
@@ -750,7 +804,7 @@ run_instrument "$SERIAL" 5 \
   -e class com.paos.phoneagent.Phase36MemoryAndPreFixesE2eTest \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
-SCREENSHOT_P36_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_6"
+SCREENSHOT_P36_DIR="$SCREENSHOTS/phase3_6"
 mkdir -p "$SCREENSHOT_P36_DIR"
 
 adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales zh-CN
@@ -788,7 +842,7 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
   echo "--- Phase 3.7 Measured On-Device Benchmark & Tool Calling Logs ---"
   adb -s "$SERIAL" logcat -d -s PAOS_PHASE37_BENCHMARK:I PAOS_PHASE37_TOOL:I || true
 
-  SCREENSHOT_P37_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_7"
+  SCREENSHOT_P37_DIR="$SCREENSHOTS/phase3_7"
   mkdir -p "$SCREENSHOT_P37_DIR"
 
   adb -s "$SERIAL" shell cmd locale set-app-locales com.paos.phoneagent --locales zh-CN
@@ -875,7 +929,7 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
     com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
   echo "--- Running REAL Android OS 'pm clear com.paos.notes' to verify live Binder instanceGeneration rotation ---"
-  adb -s "$SERIAL" shell pm clear com.paos.notes
+  safe_clear_notes
   sleep 1
 
   run_instrument "$SERIAL" 1 \
@@ -887,6 +941,7 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
     com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
   echo "--- Running REAL in-place upgrade via ./scripts/install.sh (adb install -r) + cold force-stop ---"
+  ./scripts/emulator.sh verify-serial "$SERIAL"
   ./scripts/install.sh --serial "$SERIAL"
   adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
   sleep 1
@@ -899,7 +954,7 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
     -e class com.paos.phoneagent.Phase38ProductizationAndSecurityE2eTest#test7_captureAllPhase38EmulatorScreenshots \
     com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
-  SCREENSHOT_P38_DIR="$PAOS_PROJECT_ROOT/docs/screenshots/phase3_8"
+  SCREENSHOT_P38_DIR="$SCREENSHOTS/phase3_8"
   mkdir -p "$SCREENSHOT_P38_DIR"
   adb -s "$SERIAL" pull /sdcard/Android/data/com.paos.phoneagent/files/p38_shots/. "$SCREENSHOT_P38_DIR/" || true
   ls -lh "$SCREENSHOT_P38_DIR" || true
@@ -910,25 +965,28 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
   echo ""
   echo "=== [Phase 3.8.1 Final MVP Security Acceptance: Full Real mTLS + pm clear + Replay E2E & Memory Privacy Closure] ==="
   P381_EXCHANGE="/sdcard/Android/data/com.paos.phoneagent/files"
-  adb -s "$SERIAL" shell "rm -f $P381_EXCHANGE/p381_ready_for_pm_clear $P381_EXCHANGE/p381_pm_clear_done" || true
+  adb -s "$SERIAL" shell "rm -f $P381_EXCHANGE/p381_ready_for_pm_clear $P381_EXCHANGE/p381_pm_clear_done"
   (
     for _ in $(seq 1 120); do
       if adb -s "$SERIAL" shell "[ -f $P381_EXCHANGE/p381_ready_for_pm_clear ] && echo YES || echo NO" 2>/dev/null | grep -q YES; then
         echo "--- [Phase 3.8.1 Host Watcher] Running REAL 'adb shell pm clear com.paos.notes' while SAME PhoneGateway & mTLS server stay active! ---"
-        adb -s "$SERIAL" shell pm clear com.paos.notes
+        safe_clear_notes
         sleep 1
         adb -s "$SERIAL" shell "printf 'PM_CLEAR_DONE' > $P381_EXCHANGE/p381_pm_clear_done"
-        break
+        exit 0
       fi
       sleep 0.5
     done
+    echo "ERROR: Phase 3.8.1 timed out waiting for the pm clear request." >&2
+    exit 1
   ) &
   P381_WATCHER_PID=$!
 
   run_instrument "$SERIAL" 1 \
     -e class com.paos.phoneagent.Phase381FinalAcceptanceE2eTest#test1_e2eRealMtlsRemoteWriteReplayThenPmClearRejectsOldOperation \
     com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
-  wait "$P381_WATCHER_PID" || true
+  wait "$P381_WATCHER_PID"
+  P381_WATCHER_PID=""
 
   run_instrument "$SERIAL" 1 \
     -e class com.paos.phoneagent.Phase381FinalAcceptanceE2eTest#test2_e2eRealAndroidMemoryHistoryReloadAndEditRevocationTrapCheck \
@@ -939,12 +997,12 @@ if [ -f "$LOCAL_MODEL_HOST" ]; then
 
   adb -s "$SERIAL" shell rm -f /data/local/tmp/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm || true
 else
-  echo "WARNING: Real model not found at $LOCAL_MODEL_HOST; skipping Phase 3.7 / 3.7.1 real on-device E2E!"
+  echo "WARNING: Real model not found at $LOCAL_MODEL_HOST; Phase 3.7 through 3.8.1 were NOT run."
 fi
 
 echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="
-LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d || true)"
+LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d)"
 for secret in \
   "Typed_via_real_Notes_Compose_UI" \
   "Created_via_Phone_Agent_UI" \
@@ -953,6 +1011,8 @@ for secret in \
   "TODO_PRIVATE_SECRET_PHASE2_8841" \
   "PROJECT_ALPHA_BODY_MILESTONE_SHIP_V044_" \
   "PRIVATE_CHAT_BODY_SECRET_TOKEN_" \
+  "P34_PRIVATE_IME_DRAFT" \
+  "P383_PRIVATE_MEMORY_BODY" \
   "PROACTIVE_RULE_URGENT_TODO_" \
   "PROACTIVE_SECRET_INSTRUCTION_LOCAL_RULE_" \
   "DERIVED_NOTE_SUMMARY_SECRET_" \
@@ -997,12 +1057,12 @@ for secret in \
   "ANDROID_HIST_MEM_381_" \
   "ANDROID_EDIT_V2_UNSEEN_381" \
   "BEGIN PRIVATE KEY"; do
-  if echo "$LOGCAT_DUMP" | grep -Fq "$secret"; then
-    echo "ERROR: Sensitive secret/body '$secret' leaked into logcat!" >&2
+  if grep -Fq "$secret" <<< "$LOGCAT_DUMP"; then
+    echo "ERROR: A sensitive secret/body leaked into logcat!" >&2
     exit 1
   fi
 done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== ALL PHASE 0 + PHASE 0.1 + PHASE 1 + PHASE 1.1 + PHASE 2 + PHASE 3 + PHASE 3.2 + PHASE 3.3 + PHASE 3.4 + PHASE 3.5 + PHASE 3.6 + PHASE 3.7 + PHASE 3.7.1 + PHASE 3.7.2 + PHASE 3.8 + PHASE 3.8.1 E2E VERIFICATION CHECKS PASSED ==="
+echo "=== EXECUTED E2E CHECKS PASSED (including Phase 3.8.2 and Phase 3.8.3) ==="

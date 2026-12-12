@@ -27,7 +27,7 @@ class GatewayAgentToolExecutor(
         val connectedApps = gateway.apps.value.filter { it.status == AppConnectionStatus.CONNECTED }
         val result = mutableListOf<AgentCallableTool>()
         for (app in connectedApps) {
-            val granted = gateway.permissionStore.grantedFor(app.identity)
+            val granted = gateway.effectiveGrantsFor(app.identity)
             val trustRef = app.toTrustRef()
             for (tool in app.tools) {
                 val hasAllPerms = tool.requiredPermissions.all { it in granted }
@@ -74,7 +74,7 @@ class GatewayAgentToolExecutor(
             )
 
         // 3. Re-verify live permissions right before crossing Binder (handles revocation after approval!)
-        val liveGrants = gateway.permissionStore.grantedFor(liveApp.identity)
+        val liveGrants = gateway.effectiveGrantsFor(liveApp.identity)
         val missingPerms = toolDescriptor.requiredPermissions.filterNot { it in liveGrants }
         if (missingPerms.isNotEmpty()) {
             return AgentToolCallResult(

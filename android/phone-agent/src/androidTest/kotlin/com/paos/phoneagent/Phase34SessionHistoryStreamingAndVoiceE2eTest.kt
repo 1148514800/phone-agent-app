@@ -1,7 +1,11 @@
 package com.paos.phoneagent
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.database.sqlite.SQLiteDatabase
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -53,8 +57,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * - Test 2 (Sections 2 & 6): BUSINESS_REJECTED + Cloud Egress Denied never claims write success + zero DB write;
  *   encrypted local history in `paos_sessions.db` contains ZERO plaintext private text or API Key;
  *   history rename, read-only open (zero auto model call), and delete NEVER clears PendingWriteJournal.
- * - Test 3 (Section 7): Voice input permission denied, unavailable service graceful degradation,
- *   on-device transcript fills composer WITHOUT auto-sending, and cancel resets cleanly.
+ * - Test 3: The current text/IME composer requests no recording permission. An IME draft must
+ *   not be sent until the user submits it; cancellation discards it without creating a message.
  */
 @RunWith(AndroidJUnit4::class)
 class Phase34SessionHistoryStreamingAndVoiceE2eTest {
@@ -106,12 +110,12 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
             val notes = app.gateway.apps.value.first { it.appId == "paos.notes" }
             val todo = app.gateway.apps.value.first { it.appId == "paos.todo" }
             val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
-            app.gateway.permissionStore.grant(notes.identity, "notes.read")
-            app.gateway.permissionStore.grant(notes.identity, "notes.write")
-            app.gateway.permissionStore.grant(todo.identity, "todo.read")
-            app.gateway.permissionStore.grant(todo.identity, "todo.write")
-            app.gateway.permissionStore.grant(cal.identity, "calendar.read")
-            app.gateway.permissionStore.grant(cal.identity, "calendar.write")
+            app.userSetLocalAppPermission(notes.identity, "notes.read", true).getOrThrow()
+            app.userSetLocalAppPermission(notes.identity, "notes.write", true).getOrThrow()
+            app.userSetLocalAppPermission(todo.identity, "todo.read", true).getOrThrow()
+            app.userSetLocalAppPermission(todo.identity, "todo.write", true).getOrThrow()
+            app.userSetLocalAppPermission(cal.identity, "calendar.read", true).getOrThrow()
+            app.userSetLocalAppPermission(cal.identity, "calendar.write", true).getOrThrow()
 
             val nRes = app.gateway.callTool(
                 "paos.notes",
@@ -219,10 +223,12 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
             val notes = app.gateway.apps.value.first { it.appId == "paos.notes" }
             val todo = app.gateway.apps.value.first { it.appId == "paos.todo" }
             val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
-            app.cloudEgressStore.revokeAll()
-            listOf(notes, todo, cal).forEach { a ->
-                app.cloudEgressStore.grant(a.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
-                app.cloudEgressStore.grant(a.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY)
+            runBlocking {
+                app.userRevokeAllCloudEgress().getOrThrow()
+                listOf(notes, todo, cal).forEach { a ->
+                    app.userSetCloudEgress(a.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
+                    app.userSetCloudEgress(a.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY, true).getOrThrow()
+                }
             }
             app.sessionController.startNewChat()
 
@@ -310,8 +316,8 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
         runBlocking {
             app.gateway.rescanApps()
             val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
-            app.gateway.permissionStore.grant(cal.identity, "calendar.read")
-            app.gateway.permissionStore.grant(cal.identity, "calendar.write")
+            app.userSetLocalAppPermission(cal.identity, "calendar.read", true).getOrThrow()
+            app.userSetLocalAppPermission(cal.identity, "calendar.write", true).getOrThrow()
             val seed = app.gateway.callTool(
                 "paos.calendar",
                 "calendar.create",
@@ -352,7 +358,7 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
                 streamingEnabled = false
             )
             app.modelConfigStore.saveConfig(cfg, newApiKey = apiKeySecret)
-            app.cloudEgressStore.revokeAll()
+            runBlocking { app.userRevokeAllCloudEgress().getOrThrow() }
             app.sessionController.startNewChat()
 
             composeRule.onNodeWithTag("tab_chat").performClick()
@@ -460,5 +466,24 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
         } finally {
             mockServer.close()
         }
+    }
+
+    @Test
+    fun test3ImeDraftRequiresExplicitSendAndNoMicrophonePermission() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PhoneAgentApplication
+        val info = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
+        assertFalse(Manifest.permission.RECORD_AUDIO in info.requestedPermissions.orEmpty())
+        app.sessionController.startNewChat()
+        val draft = "P34_PRIVATE_IME_DRAFT"
+        val composer = composeRule.onNodeWithTag("input_chat_message")
+        val send = composeRule.onNodeWithTag("btn_send_chat")
+        send.assertIsNotEnabled()
+        composer.performTextInput(draft)
+        composer.assertTextContains(draft)
+        send.assertIsEnabled()
+        assertTrue(app.sessionController.messages.value.isEmpty())
+        composer.performTextClearance()
+        send.assertIsNotEnabled()
+        assertTrue(app.sessionController.messages.value.isEmpty())
     }
 }

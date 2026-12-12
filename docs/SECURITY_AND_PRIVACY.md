@@ -1,4 +1,4 @@
-# PAOS Phase 1 Security & Privacy Model
+# PAOS Security & Privacy Model
 
 Phase 1 (`v0.2.0`) introduces cloud LLM reasoning to `com.paos.phoneagent` while strictly preserving all Phase 0 & Phase 0.1 cross-APP isolation boundaries and keeping `com.paos.notes` completely offline.
 
@@ -225,3 +225,13 @@ Every `SideEffect.WRITE` tool call requested by the model requires explicit huma
   - Simple Mode hides non-essential technical diagnostics, never security risk notices: the Full Autonomous warning banner remains visibly displayed in Chat with one-tap access to Execution Authority settings, while Auto-Write displays a compact status indicator.
 - **Scope Boundaries Preserved**:
   - Execution Authority applies exclusively to foreground `local:agent` calls. Paired remote device RPCs, Manual Debug Console calls, and `ProactiveTaskEngine` background tasks remain completely isolated under their own independent authorization, approval, and idempotency guarantees.
+
+## 17. Phase 3.8.3 (`v0.4.8.3`): revocation and legacy recovery
+
+This section supersedes §16's historical migration rule. The level selected at upgrade is **not** evidence of who granted access. Schema 1 could infer `USER_GRANTED` from raw storage, so its ambiguous grants also require fresh confirmation. A verified schema 2 grant is preserved only while its scope and underlying record agree.
+
+- **Startup**: Deny access until all three stores have been enumerated. Persist the plan (`REVOKING`), remove unverifiable and old automatic grants, persist `VERIFYING`, enumerate again, then commit `COMPLETED`. Every launch reconciles actual storage, including partially completed and previously initialized installations. Verified legacy keys remain denial records, not usable grants. `BACKGROUND_TASK` rows are not foreground grants and are not removed by this migration.
+- **User actions**: `PermissionCoordinator` serializes authority changes, user mutations, and automatic grants on the ledger mutex. A queued revoke immediately invalidates in-flight permission epochs. Before changing the underlying store, record the source or denial and a pending mutation. Require a successful store write, verification and final commit before reporting success. An explicit grant after a bulk revoke makes an exception only for that exact key.
+- **Recovery**: Production uses a second private preferences file with a pending marker and SHA-256 digest of the committed ledger. This detects torn updates, invalid JSON, and missing or mismatched files; it is not an authentication mechanism against an attacker controlling app storage. Failed writes do not publish an uncommitted preferences map. When origin or denials cannot be reconstructed, recovery requires explicit grants even for absent keys. Unreadable stores or failed verification keep access closed.
+- **Use**: Gateway discovery and dispatch intersect live grants with the ledger. Full Autonomous is limited to verified local first-party identities. Cloud calls require a current provider, APP scope, live identity, and either explicit persistent authority or permission scoped to that run. Memory is checked by ID, revision, provider, active status, classification and secret guard; historical derivatives require valid provenance. The HTTP writer checks again for streaming and non-streaming calls. A background task must still pass its own task/revision/scope checks; the foreground ledger cannot grant it access.
+- **Limits**: No revocation can retract data already transmitted or undo an operation already accepted by another APP. The files are independent writes, not independent disks. If all durable media fail before any evidence changes, a later process cannot distinguish that failure from the prior unchanged installation. Runtime denial and warnings still apply; no cross-restart guarantee is made in this case.

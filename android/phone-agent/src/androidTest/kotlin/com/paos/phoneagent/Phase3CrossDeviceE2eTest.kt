@@ -73,6 +73,7 @@ class Phase3CrossDeviceE2eTest {
         // Navigate to Settings -> Device Management and verify Phone Network Server is OFF by default!
         assertFalse("Phone Network Server MUST be OFF by default", app.phoneNetworkServer.isRunning.value)
         composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.onNodeWithTag("header_settings_devices").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("btn_open_devices").fetchSemanticsNodes().isNotEmpty()
         }
@@ -129,11 +130,13 @@ class Phase3CrossDeviceE2eTest {
         }
         val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
         val todoApp = gateway.apps.value.first { it.appId == "paos.todo" }
-        gateway.permissionStore.grant(notesApp.identity, "notes.read")
-        gateway.permissionStore.grant(notesApp.identity, "notes.write")
-        gateway.permissionStore.grant(todoApp.identity, "todo.read")
-        gateway.permissionStore.grant(todoApp.identity, "todo.write")
-        app.cloudEgressStore.revokeAll()
+        runBlocking {
+            app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
+            app.userSetLocalAppPermission(notesApp.identity, "notes.write", true).getOrThrow()
+            app.userSetLocalAppPermission(todoApp.identity, "todo.read", true).getOrThrow()
+            app.userSetLocalAppPermission(todoApp.identity, "todo.write", true).getOrThrow()
+            app.userRevokeAllCloudEgress().getOrThrow()
+        }
         session.startNewChat()
 
         val macPeer = app.deviceTrustStore.peers.value.firstOrNull { it.deviceType.name == "MAC_DESKTOP" }
@@ -183,9 +186,11 @@ class Phase3CrossDeviceE2eTest {
 
             // === 1. Verify Cloud Egress CANNOT be bypassed for Mac remote data! ===
             // Grant Notes & Todo cloud egress, keep Mac cloud egress strictly OFF!
-            app.cloudEgressStore.grant(notesApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
-            app.cloudEgressStore.grant(todoApp.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY)
-            app.cloudEgressStore.grant(todoApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
+            runBlocking {
+                app.userSetCloudEgress(notesApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
+                app.userSetCloudEgress(todoApp.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY, true).getOrThrow()
+                app.userSetCloudEgress(todoApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
+            }
 
             scenario.set(1)
             turn.set(0)
@@ -210,7 +215,7 @@ class Phase3CrossDeviceE2eTest {
             assertTrue(egressReqs[1].body.contains("CLOUD_EGRESS_DENIED"))
 
             // === 2. Full Scenario C: Mac (mTLS) -> Todo x2 (Binder) -> Notes x1 (Binder) ===
-            app.cloudEgressStore.grant(macGrantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
+            runBlocking { app.userSetCloudEgress(macGrantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow() }
             scenario.set(2)
             turn.set(0)
             val beforeScenarioC = mockLlm.capturedRequests.size
@@ -291,10 +296,12 @@ class Phase3CrossDeviceE2eTest {
         }
         val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
         val todoApp = gateway.apps.value.first { it.appId == "paos.todo" }
-        gateway.permissionStore.grant(notesApp.identity, "notes.read")
-        gateway.permissionStore.grant(notesApp.identity, "notes.write")
-        gateway.permissionStore.grant(todoApp.identity, "todo.read")
-        gateway.permissionStore.grant(todoApp.identity, "todo.write")
+        runBlocking {
+            app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
+            app.userSetLocalAppPermission(notesApp.identity, "notes.write", true).getOrThrow()
+            app.userSetLocalAppPermission(todoApp.identity, "todo.read", true).getOrThrow()
+            app.userSetLocalAppPermission(todoApp.identity, "todo.write", true).getOrThrow()
+        }
 
         val macPeer = app.deviceTrustStore.peers.value.firstOrNull { it.deviceType.name == "MAC_DESKTOP" }
         assertNotNull("Paired Mac peer must exist", macPeer)

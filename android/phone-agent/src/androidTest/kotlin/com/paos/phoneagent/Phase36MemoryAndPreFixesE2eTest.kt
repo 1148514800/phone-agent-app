@@ -99,23 +99,7 @@ class Phase36MemoryAndPreFixesE2eTest {
         app.memorySettingsStore.setMemoryEnabled(true)
         runBlocking {
             app.proactiveTaskEngine.setGlobalPaused(false)
-            app.gateway.rescanApps()
-            for (a in app.gateway.apps.value) {
-                when (a.appId) {
-                    "paos.notes" -> {
-                        app.gateway.permissionStore.grant(a.identity, "notes.read")
-                        app.gateway.permissionStore.grant(a.identity, "notes.write")
-                    }
-                    "paos.todo" -> {
-                        app.gateway.permissionStore.grant(a.identity, "todo.read")
-                        app.gateway.permissionStore.grant(a.identity, "todo.write")
-                    }
-                    "paos.calendar" -> {
-                        app.gateway.permissionStore.grant(a.identity, "calendar.read")
-                        app.gateway.permissionStore.grant(a.identity, "calendar.write")
-                    }
-                }
-            }
+            app.grantFirstPartyReadWriteForTest()
         }
     }
 
@@ -275,7 +259,7 @@ class Phase36MemoryAndPreFixesE2eTest {
             )
             app.modelConfigStore.saveConfig(cfg, "sk-p36-stream-rev-$suffix").getOrThrow()
             val fp = cfg.computeFingerprint()
-            app.cloudEgressStore.grant(notesApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
+            runBlocking { app.userSetCloudEgress(notesApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow() }
 
             app.sessionController.startNewChat()
             app.sessionController.sendMessage("Summarize my private notes streaming test $suffix")
@@ -284,7 +268,7 @@ class Phase36MemoryAndPreFixesE2eTest {
             assertNotNull(activeConv)
 
             // Revoke cloud egress WHILE streaming is in-flight!
-            app.cloudEgressStore.revoke(notesApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
+            runBlocking { app.userSetCloudEgress(notesApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, false).getOrThrow() }
             releaseStreamLatch.countDown()
 
             composeRule.waitUntil(8_000L) {
@@ -346,7 +330,7 @@ class Phase36MemoryAndPreFixesE2eTest {
 
         // 3. Scenario B: Conflict detection + Update invalidates old r1 foreground & background grants!
         runBlocking {
-            app.memoryLifecycleManager.grantForegroundCloudAccess(created.memoryId, "fp-scen-b").getOrThrow()
+            app.userSetMemoryCloudAccess(created.memoryId, "fp-scen-b", true, created.revision).getOrThrow()
             assertEquals(1, app.memoryRepository.listGrantsForMemory(created.memoryId).size)
 
             val cand = MemoryExtractor.extractCandidateFromUserInstruction("我现在更喜欢早上跑步")!!
@@ -438,13 +422,15 @@ class Phase36MemoryAndPreFixesE2eTest {
             val cfg = ModelProviderConfig("MockScenA", srv.baseUrl, "mock-scen-a", streamingEnabled = false, allowInsecureHttpForTests = true)
             app.modelConfigStore.saveConfig(cfg, "sk-p36-scen-a-$suffix").getOrThrow()
             val fp = cfg.computeFingerprint()
-            app.cloudEgressStore.grant(calApp.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY)
-            app.cloudEgressStore.grant(calApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
+            runBlocking {
+                app.userSetCloudEgress(calApp.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY, true).getOrThrow()
+                app.userSetCloudEgress(calApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
+            }
 
             // Authorize BOTH memories for foreground cloud so we prove ONLY the relevant memory is sent!
             runBlocking {
-                app.memoryLifecycleManager.grantForegroundCloudAccess(runMem.memoryId, fp).getOrThrow()
-                app.memoryLifecycleManager.grantForegroundCloudAccess(unrelatedMem.memoryId, fp).getOrThrow()
+                app.userSetMemoryCloudAccess(runMem.memoryId, fp, true, runMem.revision).getOrThrow()
+                app.userSetMemoryCloudAccess(unrelatedMem.memoryId, fp, true, unrelatedMem.revision).getOrThrow()
             }
 
             // Start fresh cross-session chat
@@ -509,7 +495,7 @@ class Phase36MemoryAndPreFixesE2eTest {
             val cfg = ModelProviderConfig("MockScenC", server.baseUrl, "mock-scen-c", streamingEnabled = true, allowInsecureHttpForTests = true)
             app.modelConfigStore.saveConfig(cfg, "sk-p36-scen-c-$suffix").getOrThrow()
             val fp = cfg.computeFingerprint()
-            runBlocking { app.memoryLifecycleManager.grantForegroundCloudAccess(mem.memoryId, fp).getOrThrow() }
+            runBlocking { app.userSetMemoryCloudAccess(mem.memoryId, fp, true, mem.revision).getOrThrow() }
 
             app.sessionController.startNewChat()
             app.sessionController.sendMessage("请结合我的项目架构记忆给出下一步建议")
@@ -593,7 +579,7 @@ class Phase36MemoryAndPreFixesE2eTest {
             val fp = cfg.computeFingerprint()
 
             // Grant fgOnlyMem ONLY to foreground chat -> MUST NOT leak into background task!
-            runBlocking { app.memoryLifecycleManager.grantForegroundCloudAccess(fgOnlyMem.memoryId, fp).getOrThrow() }
+            runBlocking { app.userSetMemoryCloudAccess(fgOnlyMem.memoryId, fp, true, fgOnlyMem.revision).getOrThrow() }
 
             val now = System.currentTimeMillis()
             val taskId = "p36-wm-briefing-$suffix"

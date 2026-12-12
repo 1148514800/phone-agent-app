@@ -3,6 +3,7 @@ package com.paos.phoneagent.session
 import com.paos.agent.core.ApprovalGate
 import com.paos.agent.core.ApprovalReceipt
 import com.paos.agent.core.ApprovalRequest
+import com.paos.phoneagent.security.AutonomousGrantLedger
 import com.paos.phoneagent.ui.ExecutionAuthorityLevel
 import com.paos.protocol.SideEffect
 import com.paos.transport.https.CrossDeviceEgressPrompt
@@ -47,9 +48,12 @@ class SharedUiInteractionCoordinator(
     override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
         val isLocalAgent = request.callerNamespace == "local:agent" ||
             request.callerNamespace.startsWith("local:agent:")
-        if (isLocalAgent) {
+        if (isLocalAgent && request.trustRef.isLocalBinderTransport) {
             when (authorityLevelProvider()) {
-                ExecutionAuthorityLevel.FULL_AUTONOMOUS -> return request.approve()
+                ExecutionAuthorityLevel.FULL_AUTONOMOUS -> {
+                    val identity = AutonomousGrantLedger.parseIdentity(request.trustRef.grantScopeKey)
+                    if (identity != null && AutonomousGrantLedger.isFirstPartyIdentity(identity)) return request.approve()
+                }
                 ExecutionAuthorityLevel.AUTO_APPROVE_WRITES -> {
                     if (request.sideEffect == SideEffect.WRITE) return request.approve()
                 }

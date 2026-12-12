@@ -97,7 +97,7 @@
       "id": "CV-08-tool-not-found",
       "description": "Unknown tool name returns TOOL_NOT_FOUND",
       "grantedPermissions": ["notes.read", "notes.write"],
-      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-8\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.delete\",\"arguments\":{}}}",
+      "rawRequest": "{\"jsonrpc\":\"2.0\",\"id\":\"cv-8\",\"method\":\"tools/call\",\"params\":{\"protocolVersion\":\"0.1\",\"name\":\"notes.unknown_conformance_tool\",\"arguments\":{}}}",
       "expect": {
         "id": "cv-8",
         "isError": true,

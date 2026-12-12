@@ -84,15 +84,15 @@ class Phase33CalendarAndTriAppE2eTest {
         assertNotNull("Todo must be discovered", todo)
         assertNotNull("Calendar must be auto-discovered by PhoneGateway", cal)
         assertEquals(
-            setOf("calendar.list", "calendar.get", "calendar.create", "calendar.update"),
+            setOf("calendar.list", "calendar.get", "calendar.create", "calendar.update", "calendar.delete"),
             cal!!.tools.map { it.name }.toSet()
         )
 
         // Revoke all Calendar perms & confirm Notes/Todo grants remain unaffected
-        app.gateway.permissionStore.grant(notes!!.identity, "notes.read")
-        app.gateway.permissionStore.grant(todo!!.identity, "todo.read")
-        app.gateway.permissionStore.revokeAll(cal.identity)
-        app.cloudEgressStore.revokeAll()
+        app.userSetLocalAppPermission(notes!!.identity, "notes.read", true).getOrThrow()
+        app.userSetLocalAppPermission(todo!!.identity, "todo.read", true).getOrThrow()
+        app.userRevokeAllLocalAppPermissions(cal.identity).getOrThrow()
+        app.userRevokeAllCloudEgress().getOrThrow()
 
         // Calendar read MUST be denied when calendar.read is revoked, while Notes read still succeeds
         val deniedCal = app.gateway.callTool(
@@ -143,8 +143,8 @@ class Phase33CalendarAndTriAppE2eTest {
         runBlocking {
             app.gateway.rescanApps()
             val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
-            app.gateway.permissionStore.grant(cal.identity, "calendar.read")
-            app.gateway.permissionStore.grant(cal.identity, "calendar.write")
+            app.userSetLocalAppPermission(cal.identity, "calendar.read", true).getOrThrow()
+            app.userSetLocalAppPermission(cal.identity, "calendar.write", true).getOrThrow()
             // Seed an existing 10:00-11:00 event on targetDate
             val seed = app.gateway.callTool(
                 "paos.calendar",
@@ -180,8 +180,10 @@ class Phase33CalendarAndTriAppE2eTest {
             app.modelConfigStore.saveConfig(cfg, newApiKey = "sk-scen-a")
             val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
             val fp = cfg.computeFingerprint()
-            app.cloudEgressStore.grant(cal.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
-            app.cloudEgressStore.grant(cal.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY)
+            runBlocking {
+                app.userSetCloudEgress(cal.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
+                app.userSetCloudEgress(cal.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY, true).getOrThrow()
+            }
             app.sessionController.startNewChat()
 
             composeRule.onNodeWithTag("tab_chat").performClick()
@@ -248,12 +250,12 @@ class Phase33CalendarAndTriAppE2eTest {
             val notes = app.gateway.apps.value.first { it.appId == "paos.notes" }
             val todo = app.gateway.apps.value.first { it.appId == "paos.todo" }
             val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
-            app.gateway.permissionStore.grant(notes.identity, "notes.read")
-            app.gateway.permissionStore.grant(notes.identity, "notes.write")
-            app.gateway.permissionStore.grant(todo.identity, "todo.read")
-            app.gateway.permissionStore.grant(todo.identity, "todo.write")
-            app.gateway.permissionStore.grant(cal.identity, "calendar.read")
-            app.gateway.permissionStore.grant(cal.identity, "calendar.write")
+            app.userSetLocalAppPermission(notes.identity, "notes.read", true).getOrThrow()
+            app.userSetLocalAppPermission(notes.identity, "notes.write", true).getOrThrow()
+            app.userSetLocalAppPermission(todo.identity, "todo.read", true).getOrThrow()
+            app.userSetLocalAppPermission(todo.identity, "todo.write", true).getOrThrow()
+            app.userSetLocalAppPermission(cal.identity, "calendar.read", true).getOrThrow()
+            app.userSetLocalAppPermission(cal.identity, "calendar.write", true).getOrThrow()
 
             val createdTodo = app.gateway.callTool(
                 "paos.todo",
@@ -299,11 +301,13 @@ class Phase33CalendarAndTriAppE2eTest {
             val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
             // Allow read egress for Notes/Todo/Calendar + summary egress for Notes,
             // but KEEP Calendar APP_SUMMARY egress OFF so we can DENY return data on calendar__create (Fix 10.1)!
-            app.cloudEgressStore.revokeAll()
-            app.cloudEgressStore.grant(notes.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
-            app.cloudEgressStore.grant(notes.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY)
-            app.cloudEgressStore.grant(todo.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
-            app.cloudEgressStore.grant(cal.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
+            runBlocking {
+                app.userRevokeAllCloudEgress().getOrThrow()
+                app.userSetCloudEgress(notes.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
+                app.userSetCloudEgress(notes.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY, true).getOrThrow()
+                app.userSetCloudEgress(todo.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
+                app.userSetCloudEgress(cal.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
+            }
             app.sessionController.startNewChat()
 
             composeRule.onNodeWithTag("tab_chat").performClick()
@@ -386,10 +390,10 @@ class Phase33CalendarAndTriAppE2eTest {
             app.gateway.rescanApps()
             val notes = app.gateway.apps.value.first { it.appId == "paos.notes" }
             val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
-            app.gateway.permissionStore.grant(notes.identity, "notes.read")
-            app.gateway.permissionStore.grant(notes.identity, "notes.write")
-            app.gateway.permissionStore.grant(cal.identity, "calendar.read")
-            app.gateway.permissionStore.grant(cal.identity, "calendar.write")
+            app.userSetLocalAppPermission(notes.identity, "notes.read", true).getOrThrow()
+            app.userSetLocalAppPermission(notes.identity, "notes.write", true).getOrThrow()
+            app.userSetLocalAppPermission(cal.identity, "calendar.read", true).getOrThrow()
+            app.userSetLocalAppPermission(cal.identity, "calendar.write", true).getOrThrow()
         }
 
         // Part A (Scenario D): Approve 1st write (Calendar), DENY 2nd write (Notes)
@@ -410,7 +414,7 @@ class Phase33CalendarAndTriAppE2eTest {
             app.modelConfigStore.saveConfig(cfg, newApiKey = "sk-scen-d")
             val fp = cfg.computeFingerprint()
             val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
-            app.cloudEgressStore.grant(cal.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY)
+            runBlocking { app.userSetCloudEgress(cal.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY, true).getOrThrow() }
             app.sessionController.startNewChat()
 
             composeRule.onNodeWithTag("tab_chat").performClick()
@@ -492,6 +496,7 @@ class Phase33CalendarAndTriAppE2eTest {
 
         // 2. Navigate to SettingsTab, type unsaved drafts (providerName, modelId, API Key)
         composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.onNodeWithTag("header_settings_models").performScrollTo().performClick()
         composeRule.waitUntil(5_000L) {
             composeRule.onAllNodesWithTag("input_provider_name").fetchSemanticsNodes().isNotEmpty()
         }
@@ -502,6 +507,7 @@ class Phase33CalendarAndTriAppE2eTest {
         composeRule.onNodeWithTag("input_api_key").performScrollTo().performTextInput("sk-ram-only-draft-999")
 
         // 3. Switch language to Simplified Chinese -> Activity recreates!
+        composeRule.onNodeWithTag("header_settings_appearance").performScrollTo().performClick()
         composeRule.onNodeWithTag("option_lang_zh_cn").performScrollTo().performClick()
         composeRule.waitUntil(5_000L) {
             composeRule.onAllNodesWithText("应用语言").fetchSemanticsNodes().isNotEmpty()

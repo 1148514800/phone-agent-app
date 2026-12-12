@@ -60,6 +60,7 @@ class Phase1AgentE2eUiTest {
 
         // 2. Open Settings tab and configure HTTPS model + API Key via UI
         composeRule.onNodeWithTag("tab_settings").performClick()
+        composeRule.onNodeWithTag("header_settings_models").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("input_base_url").fetchSemanticsNodes().isNotEmpty()
         }
@@ -129,9 +130,11 @@ class Phase1AgentE2eUiTest {
         val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
 
         // Grant local notes.write + notes.read, keep Cloud Egress strictly OFF!
-        gateway.permissionStore.grant(notesApp.identity, "notes.write")
-        gateway.permissionStore.grant(notesApp.identity, "notes.read")
-        app.cloudEgressStore.revokeAll()
+        runBlocking {
+            app.userSetLocalAppPermission(notesApp.identity, "notes.write", true).getOrThrow()
+            app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
+            app.userRevokeAllCloudEgress().getOrThrow()
+        }
         session.startNewChat()
 
         val scenario = AtomicInteger(0) // 1=approve-create, 2=reject-create, 3=egress-deny-get, 4=revoked-chat
@@ -280,7 +283,7 @@ class Phase1AgentE2eUiTest {
             assertTrue(egressPhaseRequests[1].body.contains("CLOUD_EGRESS_DENIED"))
 
             // === Scenario 4: Revoke local permissions -> Next model turn receives ZERO tools ===
-            gateway.permissionStore.revokeAll(notesApp.identity)
+            runBlocking { app.userRevokeAllLocalAppPermissions(notesApp.identity).getOrThrow() }
             scenario.set(4)
             turnInScenario.set(0)
             val beforeRevokedCount = server.capturedRequests.size
@@ -317,9 +320,11 @@ class Phase1AgentE2eUiTest {
             gateway.apps.value.any { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED }
         }
         val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
-        gateway.permissionStore.grant(notesApp.identity, "notes.read")
-        gateway.permissionStore.grant(notesApp.identity, "notes.write")
-        app.cloudEgressStore.revokeAll()
+        runBlocking {
+            app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
+            app.userSetLocalAppPermission(notesApp.identity, "notes.write", true).getOrThrow()
+            app.userRevokeAllCloudEgress().getOrThrow()
+        }
         session.startNewChat()
 
         // Create a real note in Notes APP over Binder with a unique private marker
@@ -362,11 +367,14 @@ class Phase1AgentE2eUiTest {
                 val cfgB = ModelProviderConfig("ModelB", serverB.baseUrl, "model-b", allowInsecureHttpForTests = true)
 
                 assertTrue(app.modelConfigStore.saveConfig(cfgA, "sk-key-a").isSuccess)
-                app.cloudEgressStore.grant(
-                    notesApp.identity.grantScopeKey,
-                    cfgA.computeFingerprint(),
-                    com.paos.agent.core.CloudEgressDataScope.PRIVATE_CONTENT
-                )
+                runBlocking {
+                    app.userSetCloudEgress(
+                        notesApp.identity.grantScopeKey,
+                        cfgA.computeFingerprint(),
+                        com.paos.agent.core.CloudEgressDataScope.PRIVATE_CONTENT,
+                        granted = true
+                    ).getOrThrow()
+                }
 
                 // 1. Model A reads & summarizes private note
                 session.sendMessage("Read my IsolationNote")
@@ -397,11 +405,14 @@ class Phase1AgentE2eUiTest {
                 }
 
                 // Revoke PRIVATE_CONTENT for Model A
-                app.cloudEgressStore.revoke(
-                    notesApp.identity.grantScopeKey,
-                    cfgA.computeFingerprint(),
-                    com.paos.agent.core.CloudEgressDataScope.PRIVATE_CONTENT
-                )
+                runBlocking {
+                    app.userSetCloudEgress(
+                        notesApp.identity.grantScopeKey,
+                        cfgA.computeFingerprint(),
+                        com.paos.agent.core.CloudEgressDataScope.PRIVATE_CONTENT,
+                        granted = false
+                    ).getOrThrow()
+                }
                 modeA.set(2)
                 val beforeRevokedA = serverA.capturedRequests.size
                 session.sendMessage("Repeat what you just read")
@@ -426,8 +437,10 @@ class Phase1AgentE2eUiTest {
                 )
 
                 app.modelConfigStore.clearAll()
-                app.cloudEgressStore.revokeAll()
-                gateway.permissionStore.revokeAll(notesApp.identity)
+                runBlocking {
+                    app.userRevokeAllCloudEgress().getOrThrow()
+                    app.userRevokeAllLocalAppPermissions(notesApp.identity).getOrThrow()
+                }
             }
         }
     }

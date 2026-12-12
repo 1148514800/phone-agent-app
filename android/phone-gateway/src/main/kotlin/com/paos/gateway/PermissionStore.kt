@@ -1,6 +1,7 @@
 package com.paos.gateway
 
 import android.content.Context
+import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,6 +14,8 @@ import kotlinx.serialization.json.Json
  * Keys MUST be [TrustedAppIdentity.grantScopeKey] (never bare self-declared appId).
  */
 interface PermissionStore {
+    /** An unreadable snapshot must not be mistaken for an empty install during migration. */
+    val loadFailed: Boolean get() = false
     val grants: StateFlow<Map<String, Set<String>>>
     fun grantedFor(identity: TrustedAppIdentity): Set<String>
     fun isGranted(identity: TrustedAppIdentity, permission: String): Boolean
@@ -53,15 +56,27 @@ class InMemoryPermissionStore : PermissionStore {
     }
 }
 
-class SharedPrefsPermissionStore(context: Context) : PermissionStore {
-    private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+class SharedPrefsPermissionStore internal constructor(openPrefs: () -> SharedPreferences) : PermissionStore {
+    constructor(context: Context) : this({
+        val appContext = context.applicationContext
+        // Purge unbound v0.1.0 grants; never migrate them to identity-scoped permissions.
+        purgeLegacyPrefs(appContext, LEGACY_PREFS_NAME)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    })
+
+    private val prefs: SharedPreferences?
+    override val loadFailed: Boolean get() = prefs == null
     private val _grants: MutableStateFlow<Map<String, Set<String>>>
 
     init {
-        // Phase 1 (4.4): Purge legacy v0.1.0 unbound appId permission file; NEVER migrate it to v2.
-        purgeLegacyPrefs(appContext, LEGACY_PREFS_NAME)
-        _grants = MutableStateFlow(loadAll())
+        val loaded = try {
+            val opened = openPrefs()
+            opened to loadAll(opened)
+        } catch (_: Exception) {
+            null
+        }
+        prefs = loaded?.first
+        _grants = MutableStateFlow(loaded?.second.orEmpty())
     }
 
     override val grants: StateFlow<Map<String, Set<String>>> = _grants.asStateFlow()
@@ -72,49 +87,57 @@ class SharedPrefsPermissionStore(context: Context) : PermissionStore {
     override fun isGranted(identity: TrustedAppIdentity, permission: String): Boolean =
         permission in grantedFor(identity)
 
-    override fun grant(identity: TrustedAppIdentity, permission: String) {
-        val scopeKey = identity.grantScopeKey
-        val updated = _grants.value.toMutableMap()
-        val set = updated[scopeKey].orEmpty() + permission
-        updated[scopeKey] = set
-        prefs.edit().putStringSet(prefKey(scopeKey), set).commit()
-        _grants.value = updated
-    }
+    override fun grant(identity: TrustedAppIdentity, permission: String) =
+        update(identity) { it + permission }
 
-    override fun revoke(identity: TrustedAppIdentity, permission: String) {
+    override fun revoke(identity: TrustedAppIdentity, permission: String) =
+        update(identity) { it - permission }
+
+    override fun revokeAll(identity: TrustedAppIdentity) = update(identity) { emptySet() }
+
+    @Synchronized
+    private fun update(identity: TrustedAppIdentity, transform: (Set<String>) -> Set<String>) {
+        val storage = checkNotNull(prefs) { "Cannot mutate unreadable permission store" }
         val scopeKey = identity.grantScopeKey
-        val updated = _grants.value.toMutableMap()
-        val set = updated[scopeKey].orEmpty() - permission
-        if (set.isEmpty()) {
-            updated.remove(scopeKey)
-            prefs.edit().remove(prefKey(scopeKey)).commit()
-        } else {
-            updated[scopeKey] = set
-            prefs.edit().putStringSet(prefKey(scopeKey), set).commit()
+        val current = _grants.value
+        val previous = current[scopeKey].orEmpty()
+        val next = transform(previous)
+        validateGrant(scopeKey, next)
+        fun persist(permissions: Set<String>) {
+            val editor = storage.edit()
+            if (permissions.isEmpty()) editor.remove(prefKey(scopeKey))
+            else editor.putStringSet(prefKey(scopeKey), permissions)
+            check(editor.commit()) { "Failed to persist permission change" }
         }
-        _grants.value = updated
+
+        try {
+            persist(next)
+        } catch (failure: Exception) {
+            // Android can mutate its in-process map before commit() fails. Restore the key so a
+            // later unrelated successful commit cannot flush the failed grant to disk.
+            runCatching { persist(previous) }.exceptionOrNull()?.let { failure.addSuppressed(it) }
+            throw failure
+        }
+        _grants.value = if (next.isEmpty()) current - scopeKey else current + (scopeKey to next)
     }
 
-    override fun revokeAll(identity: TrustedAppIdentity) {
-        val scopeKey = identity.grantScopeKey
-        val updated = _grants.value.toMutableMap()
-        updated.remove(scopeKey)
-        prefs.edit().remove(prefKey(scopeKey)).commit()
-        _grants.value = updated
-    }
-
-    private fun loadAll(): Map<String, Set<String>> {
+    private fun loadAll(prefs: SharedPreferences): Map<String, Set<String>> {
         val result = mutableMapOf<String, Set<String>>()
         for ((key, value) in prefs.all) {
-            if (key.startsWith(PREFIX) && value is Set<*>) {
-                val scopeKey = key.removePrefix(PREFIX)
-                val perms = value.filterIsInstance<String>().toSet()
-                if (perms.isNotEmpty()) {
-                    result[scopeKey] = perms
-                }
-            }
+            if (!key.startsWith(PREFIX)) continue
+            val scopeKey = key.removePrefix(PREFIX)
+            check(value is Set<*>)
+            val perms = value.mapTo(mutableSetOf()) { it as String }
+            validateGrant(scopeKey, perms)
+            if (perms.isNotEmpty()) result[scopeKey] = perms
         }
         return result
+    }
+
+    private fun validateGrant(scopeKey: String, permissions: Set<String>) {
+        val parts = scopeKey.split('|')
+        require(parts.size == 4 && parts.none { it.isBlank() })
+        require(permissions.all { it.isNotBlank() && '|' !in it })
     }
 
     private fun prefKey(scopeKey: String): String = "$PREFIX$scopeKey"

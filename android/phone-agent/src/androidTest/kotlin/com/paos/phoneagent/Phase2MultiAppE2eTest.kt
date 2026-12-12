@@ -67,35 +67,39 @@ class Phase2MultiAppE2eTest {
         val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
         val todoApp = gateway.apps.value.first { it.appId == "paos.todo" }
 
-        assertEquals(setOf("notes.create", "notes.list", "notes.get"), notesApp.tools.map { it.name }.toSet())
-        assertEquals(setOf("todo.create", "todo.list", "todo.get", "todo.complete"), todoApp.tools.map { it.name }.toSet())
+        assertEquals(setOf("notes.create", "notes.list", "notes.get", "notes.delete"), notesApp.tools.map { it.name }.toSet())
+        assertEquals(setOf("todo.create", "todo.list", "todo.get", "todo.complete", "todo.delete"), todoApp.tools.map { it.name }.toSet())
 
         // 2. Verify Phone Agent Apps tab displays BOTH apps and their available tools
         composeRule.onNodeWithTag("tab_apps").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("screen_apps").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("header_app_paos.notes"))
+        composeRule.onNodeWithTag("header_app_paos.notes").performClick()
         composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("txt_tools_paos.notes"))
         composeRule.onNodeWithTag("txt_tools_paos.notes").assertIsDisplayed()
+        composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("header_app_paos.todo"))
+        composeRule.onNodeWithTag("header_app_paos.todo").performClick()
         composeRule.onNodeWithTag("screen_apps").performScrollToNode(hasTestTag("txt_tools_paos.todo"))
         composeRule.onNodeWithTag("txt_tools_paos.todo").assertIsDisplayed()
 
         // 3. Verify strict permission isolation between Notes and Todo
         runBlocking {
-            gateway.permissionStore.revokeAll(notesApp.identity)
-            gateway.permissionStore.revokeAll(todoApp.identity)
+            app.userRevokeAllLocalAppPermissions(notesApp.identity).getOrThrow()
+            app.userRevokeAllLocalAppPermissions(todoApp.identity).getOrThrow()
 
             // Grant Notes ONLY -> Todo MUST be denied!
-            gateway.permissionStore.grant(notesApp.identity, "notes.read")
-            gateway.permissionStore.grant(notesApp.identity, "notes.write")
+            app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
+            app.userSetLocalAppPermission(notesApp.identity, "notes.write", true).getOrThrow()
             val deniedTodo = gateway.callTool("paos.todo", "todo.list", buildJsonObject {})
             assertTrue(deniedTodo.envelope.isError)
             assertEquals(AapErrorType.PERMISSION_DENIED.name, deniedTodo.envelope.error?.data?.errorType)
 
             // Revoke Notes, grant Todo ONLY -> Notes MUST be denied!
-            gateway.permissionStore.revokeAll(notesApp.identity)
-            gateway.permissionStore.grant(todoApp.identity, "todo.read")
-            gateway.permissionStore.grant(todoApp.identity, "todo.write")
+            app.userRevokeAllLocalAppPermissions(notesApp.identity).getOrThrow()
+            app.userSetLocalAppPermission(todoApp.identity, "todo.read", true).getOrThrow()
+            app.userSetLocalAppPermission(todoApp.identity, "todo.write", true).getOrThrow()
             val deniedNotes = gateway.callTool("paos.notes", "notes.list", buildJsonObject {})
             assertTrue(deniedNotes.envelope.isError)
             assertEquals(AapErrorType.PERMISSION_DENIED.name, deniedNotes.envelope.error?.data?.errorType)
@@ -138,7 +142,7 @@ class Phase2MultiAppE2eTest {
             assertTrue(comp2.envelope.isSuccess)
             assertTrue(comp2.envelope.result!!["output"]!!.jsonObject["alreadyCompleted"]!!.jsonPrimitive.boolean)
 
-            gateway.permissionStore.revokeAll(todoApp.identity)
+            app.userRevokeAllLocalAppPermissions(todoApp.identity).getOrThrow()
         }
     }
 
@@ -157,11 +161,13 @@ class Phase2MultiAppE2eTest {
         val notesApp = gateway.apps.value.first { it.appId == "paos.notes" }
         val todoApp = gateway.apps.value.first { it.appId == "paos.todo" }
 
-        gateway.permissionStore.grant(notesApp.identity, "notes.read")
-        gateway.permissionStore.grant(notesApp.identity, "notes.write")
-        gateway.permissionStore.grant(todoApp.identity, "todo.read")
-        gateway.permissionStore.grant(todoApp.identity, "todo.write")
-        app.cloudEgressStore.revokeAll()
+        runBlocking {
+            app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
+            app.userSetLocalAppPermission(notesApp.identity, "notes.write", true).getOrThrow()
+            app.userSetLocalAppPermission(todoApp.identity, "todo.read", true).getOrThrow()
+            app.userSetLocalAppPermission(todoApp.identity, "todo.write", true).getOrThrow()
+            app.userRevokeAllCloudEgress().getOrThrow()
+        }
         session.startNewChat()
 
         // Seed a project note in Notes APP + a private Todo in Todo APP over real Binder
@@ -246,10 +252,12 @@ class Phase2MultiAppE2eTest {
             val fp = cfg.computeFingerprint()
 
             // Grant Cloud Egress for BOTH Notes & Todo for Scenarios A–D
-            app.cloudEgressStore.grant(notesApp.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY)
-            app.cloudEgressStore.grant(notesApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
-            app.cloudEgressStore.grant(todoApp.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY)
-            app.cloudEgressStore.grant(todoApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
+            runBlocking {
+                app.userSetCloudEgress(notesApp.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY, true).getOrThrow()
+                app.userSetCloudEgress(notesApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
+                app.userSetCloudEgress(todoApp.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY, true).getOrThrow()
+                app.userSetCloudEgress(todoApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
+            }
 
             // === Scenario A: Notes -> Todo (2 consecutive approved todo.create writes) ===
             scenario.set(1)
@@ -345,7 +353,7 @@ class Phase2MultiAppE2eTest {
             }
 
             // === Scenario E: Per-APP Cloud Egress Isolation (Notes egress ON, Todo egress REVOKED!) ===
-            app.cloudEgressStore.revokeAllForApp(todoApp.identity.grantScopeKey)
+            runBlocking { app.userRevokeCloudEgressForApp(todoApp.identity.grantScopeKey).getOrThrow() }
             session.startNewChat()
             scenario.set(5)
             turn.set(0)
@@ -378,9 +386,11 @@ class Phase2MultiAppE2eTest {
             )
 
             app.modelConfigStore.clearAll()
-            app.cloudEgressStore.revokeAll()
-            gateway.permissionStore.revokeAll(notesApp.identity)
-            gateway.permissionStore.revokeAll(todoApp.identity)
+            runBlocking {
+                app.userRevokeAllCloudEgress().getOrThrow()
+                app.userRevokeAllLocalAppPermissions(notesApp.identity).getOrThrow()
+                app.userRevokeAllLocalAppPermissions(todoApp.identity).getOrThrow()
+            }
         }
     }
 
@@ -393,7 +403,7 @@ class Phase2MultiAppE2eTest {
         assertEquals(AppConnectionStatus.CONNECTED, notesApp!!.status)
         assertTrue("Todo should not be present after uninstall", apps.none { it.appId == "paos.todo" })
 
-        app.gateway.permissionStore.grant(notesApp.identity, "notes.read")
+        app.userSetLocalAppPermission(notesApp.identity, "notes.read", true).getOrThrow()
         val notesRes = app.gateway.callTool("paos.notes", "notes.list", buildJsonObject { put("limit", 10) })
         assertTrue("Notes call must succeed when Todo is absent", notesRes.envelope.isSuccess)
 
@@ -401,6 +411,6 @@ class Phase2MultiAppE2eTest {
         assertTrue(missingTodoRes.envelope.isError)
         assertEquals(AapErrorType.APP_UNAVAILABLE.name, missingTodoRes.envelope.error?.data?.errorType)
 
-        app.gateway.permissionStore.revokeAll(notesApp.identity)
+        app.userRevokeAllLocalAppPermissions(notesApp.identity).getOrThrow()
     }
 }

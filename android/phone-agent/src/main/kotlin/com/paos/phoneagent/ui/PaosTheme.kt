@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
 
 enum class ThemePreference(val storageId: String) {
     SYSTEM("system"),
@@ -92,6 +93,15 @@ class ThemeSettingsStore(
         _simpleMode.value = enabled
     }
 
+    // A failed SharedPreferences commit can still update its in-process map. A fresh
+    // nonce forces the next identical mode selection to perform a real disk write.
+    private fun persistAuthority(level: ExecutionAuthorityLevel): Boolean = runCatching {
+        prefs?.edit()
+            ?.putString(KEY_AUTHORITY_LEVEL, level.storageId)
+            ?.putString(KEY_AUTHORITY_NONCE, UUID.randomUUID().toString())
+            ?.commit() == true
+    }.getOrDefault(false)
+
     /**
      * Updates [ExecutionAuthorityLevel] with fail-closed persistence semantics (Phase 3.8.2 Section 4):
      * - Enabling FULL_AUTONOMOUS or AUTO_APPROVE_WRITES requires durable `commit() == true`;
@@ -106,25 +116,17 @@ class ThemeSettingsStore(
 
         if (isDowngradeFromFull) {
             // Immediately stop Full Autonomous execution BEFORE disk persistence completes
-            _authorityLevel.value = level
+            _authorityLevel.value = ExecutionAuthorityLevel.STANDARD
         }
 
-        val committed = try {
-            prefs?.edit()?.putString(KEY_AUTHORITY_LEVEL, level.storageId)?.commit() ?: true
-        } catch (_: Throwable) {
-            false
-        }
-
-        if (!committed) {
+        if (!persistAuthority(level)) {
             // Fail-closed: NEVER leave FULL_AUTONOMOUS enabled when persistence fails!
             _authorityLevel.value = ExecutionAuthorityLevel.STANDARD
-            val errMsg = if (level == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
-                "Failed to persist Full Autonomous Mode. Reverted safely to Standard Safety Mode."
-            } else {
-                "Authority converged to Standard Mode in memory, but persisting change failed."
-            }
-            _authorityPersistenceError.value = errMsg
-            return Result.failure(IllegalStateException(errMsg))
+            _authorityPersistenceError.value = AUTHORITY_WRITE_FAILED
+            // Theme preferences share this file. Do not let their next write flush a
+            // failed AUTO_APPROVE_WRITES selection from the preferences memory map.
+            persistAuthority(ExecutionAuthorityLevel.STANDARD)
+            return Result.failure(IllegalStateException(AUTHORITY_WRITE_FAILED))
         }
 
         _authorityLevel.value = level
@@ -138,11 +140,8 @@ class ThemeSettingsStore(
      */
     fun forceConvergeToStandardOnError(errorMessage: String) = synchronized(authorityLock) {
         _authorityLevel.value = ExecutionAuthorityLevel.STANDARD
-        _needsFullAutonomousReconfirmation.value = false
         _authorityPersistenceError.value = errorMessage
-        runCatching {
-            prefs?.edit()?.putString(KEY_AUTHORITY_LEVEL, ExecutionAuthorityLevel.STANDARD.storageId)?.commit()
-        }
+        persistAuthority(ExecutionAuthorityLevel.STANDARD)
     }
 
     fun recordAuthorityError(errorMessage: String?) = synchronized(authorityLock) {
@@ -150,10 +149,14 @@ class ThemeSettingsStore(
     }
 
     fun dismissFullAutonomousReconfirmation(): Boolean = synchronized(authorityLock) {
+        if (!_needsFullAutonomousReconfirmation.value) return true
+        if (!persistAuthority(ExecutionAuthorityLevel.STANDARD)) {
+            _authorityPersistenceError.value = AUTHORITY_WRITE_FAILED
+            return false
+        }
         _needsFullAutonomousReconfirmation.value = false
-        runCatching {
-            prefs?.edit()?.putString(KEY_AUTHORITY_LEVEL, _authorityLevel.value.storageId)?.commit() ?: true
-        }.getOrDefault(false)
+        if (_authorityPersistenceError.value == AUTHORITY_WRITE_FAILED) _authorityPersistenceError.value = null
+        true
     }
 
     companion object {
@@ -161,6 +164,8 @@ class ThemeSettingsStore(
         const val KEY_THEME_PREF = "theme_preference_v1"
         const val KEY_SIMPLE_MODE = "simple_mode_v1"
         const val KEY_AUTHORITY_LEVEL = "execution_authority_level_v1"
+        private const val KEY_AUTHORITY_NONCE = "execution_authority_commit_nonce"
+        private const val AUTHORITY_WRITE_FAILED = "authority_persistence_failed"
     }
 }
 
