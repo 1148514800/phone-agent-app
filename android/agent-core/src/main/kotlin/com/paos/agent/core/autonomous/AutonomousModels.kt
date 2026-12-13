@@ -77,6 +77,21 @@ data class TaskPlan(
 }
 
 /**
+ * Structured, immutable requirement captured from the user's original goal and/or initial plan
+ * so dynamic replanning cannot drop requirements to fabricate completion (Phase 3.9.1 P1-03).
+ */
+@Serializable
+data class GoalRequirement(
+    val requirementId: String,
+    val description: String,
+    val expectedSideEffect: SideEffect? = null,
+    val expectedToolHint: String? = null,
+    val expectedMinCount: Int = 1,
+    val expectedTargetObjectId: String? = null,
+    val immutableFromUserGoal: Boolean = true
+)
+
+/**
  * Privacy-safe, structured execution evidence bound to a real tool invocation.
  * NEVER stores private note bodies, raw tool arguments, or API keys.
  */
@@ -96,13 +111,20 @@ data class TaskEvidenceRef(
     val businessRejected: Boolean = false,
     val permissionDenied: Boolean = false,
     val appInstanceGeneration: String? = null,
-    val timestampIso: String = Instant.now().toString()
+    val timestampIso: String = Instant.now().toString(),
+    /** Phase 3.9.1 P1-01 / P1-03 / P1-04 business-evidence & full-trust-scope bindings. */
+    val targetGrantScopeKey: String? = null,
+    val logicalOperationId: String? = null,
+    val businessObjectId: String? = null,
+    val businessRevision: Int? = null,
+    val targetObjectIdArg: String? = null
 ) {
     companion object {
         fun fromToolRecord(
             stepId: String,
             record: ToolExecutionRecord,
-            appInstanceGeneration: String? = null
+            appInstanceGeneration: String? = null,
+            targetGrantScopeKey: String? = record.targetGrantScopeKey
         ): TaskEvidenceRef {
             val isWrite = record.sideEffect == SideEffect.WRITE || record.sideEffect == SideEffect.DESTRUCTIVE
             val committed = isWrite && (
@@ -130,7 +152,12 @@ data class TaskEvidenceRef(
                 businessRejected = businessRejected,
                 permissionDenied = permissionDenied,
                 appInstanceGeneration = appInstanceGeneration,
-                timestampIso = record.timestampIso
+                timestampIso = record.timestampIso,
+                targetGrantScopeKey = targetGrantScopeKey,
+                logicalOperationId = record.logicalOperationId,
+                businessObjectId = record.businessObjectId,
+                businessRevision = record.businessRevision,
+                targetObjectIdArg = record.targetObjectIdArg
             )
         }
     }
@@ -184,19 +211,35 @@ data class AutonomousTaskCheckpoint(
     val providerFingerprint: String? = null,
     val hasUncertainWrite: Boolean = false,
     val lastErrorCode: String? = null,
-    val updatedAtEpochMs: Long = System.currentTimeMillis()
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+    /** Phase 3.9.1 schema v2 fields (defaults keep legacy v1 deserialization safe so validator detects & refuses legacy resume). */
+    val checkpointSchemaVersion: Int = 1,
+    val nextOperationSequence: Int = 1,
+    val egressGrantKeys: Set<String> = emptySet(),
+    val usedOneTimeEgress: Boolean = false,
+    val memoryProvenanceTokens: Set<String> = emptySet(),
+    val usedOneTimeMemory: Boolean = false,
+    val credentialRevision: Long? = null,
+    val stepArtifacts: List<StepArtifact> = emptyList(),
+    val originalRequirements: List<GoalRequirement> = emptyList()
 ) {
     val isResumable: Boolean
-        get() = plan != null &&
+        get() = checkpointSchemaVersion >= CURRENT_SCHEMA_VERSION &&
+            plan != null &&
             !hasUncertainWrite &&
             (status == GoalVerificationStatus.INTERRUPTED ||
                 status == GoalVerificationStatus.PARTIALLY_COMPLETED ||
                 status == GoalVerificationStatus.WAITING_USER) &&
             plan.steps.any { it.status == PlanStepStatus.PENDING || it.status == PlanStepStatus.IN_PROGRESS }
+
+    companion object {
+        const val CURRENT_SCHEMA_VERSION: Int = 2
+    }
 }
 
 /**
  * Callback interface injected by the Android host (or JVM test harness) to persist encrypted checkpoints.
+ * Phase 3.9.1 P1-04: MUST return `true` ONLY when durably persisted; `false` or exception triggers fail-closed halt!
  */
 fun interface TaskCheckpointSink {
     suspend fun saveCheckpoint(
@@ -204,7 +247,7 @@ fun interface TaskCheckpointSink {
         egressGrantKeys: Set<String>,
         usedOneTimeEgress: Boolean,
         memoryProvenanceTokens: Set<String>
-    )
+    ): Boolean
 }
 
 /**

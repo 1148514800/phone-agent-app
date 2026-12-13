@@ -1,6 +1,7 @@
 package com.paos.agent.core.autonomous
 
 import com.paos.protocol.AapCodec
+import com.paos.protocol.SideEffect
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -44,7 +45,9 @@ object PlanValidator {
         existingPlanId: String? = null,
         planRevision: Int = 1,
         replanReason: String? = null,
-        preservedCompletedSteps: List<PlanStep> = emptyList()
+        preservedCompletedSteps: List<PlanStep> = emptyList(),
+        originalUserGoal: String? = null,
+        originalRequirements: List<GoalRequirement> = emptyList()
     ): PlanValidationResult {
         val jsonText = extractJsonObject(rawModelText)
             ?: return PlanValidationResult.Invalid("PLAN_INVALID_JSON", "Planner did not output a valid JSON object.")
@@ -151,16 +154,41 @@ object PlanValidator {
         val missingPreserved = preservedCompletedSteps.filter { it.stepId !in presentIds }
         val finalSteps = if (missingPreserved.isEmpty()) parsedSteps else missingPreserved + parsedSteps
 
+        val immutableGoal = originalUserGoal?.trim()?.takeIf { it.isNotBlank() }?.take(400) ?: goal.take(400)
         val candidatePlan = TaskPlan(
             planId = existingPlanId ?: "plan-${UUID.randomUUID().toString().take(10)}",
             planRevision = planRevision,
-            goal = goal.take(400),
+            goal = immutableGoal,
             steps = finalSteps,
             successCriteria = successCriteria.take(10),
             replanReason = replanReason
         )
         val structural = validatePlan(candidatePlan, catalog, budgetConfig)
         if (structural is PlanValidationResult.Invalid) return structural
+
+        // Phase 3.9.1 P1-03: Prevent planner from omitting all suggestedTools to bypass write evidence checks
+        // when the user's goal clearly requires a mutating tool and write tools exist in the live catalog!
+        val requiresWrite = originalRequirements.any {
+            it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE
+        }
+        val catalogHasWriteTools = catalog.allTools.any {
+            it.sideEffect == SideEffect.WRITE || it.sideEffect == SideEffect.DESTRUCTIVE
+        }
+        val alreadyHasCommittedWrite = preservedCommittedTools.isNotEmpty()
+        if (requiresWrite && catalogHasWriteTools && !alreadyHasCommittedWrite) {
+            val anyWriteSuggested = candidatePlan.steps.any { st ->
+                st.suggestedTools.any { alias ->
+                    val se = catalog.resolveToolIdentifier(alias)?.tool?.sideEffect
+                    se == SideEffect.WRITE || se == SideEffect.DESTRUCTIVE
+                }
+            }
+            if (!anyWriteSuggested && candidatePlan.steps.all { it.suggestedTools.isEmpty() }) {
+                return PlanValidationResult.Invalid(
+                    "PLAN_MISSING_REQUIRED_TOOLS",
+                    "User goal requires mutating tool action(s), but plan omitted suggestedTools for all steps."
+                )
+            }
+        }
 
         // Extra replan guard: if a previously completed step had a committed write, none of its IDs may be reset to PENDING
         if (preservedCommittedTools.isNotEmpty()) {

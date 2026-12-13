@@ -1,5 +1,10 @@
 package com.paos.agent.core
 
+import com.paos.agent.core.autonomous.AutonomousOperationContext
+import com.paos.agent.core.autonomous.AutonomousOperationLedger
+import com.paos.agent.core.autonomous.AutonomousOperationRecord
+import com.paos.agent.core.autonomous.AutonomousOperationState
+import com.paos.agent.core.autonomous.LogicalIdempotencyKeyGenerator
 import com.paos.protocol.AapConstants
 import com.paos.protocol.CanonicalJson
 import com.paos.protocol.DataClassification
@@ -7,6 +12,7 @@ import com.paos.protocol.JsonSchemaValidator
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -17,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -199,7 +206,9 @@ data class SecureToolExecutionRequest(
     val allowDestructive: Boolean = false,
     /** Live transport liveness probe (returns false immediately if client socket closed or server stopped). */
     val isRequestAlive: () -> Boolean = { true },
-    val onStateChanged: ((SecureExecutionPhase, String) -> Unit)? = null
+    val onStateChanged: ((SecureExecutionPhase, String) -> Unit)? = null,
+    /** Phase 3.9.1 P1-01 & P1-05: Optional autonomous task operation-ledger & logical idempotency binding. */
+    val autonomousContext: AutonomousOperationContext? = null
 ) {
     companion object {
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 60_000L
@@ -261,7 +270,8 @@ class SecureToolExecutor(
     private val pendingWriteJournal: PendingWriteJournal = InMemoryPendingWriteJournal(),
     private val defaultToolTimeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
     @Volatile var remoteAuthorizationVerifier: RemoteAuthorizationVerifier? = null,
-    private val remoteOperationLedger: RemoteOperationLedger = InMemoryRemoteOperationLedger()
+    private val remoteOperationLedger: RemoteOperationLedger = InMemoryRemoteOperationLedger(),
+    @Volatile var autonomousOperationLedger: AutonomousOperationLedger? = null
 ) {
     private val writeMutex = Mutex()
 
@@ -599,6 +609,30 @@ class SecureToolExecutor(
             }
 
             if (result.isSuccess) {
+                // Phase 3.9.1 P1-01: Update durable autonomous operation ledger BEFORE clearing PendingWriteJournal!
+                val ledger = autonomousOperationLedger
+                if (ledger != null) {
+                    val existingLedgerRec = runCatching { ledger.findByIdempotencyKey(retry.idempotencyKey) }.getOrNull()
+                    if (existingLedgerRec != null) {
+                        val receipt = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(result.output)
+                        val persisted = runCatching {
+                            ledger.markConfirmedSuccess(
+                                taskId = existingLedgerRec.taskId,
+                                logicalOperationId = existingLedgerRec.logicalOperationId,
+                                businessObjectId = receipt.businessObjectId,
+                                businessRevision = receipt.businessRevision,
+                                statusCode = result.status.name
+                            )
+                        }.getOrDefault(false)
+                        if (!persisted) {
+                            return@withLock AgentToolCallResult(
+                                status = ToolExecutionStatus.OUTCOME_UNKNOWN,
+                                errorType = "OPERATION_EVIDENCE_PERSIST_FAILED",
+                                safeErrorMessage = "Safe retry succeeded on target app, but operation ledger persistence failed; PendingWriteJournal preserved for safety."
+                            )
+                        }
+                    }
+                }
                 clearUnresolvedIfOwnedBy(retry.operationId)
             } else if (result.isOutcomeUncertain) {
                 val updated = retry.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
@@ -729,6 +763,65 @@ class SecureToolExecutor(
                 pendingWriteRetry = existingInMemory,
                 outcomeUncertain = true
             )
+        }
+
+        // Phase 3.9.1 P1-01: Check durable autonomous operation ledger BEFORE requesting approval or dispatching!
+        val autoCtx = request.autonomousContext
+        if (autoCtx != null) {
+            val sameLogicalOp = runCatching {
+                autoCtx.operationLedger.findByLogicalOperationId(autoCtx.taskId, autoCtx.logicalOperationId)
+            }.getOrNull()
+            if (sameLogicalOp != null) {
+                return when (sameLogicalOp.state) {
+                    AutonomousOperationState.CONFIRMED_SUCCESS -> blockedOutcome(
+                        blockedStatus = "DUPLICATE_WRITE_PREVENTED",
+                        status = ToolExecutionStatus.FAILED,
+                        errorType = "DUPLICATE_WRITE_PREVENTED",
+                        message = "Write '${sameLogicalOp.logicalOperationId}' already committed (object=${sameLogicalOp.businessObjectId ?: "recorded"}); refused duplicate dispatch.",
+                        effectiveTool = liveToolBeforeApproval,
+                        idempotencyKey = sameLogicalOp.idempotencyKey
+                    )
+                    AutonomousOperationState.DISPATCHED, AutonomousOperationState.OUTCOME_UNKNOWN -> blockedOutcome(
+                        blockedStatus = "WRITE_PAUSED_PENDING_RESOLUTION",
+                        status = ToolExecutionStatus.OUTCOME_UNKNOWN,
+                        errorType = "WRITE_PAUSED_PENDING_RESOLUTION",
+                        message = "Write '${sameLogicalOp.logicalOperationId}' is in ${sameLogicalOp.state.name}; resolve via Safe Retry or manual verification first.",
+                        effectiveTool = liveToolBeforeApproval,
+                        idempotencyKey = sameLogicalOp.idempotencyKey,
+                        outcomeUncertain = true
+                    )
+                    else -> blockedOutcome(
+                        blockedStatus = "LOGICAL_OPERATION_CONFLICT",
+                        status = ToolExecutionStatus.IDEMPOTENCY_CONFLICT,
+                        errorType = "LOGICAL_OPERATION_CONFLICT",
+                        message = "Logical operation '${sameLogicalOp.logicalOperationId}' already recorded with state=${sameLogicalOp.state.name}.",
+                        effectiveTool = liveToolBeforeApproval,
+                        idempotencyKey = sameLogicalOp.idempotencyKey
+                    )
+                }
+            }
+            if (!autoCtx.allowDuplicateConfirmedWrite) {
+                val confirmedDup = runCatching {
+                    autoCtx.operationLedger.findConfirmedDuplicate(
+                        taskId = autoCtx.taskId,
+                        targetGrantScopeKey = liveToolBeforeApproval.trustRef.grantScopeKey,
+                        aapToolName = liveToolBeforeApproval.aapToolName,
+                        canonicalArgsHash = canonicalArgsHash
+                    )
+                }.getOrNull()
+                if (confirmedDup != null &&
+                    (confirmedDup.stepId != autoCtx.stepId || confirmedDup.operationSequence < autoCtx.attemptStartOperationSequence)
+                ) {
+                    return blockedOutcome(
+                        blockedStatus = "DUPLICATE_WRITE_PREVENTED",
+                        status = ToolExecutionStatus.FAILED,
+                        errorType = "DUPLICATE_WRITE_PREVENTED",
+                        message = "Blocked duplicate write for '${liveToolBeforeApproval.aapToolName}': identical operation already CONFIRMED_SUCCESS in step '${confirmedDup.stepId}' (op=${confirmedDup.logicalOperationId}, object=${confirmedDup.businessObjectId ?: "recorded"}).",
+                        effectiveTool = liveToolBeforeApproval,
+                        idempotencyKey = confirmedDup.idempotencyKey
+                    )
+                }
+            }
         }
 
         // Check persistent RemoteOperationLedger for previously approved/confirmed remote operation replay!
@@ -1224,6 +1317,40 @@ class SecureToolExecutor(
         val liveInstanceGen = capturedInstanceGeneration
             ?: runCatching { toolExecutor.queryAppInstanceGeneration(liveTool.trustRef) }.getOrNull()
 
+        // Phase 3.9.1 P1-01: Durably persist PREPARED in autonomous operation ledger BEFORE saving journal or dispatching IPC!
+        val autoCtx = request.autonomousContext
+        var preparedAutoRecord: AutonomousOperationRecord? = null
+        if (autoCtx != null) {
+            val candidateRec = AutonomousOperationRecord(
+                taskId = autoCtx.taskId,
+                logicalOperationId = autoCtx.logicalOperationId,
+                stepId = autoCtx.stepId,
+                operationSequence = autoCtx.operationSequence,
+                targetGrantScopeKey = liveTool.trustRef.grantScopeKey,
+                targetAppId = liveTool.trustRef.appId,
+                targetAppName = liveTool.trustRef.appName,
+                appInstanceGeneration = liveInstanceGen,
+                aapToolName = liveTool.aapToolName,
+                sideEffect = liveTool.sideEffect,
+                canonicalArgsHash = canonicalArgsHash,
+                idempotencyKey = serverIdempotencyKey,
+                state = AutonomousOperationState.PREPARED
+            )
+            val preparedSaved = runCatching { autoCtx.operationLedger.recordPrepared(candidateRec) }.getOrDefault(false)
+            if (!preparedSaved) {
+                return blockedOutcome(
+                    blockedStatus = "OPERATION_LEDGER_WRITE_FAILED",
+                    status = ToolExecutionStatus.FAILED,
+                    errorType = "OPERATION_LEDGER_WRITE_FAILED",
+                    message = "Could not durably persist PREPARED write record in operation ledger; write was NOT dispatched.",
+                    effectiveTool = liveTool,
+                    idempotencyKey = serverIdempotencyKey,
+                    approvalDurationMs = approvalDurationMs
+                )
+            }
+            preparedAutoRecord = candidateRec
+        }
+
         val preRecordedWrite = PendingWriteRetry(
             runId = request.runId,
             trustRef = liveTool.trustRef,
@@ -1243,6 +1370,11 @@ class SecureToolExecutor(
         )
         val summary = preRecordedWrite.toPersistedSummary()
         if (!pendingWriteJournal.save(summary)) {
+            if (autoCtx != null) {
+                runCatching {
+                    autoCtx.operationLedger.markDefinitelyFailed(autoCtx.taskId, autoCtx.logicalOperationId, "JOURNAL_PERSIST_FAILED")
+                }
+            }
             return blockedOutcome(
                 blockedStatus = "JOURNAL_PERSIST_FAILED",
                 status = ToolExecutionStatus.FAILED,
@@ -1252,6 +1384,24 @@ class SecureToolExecutor(
                 idempotencyKey = serverIdempotencyKey,
                 approvalDurationMs = approvalDurationMs
             )
+        }
+
+        if (autoCtx != null) {
+            val dispatchedSaved = runCatching {
+                autoCtx.operationLedger.markDispatched(autoCtx.taskId, autoCtx.logicalOperationId)
+            }.getOrDefault(false)
+            if (!dispatchedSaved) {
+                clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
+                return blockedOutcome(
+                    blockedStatus = "OPERATION_LEDGER_WRITE_FAILED",
+                    status = ToolExecutionStatus.FAILED,
+                    errorType = "OPERATION_LEDGER_WRITE_FAILED",
+                    message = "Could not durably mark write DISPATCHED in operation ledger; write was NOT executed.",
+                    effectiveTool = liveTool,
+                    idempotencyKey = serverIdempotencyKey,
+                    approvalDurationMs = approvalDurationMs
+                )
+            }
         }
 
         // Persist privacy-safe APPROVED_IN_FLIGHT remote ledger entry BEFORE dispatch (default-deny if save fails!)
@@ -1307,7 +1457,7 @@ class SecureToolExecutor(
                 durationMs = elapsedMs(startNs)
             )
         } catch (ce: CancellationException) {
-            // Post-dispatch cancellation: MUST preserve OUTCOME_UNKNOWN!
+            // Post-dispatch cancellation: MUST preserve OUTCOME_UNKNOWN in BOTH PendingWriteJournal and OperationLedger!
             val active = inFlightOp
             if (active != null) {
                 val unknownOp = active.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
@@ -1315,6 +1465,17 @@ class SecureToolExecutor(
                 _unresolvedWrite.value = unknownOp
                 _unresolvedWriteSummary.value = unknownSummary
                 pendingWriteJournal.save(unknownSummary)
+                if (autoCtx != null) {
+                    withContext(NonCancellable) {
+                        runCatching {
+                            autoCtx.operationLedger.markOutcomeUnknown(
+                                taskId = autoCtx.taskId,
+                                logicalOperationId = autoCtx.logicalOperationId,
+                                statusCode = "CANCELLED_IN_FLIGHT"
+                            )
+                        }
+                    }
+                }
             }
             throw ce
         }
@@ -1324,6 +1485,53 @@ class SecureToolExecutor(
 
         return when {
             execResult.isSuccess -> {
+                // Phase 3.9.1 P1-01 CRITICAL ORDERING:
+                // Persist CONFIRMED_SUCCESS evidence in autonomous operation ledger BEFORE clearing PendingWriteJournal!
+                if (autoCtx != null) {
+                    val receipt = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(execResult.output)
+                    val confirmedSaved = runCatching {
+                        autoCtx.operationLedger.markConfirmedSuccess(
+                            taskId = autoCtx.taskId,
+                            logicalOperationId = autoCtx.logicalOperationId,
+                            businessObjectId = receipt.businessObjectId,
+                            businessRevision = receipt.businessRevision,
+                            statusCode = execResult.status.name
+                        )
+                    }.getOrDefault(false)
+                    if (!confirmedSaved) {
+                        // Fail-closed: DO NOT clear PendingWriteJournal because confirmed evidence failed to persist!
+                        val unknownOp = preRecordedWrite.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
+                        val unknownSummary = unknownOp.toPersistedSummary()
+                        _unresolvedWrite.value = unknownOp
+                        _unresolvedWriteSummary.value = unknownSummary
+                        pendingWriteJournal.save(unknownSummary)
+                        return SecureToolExecutionOutcome(
+                            toolResult = AgentToolCallResult(
+                                status = ToolExecutionStatus.OUTCOME_UNKNOWN,
+                                errorType = "OPERATION_EVIDENCE_PERSIST_FAILED",
+                                safeErrorMessage = "Target app write succeeded, but durable operation-ledger confirmation failed; PendingWriteJournal preserved to prevent duplicate writes.",
+                                durationMs = execDurationMs
+                            ),
+                            effectiveTool = liveTool,
+                            idempotencyKey = serverIdempotencyKey,
+                            pendingWriteRetry = unknownOp,
+                            blockedStatus = "OPERATION_EVIDENCE_PERSIST_FAILED",
+                            outcomeUncertain = true,
+                            approvalDurationMs = approvalDurationMs,
+                            executionDurationMs = execDurationMs
+                        )
+                    }
+                    val confirmedRecord = preparedAutoRecord?.copy(
+                        state = AutonomousOperationState.CONFIRMED_SUCCESS,
+                        businessObjectId = receipt.businessObjectId,
+                        businessRevision = receipt.businessRevision,
+                        statusCode = execResult.status.name,
+                        updatedAtEpochMs = System.currentTimeMillis()
+                    )
+                    if (confirmedRecord != null) {
+                        autoCtx.onAfterLedgerConfirmedBeforeJournalClear?.invoke(confirmedRecord)
+                    }
+                }
                 clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
                 if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
                     recordRemoteOpInLedger(
@@ -1346,6 +1554,15 @@ class SecureToolExecutor(
                 )
             }
             execResult.isOutcomeUncertain -> {
+                if (autoCtx != null) {
+                    runCatching {
+                        autoCtx.operationLedger.markOutcomeUnknown(
+                            taskId = autoCtx.taskId,
+                            logicalOperationId = autoCtx.logicalOperationId,
+                            statusCode = execResult.status.name
+                        )
+                    }
+                }
                 val unknownOp = preRecordedWrite.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
                 val unknownSummary = unknownOp.toPersistedSummary()
                 _unresolvedWrite.value = unknownOp
@@ -1362,6 +1579,15 @@ class SecureToolExecutor(
                 )
             }
             else -> {
+                if (autoCtx != null) {
+                    runCatching {
+                        autoCtx.operationLedger.markDefinitelyFailed(
+                            taskId = autoCtx.taskId,
+                            logicalOperationId = autoCtx.logicalOperationId,
+                            statusCode = execResult.status.name
+                        )
+                    }
+                }
                 clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
                 // Definite non-write (e.g., BUSINESS_REJECTED, INVALID_ARGUMENTS, DENIED_PERMISSION, APP_INSTANCE_CHANGED):
                 // MUST NEVER be recorded as CONFIRMED_SUCCESS.
@@ -1503,8 +1729,20 @@ class SecureToolExecutor(
                 "dbg-$hashPart"
             }
             CallSourceKind.LOCAL_AGENT, CallSourceKind.SAFE_RETRY -> {
-                val safeRun = sanitize(request.runId).take(16)
-                "paos-${safeRun}-c${request.callSequence}-${canonicalArgsHash.take(12)}".take(64)
+                val autoCtx = request.autonomousContext
+                if (autoCtx != null) {
+                    LogicalIdempotencyKeyGenerator.derive(
+                        callerNamespace = request.caller.callerNamespace,
+                        taskId = autoCtx.taskId,
+                        logicalOperationId = autoCtx.logicalOperationId,
+                        targetGrantScopeKey = targetTrustRef.grantScopeKey,
+                        aapToolName = request.aapToolName,
+                        canonicalArgsHash = canonicalArgsHash
+                    )
+                } else {
+                    val safeRun = sanitize(request.runId).take(16)
+                    "paos-${safeRun}-c${request.callSequence}-${canonicalArgsHash.take(12)}".take(64)
+                }
             }
         }
     }

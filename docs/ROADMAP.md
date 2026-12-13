@@ -208,6 +208,28 @@ Goal: Upgrade PAOS from multi-turn tool calling to a goal-directed autonomous pl
 
 ---
 
+## Phase 3.9.1 (`v0.4.9.1`, code 20) — Autonomous Agent Reliability & Security Closure — CONDITIONAL PASS
+
+Goal: Close all P1/P2 autonomous execution reliability, crash-recovery, privacy-provenance, goal-verification, and benchmark gaps identified in Phase 3.9 static review without expanding scope into Phase 4.
+
+- **P1-01 & P1-05 Operation-Level Ledger & Logical Idempotency Keys (`AutonomousOperationLedger.kt`, Room `v5` `MIGRATION_4_5`)**:
+  - Persists every autonomous write operation (`PREPARED -> DISPATCHED -> CONFIRMED_SUCCESS / DEFINITELY_FAILED / OUTCOME_UNKNOWN`) in AES-256-GCM encrypted `autonomous_operation_records` before IPC dispatch; refuses dispatch if ledger persistence fails (`OPERATION_LEDGER_WRITE_FAILED`).
+  - Persists `CONFIRMED_SUCCESS` **before** clearing `PendingWriteJournal`, preserving the journal as `OUTCOME_UNKNOWN` if ledger confirmation fails and blocking duplicate writes (`DUPLICATE_WRITE_PREVENTED`) across hard process kill (`am force-stop`), crash recovery, and dynamic replanning `stepId` changes.
+  - Generates deterministic AAP-safe (`<= 64` chars, length-prefixed SHA-256 `pt2-<40hex>`) logical-task-level idempotency keys using monotonic `operationSequence` (`taskId`, `logicalOperationId`, `targetGrantScopeKey`, `aapToolName`, `canonicalArgsHash`) so independent identical-args writes across steps never collide.
+- **P1-02 & P1-04 Fail-Closed Checkpoint Recovery & Persistence (`CheckpointRecoveryValidator.kt`, `SessionDatabase` `v5`)**:
+  - Upgrades checkpoints to schema `v2` (`credentialRevision`, `usedOneTimeMemory`, `stepArtifacts`, `originalRequirements`, `nextOperationSequence`) with `deleted_checkpoints` tombstones preventing late callback resurrection; `saveCheckpoint(...) -> Boolean` never emits `TaskCheckpointSaved` or publishes UI state on disk failure.
+  - Reloads latest checkpoint by `taskId` from Room on resume and strictly rejects legacy `v1` checkpoints (`LEGACY_CHECKPOINT_UNSUPPORTED`), unresolved writes, cross-provider `providerFingerprint` drift, rotated `credentialRevision`, expired one-time cloud egress / memory consent, revoked egress/memory provenance, and missing, `null`, or mismatched APP `instanceGeneration` keyed by full `targetGrantScopeKey` (0 HTTP calls to mismatched providers verified via real HTTP Trap Servers).
+- **P1-03 Business-Evidence `GoalVerifier` (`GoalVerifier.kt`, `PlanValidator.kt`)**:
+  - Extracts structured `GoalRequirement`s (`minRequiredWrites`, expected side effects, target object IDs) and enforces strict evidence verification across both Fast Path and Slow Path: rejects read-only masquerades, empty `suggestedTools` on write goals, write-count shortages, target object-ID mismatches, partial step failures, and semantic verifier timeouts/errors/malformed JSON (`UNVERIFIED`, never false `COMPLETED`).
+- **P2-01, P2-02, P2-03 Mid-Run Escalation, Structured `StepArtifact` & Active-Only Budget**:
+  - Real safe post-tool-batch `Fast -> Slow` escalation inside `AgentRuntime` (`TaskEscalatedToSlowPath`) preserving prior writes without duplication.
+  - Structured `StepArtifact` reconstruction across recovery wrapped in `UNTRUSTED_STEP_ARTIFACT_DATA_NOT_INSTRUCTIONS` with live cloud-egress and one-time filtering.
+  - Active-only budget tracking (excludes human approval/egress wait, avoids double-billing degraded direct turns, explicit `BudgetExtension` on user-approved resume).
+- **Reproducible Real Cloud LLM Benchmark Entry**: Added `RealCloudLlmBenchmarkTest` (7 live scenarios) and `./scripts/run-real-llm-benchmark.sh` (exits cleanly with code `2` / `BLOCKED` when `PAOS_BENCH_*` env vars are absent; zero fabrication).
+- **Gate Status**: **`CONDITIONAL PASS`** — **246 / 246 executed JVM tests PASS** (`0` failures, `0` errors across 16 modules with `--rerun-tasks`, plus `7` cleanly skipped live-benchmark tests; includes `R01`–`R20` reliability/security/HTTP-trap tests) + **90 unique Android E2E test methods (`184` executions) PASS in one unbroken `./scripts/e2e-verify.sh` run** (including real two-process `am force-stop` zero-duplicate recovery and Logcat zero-leak scan) + **real cross-version in-place upgrade `./scripts/verify-upgrade-v049.sh` (`v0.4.9 / code 19 -> v0.4.9.1 / code 20`) PASSED** (`91` unique Android E2E methods total). Live external Cloud LLM Benchmark (`PAOS_BENCH_*` absent) and physical Android phone hardware (Criterion O) remain **`BLOCKED`** (see [`docs/PHASE3_9_1_REPORT.md`](PHASE3_9_1_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

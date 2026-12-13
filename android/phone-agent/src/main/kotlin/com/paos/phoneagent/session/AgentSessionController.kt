@@ -43,9 +43,12 @@ import com.paos.agent.core.ToolExecutionStatus
 import com.paos.agent.core.TrustedCallerPrincipal
 import com.paos.agent.core.autonomous.AutonomousExecutionBudgetConfig
 import com.paos.agent.core.autonomous.AutonomousExecutionResult
+import com.paos.agent.core.autonomous.AutonomousOperationLedger
 import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
 import com.paos.agent.core.autonomous.AutonomousTaskOrchestrator
+import com.paos.agent.core.autonomous.BudgetExtension
 import com.paos.agent.core.autonomous.GoalVerificationStatus
+import com.paos.agent.core.autonomous.InMemoryAutonomousOperationLedger
 import com.paos.agent.core.autonomous.PlanStepStatus
 import com.paos.agent.core.autonomous.TaskCheckpointSink
 import com.paos.agent.core.autonomous.TaskExecutionPath
@@ -120,7 +123,10 @@ enum class SessionNoticeCode {
     CLOUD_GRANT_FAILED,
     CLOUD_GRANT_SAVED,
     CLOUD_BLOCKED_BY_MODE,
-    LOCAL_TASK_UNSUPPORTED
+    LOCAL_TASK_UNSUPPORTED,
+    CHECKPOINT_SAVE_FAILED,
+    CHECKPOINT_UNAVAILABLE,
+    CHECKPOINT_RESUME_BLOCKED
 }
 
 data class UsedMemoryUiRef(
@@ -494,7 +500,12 @@ class AgentSessionController(
     )
 
     val sharedAgentRuntime: AgentRuntime get() = runtime
-    val autonomousOrchestrator: AutonomousTaskOrchestrator = AutonomousTaskOrchestrator(runtime = runtime)
+    val autonomousOperationLedger: AutonomousOperationLedger =
+        sessionRepository?.createOperationLedger() ?: InMemoryAutonomousOperationLedger()
+    val autonomousOrchestrator: AutonomousTaskOrchestrator = AutonomousTaskOrchestrator(
+        runtime = runtime,
+        operationLedger = autonomousOperationLedger
+    )
     val runStatus: StateFlow<AgentRunStatusSnapshot> = runtime.status
     val runEvents: SharedFlow<AgentRunEvent> = runtime.events
     val restoredPendingWrite: StateFlow<PersistedPendingWriteSummary?> = runtime.unresolvedWriteSummary
@@ -1592,22 +1603,39 @@ class AgentSessionController(
                 }
                 val cpSink = sessionRepository?.let { repo ->
                     TaskCheckpointSink { cp, egressKeys, usedOnce, memTokens ->
-                        repo.saveAutonomousCheckpoint(
+                        val saved = repo.saveAutonomousCheckpoint(
                             checkpoint = cp,
                             egressGrantKeys = egressKeys,
                             usedOneTimeEgress = usedOnce,
                             memoryProvenanceTokens = memTokens
                         )
-                        _recoverableCheckpoint.value = if (cp.isResumable) cp else repo.loadLatestResumableCheckpoint()
+                        if (saved) {
+                            _recoverableCheckpoint.value = if (cp.isResumable) cp else repo.loadLatestResumableCheckpoint()
+                        } else {
+                            _lastError.value = "Failed to persist task checkpoint safely."
+                            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.CHECKPOINT_SAVE_FAILED)
+                            _recoverableCheckpoint.value = runCatching { repo.loadLatestResumableCheckpoint() }.getOrNull()
+                        }
+                        saved
                     }
                 }
+                val liveCredRev = modelRoutingPolicy?.currentCredentialRevision() ?: modelConfigStore.state.value.credentialRevision
                 val autoResult = autonomousOrchestrator.execute(
                     userGoal = text,
                     priorMessages = priorSnapshot,
                     modelProvider = provider,
                     executionPolicy = runExecutionPolicy,
                     conversationId = convId,
-                    checkpointSink = cpSink
+                    checkpointSink = cpSink,
+                    credentialRevision = liveCredRev,
+                    isEgressGrantAllowed = { key ->
+                        val parsed = CloudEgressGrantKey.parseStorageKey(key)
+                        if (parsed != null && activeCloudRun != null) {
+                            activeCloudRun!!.allowsPersistent(parsed)
+                        } else {
+                            key in cloudEgressStore.grants.value
+                        }
+                    }
                 )
                 _lastAutonomousResult.value = autoResult
                 if (autoResult.verification.status == GoalVerificationStatus.COMPLETED && autoResult.checkpoint != null) {
@@ -1842,13 +1870,14 @@ class AgentSessionController(
             val finalMsg: ChatUiMessage = when (result.finalState) {
                 RunState.COMPLETED -> {
                     val reply = result.assistantMessage.orEmpty()
+                    val isPartiallyCompleted = result.verificationStatus == GoalVerificationStatus.PARTIALLY_COMPLETED.name
                     if (memoryPayload.usedMemories.isNotEmpty()) {
                         runCatching {
                             memoryManager?.repository?.touchLastUsed(memoryPayload.usedMemories.map { it.memoryId })
                         }
                     }
                     synchronized(sessionHistory) {
-                        if (sessionGeneration.get() == myGen) {
+                        if (sessionGeneration.get() == myGen && !isPartiallyCompleted) {
                             // User's own prompt never derives from private tool/memory outputs, so never tag it
                             // with oneTimeEgressScoped / egressProvenance / memoryProvenance.
                             sessionHistory.add(
@@ -1892,6 +1921,21 @@ class AgentSessionController(
                         routingFallbackReason = effectiveDecision.fallbackReasonCode
                     )
                 }
+                RunState.WAITING_APPROVAL -> {
+                    val waitingText = result.assistantMessage ?: result.errorMessage ?: "Task paused waiting for user action."
+                    ChatUiMessage(
+                        id = assistantMsgId,
+                        isUser = false,
+                        text = waitingText,
+                        toolRecords = result.toolRecords,
+                        isError = false,
+                        hasUncertainWrite = result.hasUncertainWrite,
+                        isStreaming = false,
+                        modelSourceTarget = effectiveDecision.target,
+                        modelSourceName = provider.modelId,
+                        routingFallbackReason = effectiveDecision.fallbackReasonCode
+                    )
+                }
                 RunState.CANCELLED -> {
                     val partial = result.partialAssistantText?.trim().orEmpty()
                     val fallbackMsg = result.errorMessage ?: "Task stopped by user."
@@ -1918,9 +1962,11 @@ class AgentSessionController(
                     )
                 }
                 else -> {
-                    val msg = result.errorMessage ?: "Agent run failed."
-                    _lastError.value = msg
-                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.RUN_FAILED, result.errorMessage)
+                    val msg = result.assistantMessage?.takeIf { it.isNotBlank() }
+                        ?: result.errorMessage
+                        ?: "Agent run failed."
+                    _lastError.value = result.errorMessage ?: msg
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.RUN_FAILED, result.errorMessage ?: result.verificationStatus)
                     ChatUiMessage(
                         id = assistantMsgId,
                         isUser = false,
@@ -1928,7 +1974,7 @@ class AgentSessionController(
                         toolRecords = result.toolRecords,
                         isError = true,
                         hasUncertainWrite = result.hasUncertainWrite,
-                        noticeCode = SessionNoticeCode.RUN_FAILED,
+                        noticeCode = if (result.assistantMessage.isNullOrBlank()) SessionNoticeCode.RUN_FAILED else null,
                         noticeDetail = result.errorMessage,
                         isStreaming = false,
                         modelSourceTarget = effectiveDecision.target,
@@ -1945,9 +1991,10 @@ class AgentSessionController(
 
             sessionRepository?.let { repo ->
                 runCatching {
-                    val statusTag = when (result.finalState) {
+                    val statusTag = result.verificationStatus?.takeIf { it.isNotBlank() } ?: when (result.finalState) {
                         RunState.COMPLETED -> "COMPLETED"
                         RunState.CANCELLED -> "CANCELLED"
+                        RunState.WAITING_APPROVAL -> "WAITING_USER"
                         else -> "FAILED"
                     }
                     repo.saveMessageAndTools(
@@ -2519,9 +2566,11 @@ class AgentSessionController(
      */
     fun resumeRecoverableCheckpoint(
         checkpoint: AutonomousTaskCheckpoint? = _recoverableCheckpoint.value,
-        cancelBackgroundIfRunning: Boolean = false
+        cancelBackgroundIfRunning: Boolean = false,
+        explicitBudgetExtension: BudgetExtension? = null
     ) {
-        val target = checkpoint ?: return
+        val requestedUiCheckpoint = checkpoint ?: return
+        val requestedTaskId = requestedUiCheckpoint.taskId
         if (activeJob?.isActive == true) {
             _lastError.value = "A task is already running. Stop it or wait for completion."
             _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.TASK_ALREADY_RUNNING)
@@ -2533,7 +2582,7 @@ class AgentSessionController(
             _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.BACKGROUND_TASK_RUNNING, activeLabel)
             return
         }
-        if (target.hasUncertainWrite || runtime.hasUnresolvedWrite()) {
+        if (requestedUiCheckpoint.hasUncertainWrite || runtime.hasUnresolvedWrite()) {
             _lastError.value = "Cannot resume while an OUTCOME_UNKNOWN write is unresolved. Use Safe Retry or Mark Resolved first."
             _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.SAFE_RETRY_FAILED, "UNRESOLVED_WRITE_BLOCKS_RESUME")
             return
@@ -2594,7 +2643,7 @@ class AgentSessionController(
         val cloudRun = if (isLocal) null else CloudRun(
             provider.providerFingerprint, grantEpoch, myGen, startedAutonomous, taskAuth, ModelRequestOrigin.FOREGROUND_CHAT
         )
-        val convId = _activeConversationId.value ?: target.conversationId.ifBlank { UUID.randomUUID().toString() }
+        val convId = _activeConversationId.value ?: requestedUiCheckpoint.conversationId.ifBlank { UUID.randomUUID().toString() }
         _activeConversationId.value = convId
         _lastError.value = null
         _lastErrorNotice.value = null
@@ -2623,7 +2672,7 @@ class AgentSessionController(
             val acquired = runCoordinator.tryAcquire(
                 leaseId = leaseId,
                 kind = CoordinatedRunKind.MANUAL_CHAT,
-                label = "Resume: ${SessionRepository.deriveCompactTitle(target.userGoal)}",
+                label = "Resume: ${SessionRepository.deriveCompactTitle(requestedUiCheckpoint.userGoal)}",
                 job = activeJob
             )
             if (acquired !is RunAcquireResult.Acquired) {
@@ -2634,31 +2683,79 @@ class AgentSessionController(
             }
             val lease = acquired.lease
             try {
+                // Phase 3.9.1 P1-02 #1: ALWAYS reload the latest persisted checkpoint from Room by taskId;
+                // NEVER trust stale UI memory objects that may have been deleted, redacted, or replaced!
+                val freshTarget: AutonomousTaskCheckpoint? = if (sessionRepository != null) {
+                    runCatching { sessionRepository.loadCheckpoint(requestedTaskId) }.getOrNull()
+                } else {
+                    requestedUiCheckpoint
+                }
+                if (freshTarget == null) {
+                    val unavailableMsg = "Checkpoint '$requestedTaskId' was deleted, redacted, or is no longer available."
+                    _lastError.value = unavailableMsg
+                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.CHECKPOINT_UNAVAILABLE, requestedTaskId)
+                    if (sessionGeneration.get() == myGen) {
+                        _messages.value = _messages.value.filterNot { it.id == assistantMsgId }
+                    }
+                    sessionRepository?.let { repo ->
+                        _recoverableCheckpoint.value = runCatching { repo.loadLatestResumableCheckpoint() }.getOrNull()
+                    }
+                    return@launch
+                }
+
                 activeTaskAuth = taskAuth
                 activeCloudProvider = if (isLocal) null else provider
                 activeCloudOrigin = if (isLocal) null else ModelRequestOrigin.FOREGROUND_CHAT
+                // Preserve original memory provenance tokens from the reloaded checkpoint so livePolicyRecheck
+                // and CheckpointRecoveryValidator verify every memory revision before sending to cloud!
                 val policy = foregroundPolicy(
                     provider = provider,
                     cloud = cloudRun,
                     memory = MemoryContextPayload.EMPTY,
-                    priorTokens = emptySet(),
+                    priorTokens = freshTarget.memoryProvenanceTokens,
                     expectedRevocationEpoch = runStartRevEpoch
                 )
                 val cpSink = sessionRepository?.let { repo ->
                     TaskCheckpointSink { cp, egressKeys, usedOnce, memTokens ->
-                        repo.saveAutonomousCheckpoint(cp, egressKeys, usedOnce, memTokens)
-                        _recoverableCheckpoint.value = if (cp.isResumable) cp else repo.loadLatestResumableCheckpoint()
+                        val saved = repo.saveAutonomousCheckpoint(cp, egressKeys, usedOnce, memTokens)
+                        if (saved) {
+                            _recoverableCheckpoint.value = if (cp.isResumable) cp else repo.loadLatestResumableCheckpoint()
+                        } else {
+                            _lastError.value = "Failed to persist task checkpoint safely."
+                            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.CHECKPOINT_SAVE_FAILED)
+                            _recoverableCheckpoint.value = runCatching { repo.loadLatestResumableCheckpoint() }.getOrNull()
+                        }
+                        saved
                     }
                 }
+                val liveCredRev = modelRoutingPolicy?.currentCredentialRevision() ?: modelConfigStore.state.value.credentialRevision
                 val resumed = autonomousOrchestrator.resumeFromCheckpoint(
-                    checkpoint = target,
+                    checkpoint = freshTarget,
                     modelProvider = provider,
                     executionPolicy = policy,
-                    checkpointSink = cpSink
+                    checkpointSink = cpSink,
+                    currentRoutingMode = activeRoutingMode,
+                    credentialRevision = liveCredRev,
+                    isEgressGrantAllowed = { key ->
+                        val parsed = CloudEgressGrantKey.parseStorageKey(key)
+                        if (parsed != null && cloudRun != null) {
+                            cloudRun.allowsPersistent(parsed)
+                        } else {
+                            key in cloudEgressStore.grants.value
+                        }
+                    },
+                    explicitBudgetExtension = explicitBudgetExtension
                 )
                 _lastAutonomousResult.value = resumed
                 val result = resumed.runResult
                 val replyText = result.assistantMessage ?: result.errorMessage ?: resumed.verification.summary
+                if (resumed.routingReasonCode.startsWith("CHECKPOINT_RESUME_BLOCKED_")) {
+                    _lastError.value = replyText
+                    _lastErrorNotice.value = SessionErrorNotice(
+                        SessionNoticeCode.CHECKPOINT_RESUME_BLOCKED,
+                        resumed.verification.unverifiedReasonCode
+                    )
+                }
                 val finalUi = ChatUiMessage(
                     id = assistantMsgId,
                     isUser = false,
@@ -2677,18 +2774,20 @@ class AgentSessionController(
                 }
                 sessionRepository?.let { repo ->
                     runCatching {
+                        val persistedStatus = result.verificationStatus?.takeIf { it.isNotBlank() } ?: result.finalState.name
                         repo.saveMessageAndTools(
                             conversationId = convId,
                             messageId = assistantMsgId,
                             isUser = false,
                             content = replyText,
-                            messageStatus = result.finalState.name,
+                            messageStatus = persistedStatus,
                             hasUncertainWrite = result.hasUncertainWrite,
                             runId = result.runId,
                             toolRecords = result.toolRecords,
                             providerFingerprint = provider.providerFingerprint,
-                            egressGrantKeys = result.egressProvenanceUsed.map { it.storageKey }.toSet(),
-                            usedOneTimeEgress = result.usedOneTimeEgress,
+                            egressGrantKeys = (result.egressProvenanceUsed.map { it.storageKey }.toSet() + freshTarget.egressGrantKeys),
+                            usedOneTimeEgress = result.usedOneTimeEgress || freshTarget.usedOneTimeEgress,
+                            memoryProvenanceTokens = (result.memoryProvenanceUsed + freshTarget.memoryProvenanceTokens),
                             createConversationIfMissing = true
                         )
                         _recoverableCheckpoint.value = repo.loadLatestResumableCheckpoint()

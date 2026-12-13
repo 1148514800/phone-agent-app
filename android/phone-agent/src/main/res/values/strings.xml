@@ -859,4 +859,8 @@
     <string name="checkpoint_card_progress">Completed %1$d/%2$d steps · Permissions will be re-verified before resuming; completed writes will not repeat.</string>
     <string name="checkpoint_btn_resume">Resume Task</string>
     <string name="checkpoint_btn_dismiss">Dismiss</string>
+    <!-- Phase 3.9.1 Reliability & Security Closure -->
+    <string name="session_notice_checkpoint_save_failed">Could not safely save task checkpoint. Remaining write steps were paused to prevent duplicate operations.</string>
+    <string name="session_notice_checkpoint_unavailable">This saved task checkpoint was deleted, redacted, or is no longer available.</string>
+    <string name="session_notice_checkpoint_resume_blocked">Task resume was blocked by safety verification (%1$s). Review permissions or start a fresh task.</string>
 </resources>

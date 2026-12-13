@@ -724,7 +724,8 @@ class Phase39AutonomousAgentBenchmarkTest {
                             status = "SUCCESS",
                             idempotencyKey = "idem-orig-1",
                             writeCommitted = true,
-                            appInstanceGeneration = "gen-notes-1"
+                            appInstanceGeneration = "gen-notes-1",
+                            targetGrantScopeKey = "local-android|android-binder|cert-1|paos.notes"
                         )
                     )
                 ),
@@ -748,7 +749,8 @@ class Phase39AutonomousAgentBenchmarkTest {
             evidenceRefs = interruptedPlan.steps.first().evidenceRefs,
             observedAppInstanceGenerations = mapOf("local-android|android-binder|cert-1|paos.notes" to "gen-notes-1"),
             budgetUsage = BudgetUsageSnapshot(20, 3, 30, 1, 50, 0, 3, 500L, 300_000L),
-            providerFingerprint = provider.providerFingerprint
+            providerFingerprint = provider.providerFingerprint,
+            checkpointSchemaVersion = AutonomousTaskCheckpoint.CURRENT_SCHEMA_VERSION
         )
 
         val orch = AutonomousTaskOrchestrator(createRuntime(executor))

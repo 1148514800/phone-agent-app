@@ -2,6 +2,9 @@ package com.paos.phoneagent.session.storage
 
 import androidx.room.withTransaction
 import com.paos.agent.core.ToolExecutionRecord
+import com.paos.agent.core.autonomous.AutonomousOperationLedger
+import com.paos.agent.core.autonomous.AutonomousOperationRecord
+import com.paos.agent.core.autonomous.AutonomousOperationState
 import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
 import com.paos.protocol.AapCodec
 import com.paos.protocol.SideEffect
@@ -79,29 +82,39 @@ class SessionRepository(
     }
 
     /**
-     * Phase 3.9: Persists an AES-256-GCM encrypted [AutonomousTaskCheckpoint] bound via AAD `"cp:<taskId>"`.
-     * Refuses to write if the parent conversation was deleted or the checkpoint was already redacted by revocation.
+     * Phase 3.9 & 3.9.1 P1-04: Persists an AES-256-GCM encrypted [AutonomousTaskCheckpoint] bound via AAD `"cp:<taskId>"`.
+     * Refuses to write if the parent conversation or checkpoint was deleted or already redacted by revocation.
+     * Fails closed (returns `false`) on any encryption or database error.
      */
     suspend fun saveAutonomousCheckpoint(
         checkpoint: AutonomousTaskCheckpoint,
         egressGrantKeys: Set<String> = emptySet(),
         usedOneTimeEgress: Boolean = false,
         memoryProvenanceTokens: Set<String> = emptySet()
-    ): Boolean {
-        val rawJson = AapCodec.json.encodeToString(AutonomousTaskCheckpoint.serializer(), checkpoint)
+    ): Boolean = runCatching {
+        val mergedEgress = (egressGrantKeys + checkpoint.egressGrantKeys)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val mergedMemory = (memoryProvenanceTokens + checkpoint.memoryProvenanceTokens)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val mergedUsedOneTimeEgress = usedOneTimeEgress || checkpoint.usedOneTimeEgress
+        val normalizedCheckpoint = checkpoint.copy(
+            egressGrantKeys = mergedEgress,
+            usedOneTimeEgress = mergedUsedOneTimeEgress,
+            memoryProvenanceTokens = mergedMemory
+        )
+        val rawJson = AapCodec.json.encodeToString(AutonomousTaskCheckpoint.serializer(), normalizedCheckpoint)
         val encrypted = cipher.encrypt(rawJson, checkpointAad(checkpoint.taskId))
-        val encodedEgress = egressGrantKeys
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .sorted()
-            .joinToString(PROVENANCE_DELIMITER)
-        val encodedMemory = memoryProvenanceTokens
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .sorted()
-            .joinToString(PROVENANCE_DELIMITER)
-        return database.withTransaction {
+        val encodedEgress = mergedEgress.sorted().joinToString(PROVENANCE_DELIMITER)
+        val encodedMemory = mergedMemory.sorted().joinToString(PROVENANCE_DELIMITER)
+        database.withTransaction {
             if (dao.isConversationDeleted(checkpoint.conversationId) > 0) {
+                return@withTransaction false
+            }
+            if (dao.isCheckpointDeleted(checkpoint.taskId) > 0) {
                 return@withTransaction false
             }
             val existing = dao.getCheckpointById(checkpoint.taskId)
@@ -115,33 +128,177 @@ class SessionRepository(
                     status = checkpoint.status.name,
                     planRevision = checkpoint.plan?.planRevision ?: 0,
                     hasUncertainWrite = checkpoint.hasUncertainWrite,
-                    isResumable = checkpoint.isResumable,
+                    isResumable = normalizedCheckpoint.isResumable,
                     encryptedPayload = encrypted,
                     providerFingerprint = checkpoint.providerFingerprint,
                     egressGrantKeysCsv = encodedEgress,
-                    usedOneTimeEgress = usedOneTimeEgress,
+                    usedOneTimeEgress = mergedUsedOneTimeEgress,
                     memoryProvenanceCsv = encodedMemory,
                     redactedByRevocation = false,
-                    updatedAtEpochMs = checkpoint.updatedAtEpochMs
+                    updatedAtEpochMs = checkpoint.updatedAtEpochMs,
+                    checkpointSchemaVersion = checkpoint.checkpointSchemaVersion,
+                    usedOneTimeMemory = checkpoint.usedOneTimeMemory,
+                    credentialRevision = checkpoint.credentialRevision ?: 0L
                 )
             )
             true
         }
-    }
+    }.getOrDefault(false)
 
     suspend fun loadLatestResumableCheckpoint(): AutonomousTaskCheckpoint? {
         val entity = dao.getLatestResumableCheckpoint() ?: return null
+        if (dao.isCheckpointDeleted(entity.taskId) > 0) return null
         return decryptCheckpoint(entity)?.takeIf { it.isResumable }
     }
 
     suspend fun loadCheckpoint(taskId: String): AutonomousTaskCheckpoint? {
+        if (dao.isCheckpointDeleted(taskId) > 0) return null
         val entity = dao.getCheckpointById(taskId) ?: return null
         if (entity.redactedByRevocation) return null
         return decryptCheckpoint(entity)
     }
 
     suspend fun deleteCheckpoint(taskId: String) {
-        dao.deleteCheckpoint(taskId)
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            dao.insertDeletedCheckpoint(DeletedCheckpointEntity(taskId, now))
+            dao.deleteCheckpoint(taskId)
+        }
+    }
+
+    /**
+     * Phase 3.9.1 P1-01: Encrypted Room-backed [AutonomousOperationLedger] stored in `paos_sessions.db` v5.
+     * Never stores plaintext private arguments or tool bodies — full payload is AES-256-GCM encrypted with AAD.
+     */
+    fun createOperationLedger(): AutonomousOperationLedger = object : AutonomousOperationLedger {
+        private fun opKey(taskId: String, logicalOperationId: String): String = "$taskId|$logicalOperationId"
+        private fun opAad(taskId: String, logicalOperationId: String): String = "op:$taskId:$logicalOperationId"
+
+        private fun decryptOp(entity: AutonomousOperationEntity): AutonomousOperationRecord? {
+            val plain = cipher.decrypt(entity.encryptedPayload, opAad(entity.taskId, entity.logicalOperationId)) ?: return null
+            return runCatching {
+                AapCodec.json.decodeFromString(AutonomousOperationRecord.serializer(), plain)
+            }.getOrNull()
+        }
+
+        private fun toEntity(rec: AutonomousOperationRecord): AutonomousOperationEntity {
+            val raw = AapCodec.json.encodeToString(AutonomousOperationRecord.serializer(), rec)
+            val enc = cipher.encrypt(raw, opAad(rec.taskId, rec.logicalOperationId))
+            return AutonomousOperationEntity(
+                opKey = opKey(rec.taskId, rec.logicalOperationId),
+                taskId = rec.taskId,
+                logicalOperationId = rec.logicalOperationId,
+                stepId = rec.stepId,
+                operationSequence = rec.operationSequence,
+                targetGrantScopeKey = rec.targetGrantScopeKey,
+                aapToolName = rec.aapToolName,
+                canonicalArgsHash = rec.canonicalArgsHash,
+                idempotencyKey = rec.idempotencyKey,
+                state = rec.state.name,
+                encryptedPayload = enc,
+                updatedAtEpochMs = rec.updatedAtEpochMs
+            )
+        }
+
+        override suspend fun recordPrepared(record: AutonomousOperationRecord): Boolean = runCatching {
+            val entity = toEntity(record)
+            database.withTransaction {
+                dao.upsertOperationRecord(entity)
+            }
+            true
+        }.getOrDefault(false)
+
+        override suspend fun markDispatched(taskId: String, logicalOperationId: String, updatedAtEpochMs: Long): Boolean =
+            updateState(taskId, logicalOperationId) {
+                it.copy(state = AutonomousOperationState.DISPATCHED, updatedAtEpochMs = updatedAtEpochMs)
+            }
+
+        override suspend fun markConfirmedSuccess(
+            taskId: String,
+            logicalOperationId: String,
+            businessObjectId: String?,
+            businessRevision: Int?,
+            statusCode: String,
+            cloudEgressBlocked: Boolean,
+            updatedAtEpochMs: Long
+        ): Boolean = updateState(taskId, logicalOperationId) {
+            it.copy(
+                state = AutonomousOperationState.CONFIRMED_SUCCESS,
+                businessObjectId = businessObjectId ?: it.businessObjectId,
+                businessRevision = businessRevision ?: it.businessRevision,
+                statusCode = statusCode,
+                cloudEgressBlocked = cloudEgressBlocked,
+                updatedAtEpochMs = updatedAtEpochMs
+            )
+        }
+
+        override suspend fun markDefinitelyFailed(
+            taskId: String,
+            logicalOperationId: String,
+            statusCode: String,
+            updatedAtEpochMs: Long
+        ): Boolean = updateState(taskId, logicalOperationId) {
+            it.copy(
+                state = AutonomousOperationState.DEFINITELY_FAILED,
+                statusCode = statusCode,
+                updatedAtEpochMs = updatedAtEpochMs
+            )
+        }
+
+        override suspend fun markOutcomeUnknown(
+            taskId: String,
+            logicalOperationId: String,
+            statusCode: String,
+            updatedAtEpochMs: Long
+        ): Boolean = updateState(taskId, logicalOperationId) {
+            it.copy(
+                state = AutonomousOperationState.OUTCOME_UNKNOWN,
+                statusCode = statusCode,
+                updatedAtEpochMs = updatedAtEpochMs
+            )
+        }
+
+        private suspend fun updateState(
+            taskId: String,
+            logicalOperationId: String,
+            transform: (AutonomousOperationRecord) -> AutonomousOperationRecord
+        ): Boolean = runCatching {
+            database.withTransaction {
+                val existingEntity = dao.getOperationRecord(opKey(taskId, logicalOperationId)) ?: return@withTransaction false
+                val existing = decryptOp(existingEntity) ?: return@withTransaction false
+                val updated = transform(existing)
+                dao.upsertOperationRecord(toEntity(updated))
+                true
+            }
+        }.getOrDefault(false)
+
+        override suspend fun findByLogicalOperationId(taskId: String, logicalOperationId: String): AutonomousOperationRecord? {
+            val entity = dao.getOperationRecord(opKey(taskId, logicalOperationId)) ?: return null
+            return decryptOp(entity)
+        }
+
+        override suspend fun findByIdempotencyKey(idempotencyKey: String): AutonomousOperationRecord? {
+            val entity = dao.getOperationRecordByIdempotencyKey(idempotencyKey) ?: return null
+            return decryptOp(entity)
+        }
+
+        override suspend fun findConfirmedDuplicate(
+            taskId: String,
+            targetGrantScopeKey: String,
+            aapToolName: String,
+            canonicalArgsHash: String
+        ): AutonomousOperationRecord? {
+            val entity = dao.findConfirmedDuplicateOperation(
+                taskId = taskId,
+                targetGrantScopeKey = targetGrantScopeKey,
+                aapToolName = aapToolName,
+                canonicalArgsHash = canonicalArgsHash
+            ) ?: return null
+            return decryptOp(entity)
+        }
+
+        override suspend fun listForTask(taskId: String): List<AutonomousOperationRecord> =
+            dao.listOperationRecordsForTask(taskId).mapNotNull { decryptOp(it) }
     }
 
     private fun decryptCheckpoint(entity: AutonomousCheckpointEntity): AutonomousTaskCheckpoint? {
@@ -440,7 +597,7 @@ class SessionRepository(
             } else {
                 tokens.any { it == memoryId || it.startsWith(targetPrefix) }
             }
-            if (matches) {
+            if (matches || cp.usedOneTimeMemory) {
                 val emptyCp = cipher.encrypt("", checkpointAad(cp.taskId))
                 dao.redactCheckpoint(cp.taskId, emptyCp)
                 affectedConvIds.add(cp.conversationId)

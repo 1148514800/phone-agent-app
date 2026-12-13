@@ -1,6 +1,6 @@
-# PAOS Autonomous Planning & Intelligent Execution Agent (`v0.4.9`)
+# PAOS Autonomous Planning & Intelligent Execution Agent (`v0.4.9.1`)
 
-本文档说明 PAOS Phase 3.9（`Phone Agent v0.4.9`, `versionCode = 19`）在现有 AAP v0.1、`AgentRuntime`、`SecureToolExecutor` 与安全权限体系之上构建的**自主规划与智能执行闭环**。
+本文档说明 PAOS Phase 3.9（`v0.4.9`）与 Phase 3.9.1（`Phone Agent v0.4.9.1`, `versionCode = 20`）在现有 AAP v0.1、`AgentRuntime`、`SecureToolExecutor` 与安全权限体系之上构建的**自主规划、操作级持久化防重与证据核验执行闭环**。
 
 ---
 
@@ -94,3 +94,27 @@ flowchart TD
 
 - `AgentRunEvent` 新增 12 类真实执行事件：`TaskRouted`、`TaskEscalatedToSlowPath`、`PlanCreated`、`PlanValidated`、`PlanStepStarted`、`PlanStepCompleted`、`PlanStepFailed`、`PlanReplanned`、`GoalVerificationStarted`、`GoalVerified`、`TaskCheckpointSaved`、`BudgetExhausted`。
 - `AutonomousPlanCard.kt` 完全由真实事件驱动，嵌入现有 `Chat` 页面（不改变 5 个一级底部 Tab），完整支持简体中文 / English、浅色 / 深色模式，且在简洁模式（Simple Mode）下默认折叠详细步骤列表、始终保留安全/阻塞/预算/验证提示。绝不展示模型隐藏推理或原始 JSON。
+
+---
+
+## 4. Phase 3.9.1 (`v0.4.9.1`) 可靠性与安全收口增强
+
+Phase 3.9.1 在不重构整体架构的前提下，针对自主执行全链路补齐以下关键保证（详见 [`docs/PHASE3_9_1_REPORT.md`](PHASE3_9_1_REPORT.md)）：
+
+1. **写操作级加密持久化账本（`AutonomousOperationLedger.kt` + Room v5 `MIGRATION_4_5`）**：
+   - 复杂任务中每一次写操作在 Binder/mTLS 派发前先落盘 `PREPARED -> DISPATCHED` 记录（`autonomous_operation_records`，AES-256-GCM 加密，不存明文私人参数）；落盘失败即拒绝派发（`OPERATION_LEDGER_WRITE_FAILED`）。
+   - 写操作成功返回后，**先持久化 `CONFIRMED_SUCCESS` 到操作账本，再清理 `PendingWriteJournal`**；若确认落盘失败，保留 `PendingWriteJournal` 为 `OUTCOME_UNKNOWN`。
+   - 崩溃重启（含 `am force-stop`）或动态重规划更换 `stepId` 后，命中账本已确认记录的重复写操作直接被阻断（`DUPLICATE_WRITE_PREVENTED`）。
+2. **逻辑任务级单调幂等键（`LogicalIdempotencyKeyGenerator`）**：
+   - 使用长度前缀 SHA-256 生成 `pt2-<40hex>`（`<= 64` 字符，严格满足 AAP 约束），绑定 `(callerNamespace, taskId, logicalOperationId, targetGrantScopeKey, aapToolName, canonicalArgsHash)`；同一任务跨步骤独立写操作分配单调递增 `operationSequence`，相同参数也不冲突。
+3. **Fail-Closed 检查点恢复校验（`CheckpointRecoveryValidator.kt`）**：
+   - 恢复前强制按 `taskId` 从加密 Room 重载最新记录，并验证 `deleted_checkpoints` 墓碑；拒绝 schema v1 旧版检查点（`LEGACY_CHECKPOINT_UNSUPPORTED`）、未决写入、切换云端 Provider（`providerFingerprint` 不一致）、凭证轮换（`credentialRevision` 不一致）、过期的一次性云端/记忆授权、已撤销的 APP 云端外传或记忆版本，以及按完整 `targetGrantScopeKey` 查询不到、为空或发生变化的 APP `instanceGeneration`。
+   - 检查点保存失败（`saveCheckpoint() == false`）绝不发射 `TaskCheckpointSaved` 或静默伪造可恢复状态。
+4. **基于真实业务证据的 `GoalVerifier`**：
+   - 从用户目标提取结构化 `GoalRequirement`（写操作需求、最低数量、目标对象 ID），拒绝“只读冒充写入”、规划省略 `suggestedTools`、写入数量不足、目标 ID 不匹配、步骤部分失败以及语义核验超时/异常/坏 JSON（诚实返回 `UNVERIFIED`，绝不假成功）。
+5. **安全运行中升级、结构化 `StepArtifact` 与仅活跃时长预算**：
+   - `AgentRuntime` 内在安全工具批处理边界支持真实运行中 `Fast -> Slow` 升级（`TaskEscalatedToSlowPath`），保留既有已提交写入不重复。
+   - 跨步骤与恢复上下文通过结构化 `StepArtifact` 传递并包裹在 `UNTRUSTED_STEP_ARTIFACT_DATA_NOT_INSTRUCTIONS` 边界内，实时过滤已撤销/一次性授权产物。
+   - 预算追踪器排除人工等待时长、避免降级执行重复计费，并支持用户显式恢复时的有界 `BudgetExtension`。
+6. **可复现 Real Cloud LLM Benchmark 入口**：
+   - 新增 `RealCloudLlmBenchmarkTest`（7 个真实云端场景）与 `./scripts/run-real-llm-benchmark.sh`；未配置 `PAOS_BENCH_*` 环境变量时诚实以退出码 `2` 报告 `BLOCKED`，绝不伪造结果。

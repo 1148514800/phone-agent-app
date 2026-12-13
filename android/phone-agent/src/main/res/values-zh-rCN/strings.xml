@@ -856,4 +856,8 @@
     <string name="checkpoint_card_progress">已完成 %1$d/%2$d 步 · 恢复前将重新校验权限，已确认写入不会重复执行。</string>
     <string name="checkpoint_btn_resume">安全恢复任务</string>
     <string name="checkpoint_btn_dismiss">忽略</string>
+    <!-- Phase 3.9.1 Reliability & Security Closure -->
+    <string name="session_notice_checkpoint_save_failed">任务检查点保存失败。为防止重复写入，后续步骤已安全暂停。</string>
+    <string name="session_notice_checkpoint_unavailable">该任务检查点已被删除、脱敏清理或不再可用。</string>
+    <string name="session_notice_checkpoint_resume_blocked">恢复任务被安全校验拦截（%1$s），请核对授权或重新发起任务。</string>
 </resources>

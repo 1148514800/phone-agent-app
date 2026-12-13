@@ -1020,6 +1020,29 @@ echo "--- Phase 3.9 Autonomous Agent E2E Logs ---"
 adb -s "$SERIAL" logcat -d -s PAOS_PHASE39_E2E:I || true
 
 echo ""
+echo "=== [Phase 3.9.1] Room v4->v5 Migration, Encrypted Operation Ledger, Cross-Provider Trap & Real Force-Stop Crash Recovery ==="
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test1_roomMigration4To5EncryptedLedgerAndDeletedCheckpointTombstone \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test2_realCrossProviderTrapAndInstanceGenerationBlockOnAndroid \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+# Real two-process crash-kill test: seed committed write + encrypted ledger + v2 checkpoint -> am force-stop -> cold-start recover!
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test3a_seedRealCrashWindowBeforeForceStop \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+echo "  Simulating hard process death via adb shell am force-stop com.paos.phoneagent..."
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+sleep 1
+
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test3b_coldStartRecoverAfterForceStopZeroDuplicateWrite \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d)"
 for secret in \
@@ -1078,6 +1101,11 @@ for secret in \
   "P39_SECRET_CHECKPOINT_GOAL_" \
   "sk-p39-e2e-secret-" \
   "sk-p39-resume-e2e-" \
+  "SECRET_P391_GOAL_" \
+  "SECRET_OBJ_ID_" \
+  "sk-p391-trap-b-" \
+  "sk-crash-seed-" \
+  "sk-crash-recover-key" \
   "BEGIN PRIVATE KEY"; do
   if grep -Fq "$secret" <<< "$LOGCAT_DUMP"; then
     echo "ERROR: A sensitive secret/body leaked into logcat!" >&2
@@ -1087,4 +1115,4 @@ done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== EXECUTED E2E CHECKS PASSED (including Phase 3.8.2, Phase 3.8.3 and Phase 3.9) ==="
+echo "=== EXECUTED E2E CHECKS PASSED (including Phase 3.8.2, Phase 3.8.3, Phase 3.9 and Phase 3.9.1) ==="

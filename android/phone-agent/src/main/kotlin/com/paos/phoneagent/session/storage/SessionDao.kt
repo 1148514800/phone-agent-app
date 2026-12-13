@@ -93,7 +93,7 @@ interface SessionDao {
     @Query("SELECT * FROM autonomous_task_checkpoints WHERE taskId = :taskId LIMIT 1")
     suspend fun getCheckpointById(taskId: String): AutonomousCheckpointEntity?
 
-    @Query("SELECT * FROM autonomous_task_checkpoints WHERE isResumable = 1 AND redactedByRevocation = 0 ORDER BY updatedAtEpochMs DESC LIMIT 1")
+    @Query("SELECT * FROM autonomous_task_checkpoints WHERE isResumable = 1 AND redactedByRevocation = 0 AND checkpointSchemaVersion >= 2 ORDER BY updatedAtEpochMs DESC LIMIT 1")
     suspend fun getLatestResumableCheckpoint(): AutonomousCheckpointEntity?
 
     @Query("SELECT * FROM autonomous_task_checkpoints WHERE redactedByRevocation = 0 ORDER BY updatedAtEpochMs DESC")
@@ -113,4 +113,38 @@ interface SessionDao {
 
     @Query("DELETE FROM autonomous_task_checkpoints")
     suspend fun deleteAllCheckpoints()
+
+    // Phase 3.9.1 P1-04: Deleted checkpoint tombstones
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDeletedCheckpoint(tombstone: DeletedCheckpointEntity)
+
+    @Query("SELECT COUNT(*) FROM deleted_checkpoints WHERE taskId = :taskId")
+    suspend fun isCheckpointDeleted(taskId: String): Int
+
+    // Phase 3.9.1 P1-01: Encrypted operation-level durable write ledger
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOperationRecord(record: AutonomousOperationEntity)
+
+    @Query("SELECT * FROM autonomous_operation_records WHERE opKey = :opKey LIMIT 1")
+    suspend fun getOperationRecord(opKey: String): AutonomousOperationEntity?
+
+    @Query("SELECT * FROM autonomous_operation_records WHERE idempotencyKey = :idempotencyKey LIMIT 1")
+    suspend fun getOperationRecordByIdempotencyKey(idempotencyKey: String): AutonomousOperationEntity?
+
+    @Query("SELECT * FROM autonomous_operation_records WHERE taskId = :taskId ORDER BY operationSequence ASC")
+    suspend fun listOperationRecordsForTask(taskId: String): List<AutonomousOperationEntity>
+
+    @Query(
+        "SELECT * FROM autonomous_operation_records " +
+            "WHERE taskId = :taskId AND state = 'CONFIRMED_SUCCESS' " +
+            "AND targetGrantScopeKey = :targetGrantScopeKey " +
+            "AND aapToolName = :aapToolName AND canonicalArgsHash = :canonicalArgsHash " +
+            "ORDER BY operationSequence ASC LIMIT 1"
+    )
+    suspend fun findConfirmedDuplicateOperation(
+        taskId: String,
+        targetGrantScopeKey: String,
+        aapToolName: String,
+        canonicalArgsHash: String
+    ): AutonomousOperationEntity?
 }

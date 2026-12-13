@@ -194,6 +194,12 @@ object LocalizedStatusFormatter {
             R.string.session_notice_local_task_unsupported,
             detail ?: "UNSUPPORTED"
         )
+        SessionNoticeCode.CHECKPOINT_SAVE_FAILED -> context.getString(R.string.session_notice_checkpoint_save_failed)
+        SessionNoticeCode.CHECKPOINT_UNAVAILABLE -> context.getString(R.string.session_notice_checkpoint_unavailable)
+        SessionNoticeCode.CHECKPOINT_RESUME_BLOCKED -> context.getString(
+            R.string.session_notice_checkpoint_resume_blocked,
+            detail ?: "POLICY"
+        )
     }
 
     @Composable

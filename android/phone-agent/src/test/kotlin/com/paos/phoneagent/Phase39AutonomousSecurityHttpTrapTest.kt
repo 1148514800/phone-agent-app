@@ -360,7 +360,8 @@ class Phase39AutonomousSecurityHttpTrapTest {
                 ),
                 observedAppInstanceGenerations = mapOf(notesTrust.grantScopeKey to "gen-stable-1"),
                 budgetUsage = BudgetUsageSnapshot(20, 2, 30, 1, 50, 0, 3, 200L, 300_000L),
-                providerFingerprint = fp
+                providerFingerprint = fp,
+                checkpointSchemaVersion = AutonomousTaskCheckpoint.CURRENT_SCHEMA_VERSION
             )
 
             controller.resumeRecoverableCheckpoint(checkpoint)

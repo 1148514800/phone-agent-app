@@ -155,6 +155,53 @@ class TaskRouter {
     }
 
     /**
+     * Phase 3.9.1 P2-01: Safe post-tool-batch mid-run escalation probe invoked INSIDE [com.paos.agent.core.AgentRuntime]
+     * while a Fast Path run is still active (after a tool batch completes with zero in-flight/uncertain writes).
+     *
+     * Guarantees:
+     * - Normal chat (0 tools) and simple single-APP single-turn queries NEVER trigger -> zero overhead.
+     * - Never triggers on permission/user denial or uncertain writes.
+     * - Triggers seamlessly when Fast Path unexpectedly touches >= 2 distinct APPs, hits a BUSINESS_REJECTED
+     *   conflict needing replanning, or spans multiple chained tool turns (`modelTurns >= 2 && toolRecords.size >= 3`).
+     */
+    fun evaluateSafeMidRunEscalation(
+        toolRecords: List<com.paos.agent.core.ToolExecutionRecord>,
+        modelTurns: Int,
+        catalog: CapabilityCatalog,
+        modelCapabilities: ModelCapabilities = catalog.modelCapabilities
+    ): String? {
+        if (toolRecords.isEmpty()) return null
+        if (modelCapabilities.kind == ModelProviderKind.LOCAL &&
+            modelCapabilities.toolCallingSupport != ToolCallingSupport.NATIVE
+        ) {
+            return null
+        }
+        if (catalog.allTools.isEmpty()) return null
+        if (toolRecords.any { it.outcomeUncertain || it.status == "OUTCOME_UNKNOWN" }) return null
+        if (toolRecords.any { it.status == "DENIED_PERMISSION" || it.status == "USER_REJECTED" }) return null
+
+        val lastRecord = toolRecords.last()
+        if (lastRecord.status == "BUSINESS_REJECTED" &&
+            !lastRecord.cloudEgressBlocked &&
+            toolRecords.size >= 2
+        ) {
+            return "MID_RUN_BUSINESS_REJECTION_ESCALATION"
+        }
+        val distinctMutatingApps = toolRecords
+            .filter { it.sideEffect != com.paos.protocol.SideEffect.READ_ONLY }
+            .map { it.appId }
+            .filter { it != "protocol" && it != "unregistered" }
+            .toSet()
+        if (distinctMutatingApps.size >= 2) {
+            return "MID_RUN_MULTI_APP_ESCALATION"
+        }
+        if (modelTurns >= 4 && toolRecords.size >= 5) {
+            return "MID_RUN_MULTI_TURN_COMPLEXITY_ESCALATION"
+        }
+        return null
+    }
+
+    /**
      * Dynamically matches user input against whichever APPs & tools are currently registered in
      * [CapabilityCatalog] — zero hardcoded Notes/Todo/Calendar lists!
      */

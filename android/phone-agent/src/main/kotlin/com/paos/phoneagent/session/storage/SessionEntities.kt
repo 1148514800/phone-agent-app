@@ -136,5 +136,54 @@ data class AutonomousCheckpointEntity(
     val usedOneTimeEgress: Boolean = false,
     val memoryProvenanceCsv: String = "",
     val redactedByRevocation: Boolean = false,
+    val updatedAtEpochMs: Long,
+    /** Phase 3.9.1 Room v5 columns (default 1 marks legacy v4 checkpoints as non-resumable). */
+    val checkpointSchemaVersion: Int = 1,
+    val usedOneTimeMemory: Boolean = false,
+    val credentialRevision: Long = 0L
+)
+
+/**
+ * Phase 3.9.1 P1-04: Tombstone table preventing late async checkpoint saves from resurrecting
+ * a dismissed or deleted autonomous task checkpoint.
+ */
+@Entity(tableName = "deleted_checkpoints")
+data class DeletedCheckpointEntity(
+    @PrimaryKey
+    val taskId: String,
+    val deletedAtEpochMs: Long
+)
+
+/**
+ * Phase 3.9.1 P1-01: Encrypted, operation-level durable write ledger (`paos_sessions.db` v5).
+ *
+ * Security invariants:
+ * - `encryptedPayload` is AES-256-GCM encrypted JSON of [com.paos.agent.core.autonomous.AutonomousOperationRecord]
+ *   with AAD = `"op:<taskId>:<logicalOperationId>"`.
+ * - Never stores raw private tool arguments, note bodies, or API keys.
+ * - Persisted BEFORE IPC dispatch (`PREPARED` -> `DISPATCHED`) and updated to `CONFIRMED_SUCCESS`
+ *   BEFORE clearing [com.paos.agent.core.PendingWriteJournal].
+ */
+@Entity(
+    tableName = "autonomous_operation_records",
+    indices = [
+        Index(value = ["taskId"]),
+        Index(value = ["idempotencyKey"]),
+        Index(value = ["updatedAtEpochMs"])
+    ]
+)
+data class AutonomousOperationEntity(
+    @PrimaryKey
+    val opKey: String, // "$taskId|$logicalOperationId"
+    val taskId: String,
+    val logicalOperationId: String,
+    val stepId: String,
+    val operationSequence: Int,
+    val targetGrantScopeKey: String,
+    val aapToolName: String,
+    val canonicalArgsHash: String,
+    val idempotencyKey: String,
+    val state: String,
+    val encryptedPayload: String,
     val updatedAtEpochMs: Long
 )

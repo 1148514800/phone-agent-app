@@ -1,8 +1,8 @@
-# PAOS User Guide (v0.4.9)
+# PAOS User Guide (v0.4.9.1)
 
 This guide explains how to install, upgrade, configure, and use **PAOS (Personal Agent OS)** on Android, including its four standalone apps:
 
-- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.9`, `versionCode=19`) — Unified autonomous assistant, APP capability gateway, task center, memory manager, execution authority controls, and permission hub.
+- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.9.1`, `versionCode=20`) — Unified autonomous assistant, APP capability gateway, task center, memory manager, execution authority controls, and permission hub.
 - **PAOS Notes** (`com.paos.notes`, `v0.1.4`, `versionCode=5`) — Standalone offline notes app with read/write/delete AAP tools.
 - **PAOS Todo** (`com.paos.todo`, `v0.1.3`, `versionCode=4`) — Standalone offline task list app with read/write/delete AAP tools.
 - **PAOS Calendar** (`com.paos.calendar`, `v0.1.3`, `versionCode=4`) — Standalone offline calendar app with conflict-safe read/write/delete AAP tools.
@@ -27,9 +27,10 @@ Install **PAOS Phone Agent first**, then **Notes**, **Todo**, and **Calendar**. 
 ./scripts/install.sh --serial <device-serial> --launch
 ```
 
-### Upgrading to `v0.4.9` (including from `v0.4.8.3` / `v0.4.8.2`)
+### Upgrading to `v0.4.9.1` (including from `v0.4.9` / `v0.4.8.3` / `v0.4.8.2`)
 - `./scripts/install.sh` always uses `adb install -r` (in-place upgrade) and **never uninstalls or clears data**.
-- `paos_sessions.db` automatically migrates from Room v3 to v4 (`MIGRATION_3_4`) to add encrypted autonomous task checkpoints while preserving all existing conversations, messages, notes, todos, calendar events, memories, scheduled tasks, model configuration, and verified user permissions.
+- `paos_sessions.db` automatically migrates to Room v5 (`MIGRATION_3_4` + `MIGRATION_4_5`) to add AES-256-GCM encrypted operation-level write ledgers (`autonomous_operation_records`), deleted-checkpoint tombstones, and schema-v2 checkpoint provenance while preserving all existing conversations, messages, notes, todos, calendar events, memories, scheduled tasks, model configuration, and verified user permissions.
+- Any legacy `v0.4.9` (schema v1) autonomous checkpoint created before `v0.4.9.1` lacks operation-ledger provenance and is conservatively blocked from automatic or unsafe resume (`LEGACY_CHECKPOINT_UNSUPPORTED`); simply start a fresh request if needed.
 - Existing users are **not** forced back through the first-launch onboarding wizard.
 - **Legacy Model Routing Mode Migration**: PAOS now uses two explicit model running modes (**Cloud** and **Local**). If your previous installation used `LOCAL_FIRST` or `AUTO`, it is safely migrated to strict **Local** mode (never silently expanding cloud access). Users migrating from `AUTO` see a one-time notice allowing them to actively switch to **Cloud** mode if desired.
 - **Review old grants**: All three previous modes could leave grants of uncertain origin. Even the first ledger format sometimes marked these as user grants. PAOS now checks local APP permissions, APP cloud scopes and foreground memory grants on startup. An unverifiable grant is removed and blocked from automatic reuse. Dismissing the notice does not authorize anything.

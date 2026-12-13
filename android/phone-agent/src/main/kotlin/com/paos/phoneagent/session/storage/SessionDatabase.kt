@@ -13,9 +13,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChatMessageEntity::class,
         ToolExecutionSummaryEntity::class,
         DeletedConversationEntity::class,
-        AutonomousCheckpointEntity::class
+        AutonomousCheckpointEntity::class,
+        DeletedCheckpointEntity::class,
+        AutonomousOperationEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class SessionDatabase : RoomDatabase() {
@@ -80,14 +82,52 @@ abstract class SessionDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Phase 3.9.1: Formal non-destructive migration v4 -> v5.
+         * - Preserves all existing conversations, messages, tool summaries, and checkpoints.
+         * - Marks pre-existing v4 checkpoints with `checkpointSchemaVersion = 1` so recovery validator
+         *   conservatively refuses unsafe blind resume of legacy checkpoints lacking operation ledger history.
+         * - Adds encrypted `autonomous_operation_records` ledger and `deleted_checkpoints` tombstone table.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE autonomous_task_checkpoints ADD COLUMN checkpointSchemaVersion INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE autonomous_task_checkpoints ADD COLUMN usedOneTimeMemory INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE autonomous_task_checkpoints ADD COLUMN credentialRevision INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS deleted_checkpoints (" +
+                        "taskId TEXT NOT NULL PRIMARY KEY, " +
+                        "deletedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS autonomous_operation_records (" +
+                        "opKey TEXT NOT NULL PRIMARY KEY, " +
+                        "taskId TEXT NOT NULL, " +
+                        "logicalOperationId TEXT NOT NULL, " +
+                        "stepId TEXT NOT NULL, " +
+                        "operationSequence INTEGER NOT NULL, " +
+                        "targetGrantScopeKey TEXT NOT NULL, " +
+                        "aapToolName TEXT NOT NULL, " +
+                        "canonicalArgsHash TEXT NOT NULL, " +
+                        "idempotencyKey TEXT NOT NULL, " +
+                        "state TEXT NOT NULL, " +
+                        "encryptedPayload TEXT NOT NULL, " +
+                        "updatedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_autonomous_operation_records_taskId ON autonomous_operation_records(taskId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_autonomous_operation_records_idempotencyKey ON autonomous_operation_records(idempotencyKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_autonomous_operation_records_updatedAtEpochMs ON autonomous_operation_records(updatedAtEpochMs)")
+            }
+        }
+
         fun create(context: Context, dbName: String = DB_NAME): SessionDatabase =
             Room.databaseBuilder(context.applicationContext, SessionDatabase::class.java, dbName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
 
         fun createInMemory(context: Context): SessionDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, SessionDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .allowMainThreadQueries()
                 .build()
     }

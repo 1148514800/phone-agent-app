@@ -1,6 +1,10 @@
 package com.paos.agent.core
 
+import com.paos.agent.core.autonomous.AutonomousOperationContext
+import com.paos.agent.core.autonomous.AutonomousStepExecutionBinding
+import com.paos.agent.core.autonomous.LogicalIdempotencyKeyGenerator
 import com.paos.protocol.AapCodec
+import com.paos.protocol.CanonicalJson
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
@@ -68,7 +72,15 @@ data class ToolExecutionRecord(
     val durationMs: Long = 0L,
     val timestampIso: String = Instant.now().toString(),
     val deviceId: String = "local-android",
-    val deviceName: String = "Android"
+    val deviceName: String = "Android",
+    /** Phase 3.9.1 privacy-safe metadata for business-evidence verification & operation ledger correlation. */
+    val targetGrantScopeKey: String? = null,
+    val logicalOperationId: String? = null,
+    val businessObjectId: String? = null,
+    val businessRevision: Int? = null,
+    val targetObjectIdArg: String? = null,
+    val dataClassification: DataClassification? = null,
+    val canonicalArgsHash: String? = null
 ) {
     fun displayOrigin(): String = "$deviceName / $appName / $aapToolName"
 }
@@ -166,7 +178,14 @@ data class AgentRunExecutionPolicy(
     /** Phase 3.9: True for intermediate autonomous steps so raw intermediate text doesn't overwrite the final chat bubble stream. */
     val suppressStreamingDeltas: Boolean = false,
     /** Phase 3.9: Optional pre-fetched Turn 1 ModelResult.Success when Slow Path planner degrades on direct tool_calls. */
-    val initialPrefetchedModelResult: ModelResult.Success? = null
+    val initialPrefetchedModelResult: ModelResult.Success? = null,
+    /** Phase 3.9.1 P1-01/P1-05: Optional step binding supplying monotonic operation sequence & durable ledger. */
+    val autonomousStepBinding: AutonomousStepExecutionBinding? = null,
+    /**
+     * Phase 3.9.1 P2-01: Optional safe post-tool-batch escalation probe for Fast Path.
+     * Invoked ONLY after a tool batch finishes cleanly with no uncertain writes; returns escalation reasonCode or null.
+     */
+    val midRunEscalationCheck: ((toolRecords: List<ToolExecutionRecord>, modelTurns: Int) -> String?)? = null
 ) {
     fun bindingKeyFor(tool: AgentCallableTool): String =
         "${tool.trustRef.grantScopeKey}|${tool.aapToolName}|${tool.toolDefinitionHash()}"
@@ -202,7 +221,15 @@ data class AgentRunResult(
     val usedOneTimeMemory: Boolean = false,
     /** Phase 3.7 Section 9.1: True if ANY WRITE/DESTRUCTIVE tool was dispatched/committed/uncertain during this run. */
     val hadSideEffects: Boolean = false,
-    val producedVisibleOutput: Boolean = false
+    val producedVisibleOutput: Boolean = false,
+    /** Phase 3.9.1 P2-03: Exact active execution time in ms (excludes human approval & cloud-egress wait time). */
+    val activeElapsedMs: Long = 0L,
+    /** Phase 3.9.1 P2-03: Newly billed model turns (excludes pre-fetched Turn 1 so budget is never double-counted). */
+    val countedModelTurns: Int = totalModelTurns,
+    /** Phase 3.9.1 P2-01: Non-null when Fast Path cleanly handed off mid-run to Slow Path at a safe post-tool boundary. */
+    val escalatedMidRunReason: String? = null,
+    /** Phase 3.9.1 P1-03: Propagates exact GoalVerificationStatus name so UNVERIFIED/WAITING_USER/PARTIALLY_COMPLETED never flatten to COMPLETED. */
+    val verificationStatus: String? = null
 )
 
 /**
@@ -337,6 +364,7 @@ class AgentRuntime(
         var hasUncertainWrite = secureExecutor.hasUnresolvedWrite()
         var pendingWriteRetry: PendingWriteRetry? = secureExecutor.unresolvedWrite.value
         var modelTurns = 0
+        var newlyBilledModelTurns = 0
         var toolCallsExecuted = 0
         var activeElapsedMs = 0L
         var promptTokensSum = 0
@@ -519,7 +547,9 @@ class AgentRuntime(
                         totalToolCalls = toolCallsExecuted,
                         usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
                         egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                        usedOneTimeEgress = runUsedOneTimeEgress
+                        usedOneTimeEgress = runUsedOneTimeEgress,
+                        activeElapsedMs = activeElapsedMs,
+                        countedModelTurns = newlyBilledModelTurns
                     )
                 }
 
@@ -528,7 +558,7 @@ class AgentRuntime(
                     return failWithBudgetTimeout(
                         runId, toolRecords, hasUncertainWrite, pendingWriteRetry,
                         modelTurns, toolCallsExecuted, hasUsage, promptTokensSum, completionTokensSum,
-                        runPersistentGrantsUsed, runUsedOneTimeEgress
+                        runPersistentGrantsUsed, runUsedOneTimeEgress, activeElapsedMs, newlyBilledModelTurns
                     )
                 }
 
@@ -558,7 +588,9 @@ class AgentRuntime(
                             totalToolCalls = toolCallsExecuted,
                             usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
                             egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                            usedOneTimeEgress = runUsedOneTimeEgress
+                            usedOneTimeEgress = runUsedOneTimeEgress,
+                            activeElapsedMs = activeElapsedMs,
+                            countedModelTurns = newlyBilledModelTurns
                         )
                     }
                 }
@@ -618,6 +650,7 @@ class AgentRuntime(
                     pendingPrefetchedFirstTurn = null
                     prefetched
                 } else {
+                    newlyBilledModelTurns += 1
                     try {
                         withTimeout(modelTurnTimeout) {
                             val turnJob = currentCoroutineContext().job
@@ -689,7 +722,9 @@ class AgentRuntime(
                             usedOneTimeEgress = runUsedOneTimeEgress,
                             partialAssistantText = partialTurnText.toString().ifBlank { null },
                             hadSideEffects = hadSideEffects,
-                            producedVisibleOutput = producedVisibleOutput
+                            producedVisibleOutput = producedVisibleOutput,
+                            activeElapsedMs = activeElapsedMs,
+                            countedModelTurns = newlyBilledModelTurns
                         )
                     }
                     is ModelResult.Success -> {
@@ -781,7 +816,9 @@ class AgentRuntime(
                                 memoryProvenanceUsed = executionPolicy.memoryProvenanceTokens + priorMemoryTokens,
                                 usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
                                 hadSideEffects = hadSideEffects,
-                                producedVisibleOutput = producedVisibleOutput || baseAnswer.isNotBlank()
+                                producedVisibleOutput = producedVisibleOutput || baseAnswer.isNotBlank(),
+                                activeElapsedMs = activeElapsedMs,
+                                countedModelTurns = newlyBilledModelTurns
                             )
                         }
 
@@ -940,7 +977,7 @@ class AgentRuntime(
                                 return failWithBudgetTimeout(
                                     runId, toolRecords, hasUncertainWrite, pendingWriteRetry,
                                     modelTurns, toolCallsExecuted, hasUsage, promptTokensSum, completionTokensSum,
-                                    runPersistentGrantsUsed, runUsedOneTimeEgress
+                                    runPersistentGrantsUsed, runUsedOneTimeEgress, activeElapsedMs, newlyBilledModelTurns
                                 )
                             }
 
@@ -1077,6 +1114,25 @@ class AgentRuntime(
                             }
 
                             // 3. Execute strictly through unified SecureToolExecutor!
+                            val stepBinding = executionPolicy.autonomousStepBinding
+                            val opSeq = stepBinding?.operationSequenceCounter?.incrementAndGet() ?: toolCallsExecuted
+                            val logicalOpId = stepBinding?.let {
+                                LogicalIdempotencyKeyGenerator.logicalOperationId(it.taskId, opSeq)
+                            }
+                            val autoOpCtx = stepBinding?.let {
+                                AutonomousOperationContext(
+                                    taskId = it.taskId,
+                                    stepId = it.stepId,
+                                    logicalOperationId = logicalOpId!!,
+                                    operationSequence = opSeq,
+                                    operationLedger = it.operationLedger,
+                                    attemptStartOperationSequence = it.attemptStartOperationSequence,
+                                    onAfterLedgerConfirmedBeforeJournalClear = it.onAfterLedgerConfirmedBeforeJournalClear
+                                )
+                            }
+                            val canonicalArgsHash = CanonicalJson.sha256Hex(parsedArgs)
+                            val targetIdArg = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(parsedArgs).businessObjectId
+
                             val outcome = secureExecutor.execute(
                                 SecureToolExecutionRequest(
                                     caller = localCaller,
@@ -1086,10 +1142,11 @@ class AgentRuntime(
                                     modelAlias = reg.modelAlias,
                                     arguments = parsedArgs,
                                     expectedToolDefinition = tool,
-                                    callSequence = toolCallsExecuted,
+                                    callSequence = opSeq,
                                     timeoutMs = effectiveToolTimeout,
                                     approvalTimeoutMs = limits.approvalTimeoutMs,
                                     allowDestructive = limits.allowDestructiveTools,
+                                    autonomousContext = autoOpCtx,
                                     onStateChanged = { phase, msg ->
                                         when (phase) {
                                             SecureExecutionPhase.WAITING_APPROVAL -> emitEvent { ts, seq ->
@@ -1171,7 +1228,12 @@ class AgentRuntime(
                                         outcomeUncertain = outcome.outcomeUncertain,
                                         idempotencyKey = outcome.idempotencyKey,
                                         deviceId = tool.trustRef.deviceId,
-                                        deviceName = tool.trustRef.deviceName
+                                        deviceName = tool.trustRef.deviceName,
+                                        targetGrantScopeKey = tool.trustRef.grantScopeKey,
+                                        logicalOperationId = logicalOpId,
+                                        targetObjectIdArg = targetIdArg,
+                                        dataClassification = tool.outputDataClassification,
+                                        canonicalArgsHash = canonicalArgsHash
                                     )
                                 )
                                 workingMessages.add(
@@ -1190,6 +1252,7 @@ class AgentRuntime(
 
                             val execResult = outcome.toolResult
 
+                            val receiptMeta = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(execResult.output)
                             // Record confirmed local write BEFORE Cloud Egress prompt so cancelling during egress
                             // never loses an already-committed write fact!
                             if (isWriteOp && execResult.isSuccess) {
@@ -1207,7 +1270,14 @@ class AgentRuntime(
                                     idempotencyKey = outcome.idempotencyKey,
                                     durationMs = execResult.durationMs,
                                     deviceId = tool.trustRef.deviceId,
-                                    deviceName = tool.trustRef.deviceName
+                                    deviceName = tool.trustRef.deviceName,
+                                    targetGrantScopeKey = tool.trustRef.grantScopeKey,
+                                    logicalOperationId = logicalOpId,
+                                    businessObjectId = receiptMeta.businessObjectId,
+                                    businessRevision = receiptMeta.businessRevision,
+                                    targetObjectIdArg = targetIdArg,
+                                    dataClassification = tool.outputDataClassification,
+                                    canonicalArgsHash = canonicalArgsHash
                                 )
                             }
 
@@ -1351,7 +1421,14 @@ class AgentRuntime(
                                     idempotencyKey = outcome.idempotencyKey,
                                     durationMs = execResult.durationMs,
                                     deviceId = tool.trustRef.deviceId,
-                                    deviceName = tool.trustRef.deviceName
+                                    deviceName = tool.trustRef.deviceName,
+                                    targetGrantScopeKey = tool.trustRef.grantScopeKey,
+                                    logicalOperationId = logicalOpId,
+                                    businessObjectId = receiptMeta.businessObjectId,
+                                    businessRevision = receiptMeta.businessRevision,
+                                    targetObjectIdArg = targetIdArg,
+                                    dataClassification = tool.outputDataClassification,
+                                    canonicalArgsHash = canonicalArgsHash
                                 )
                             )
 
@@ -1363,6 +1440,33 @@ class AgentRuntime(
                                     toolName = reg.modelAlias
                                 )
                             )
+                        }
+
+                        // Phase 3.9.1 P2-01: Safe mid-run Fast -> Slow escalation boundary (zero writes in flight!)
+                        if (!hasUncertainWrite && !secureExecutor.hasUnresolvedWrite()) {
+                            val escalationReason = executionPolicy.midRunEscalationCheck?.invoke(toolRecords.toList(), modelTurns)
+                            if (!escalationReason.isNullOrBlank()) {
+                                return AgentRunResult(
+                                    runId = runId,
+                                    finalState = RunState.COMPLETED,
+                                    assistantMessage = null,
+                                    toolRecords = toolRecords.toList(),
+                                    hasUncertainWrite = false,
+                                    pendingWriteRetry = pendingWriteRetry,
+                                    totalModelTurns = modelTurns,
+                                    totalToolCalls = toolCallsExecuted,
+                                    usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                                    egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
+                                    usedOneTimeEgress = runUsedOneTimeEgress,
+                                    memoryProvenanceUsed = executionPolicy.memoryProvenanceTokens + priorMemoryTokens,
+                                    usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
+                                    hadSideEffects = hadSideEffects,
+                                    producedVisibleOutput = producedVisibleOutput,
+                                    activeElapsedMs = activeElapsedMs,
+                                    countedModelTurns = newlyBilledModelTurns,
+                                    escalatedMidRunReason = escalationReason
+                                )
+                            }
                         }
                     }
                 }
@@ -1387,7 +1491,9 @@ class AgentRuntime(
                 totalToolCalls = toolCallsExecuted,
                 usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
                 egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                usedOneTimeEgress = runUsedOneTimeEgress
+                usedOneTimeEgress = runUsedOneTimeEgress,
+                activeElapsedMs = activeElapsedMs,
+                countedModelTurns = newlyBilledModelTurns
             )
         } catch (_: CancellationException) {
             runCatching { modelProvider.cancelActiveRequest() }
@@ -1456,7 +1562,9 @@ class AgentRuntime(
                 usedOneTimeEgress = runUsedOneTimeEgress,
                 partialAssistantText = partialTurnText.toString().ifBlank { null },
                 hadSideEffects = hadSideEffects || uncertain || committedBeforeCancel != null,
-                producedVisibleOutput = producedVisibleOutput
+                producedVisibleOutput = producedVisibleOutput,
+                activeElapsedMs = activeElapsedMs,
+                countedModelTurns = newlyBilledModelTurns
             )
         } finally {
             runMutex.unlock()
@@ -1493,7 +1601,9 @@ class AgentRuntime(
         promptTokensSum: Int,
         completionTokensSum: Int,
         runPersistentGrantsUsed: Set<CloudEgressGrantKey>,
-        runUsedOneTimeEgress: Boolean
+        runUsedOneTimeEgress: Boolean,
+        activeElapsedMs: Long,
+        countedModelTurns: Int
     ): AgentRunResult {
         _status.value = AgentRunStatusSnapshot(
             runId = runId,
@@ -1513,7 +1623,9 @@ class AgentRuntime(
             totalToolCalls = toolCallsExecuted,
             usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
             egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-            usedOneTimeEgress = runUsedOneTimeEgress
+            usedOneTimeEgress = runUsedOneTimeEgress,
+            activeElapsedMs = activeElapsedMs,
+            countedModelTurns = countedModelTurns
         )
     }
 

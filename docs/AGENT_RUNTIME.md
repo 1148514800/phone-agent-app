@@ -121,4 +121,9 @@ In **Phase 3.9 (`v0.4.9`)**, `android/agent-core` adds a pure-JVM autonomous orc
 - `AutonomousTaskOrchestrator` executes steps serially through `AgentRuntime.executeRun(...)` sharing a single `logicalRunId`, unified `AgentRuntime.events` stream, unified `ExecutionBudgetTracker`, and live `livePolicyRecheck` / `cloudSendRecheck`, supporting dynamic replanning without duplicating committed writes and explicit safe checkpoint recovery.
 - `GoalVerifier` enforces evidence-first verification (`COMPLETED`, `PARTIALLY_COMPLETED`, `FAILED`, `CANCELLED`, `INTERRUPTED`, `WAITING_USER`, `UNVERIFIED`), preventing model prose from fabricating success.
 
-See [`docs/AUTONOMOUS_AGENT.md`](AUTONOMOUS_AGENT.md) for the full Phase 3.9 design specification.
+In **Phase 3.9.1 (`v0.4.9.1`)**, `agent-core` hardens this layer with:
+- `AutonomousOperationLedger` & `LogicalIdempotencyKeyGenerator` (`pt2-<40hex>`), integrated directly into `SecureToolExecutor` (`PREPARED -> DISPATCHED -> CONFIRMED_SUCCESS` persisted **before** clearing `PendingWriteJournal`, preventing duplicate writes across process kills and replan `stepId` changes).
+- `CheckpointRecoveryValidator` (strict fail-closed checks on schema v2, tombstones, `providerFingerprint`, `credentialRevision`, one-time consents, live egress/memory provenance, and `targetGrantScopeKey`-bound APP `instanceGeneration`).
+- Structured untrusted `StepArtifactManager` dependency context, business-evidence `GoalRequirementExtractor` + `GoalVerifier` (including honest Fast Path verification), safe post-tool-batch mid-run `Fast -> Slow` escalation inside `AgentRuntime`, and active-only `ExecutionBudgetTracker` with explicit `BudgetExtension`.
+
+See [`docs/AUTONOMOUS_AGENT.md`](AUTONOMOUS_AGENT.md) and [`docs/PHASE3_9_1_REPORT.md`](PHASE3_9_1_REPORT.md) for full details.

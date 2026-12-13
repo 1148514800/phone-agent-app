@@ -84,6 +84,21 @@ data class CloudEgressGrantKey(
 ) {
     val storageKey: String
         get() = "$appGrantScopeKey|$providerFingerprint|${dataScope.id}"
+
+    companion object {
+        fun parseStorageKey(storageKey: String): CloudEgressGrantKey? {
+            val lastSep = storageKey.lastIndexOf('|')
+            if (lastSep <= 0 || lastSep >= storageKey.lastIndex) return null
+            val scopeId = storageKey.substring(lastSep + 1)
+            val dataScope = CloudEgressDataScope.entries.firstOrNull { it.id == scopeId } ?: return null
+            val rest = storageKey.substring(0, lastSep)
+            val prevSep = rest.lastIndexOf('|')
+            if (prevSep <= 0 || prevSep >= rest.lastIndex) return null
+            val appGrantScopeKey = rest.substring(0, prevSep)
+            val providerFingerprint = rest.substring(prevSep + 1)
+            return CloudEgressGrantKey(appGrantScopeKey, providerFingerprint, dataScope)
+        }
+    }
 }
 
 interface CloudEgressStore {

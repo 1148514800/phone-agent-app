@@ -118,8 +118,8 @@ class Phase39AutonomousAgentE2eTest {
     @Test
     fun test1_threeAppAutonomousPlanReplanAndComposeUiBilingualScreenshots() {
         val a = app()
-        assertEquals("0.4.9", BuildConfig.VERSION_NAME)
-        assertEquals(19, BuildConfig.VERSION_CODE)
+        assertEquals("0.4.9.1", BuildConfig.VERSION_NAME)
+        assertEquals(20, BuildConfig.VERSION_CODE)
 
         val suffix = System.currentTimeMillis().toString().takeLast(5)
         val zone = ZoneId.systemDefault()
@@ -324,7 +324,12 @@ class Phase39AutonomousAgentE2eTest {
             helper.writableDatabase.close()
 
             val migratedDb = Room.databaseBuilder(a, SessionDatabase::class.java, migDbName)
-                .addMigrations(SessionDatabase.MIGRATION_1_2, SessionDatabase.MIGRATION_2_3, SessionDatabase.MIGRATION_3_4)
+                .addMigrations(
+                    SessionDatabase.MIGRATION_1_2,
+                    SessionDatabase.MIGRATION_2_3,
+                    SessionDatabase.MIGRATION_3_4,
+                    SessionDatabase.MIGRATION_4_5
+                )
                 .build()
             val migratedRepo = SessionRepository(migratedDb, AndroidKeystoreChatCipher())
             try {
@@ -343,7 +348,8 @@ class Phase39AutonomousAgentE2eTest {
                         ),
                         status = GoalVerificationStatus.INTERRUPTED,
                         budgetUsage = BudgetUsageSnapshot(20, 1, 30, 0, 50, 0, 3, 100L, 300_000L),
-                        providerFingerprint = "fp-v3"
+                        providerFingerprint = "fp-v3",
+                        checkpointSchemaVersion = AutonomousTaskCheckpoint.CURRENT_SCHEMA_VERSION
                     )
                     assertTrue(migratedRepo.saveAutonomousCheckpoint(cp, egressGrantKeys = setOf("scope|fp-v3|private_content")))
                     val loaded = migratedRepo.loadLatestResumableCheckpoint()
@@ -427,7 +433,8 @@ class Phase39AutonomousAgentE2eTest {
                                     status = "SUCCESS",
                                     idempotencyKey = "idem-s1-$suffix",
                                     writeCommitted = true,
-                                    appInstanceGeneration = todoGen
+                                    appInstanceGeneration = todoGen,
+                                    targetGrantScopeKey = todo.identity.grantScopeKey
                                 )
                             )
                         ),
@@ -452,12 +459,14 @@ class Phase39AutonomousAgentE2eTest {
                         status = "SUCCESS",
                         idempotencyKey = "idem-s1-$suffix",
                         writeCommitted = true,
-                        appInstanceGeneration = todoGen
+                        appInstanceGeneration = todoGen,
+                        targetGrantScopeKey = todo.identity.grantScopeKey
                     )
                 ),
                 observedAppInstanceGenerations = if (todoGen != null) mapOf(todo.identity.grantScopeKey to todoGen) else emptyMap(),
                 budgetUsage = BudgetUsageSnapshot(20, 2, 30, 1, 50, 0, 3, 200L, 300_000L),
-                providerFingerprint = fp
+                providerFingerprint = fp,
+                checkpointSchemaVersion = AutonomousTaskCheckpoint.CURRENT_SCHEMA_VERSION
             )
 
             runBlocking {

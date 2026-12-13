@@ -26,7 +26,28 @@ data class AutonomousExecutionBudgetConfig(
         require(maxReplans >= 0) { "maxReplans must be >= 0" }
         require(maxActiveDurationMs >= 1_000L) { "maxActiveDurationMs must be >= 1000ms" }
     }
+
+    /**
+     * Phase 3.9.1 P2-03: Explicit user-approved budget extension on budget-exhausted resume ONLY.
+     * Never invoked automatically during execution or replanning!
+     */
+    fun withExplicitUserExtension(extension: BudgetExtension): AutonomousExecutionBudgetConfig = copy(
+        maxModelCalls = maxModelCalls + extension.extraModelCalls.coerceIn(0, 30),
+        maxToolCalls = maxToolCalls + extension.extraToolCalls.coerceIn(0, 50),
+        maxReplans = maxReplans + extension.extraReplans.coerceIn(0, 3),
+        maxActiveDurationMs = maxActiveDurationMs + extension.extraActiveDurationMs.coerceIn(0L, 300_000L)
+    )
 }
+
+/**
+ * Explicit user-approved extra budget granted strictly on manual resume after budget exhaustion.
+ */
+data class BudgetExtension(
+    val extraModelCalls: Int = 0,
+    val extraToolCalls: Int = 0,
+    val extraReplans: Int = 0,
+    val extraActiveDurationMs: Long = 0L
+)
 
 sealed interface BudgetCheckResult {
     data object Allowed : BudgetCheckResult

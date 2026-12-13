@@ -1,6 +1,6 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3.9 — Phone Agent `v0.4.9` (`versionCode=19`): Autonomous Planning & Intelligent Execution Agent.** Adds a pure-JVM autonomous orchestration layer above `AgentRuntime` and `SecureToolExecutor` (zero-LLM `TaskRouter` with Fast/Slow paths and mid-run escalation, dynamic `CapabilityCatalog`, structured `PlanningEngine` + fail-closed `PlanValidator`, serial DAG execution, conflict-aware dynamic replanning preserving committed writes, evidence-first `GoalVerifier`, monotonic `ExecutionBudgetTracker`, Room v4 `AES-256-GCM` encrypted task checkpoints with explicit safe recovery, and bilingual event-driven Chat Plan Cards). See [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), and [`docs/PHASE3_9_REPORT.md`](docs/PHASE3_9_REPORT.md).
+**Phase 3.9.1 — Phone Agent `v0.4.9.1` (`versionCode=20`): Autonomous Agent Reliability & Security Closure.** Hardens Phase 3.9 autonomous planning/execution with an AES-256-GCM encrypted operation-level persistence ledger (`autonomous_operation_records`, Room `v5` `MIGRATION_4_5`) closing the write-to-checkpoint crash window (`CONFIRMED_SUCCESS` persisted before clearing `PendingWriteJournal`), logical-task-level monotonic idempotency keys (`pt2-<40hex>`), fail-closed `CheckpointRecoveryValidator` (rejecting legacy `v1` checkpoints, cross-provider/rotated-credential reuse, expired one-time consents, revoked egress/memory, and missing/drifted APP `instanceGeneration`), deleted-checkpoint tombstones, business-evidence `GoalVerifier`, structured untrusted `StepArtifact` context, real mid-run `Fast -> Slow` escalation, active-only budget accounting, and a reproducible `RealCloudLlmBenchmarkTest` entry (`./scripts/run-real-llm-benchmark.sh`). See [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), and [`docs/PHASE3_9_1_REPORT.md`](docs/PHASE3_9_1_REPORT.md).
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -36,7 +36,7 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.9, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.9.1, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
@@ -72,7 +72,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.4.9`, `versionCode=19`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.4.9.1`, `versionCode=20`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
