@@ -76,9 +76,23 @@ object PlanValidator {
                 .orEmpty()
         }.getOrDefault(emptyList())
 
+        // Phase 3.10 Section 4: Optional structured intent block inside existing planner output.
+        val intentObj = root["intent"] as? JsonObject
+        if (intentObj != null && intentObj.keys.any { it.lowercase() in FORBIDDEN_PRIVILEGE_KEYS }) {
+            return PlanValidationResult.Invalid(
+                "PLAN_PRIVILEGE_FIELD_FORBIDDEN",
+                "Plan 'intent' attempted to include forbidden authorization fields."
+            )
+        }
+        val parsedIntent = intentObj?.let { parseIntentSummary(it) }
+
         val stepsElement = root["steps"] as? JsonArray
             ?: return PlanValidationResult.Invalid("PLAN_MISSING_STEPS", "Plan must include a 'steps' JSON array.")
-        if (stepsElement.isEmpty() && preservedCompletedSteps.isEmpty()) {
+        val isClarificationOnly = parsedIntent?.needsClarification == true &&
+            !parsedIntent.clarificationQuestion.isNullOrBlank() &&
+            stepsElement.isEmpty() &&
+            preservedCompletedSteps.isEmpty()
+        if (stepsElement.isEmpty() && preservedCompletedSteps.isEmpty() && !isClarificationOnly) {
             return PlanValidationResult.Invalid("PLAN_EMPTY_STEPS", "Plan must contain at least one step.")
         }
 
@@ -161,16 +175,33 @@ object PlanValidator {
             goal = immutableGoal,
             steps = finalSteps,
             successCriteria = successCriteria.take(10),
-            replanReason = replanReason
+            replanReason = replanReason,
+            intent = parsedIntent
         )
+        if (isClarificationOnly) {
+            return PlanValidationResult.Valid(candidatePlan, emptyList())
+        }
         val structural = validatePlan(candidatePlan, catalog, budgetConfig)
         if (structural is PlanValidationResult.Invalid) return structural
 
-        // Phase 3.9.1 P1-03: Prevent planner from omitting all suggestedTools to bypass write evidence checks
-        // Phase 3.9.1 / 3.9.2 P1-04: Reject plans (and replans!) that omit required mutating tools
-        // or silently drop an unmet immutable requirement when matching tools exist in the live catalog!
+        // Phase 3.10 Section 5: If planner itself identified adviceOnly=true and user goal had NO write requirements,
+        // reject unsolicited mutating tools in the plan!
         val requiresWrite = originalRequirements.any {
             it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE
+        }
+        if (parsedIntent?.adviceOnly == true && !requiresWrite) {
+            val unsolicitedWrite = candidatePlan.steps.any { st ->
+                st.suggestedTools.any { alias ->
+                    val se = catalog.resolveToolIdentifier(alias)?.tool?.sideEffect
+                    se == SideEffect.WRITE || se == SideEffect.DESTRUCTIVE
+                }
+            }
+            if (unsolicitedWrite) {
+                return PlanValidationResult.Invalid(
+                    "PLAN_UNSOLICITED_WRITE_FOR_ADVICE",
+                    "Plan marked adviceOnly=true for a non-mutating user request, yet suggested write/destructive tools."
+                )
+            }
         }
         val catalogHasWriteTools = catalog.allTools.any {
             it.sideEffect == SideEffect.WRITE || it.sideEffect == SideEffect.DESTRUCTIVE
@@ -340,6 +371,50 @@ object PlanValidator {
         val end = unfenced.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         return unfenced.substring(start, end + 1)
+    }
+
+    private fun parseIntentSummary(obj: JsonObject): PlanIntentSummary {
+        fun strList(key: String): List<String> = runCatching {
+            (obj[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.take(12)
+                .orEmpty()
+        }.getOrDefault(emptyList())
+
+        val keyFields = runCatching {
+            (obj["keyFieldConstraints"] as? JsonObject)?.entries?.mapNotNull { (k, v) ->
+                val text = (v as? JsonPrimitive)?.contentOrNull?.trim()
+                if (k.isNotBlank() && !text.isNullOrBlank()) k.trim() to text.take(200) else null
+            }?.toMap().orEmpty()
+        }.getOrDefault(emptyMap())
+
+        val quantities = runCatching {
+            (obj["quantityConstraints"] as? JsonObject)?.entries?.mapNotNull { (k, v) ->
+                val n = (v as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                if (k.isNotBlank() && n != null && n in 1..20) k.trim() to n else null
+            }?.toMap().orEmpty()
+        }.getOrDefault(emptyMap())
+
+        val needsClar = runCatching {
+            obj["needsClarification"]?.jsonPrimitive?.contentOrNull?.equals("true", ignoreCase = true) == true
+        }.getOrDefault(false)
+        val adviceOnly = runCatching {
+            obj["adviceOnly"]?.jsonPrimitive?.contentOrNull?.equals("true", ignoreCase = true) == true
+        }.getOrDefault(false)
+
+        return PlanIntentSummary(
+            primaryGoal = obj["primaryGoal"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().take(300),
+            requiredActions = strList("requiredActions"),
+            targetObjects = strList("targetObjects"),
+            keyFieldConstraints = keyFields,
+            quantityConstraints = quantities,
+            explicitConstraints = strList("explicitConstraints"),
+            flexibleAspects = strList("flexibleAspects"),
+            missingRequiredInfo = strList("missingRequiredInfo"),
+            needsClarification = needsClar,
+            clarificationQuestion = obj["clarificationQuestion"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+            adviceOnly = adviceOnly
+        )
     }
 
     private val FENCE_REGEX = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)

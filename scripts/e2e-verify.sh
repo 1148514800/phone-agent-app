@@ -1049,6 +1049,12 @@ run_instrument "$SERIAL" 1 \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
 echo ""
+echo "=== [Phase 3.10] Real PAOS Notes Excess Same-Step Duplicate Block & Multi-Turn Todo Follow-Up E2E ==="
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test5_phase310ExcessSameStepDuplicateNotesBlockedAndMultiTurnTodoFollowUp \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d)"
 for secret in \
@@ -1112,6 +1118,8 @@ for secret in \
   "sk-p391-trap-b-" \
   "sk-crash-seed-" \
   "sk-crash-recover-key" \
+  "sk-p310-e2e-key" \
+  "OnlyOneAllowed_" \
   "BEGIN PRIVATE KEY"; do
   if grep -Fq "$secret" <<< "$LOGCAT_DUMP"; then
     echo "ERROR: A sensitive secret/body leaked into logcat!" >&2
@@ -1121,4 +1129,4 @@ done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== EXECUTED E2E CHECKS PASSED (including Phase 3.8.2, Phase 3.8.3, Phase 3.9, Phase 3.9.1 and Phase 3.9.2) ==="
+echo "=== EXECUTED E2E CHECKS PASSED (including Phase 3.8.2, Phase 3.8.3, Phase 3.9, Phase 3.9.1, Phase 3.9.2 and Phase 3.10) ==="

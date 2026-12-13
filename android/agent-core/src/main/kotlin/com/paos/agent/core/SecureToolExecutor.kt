@@ -906,11 +906,18 @@ class SecureToolExecutor(
                             idempotencyKey = firstDup.idempotencyKey
                         )
                     }
-                    val allFromCurrentFreshStepAttempt = confirmedDups.all {
-                        it.stepId == autoCtx.stepId && it.operationSequence >= autoCtx.attemptStartOperationSequence
-                    }
-                    val withinExplicitUserQuota = confirmedDups.size < autoCtx.requestedIdenticalWriteQuota
-                    if (!allFromCurrentFreshStepAttempt && !withinExplicitUserQuota) {
+                    // Phase 3.10 Section 3: NEVER bypass identical-write quota inside the same step!
+                    // Quota is strictly scoped to this specific (appId, tool/action).
+                    // - Within explicit user-requested quota (whether same step or distinct planned step): allow as independent write.
+                    // - Exceeding explicit quota (e.g., user asked for 1 note and model calls notes.create 2nd/3rd time
+                    //   with fresh logicalOperationIds in same step OR across steps): pause & require explicit duplicate confirmation!
+                    val effectiveToolQuota = autoCtx.effectiveQuotaFor(
+                        appId = liveToolBeforeApproval.trustRef.appId,
+                        aapToolName = liveToolBeforeApproval.aapToolName,
+                        sideEffect = liveToolBeforeApproval.sideEffect
+                    )
+                    val withinExplicitUserQuota = confirmedDups.size < effectiveToolQuota
+                    if (!withinExplicitUserQuota) {
                         if (autoCtx.requireExplicitDuplicateConfirmation) {
                             needsExplicitDuplicateConfirmation = true
                         } else {
@@ -919,7 +926,7 @@ class SecureToolExecutor(
                                 blockedStatus = "DUPLICATE_WRITE_PREVENTED",
                                 status = ToolExecutionStatus.FAILED,
                                 errorType = "DUPLICATE_WRITE_PREVENTED",
-                                message = "Blocked duplicate write for '${liveToolBeforeApproval.aapToolName}': identical operation already CONFIRMED_SUCCESS (op=${firstDup.logicalOperationId}).",
+                                message = "Blocked excess duplicate write for '${liveToolBeforeApproval.aapToolName}': ${confirmedDups.size} identical operation(s) already CONFIRMED_SUCCESS (quota=$effectiveToolQuota, firstOp=${firstDup.logicalOperationId}).",
                                 effectiveTool = liveToolBeforeApproval,
                                 idempotencyKey = firstDup.idempotencyKey
                             )

@@ -41,14 +41,24 @@ object LocalStructuredToolCallParser {
         userMessage: String,
         authorizedTools: List<ModelToolDefinition>
     ): List<ModelToolDefinition> {
-        if (authorizedTools.size <= 2) return authorizedTools
+        if (authorizedTools.isEmpty()) return emptyList()
         val lower = userMessage.lowercase()
-        val wantNotes = listOf("笔记", "备忘", "note", "notes", "memo").any { lower.contains(it) }
+        val wantNotes = listOf("笔记", "备忘", "便签", "note", "notes", "memo").any { lower.contains(it) }
         val wantTodo = listOf("待办", "任务", "清单", "todo", "todos", "to-do", "task").any { lower.contains(it) }
         val wantCalendar = listOf("日程", "日历", "行程", "会议", "什么安排", "哪些安排", "有什么安排", "有哪些安排", "calendar", "schedule", "event", "meeting").any { lower.contains(it) }
 
         val activeDomains = listOf(wantNotes, wantTodo, wantCalendar).count { it }
-        if (activeDomains == 0) return authorizedTools
+        if (activeDomains == 0) {
+            // Avoid distracting small 0.5B–2B local models with tool schemas on pure inline-text
+            // summarization/translation/rewrite prompts that reference zero APP domains.
+            val isInlineTextTask = listOf("这段文字", "以下文字", "下面这段", "这段话", "这句话", "this text", "following text", "this sentence")
+                .any { lower.contains(it) } &&
+                listOf("总结", "概括", "提炼", "翻译", "改写", "润色", "summarize", "summary", "translate", "rewrite", "paraphrase")
+                    .any { lower.contains(it) }
+            if (isInlineTextTask) return emptyList()
+            return authorizedTools
+        }
+        if (authorizedTools.size <= 2) return authorizedTools
 
         val filtered = authorizedTools.filter { tool ->
             val n = tool.name.lowercase()

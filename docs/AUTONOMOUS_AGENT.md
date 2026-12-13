@@ -1,6 +1,6 @@
-# PAOS Autonomous Planning & Intelligent Execution Agent (`v0.4.9.2`)
+# PAOS Autonomous Planning & Intelligent Execution Agent (`v0.5.0`)
 
-本文档说明 PAOS Phase 3.9（`v0.4.9`）、Phase 3.9.1（`v0.4.9.1`, `versionCode = 20`）与 Phase 3.9.2（`Phone Agent v0.4.9.2`, `versionCode = 21`）在现有 AAP v0.1、`AgentRuntime`、`SecureToolExecutor` 与安全权限体系之上构建的**自主规划、操作级持久化防重与证据核验执行闭环**。
+本文档说明 PAOS Phase 3.9（`v0.4.9`）、Phase 3.9.1（`v0.4.9.1`, `versionCode = 20`）、Phase 3.9.2（`v0.4.9.2`, `versionCode = 21`）与 Phase 3.10（`Phone Agent v0.5.0`, `versionCode = 22`）在现有 AAP v0.1、`AgentRuntime`、`SecureToolExecutor` 与安全权限体系之上构建的**自主规划、操作级持久化防重、内容级证据核验与多轮业务上下文闭环**。
 
 ---
 
@@ -141,3 +141,25 @@ Phase 3.9.2 针对 Phase 3.9.1 静态审查发现的四项 P1 风险及真实云
    - `PlanValidator` 在重规划时禁止静默丢弃用户原始目标中尚未满足的不可变写/删需求（`PLAN_DROPPED_REQUIRED_ACTION`）。
 5. **Real Cloud LLM Benchmark 严格验收与独立评测器（`BenchmarkEvaluator`）**：
    - 收紧 7 个真实云端场景断言（真三 APP 协同、真实日历冲突重规划、严格权限拒绝、真实中途打断 + 恢复零重复写入、独立真值目标核验），新增结构化 JSON 与 Markdown 评测报告输出，以及常驻运行的 `T12` 评测器防伪验证。
+
+---
+
+## 6. Phase 3.10 (`v0.5.0`) 智能评测体系与轻量智能增强
+
+Phase 3.10 在保持轻量单 Loop 架构与全部安全边界不变的前提下，完成以下收口与智能能力增强（详见 [`docs/PHASE3_10_REPORT.md`](PHASE3_10_REPORT.md)）：
+
+1. **同步骤/跨步骤超量重复写入封堵与实时一次性外传复核**：
+   - `SecureToolExecutor` 移除同步骤无条件跳过配额的旧旁路，改为按 `(appId, actionKind)` 隔离的 `operationQuotas`（不再将待办数量误放大为笔记配额）；无论模型在同一步骤还是跨步骤生成全新 `logicalOperationId`，只要超出明确配额，均强制暂停并弹出不可自动通过的 `isAdditionalDuplicateWarning` 人工确认（或在重规划/恢复阶段直接 `DUPLICATE_WRITE_PREVENTED`）。已在真实 `PAOS Notes` Room DB 中验证仅存在 1 条笔记。
+   - `StepArtifactManager` 所有证据投影接口增加发送时实时回调 `isOneTimeEgressStillValid`，彻底杜绝仅凭静态布尔值绕过运行时撤销的一次性外传风险。
+2. **规划内嵌轻量语义意图理解与防过度规划**：
+   - 复用现有 `PlanningEngine` 单次规划输出新增可选 `intent`（`PlanIntentSummary`），不新增独立意图识别 LLM 服务，Fast Path 仍保持零规划开销。
+   - `PlanValidator` 拒绝“仅请求建议（`adviceOnly=true`）却夹带写/删工具”（`PLAN_UNSOLICITED_WRITE_FOR_ADVICE`）、拒绝 `intent` 中夹带任何权限/审批字段（`PLAN_PRIVILEGE_FIELD_FORBIDDEN`），并在目标歧义或信息缺失时支持安全暂停向用户澄清（`WAITING_USER / CLARIFICATION_REQUIRED`，零副作用）。
+   - `CapabilityCatalog` 摘要自动从实时 `inputSchema` 提取通用参数类型/枚举/格式提示（`argHints`），无需硬编码业务 APP。
+3. **隐私安全的多轮业务对象上下文与低成本步内纠错**：
+   - `AgentSessionController` 维护会话级 `BusinessObjectReference`（上限 12 条，新建会话、切换云端 Provider 或撤销云端外传时自动清空），所有引用经 `StepArtifactManager.formatUntrustedRecentObjectsContext` 严格按实时云端外传授权投影并包裹在 `UNTRUSTED_RECENT_BUSINESS_OBJECTS_REFERENCE_ONLY` 边界中，支持“把刚才创建的那个待办标记为已完成”等自然指代消解（已在真实 `PAOS Todo` Room DB 验证）。
+   - 优先引导模型在当前步骤内自我修正 `INVALID_ARGUMENTS` / `NOT_FOUND` 参数错误，避免无谓消耗整轮重规划预算；`LocalStructuredToolCallParser` 对纯内联文本摘要/翻译任务不再向 1.5B 端侧模型注入冗余工具协议。
+4. **内容级 `GoalVerifier` 与执行效率指标**：
+   - `GoalVerifier` 在本地 `@Transient localVerifiedFields` 上确定性核验用户明确指定的标题、内容关键词、状态、日期时间、时长与上限数量（拦截 `BUSINESS_CONTENT_MISMATCH` / `EXCESS_WRITE_COUNT`），正确剔除“刚才创建的”等回指修饰语，并确保 Fast/Slow 两条路径的最终文本回复与验证状态严格一致（同时保留合规解释且绝不将“写入已提交但数据外传被拒”误降级为 `RunState.FAILED`）。
+   - `BudgetUsageSnapshot` 完整统计 `planningDurationMs`、`promptTokensUsed`、`completionTokensUsed` 与 `userConfirmationsCount`。
+5. **20 场景真实智能评测基准（`S01`–`S20`）与 8 类失败归因**：
+   - `RealCloudLlmBenchmarkTest` 扩展为 A–E 五大类共 20 个中英双语真实任务场景（含 `S19` 真实检查点持久化后打断恢复），配备 8 类 `FailureCategory` 归因分类与统一 JSON/Markdown 报告（严格区分 `REAL_CLOUD_LLM` 与 `DETERMINISTIC_MOCK_SUITE`）。当 `PAOS_BENCH_*` 未配置时诚实退出码 `2`（`BLOCKED`），零伪造数据。

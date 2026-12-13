@@ -1,8 +1,8 @@
-# PAOS User Guide (v0.4.9.2)
+# PAOS User Guide (v0.5.0)
 
 This guide explains how to install, upgrade, configure, and use **PAOS (Personal Agent OS)** on Android, including its four standalone apps:
 
-- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.9.2`, `versionCode=21`) — Unified autonomous assistant, APP capability gateway, task center, memory manager, execution authority controls, and permission hub.
+- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.5.0`, `versionCode=22`) — Unified autonomous assistant, APP capability gateway, task center, memory manager, execution authority controls, and permission hub.
 - **PAOS Notes** (`com.paos.notes`, `v0.1.4`, `versionCode=5`) — Standalone offline notes app with read/write/delete AAP tools.
 - **PAOS Todo** (`com.paos.todo`, `v0.1.3`, `versionCode=4`) — Standalone offline task list app with read/write/delete AAP tools.
 - **PAOS Calendar** (`com.paos.calendar`, `v0.1.3`, `versionCode=4`) — Standalone offline calendar app with conflict-safe read/write/delete AAP tools.
@@ -27,9 +27,9 @@ Install **PAOS Phone Agent first**, then **Notes**, **Todo**, and **Calendar**. 
 ./scripts/install.sh --serial <device-serial> --launch
 ```
 
-### Upgrading to `v0.4.9.2` (including from `v0.4.9.1` / `v0.4.9` / `v0.4.8.3` / `v0.4.8.2`)
+### Upgrading to `v0.5.0` (including from `v0.4.9.2` / `v0.4.9.1` / `v0.4.9` / `v0.4.8.3` / `v0.4.8.2`)
 - `./scripts/install.sh` always uses `adb install -r` (in-place upgrade) and **never uninstalls or clears data**.
-- `paos_sessions.db` keeps Room v5 compatibility (`v0.4.9.1 -> v0.4.9.2` requires zero schema migration; earlier versions automatically migrate via `MIGRATION_3_4` + `MIGRATION_4_5`) while preserving all existing conversations, messages, notes, todos, calendar events, memories, scheduled tasks, model configuration, and verified user permissions.
+- `paos_sessions.db` keeps full Room v5 compatibility (`v0.4.9.2 -> v0.5.0` requires zero schema migration; earlier versions automatically migrate via `MIGRATION_3_4` + `MIGRATION_4_5`) while preserving all existing conversations, messages, notes, todos, calendar events, memories, scheduled tasks, model configuration, and verified user permissions.
 - Any legacy `v0.4.9` (schema v1) autonomous checkpoint created before `v0.4.9.1` lacks operation-ledger provenance and is conservatively blocked from automatic or unsafe resume (`LEGACY_CHECKPOINT_UNSUPPORTED`); simply start a fresh request if needed. Any corrupted or unreadable operation-ledger record fails closed (`OPERATION_LEDGER_UNAVAILABLE`) instead of silently allowing duplicate writes.
 - Existing users are **not** forced back through the first-launch onboarding wizard.
 - **Legacy Model Routing Mode Migration**: PAOS now uses two explicit model running modes (**Cloud** and **Local**). If your previous installation used `LOCAL_FIRST` or `AUTO`, it is safely migrated to strict **Local** mode (never silently expanding cloud access). Users migrating from `AUTO` see a one-time notice allowing them to actively switch to **Cloud** mode if desired.

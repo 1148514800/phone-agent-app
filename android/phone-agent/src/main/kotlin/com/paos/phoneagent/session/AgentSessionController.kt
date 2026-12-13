@@ -9,6 +9,7 @@ import com.paos.agent.core.AgentRuntime
 import com.paos.agent.core.AgentToolExecutor
 import com.paos.agent.core.ChatRole
 import com.paos.agent.core.CloudDispatchTestHooks
+import com.paos.agent.core.CloudEgressClassifier
 import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.CloudEgressGrantKey
 import com.paos.agent.core.CloudEgressPromptDecision
@@ -47,9 +48,11 @@ import com.paos.agent.core.autonomous.AutonomousOperationLedger
 import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
 import com.paos.agent.core.autonomous.AutonomousTaskOrchestrator
 import com.paos.agent.core.autonomous.BudgetExtension
+import com.paos.agent.core.autonomous.BusinessObjectReference
 import com.paos.agent.core.autonomous.GoalVerificationStatus
 import com.paos.agent.core.autonomous.InMemoryAutonomousOperationLedger
 import com.paos.agent.core.autonomous.PlanStepStatus
+import com.paos.agent.core.autonomous.StepArtifactManager
 import com.paos.agent.core.autonomous.TaskCheckpointSink
 import com.paos.agent.core.autonomous.TaskExecutionPath
 import com.paos.memory.InMemoryMemoryRepository
@@ -345,6 +348,8 @@ class AgentSessionController(
     val lastRoutingDecision: StateFlow<RoutingDecision?> = _lastRoutingDecision.asStateFlow()
 
     private val sessionHistory = mutableListOf<ModelMessage>()
+    /** Phase 3.10 Section 6: Privacy-safe, session-scoped recent verified business object refs (cleared on New Chat/provider switch/revocation). */
+    private val recentBusinessObjects = mutableListOf<BusinessObjectReference>()
     private val sessionGeneration = AtomicLong(0L)
 
     private val providerBindingLock = Any()
@@ -901,7 +906,10 @@ class AgentSessionController(
         _activeConversationId.value = null
         _activeConversationTitle.value = null
         _viewingReadOnlyHistory.value = false
-        synchronized(sessionHistory) { sessionHistory.clear() }
+        synchronized(sessionHistory) {
+            sessionHistory.clear()
+            recentBusinessObjects.clear()
+        }
         _messages.value = listOf(
             ChatUiMessage(
                 isUser = false,
@@ -959,6 +967,9 @@ class AgentSessionController(
             if (retained.size != sessionHistory.size) {
                 sessionHistory.clear()
                 sessionHistory.addAll(retained)
+            }
+            recentBusinessObjects.removeAll { ref ->
+                ref.usedOneTimeEgress || ref.egressGrantKeys.any { it !in currentGrants }
             }
         }
         val repo = sessionRepository ?: return
@@ -1422,7 +1433,10 @@ class AgentSessionController(
         // NEVER leaks into model context automatically (Phase 3.4 Section 6.1).
         if (_viewingReadOnlyHistory.value) {
             sessionGeneration.incrementAndGet()
-            synchronized(sessionHistory) { sessionHistory.clear() }
+            synchronized(sessionHistory) {
+            sessionHistory.clear()
+            recentBusinessObjects.clear()
+        }
             _messages.value = emptyList()
             _activeConversationId.value = null
             _activeConversationTitle.value = null
@@ -1440,7 +1454,10 @@ class AgentSessionController(
                 activeEventRunId = null
                 _liveToolSteps.value = emptyList()
                 _activePlanUi.value = null
-                synchronized(sessionHistory) { sessionHistory.clear() }
+                synchronized(sessionHistory) {
+            sessionHistory.clear()
+            recentBusinessObjects.clear()
+        }
                 _messages.value = emptyList()
                 _activeConversationId.value = null
                 _activeConversationTitle.value = null
@@ -1633,6 +1650,9 @@ class AgentSessionController(
                     }
                 }
                 val liveCredRev = modelRoutingPolicy?.currentCredentialRevision() ?: modelConfigStore.state.value.credentialRevision
+                val recentObjectsSnapshot = synchronized(sessionHistory) {
+                    recentBusinessObjects.filter { ref -> !ref.usedOneTimeEgress }.toList()
+                }
                 val autoResult = autonomousOrchestrator.execute(
                     userGoal = text,
                     priorMessages = priorSnapshot,
@@ -1648,7 +1668,27 @@ class AgentSessionController(
                         } else {
                             key in cloudEgressStore.grants.value
                         }
-                    }
+                    },
+                    isOneTimeEgressStillValid = { targetScopeKey, dataClass ->
+                        val cloudRun = activeCloudRun
+                        if (cloudRun == null) {
+                            true
+                        } else if (cloudRun.denial() != null) {
+                            false
+                        } else if (targetScopeKey.isNullOrBlank()) {
+                            false
+                        } else {
+                            val effClass = CloudEgressClassifier.effectiveClassification(dataClass)
+                            val reqScope = CloudEgressClassifier.requiredScopeForClassification(effClass)
+                            if (reqScope == null) {
+                                true
+                            } else {
+                                val grantKey = CloudEgressGrantKey(targetScopeKey, cloudRun.fingerprint, reqScope)
+                                cloudRun.allowsOnce(grantKey) || cloudRun.allowsPersistent(grantKey)
+                            }
+                        }
+                    },
+                    recentBusinessObjects = recentObjectsSnapshot
                 )
                 _lastAutonomousResult.value = autoResult
                 if (autoResult.verification.status == GoalVerificationStatus.COMPLETED && autoResult.checkpoint != null) {
@@ -1912,6 +1952,15 @@ class AgentSessionController(
                                     oneTimeMemoryScoped = memoryPayload.usedOneTimeGrant
                                 )
                             )
+                            val extractedRefs = StepArtifactManager.extractBusinessObjectReferences(result.toolRecords)
+                                .filter { !it.usedOneTimeEgress && !it.cloudEgressBlocked }
+                            for (ref in extractedRefs) {
+                                recentBusinessObjects.removeAll { it.appId == ref.appId && it.objectId == ref.objectId }
+                                recentBusinessObjects.add(ref)
+                            }
+                            while (recentBusinessObjects.size > 12) {
+                                recentBusinessObjects.removeAt(0)
+                            }
                         }
                     }
                     ChatUiMessage(
@@ -2336,7 +2385,10 @@ class AgentSessionController(
         }
         val repo = sessionRepository ?: return
         sessionGeneration.incrementAndGet()
-        synchronized(sessionHistory) { sessionHistory.clear() }
+        synchronized(sessionHistory) {
+            sessionHistory.clear()
+            recentBusinessObjects.clear()
+        }
         _liveToolSteps.value = emptyList()
         _activePlanUi.value = null
         _lastError.value = null
@@ -2833,7 +2885,10 @@ class AgentSessionController(
         _activeConversationId.value = null
         _activeConversationTitle.value = null
         _viewingReadOnlyHistory.value = false
-        synchronized(sessionHistory) { sessionHistory.clear() }
+        synchronized(sessionHistory) {
+            sessionHistory.clear()
+            recentBusinessObjects.clear()
+        }
         _messages.value = emptyList()
         _lastError.value = null
         _lastErrorNotice.value = null

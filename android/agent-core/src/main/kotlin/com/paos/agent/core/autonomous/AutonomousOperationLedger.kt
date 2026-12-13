@@ -115,16 +115,23 @@ data class AutonomousOperationContext(
      */
     val isRecoveryAttempt: Boolean = false,
     /**
-     * Number of identical-args writes explicitly requested by the user goal for this task (default 1).
+     * Number of identical-args writes explicitly requested by the user goal (fallback when [operationQuotas] is empty; default 1).
      */
     val requestedIdenticalWriteQuota: Int = 1,
+    /**
+     * Phase 3.10 Section 3: Operation-scoped identical-write quotas keyed by
+     * `"$appId|${actionKind.name}"` or `"*|${actionKind.name}"` so a number targeting one APP/action
+     * (e.g. "create 3 todos and save 1 note") NEVER expands the duplicate quota of an unrelated APP/tool!
+     */
+    val operationQuotas: Map<String, Int> = emptyMap(),
     /**
      * Explicit user authorization override allowing an additional identical-args operation.
      */
     val allowDuplicateConfirmedWrite: Boolean = false,
     /**
-     * When true and intent for an identical write across fresh steps is ambiguous, pause and ask the user
-     * for explicit confirmation instead of silently dispatching or falsely hard-failing legitimate additions.
+     * When true and an identical-args write exceeds the explicit quota for this operation (whether in the
+     * same step or a different step), pause and ask the user for explicit duplicate confirmation instead of
+     * silently dispatching!
      */
     val requireExplicitDuplicateConfirmation: Boolean = true,
     /**
@@ -132,7 +139,22 @@ data class AutonomousOperationContext(
      * and BEFORE `PendingWriteJournal` is cleared (used for crash-window verification tests).
      */
     val onAfterLedgerConfirmedBeforeJournalClear: (suspend (AutonomousOperationRecord) -> Unit)? = null
-)
+) {
+    /**
+     * Resolves the maximum number of identical-args confirmed writes explicitly authorized for the
+     * specific `(appId, aapToolName, sideEffect)` target (always >= 1).
+     */
+    fun effectiveQuotaFor(appId: String, aapToolName: String, sideEffect: SideEffect): Int {
+        if (operationQuotas.isEmpty()) {
+            return requestedIdenticalWriteQuota.coerceAtLeast(1)
+        }
+        val action = GoalRequirementExtractor.inferToolActionKind(aapToolName, sideEffect).name
+        val exactAppTool = operationQuotas["$appId|$aapToolName"]
+        val appAction = operationQuotas["$appId|$action"]
+        val anyAppAction = operationQuotas["*|$action"]
+        return (exactAppTool ?: appAction ?: anyAppAction ?: 1).coerceAtLeast(1)
+    }
+}
 
 /**
  * Step-level binding injected by [AutonomousTaskOrchestrator] into [com.paos.agent.core.AgentRunExecutionPolicy]
@@ -148,6 +170,7 @@ data class AutonomousStepExecutionBinding(
     val planRevision: Int = 1,
     val isRecoveryAttempt: Boolean = false,
     val requestedIdenticalWriteQuota: Int = 1,
+    val operationQuotas: Map<String, Int> = emptyMap(),
     val allowDuplicateConfirmedWrite: Boolean = false,
     val onAfterLedgerConfirmedBeforeJournalClear: (suspend (AutonomousOperationRecord) -> Unit)? = null
 )

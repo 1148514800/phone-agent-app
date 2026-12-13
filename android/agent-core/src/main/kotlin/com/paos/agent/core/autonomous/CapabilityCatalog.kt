@@ -32,6 +32,7 @@ data class ToolCapabilityEntry(
     val outputDataClassification: DataClassification?,
     val requiredInputKeys: List<String>,
     val allInputKeys: List<String>,
+    val argHints: List<String> = emptyList(),
     val toolDefinitionHash: String,
     val requiresApprovalLikely: Boolean
 )
@@ -91,11 +92,17 @@ data class CapabilityCatalog(
                 appendLine("- APP: ${sanitizeMeta(group.appName)} (appId=${group.appId}, device=${sanitizeMeta(group.deviceName)})")
                 for (tool in group.tools) {
                     val req = if (tool.requiredInputKeys.isEmpty()) "none" else tool.requiredInputKeys.joinToString(",")
-                    val all = if (tool.allInputKeys.isEmpty()) "none" else tool.allInputKeys.joinToString(",")
+                    val argSpec = if (tool.argHints.isNotEmpty()) {
+                        tool.argHints.joinToString(", ")
+                    } else if (tool.allInputKeys.isEmpty()) {
+                        "none"
+                    } else {
+                        tool.allInputKeys.joinToString(",")
+                    }
                     val approval = if (tool.requiresApprovalLikely) "may_require_approval" else "read_only"
                     appendLine(
                         "  * alias=${tool.modelAlias} (aap=${tool.aapToolName}) | sideEffect=${tool.sideEffect.name} ($approval) | " +
-                            "data=${tool.outputDataClassification?.name ?: "UNDECLARED"} | requiredArgs=[$req] | allArgs=[$all] | " +
+                            "data=${tool.outputDataClassification?.name ?: "UNDECLARED"} | required=[$req] | args=[$argSpec] | " +
                             "desc=${sanitizeMeta(tool.description)}"
                     )
                 }
@@ -120,6 +127,7 @@ data class CapabilityCatalog(
                 val t = reg.tool
                 val reqKeys = extractRequiredKeys(t.inputSchema)
                 val allKeys = extractPropertyKeys(t.inputSchema)
+                val argHints = extractArgHints(t.inputSchema, reqKeys.toSet())
                 ToolCapabilityEntry(
                     modelAlias = reg.modelAlias,
                     aapToolName = t.aapToolName,
@@ -133,6 +141,7 @@ data class CapabilityCatalog(
                     outputDataClassification = t.outputDataClassification,
                     requiredInputKeys = reqKeys,
                     allInputKeys = allKeys,
+                    argHints = argHints,
                     toolDefinitionHash = t.toolDefinitionHash(),
                     requiresApprovalLikely = t.sideEffect != SideEffect.READ_ONLY
                 )
@@ -180,6 +189,25 @@ data class CapabilityCatalog(
 
         private fun extractPropertyKeys(schema: JsonObject): List<String> = runCatching {
             schema["properties"]?.jsonObject?.keys?.sorted().orEmpty()
+        }.getOrDefault(emptyList())
+
+        private fun extractArgHints(schema: JsonObject, required: Set<String>): List<String> = runCatching {
+            val props = schema["properties"]?.jsonObject ?: return emptyList()
+            props.keys.sorted().map { key ->
+                val propObj = props[key] as? JsonObject
+                val type = propObj?.get("type")?.jsonPrimitive?.contentOrNull ?: "any"
+                val format = propObj?.get("format")?.jsonPrimitive?.contentOrNull
+                val enumVals = (propObj?.get("enum") as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    ?.take(6)
+                    .orEmpty()
+                val reqStar = if (key in required) "*" else ""
+                when {
+                    enumVals.isNotEmpty() -> "$key$reqStar:enum(${enumVals.joinToString("|")})"
+                    !format.isNullOrBlank() -> "$key$reqStar:$type($format)"
+                    else -> "$key$reqStar:$type"
+                }
+            }
         }.getOrDefault(emptyList())
 
         private fun sanitizeMeta(raw: String): String =

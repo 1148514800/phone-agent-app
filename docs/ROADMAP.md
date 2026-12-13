@@ -250,6 +250,25 @@ Goal: Close the final four P1 reliability/privacy/verification gaps identified i
 
 ---
 
+## Phase 3.10 (`v0.5.0`, code 22) — Agent Intelligence Evaluation & Enhancement — CONDITIONAL PASS (Automated Hardening, Evaluator & Real-DB E2E 100% PASS; Live Cloud 20-Scenario Benchmark `BLOCKED` Pending Credentials)
+
+Goal: Shift R&D focus from autonomous-agent infrastructure scaffolding to measurable real-world agent intelligence, closing Phase 3.9.2 excess-duplicate & live one-time egress residuals, strengthening intent/planning/multi-turn context/content-aware verification, and building a 20-scenario bilingual real-cloud evaluation suite without introducing heavyweight multi-agent frameworks or entering Phase 4.
+
+- **Phase 3.9.2 Residual Closure (`SecureToolExecutor.kt`, `AutonomousOperationLedger.kt`, `StepArtifactManager.kt`)**:
+  - Removed the same-step identical-write quota bypass (`allFromCurrentFreshStepAttempt`) and replaced global integer quotas with per-`(appId, actionKind)` `operationQuotas`; excess identical writes (same-step or cross-step, even with newly minted `logicalOperationId`s) now pause for mandatory non-auto-approvable `isAdditionalDuplicateWarning` confirmation or hard-block with `DUPLICATE_WRITE_PREVENTED`. Verified against real `PAOS Notes` Room DB (`actualCount == 1` under `AUTO_APPROVE_WRITES`).
+  - Added live send-time one-time cloud egress re-verification (`isOneTimeEgressStillValid`) across `StepArtifactManager` and `AgentSessionController`, preventing stale boolean flags from leaking revoked cross-step or multi-turn artifacts.
+- **Model-Driven Intent, Compact Planning & Multi-Turn Context (`PlanningEngine.kt`, `PlanValidator.kt`, `CapabilityCatalog.kt`, `AgentSessionController.kt`, `AgentSystemPrompt.kt` `v1.3.0`)**:
+  - Extended existing `PlanningEngine` JSON output with optional compact `PlanIntentSummary` (zero extra intent LLM service, Fast Path overhead unchanged); enforced `PLAN_UNSOLICITED_WRITE_FOR_ADVICE` rejection, forbidden privilege keys inside `intent`, and clean `WAITING_USER / CLARIFICATION_REQUIRED` pausing for ambiguous goals.
+  - Added privacy-safe session-scoped `BusinessObjectReference` (`UNTRUSTED_RECENT_BUSINESS_OBJECTS_REFERENCE_ONLY`, cleared on New Chat / provider change / egress revocation) enabling verified multi-turn object follow-ups (`"把刚才创建的那个待办标记为已完成"` verified in real `PAOS Todo` Room DB), plus generic schema `argHints` in `CapabilityCatalog`, low-cost in-step parameter self-correction guidance, and inline-text local tool suppression in `LocalStructuredToolCallParser`.
+- **Content-Aware `GoalVerifier` & Execution Efficiency Telemetry (`GoalVerifier.kt`, `ExecutionBudget.kt`, `AutonomousTaskOrchestrator.kt`)**:
+  - Upgraded `GoalVerifier` with local-only `@Transient localVerifiedFields` verification across `expectedTitle`, `expectedContentKeywords`, `expectedStatus`, `expectedDateOrTime`, `expectedDurationMinutes`, and `expectedMaxCount` (`BUSINESS_CONTENT_MISMATCH`, `EXCESS_WRITE_COUNT`), anaphoric past-reference stripping (`刚才创建的`), and strict reply-vs-status honesty across Fast & Slow paths (preserving valid model prose and never turning `writeCommittedButUnverified` into `RunState.FAILED`).
+  - Added `planningDurationMs`, `promptTokensUsed`, `completionTokensUsed`, and `userConfirmationsCount` to `BudgetUsageSnapshot`.
+- **20-Scenario Agent Intelligence Benchmark & Unified Reporter (`RealCloudLlmBenchmarkTest.kt`)**:
+  - Expanded live Cloud LLM benchmark to **20 scenarios (`S01`–`S20`, Categories A–E)** with controlled persisted post-checkpoint interrupt in `S19`, 8-category `FailureCategory` taxonomy, independent ground-truth `BenchmarkEvaluator`, and JSON/Markdown `BenchmarkSuiteReport` separating `REAL_CLOUD_LLM` from `DETERMINISTIC_MOCK_SUITE`.
+- **Gate Status**: **`CONDITIONAL PASS`** — **261 / 261 executed JVM tests PASS** (`0` failures, `0` errors across 16 modules with `--rerun-tasks`, `214/214` Gradle tasks executed, plus `20` honestly skipped live-cloud benchmark scenarios) + **92 unique Android E2E test methods (`94` executions) PASS in one unbroken `./scripts/e2e-verify.sh` run** (`e2e-verify-20261213-193756.log`, `15m19s`, including real `PAOS Notes` excess duplicate block, real `PAOS Todo` multi-turn resolution, real `Qwen2.5-1.5B-Instruct` offline & tool suites, static `aapt2` audits, and Logcat zero-leak scan) + **real cross-version in-place upgrade `./scripts/verify-upgrade-v0492.sh` (`v0.4.9.2 / code 21 -> v0.5.0 / code 22`) PASSED**. Live 20-scenario Cloud LLM Benchmark (`PAOS_BENCH_*` absent, `./scripts/run-real-llm-benchmark.sh` exit `2`, actual live-model intelligence gain `PENDING / UNVERIFIED`), physical Android phone hardware (Criterion O), and Android <= 12 locale persistence remain **`BLOCKED`** (see [`docs/PHASE3_10_REPORT.md`](PHASE3_10_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

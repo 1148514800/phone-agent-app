@@ -24,7 +24,11 @@ import com.paos.phoneagent.session.storage.SessionDatabase
 import com.paos.phoneagent.session.storage.SessionRepository
 import com.paos.phoneagent.ui.ExecutionAuthorityLevel
 import com.paos.protocol.SideEffect
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
@@ -141,8 +145,8 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun test1_roomMigration4To5EncryptedLedgerAndDeletedCheckpointTombstone() {
         val a = app()
-        assertEquals("0.4.9.2", BuildConfig.VERSION_NAME)
-        assertEquals(21, BuildConfig.VERSION_CODE)
+        assertEquals("0.5.0", BuildConfig.VERSION_NAME)
+        assertEquals(22, BuildConfig.VERSION_CODE)
 
         val suffix = System.currentTimeMillis().toString().takeLast(5)
         val dbName = "paos_p391_mig45_$suffix.db"
@@ -571,8 +575,8 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun verifyLiveUpgradedFromV049State() {
         val a = app()
-        assertEquals("0.4.9.2", BuildConfig.VERSION_NAME)
-        assertEquals(21, BuildConfig.VERSION_CODE)
+        assertEquals("0.5.0", BuildConfig.VERSION_NAME)
+        assertEquals(22, BuildConfig.VERSION_CODE)
 
         // 1. Real upgraded SessionDatabase (paos_sessions.db) migrated v4 -> v5 & preserved v0.4.9 chat history
         val convs = runBlocking { a.sessionRepository.observeConversations().first() }
@@ -673,8 +677,8 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun test4_phase392CorruptedLedgerRowFailClosedAndIdenticalArgsNotesInRealRoomDb() {
         val a = app()
-        assertEquals("0.4.9.2", BuildConfig.VERSION_NAME)
-        assertEquals(21, BuildConfig.VERSION_CODE)
+        assertEquals("0.5.0", BuildConfig.VERSION_NAME)
+        assertEquals(22, BuildConfig.VERSION_CODE)
 
         val suffix = System.currentTimeMillis().toString().takeLast(5)
         val corruptTaskId = "p392-corrupt-$suffix"
@@ -805,6 +809,126 @@ class Phase391CrashRecoveryAndClosureE2eTest {
                 it.jsonObject["title"]?.jsonPrimitive?.contentOrNull == identicalTitle
             }
             assertEquals("REAL PAOS Notes Room DB MUST contain EXACTLY 2 identical notes!", 2, exactMatches)
+
+            runBlocking { a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.STANDARD).getOrThrow() }
+        }
+    }
+
+    /**
+     * Phase 3.10 Real Android Room DB & Binder E2E:
+     * 1. Same-step excess duplicate write protection: user requests 1 note, model erroneously emits 3 identical
+     *    `notes.create` calls in the SAME step (even under AUTO_APPROVE_WRITES!) -> 1st succeeds automatically,
+     *    2nd & 3rd trigger non-auto-approvable `isAdditionalDuplicateWarning` (rejected) -> REAL `PAOS Notes`
+     *    Room DB contains EXACTLY 1 note!
+     * 2. Multi-turn verified `BusinessObjectReference` follow-up: Turn 1 creates a real Todo in `PAOS Todo` Room DB;
+     *    Turn 2 ("把刚才创建的那个待办标记为已完成") receives exact `todoId` in context and marks THAT todo completed!
+     */
+    @Test
+    fun test5_phase310ExcessSameStepDuplicateNotesBlockedAndMultiTurnTodoFollowUp() {
+        val a = app()
+        assertEquals("0.5.0", BuildConfig.VERSION_NAME)
+        assertEquals(22, BuildConfig.VERSION_CODE)
+        val suffix = System.currentTimeMillis().toString().takeLast(6)
+        val singleTitle = "P310_Single_Note_$suffix"
+        val singleBody = "OnlyOneAllowed_$suffix"
+        val followUpTodoTitle = "P310_FollowUp_Todo_$suffix"
+        val observedContextTodoId = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val excessWarningsRejected = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val server = LoopbackHttpServer { _, body ->
+            when {
+                body.contains(singleTitle) && !body.contains("\"role\":\"tool\"") ->
+                    200 to """{"id":"dup3","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+                        {"id":"n1","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"$singleTitle\",\"content\":\"$singleBody\"}"}},
+                        {"id":"n2","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"$singleTitle\",\"content\":\"$singleBody\"}"}},
+                        {"id":"n3","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"$singleTitle\",\"content\":\"$singleBody\"}"}}
+                    ]}}]}"""
+                // Check Turn 2 BEFORE Turn 1 because Turn 2 carries Turn 1 in multi-turn sessionHistory!
+                body.contains("把刚才创建的那个待办标记为已完成") && !body.contains("\"role\":\"tool\"") -> {
+                    val m = Regex("objectId=([A-Za-z0-9._-]+)").find(body)
+                    val extractedId = m?.groupValues?.getOrNull(1)
+                    observedContextTodoId.set(extractedId)
+                    if (extractedId != null) {
+                        200 to """{"id":"t2","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+                            {"id":"tc-t2","type":"function","function":{"name":"todo__complete","arguments":"{\"todoId\":\"$extractedId\"}"}}
+                        ]}}]}"""
+                    } else {
+                        200 to """{"id":"t2-miss","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Missing todoId in context"}}]}"""
+                    }
+                }
+                body.contains("创建待办：$followUpTodoTitle") && !body.contains("\"role\":\"tool\"") ->
+                    200 to """{"id":"t1","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+                        {"id":"tc-t1","type":"function","function":{"name":"todo__create","arguments":"{\"title\":\"$followUpTodoTitle\",\"priority\":\"high\"}"}}
+                    ]}}]}"""
+                else -> 200 to """{"id":"done","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done"}}]}"""
+            }
+        }
+
+        server.use { srv ->
+            val cfg = ModelProviderConfig("Phase310Mock", srv.baseUrl, "mock-p310", allowInsecureHttpForTests = true, streamingEnabled = false)
+            a.modelRoutingPolicy.update(routingMode = ModelRoutingMode.CLOUD)
+            a.modelConfigStore.saveConfig(cfg, "sk-p310-e2e-key").getOrThrow()
+            val fp = cfg.computeFingerprint()
+            grantNotesAndTodo(fp)
+            runBlocking { a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.AUTO_APPROVE_WRITES).getOrThrow() }
+
+            // 1. Excess same-step duplicate note writes under AUTO_APPROVE_WRITES:
+            // Auto-watcher rejects any duplicate-warning modal (proving AUTO_APPROVE_WRITES did NOT auto-approve them!).
+            val seenApprovalIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+            val watcherJob = CoroutineScope(Dispatchers.IO).launch {
+                while (true) {
+                    val pending = a.sessionController.pendingApproval.value
+                    if (pending != null && pending.request.isAdditionalDuplicateWarning &&
+                        seenApprovalIds.add(pending.request.approvalId)
+                    ) {
+                        excessWarningsRejected.incrementAndGet()
+                        a.sessionController.resolveApproval(approved = false)
+                    }
+                    delay(25)
+                }
+            }
+            try {
+                a.sessionController.startNewChat()
+                a.sessionController.sendMessage("帮我创建一条笔记，标题为“$singleTitle”")
+                runBlocking { withTimeout(25_000L) { a.sessionController.awaitActiveRunForTests() } }
+            } finally {
+                watcherJob.cancel()
+            }
+
+            assertEquals(
+                "2nd and 3rd excess same-step identical writes MUST pause for explicit duplicate warning even in AUTO_APPROVE_WRITES!",
+                2,
+                excessWarningsRejected.get()
+            )
+            val notesList = runBlocking { a.gateway.callTool("paos.notes", "notes.list", buildJsonObject {}) }
+            assertTrue(notesList.envelope.isSuccess)
+            val notesOut = notesList.envelope.result?.jsonObject?.get("output")?.jsonObject ?: notesList.envelope.result?.jsonObject
+            val actualCount = (notesOut?.get("items") as? JsonArray).orEmpty().count {
+                it.jsonObject["title"]?.jsonPrimitive?.contentOrNull == singleTitle
+            }
+            assertEquals("REAL PAOS Notes Room DB MUST contain EXACTLY 1 note (zero silent excess duplicates)!", 1, actualCount)
+
+            // 2. Multi-turn BusinessObjectReference resolution against REAL PAOS Todo Room DB!
+            a.sessionController.startNewChat()
+            a.sessionController.sendMessage("创建待办：$followUpTodoTitle")
+            runBlocking { withTimeout(25_000L) { a.sessionController.awaitActiveRunForTests() } }
+            assertEquals(GoalVerificationStatus.COMPLETED, a.sessionController.lastAutonomousResult.value?.verification?.status)
+
+            a.sessionController.sendMessage("把刚才创建的那个待办标记为已完成")
+            runBlocking { withTimeout(25_000L) { a.sessionController.awaitActiveRunForTests() } }
+            val resolvedTodoId = observedContextTodoId.get()
+            assertNotNull("Turn 2 MUST receive verified objectId from Turn 1 in UNTRUSTED_RECENT_BUSINESS_OBJECTS_REFERENCE_ONLY!", resolvedTodoId)
+            assertEquals(GoalVerificationStatus.COMPLETED, a.sessionController.lastAutonomousResult.value?.verification?.status)
+
+            val todosList = runBlocking { a.gateway.callTool("paos.todo", "todo.list", buildJsonObject {}) }
+            assertTrue(todosList.envelope.isSuccess)
+            val todosOut = todosList.envelope.result?.jsonObject?.get("output")?.jsonObject ?: todosList.envelope.result?.jsonObject
+            val completedTarget = (todosOut?.get("items") as? JsonArray).orEmpty().firstOrNull {
+                it.jsonObject["todoId"]?.jsonPrimitive?.contentOrNull == resolvedTodoId
+            }
+            assertNotNull("Target todo $resolvedTodoId must exist in PAOS Todo Room DB", completedTarget)
+            val statusStr = completedTarget!!.jsonObject["status"]?.jsonPrimitive?.contentOrNull
+            assertEquals("Target todo MUST be marked completed via multi-turn context!", "completed", statusStr)
 
             runBlocking { a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.STANDARD).getOrThrow() }
         }

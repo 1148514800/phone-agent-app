@@ -66,6 +66,8 @@ class AutonomousTaskOrchestrator(
         forcePath: TaskExecutionPath? = null,
         credentialRevision: Long? = null,
         isEgressGrantAllowed: ((String) -> Boolean)? = null,
+        isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null,
+        recentBusinessObjects: List<BusinessObjectReference> = emptyList(),
         onAfterLedgerConfirmedBeforeJournalClear: (suspend (AutonomousOperationRecord) -> Unit)? = null
     ): AutonomousExecutionResult {
         val taskId = "task-${UUID.randomUUID().toString().take(10)}"
@@ -94,7 +96,17 @@ class AutonomousTaskOrchestrator(
         }
 
         // === FAST PATH (zero extra LLM planning overhead, with safe mid-run P2-01 escalation!) ===
-        val requestedWriteQuota = (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
+        val operationQuotas = GoalRequirementExtractor.buildOperationQuotas(userGoal, initialCatalog)
+        val requestedWriteQuota = if (operationQuotas.isEmpty()) 1 else (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
+        val isCloudProvider = modelProvider.capabilities.kind == ModelProviderKind.CLOUD
+        val fastEgressChecker: (String) -> Boolean = isEgressGrantAllowed ?: { true }
+        val recentObjectsDirective = StepArtifactManager.formatUntrustedRecentObjectsContext(
+            references = recentBusinessObjects,
+            isCloudModel = isCloudProvider,
+            isEgressGrantAllowed = fastEgressChecker,
+            allowOneTimeEgress = true,
+            isOneTimeEgressStillValid = isOneTimeEgressStillValid
+        )
         if (routeDecision.path == TaskExecutionPath.FAST) {
             val fastAttemptStartSeq = opSeqCounter.get() + 1
             val midRunProbe: ((List<ToolExecutionRecord>, Int) -> String?)? =
@@ -105,6 +117,10 @@ class AutonomousTaskOrchestrator(
                         router.evaluateSafeMidRunEscalation(recs, turns, initialCatalog, modelProvider.capabilities)
                     }
                 }
+            val combinedFastDirective = listOfNotNull(
+                executionPolicy.extraSystemDirective?.takeIf { it.isNotBlank() },
+                recentObjectsDirective.takeIf { it.isNotBlank() }
+            ).joinToString("\n\n").ifBlank { null }
             val fastResult = runtime.executeRun(
                 userMessage = userGoal,
                 priorMessages = priorMessages,
@@ -112,6 +128,7 @@ class AutonomousTaskOrchestrator(
                 executionPolicy = executionPolicy.copy(
                     runIdOverride = logicalRunId,
                     emitOuterLifecycleEvents = false,
+                    extraSystemDirective = combinedFastDirective,
                     autonomousStepBinding = AutonomousStepExecutionBinding(
                         taskId = taskId,
                         stepId = "fast-prior",
@@ -121,15 +138,18 @@ class AutonomousTaskOrchestrator(
                         planRevision = 1,
                         isRecoveryAttempt = false,
                         requestedIdenticalWriteQuota = requestedWriteQuota,
+                        operationQuotas = operationQuotas,
                         onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
                     ),
                     midRunEscalationCheck = midRunProbe
                 )
             )
-            // P2-03: Use exact active execution duration & billed turns from AgentRuntime!
+            // P2-03 & Phase 3.10 Section 9: Record active execution duration, billed turns, tokens & confirmations!
             budget.recordModelCalls(fastResult.countedModelTurns)
             budget.recordToolCalls(fastResult.totalToolCalls)
             budget.recordActiveDurationMs(fastResult.activeElapsedMs)
+            budget.recordTokenUsage(fastResult.usage?.promptTokens, fastResult.usage?.completionTokens)
+            budget.recordUserConfirmations(fastResult.userConfirmationsCount)
 
             val escalation = when {
                 forcePath == TaskExecutionPath.FAST -> FastToSlowEscalationDecision(false, "FORCED_FAST_PATH")
@@ -222,6 +242,8 @@ class AutonomousTaskOrchestrator(
                     credentialRevision = credentialRevision,
                     isEgressGrantAllowed = isEgressGrantAllowed,
                     allowOneTimeArtifacts = true,
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid,
+                    recentBusinessObjects = recentBusinessObjects,
                     isResumedExecution = false,
                     onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
                 )
@@ -238,13 +260,31 @@ class AutonomousTaskOrchestrator(
                 hasAuthorizedWriteTools = hasWriteTools,
                 catalog = initialCatalog
             )
+            // Phase 3.10 Section 8: Keep final assistant message strictly consistent with verified status
+            // while preserving valid model explanations (e.g. user-denied write or cloud-egress-denied write)
+            // and never turning a locally committed write with denied egress into RunState.FAILED.
+            val honestFastMessage = if (verification.status == GoalVerificationStatus.COMPLETED) {
+                fastResult.assistantMessage
+            } else {
+                val base = fastResult.assistantMessage?.trim().orEmpty()
+                when {
+                    base.isBlank() -> "[${verification.status.name}] ${verification.summary}"
+                    base.startsWith("[${verification.status.name}]") -> base
+                    else -> "[${verification.status.name}] ${verification.summary}\n\n$base"
+                }
+            }
             val honestFastResult = fastResult.copy(
-                finalState = when (verification.status) {
-                    GoalVerificationStatus.COMPLETED, GoalVerificationStatus.PARTIALLY_COMPLETED -> fastResult.finalState
-                    GoalVerificationStatus.WAITING_USER -> RunState.WAITING_APPROVAL
-                    GoalVerificationStatus.CANCELLED, GoalVerificationStatus.INTERRUPTED -> RunState.CANCELLED
-                    GoalVerificationStatus.UNVERIFIED, GoalVerificationStatus.FAILED -> RunState.FAILED
+                finalState = when {
+                    verification.status == GoalVerificationStatus.COMPLETED ||
+                        verification.status == GoalVerificationStatus.PARTIALLY_COMPLETED ||
+                        (verification.status == GoalVerificationStatus.UNVERIFIED && verification.writeCommittedButUnverified) ->
+                        fastResult.finalState
+                    verification.status == GoalVerificationStatus.WAITING_USER -> RunState.WAITING_APPROVAL
+                    verification.status == GoalVerificationStatus.CANCELLED ||
+                        verification.status == GoalVerificationStatus.INTERRUPTED -> RunState.CANCELLED
+                    else -> RunState.FAILED
                 },
+                assistantMessage = honestFastMessage,
                 verificationStatus = verification.status.name
             )
             emitTerminalRunEvent(logicalRunId, honestFastResult)
@@ -293,6 +333,8 @@ class AutonomousTaskOrchestrator(
             credentialRevision = credentialRevision,
             isEgressGrantAllowed = isEgressGrantAllowed,
             allowOneTimeArtifacts = true,
+            isOneTimeEgressStillValid = isOneTimeEgressStillValid,
+            recentBusinessObjects = recentBusinessObjects,
             isResumedExecution = false,
             onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
         )
@@ -510,6 +552,8 @@ class AutonomousTaskOrchestrator(
             credentialRevision = credentialRevision ?: checkpoint.credentialRevision,
             isEgressGrantAllowed = egressChecker,
             allowOneTimeArtifacts = false,
+            isOneTimeEgressStillValid = { _, _ -> false },
+            recentBusinessObjects = emptyList(),
             isResumedExecution = true,
             onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
         )
@@ -545,6 +589,8 @@ class AutonomousTaskOrchestrator(
         credentialRevision: Long?,
         isEgressGrantAllowed: ((String) -> Boolean)?,
         allowOneTimeArtifacts: Boolean,
+        isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null,
+        recentBusinessObjects: List<BusinessObjectReference> = emptyList(),
         isResumedExecution: Boolean = false,
         onAfterLedgerConfirmedBeforeJournalClear: (suspend (AutonomousOperationRecord) -> Unit)?
     ): AutonomousExecutionResult {
@@ -668,6 +714,13 @@ class AutonomousTaskOrchestrator(
                         statusMessage = "Planning task steps..."
                     )
                 )
+                val recentObjectsForPlanner = StepArtifactManager.formatUntrustedRecentObjectsContext(
+                    references = recentBusinessObjects,
+                    isCloudModel = isCloudProvider,
+                    isEgressGrantAllowed = egressChecker,
+                    allowOneTimeEgress = allowOneTimeArtifacts,
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid
+                )
                 val planOutcome = planningEngine.createInitialPlan(
                     userGoal = userGoal,
                     catalog = liveCatalog,
@@ -675,11 +728,13 @@ class AutonomousTaskOrchestrator(
                     modelProvider = modelProvider,
                     livePolicyRecheck = unifiedCloudSendRecheck,
                     memoryContextBlock = executionPolicy.memoryContextBlock,
+                    recentObjectsBlock = recentObjectsForPlanner.ifBlank { null },
                     preservedCompletedSteps = preservedCompletedSteps,
                     escalationReason = escalationReason,
                     originalRequirements = originalRequirements,
                     isEgressGrantAllowed = egressChecker,
-                    allowOneTimeArtifacts = allowOneTimeArtifacts
+                    allowOneTimeArtifacts = allowOneTimeArtifacts,
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid
                 )
                 when (planOutcome) {
                     is PlanningOutcome.DirectToolCallsFallback -> {
@@ -710,6 +765,7 @@ class AutonomousTaskOrchestrator(
                                     operationLedger = operationLedger,
                                     operationSequenceCounter = opSeqCounter,
                                     attemptStartOperationSequence = opSeqCounter.get() + 1,
+                                    operationQuotas = GoalRequirementExtractor.buildOperationQuotas(userGoal, liveCatalog),
                                     onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
                                 )
                             )
@@ -718,6 +774,8 @@ class AutonomousTaskOrchestrator(
                         budget.recordModelCalls(degradedResult.countedModelTurns)
                         budget.recordToolCalls(degradedResult.totalToolCalls)
                         budget.recordActiveDurationMs(degradedResult.activeElapsedMs)
+                        budget.recordTokenUsage(degradedResult.usage?.promptTokens, degradedResult.usage?.completionTokens)
+                        budget.recordUserConfirmations(degradedResult.userConfirmationsCount)
 
                         val combinedTools = allToolRecords + degradedResult.toolRecords
                         val degradedEvidence = degradedResult.toolRecords.map { TaskEvidenceRef.fromToolRecord("direct", it) }
@@ -855,6 +913,41 @@ class AutonomousTaskOrchestrator(
                     is PlanningOutcome.Success -> {
                         currentPlan = planOutcome.plan
                         executionOrder = planOutcome.topologicalOrder
+                        // Phase 3.10 Section 4: If planner honestly determined critical ambiguity requires user clarification
+                        // with zero steps, pause cleanly in WAITING_USER (CLARIFICATION_REQUIRED) without executing writes!
+                        val clarQ = planOutcome.plan.intent?.takeIf { it.needsClarification }?.clarificationQuestion
+                        if (!clarQ.isNullOrBlank() && planOutcome.plan.steps.isEmpty()) {
+                            val clarReport = GoalVerificationReport(
+                                status = GoalVerificationStatus.WAITING_USER,
+                                summary = clarQ,
+                                verifiedEvidenceCount = 0,
+                                writeCommittedCount = 0,
+                                unverifiedReasonCode = "CLARIFICATION_REQUIRED"
+                            )
+                            val clarRun = AgentRunResult(
+                                runId = logicalRunId,
+                                finalState = RunState.WAITING_APPROVAL,
+                                assistantMessage = clarQ,
+                                toolRecords = allToolRecords.toList(),
+                                totalModelTurns = budget.modelCallsUsed,
+                                totalToolCalls = budget.toolCallsUsed,
+                                activeElapsedMs = budget.activeElapsedMs,
+                                verificationStatus = GoalVerificationStatus.WAITING_USER.name
+                            )
+                            emitTerminalRunEvent(logicalRunId, clarRun)
+                            return AutonomousExecutionResult(
+                                taskId = taskId,
+                                logicalRunId = logicalRunId,
+                                executionPath = executionPath,
+                                routingReasonCode = "CLARIFICATION_REQUIRED",
+                                plan = planOutcome.plan,
+                                verification = clarReport,
+                                budgetUsage = budget.snapshot(),
+                                evidenceRefs = allEvidenceRefs.toList(),
+                                runResult = clarRun,
+                                checkpoint = null
+                            )
+                        }
                         // Capture immutable requirements from BOTH userGoal AND initial plan steps!
                         originalRequirements = GoalRequirementExtractor.extract(
                             userGoal = userGoal,
@@ -1172,23 +1265,41 @@ class AutonomousTaskOrchestrator(
                     artifacts = allArtifacts,
                     isCloudModel = isCloudProvider,
                     isEgressGrantAllowed = egressChecker,
-                    allowOneTimeEgress = allowOneTimeArtifacts
+                    allowOneTimeEgress = allowOneTimeArtifacts,
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid
                 )
+                val stepRecentObjects = if (stepIndex == 0 && recentBusinessObjects.isNotEmpty()) {
+                    StepArtifactManager.formatUntrustedRecentObjectsContext(
+                        references = recentBusinessObjects,
+                        isCloudModel = isCloudProvider,
+                        isEgressGrantAllowed = egressChecker,
+                        allowOneTimeEgress = allowOneTimeArtifacts,
+                        isOneTimeEgressStillValid = isOneTimeEgressStillValid
+                    )
+                } else {
+                    ""
+                }
 
                 val stepDirective = buildStepExecutionDirective(
                     userGoal = userGoal,
                     plan = currentPlan!!,
                     step = step,
-                    untrustedDependencyBlock = dependencyArtifactContext,
+                    untrustedDependencyBlock = listOf(dependencyArtifactContext, stepRecentObjects).filter { it.isNotBlank() }.joinToString("\n\n"),
                     committedWrites = allEvidenceRefs.filter { it.writeCommitted },
                     committedLedgerOps = persistedLedgerCommitted,
                     isCloudModel = isCloudProvider,
                     isEgressGrantAllowed = egressChecker,
-                    allowOneTimeEgress = allowOneTimeArtifacts
+                    allowOneTimeEgress = allowOneTimeArtifacts,
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid
                 )
 
                 val stepAttemptStartSeq = opSeqCounter.get() + 1
-                val requestedWriteQuota = (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
+                val stepOpQuotas = GoalRequirementExtractor.buildOperationQuotas(
+                    userGoal = userGoal,
+                    catalog = liveCatalog,
+                    planIntent = currentPlan?.intent
+                )
+                val requestedWriteQuota = if (stepOpQuotas.isEmpty()) 1 else (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
                 val stepPolicy = executionPolicy.copy(
                     runIdOverride = logicalRunId,
                     emitOuterLifecycleEvents = false,
@@ -1208,6 +1319,7 @@ class AutonomousTaskOrchestrator(
                         planRevision = currentPlan!!.planRevision,
                         isRecoveryAttempt = isResumedExecution,
                         requestedIdenticalWriteQuota = requestedWriteQuota,
+                        operationQuotas = stepOpQuotas,
                         onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
                     )
                 )
@@ -1225,6 +1337,8 @@ class AutonomousTaskOrchestrator(
                 budget.recordModelCalls(stepResult.countedModelTurns)
                 budget.recordToolCalls(stepResult.totalToolCalls)
                 budget.recordActiveDurationMs(stepActiveDurationMs)
+                budget.recordTokenUsage(stepResult.usage?.promptTokens, stepResult.usage?.completionTokens)
+                budget.recordUserConfirmations(stepResult.userConfirmationsCount)
                 allToolRecords.addAll(stepResult.toolRecords)
                 accumulatedEgressGrants.addAll(stepResult.egressProvenanceUsed)
                 stepResult.egressProvenanceUsed.forEach { accumulatedEgressGrantKeys.add(it.storageKey) }
@@ -1415,7 +1529,7 @@ class AutonomousTaskOrchestrator(
                     val failureSig = "${step.stepId}:$reasonCode"
                     budget.recordStepProgress(madeProgress = false, failed = true, failureSignature = failureSig)
 
-                    if (hadLedgerUnavailable || hadLedgerWriteFailure || hadUnrecoveredPermDeny) {
+                    if (hadLedgerUnavailable || hadLedgerWriteFailure || hadUnrecoveredPermDeny || reasonCode == "DUPLICATE_WRITE_PREVENTED") {
                         persistCheckpoint(
                             if (hadUnrecoveredPermDeny) GoalVerificationStatus.WAITING_USER else GoalVerificationStatus.FAILED,
                             errorCode = reasonCode
@@ -1423,10 +1537,17 @@ class AutonomousTaskOrchestrator(
                         break@loop
                     }
 
-                    // Dynamic Replanning for recoverable failures
+                    // Dynamic Replanning for genuinely recoverable plan-level failures
                     val canReplan = budget.canReplan()
                     if (canReplan is BudgetCheckResult.Allowed && unifiedCloudSendRecheck() == null) {
                         val refreshedCatalog = discoverLiveCatalog(executionPolicy, modelProvider)
+                        val replanRecentObjects = StepArtifactManager.formatUntrustedRecentObjectsContext(
+                            references = recentBusinessObjects,
+                            isCloudModel = isCloudProvider,
+                            isEgressGrantAllowed = egressChecker,
+                            allowOneTimeEgress = allowOneTimeArtifacts,
+                            isOneTimeEgressStillValid = isOneTimeEgressStillValid
+                        )
                         val replanAttempt = tryReplanAfterFailure(
                             taskId = taskId,
                             logicalRunId = logicalRunId,
@@ -1442,6 +1563,8 @@ class AutonomousTaskOrchestrator(
                             originalRequirements = originalRequirements,
                             isEgressGrantAllowed = egressChecker,
                             allowOneTimeArtifacts = allowOneTimeArtifacts,
+                            isOneTimeEgressStillValid = isOneTimeEgressStillValid,
+                            recentObjectsBlock = replanRecentObjects.ifBlank { null },
                             failureDetailsWithheld = failureEgressWithheld
                         )
                         if (replanAttempt != null) {
@@ -1605,7 +1728,8 @@ class AutonomousTaskOrchestrator(
                 catalog = liveCatalog,
                 ledgerReadError = verifyLedgerError,
                 isEgressGrantAllowed = egressChecker,
-                allowOneTimeArtifacts = allowOneTimeArtifacts
+                allowOneTimeArtifacts = allowOneTimeArtifacts,
+                isOneTimeEgressStillValid = isOneTimeEgressStillValid
             )
 
             runtime.publishEvent { ts, seq ->
@@ -1773,6 +1897,8 @@ class AutonomousTaskOrchestrator(
         originalRequirements: List<GoalRequirement>,
         isEgressGrantAllowed: (String) -> Boolean,
         allowOneTimeArtifacts: Boolean,
+        isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null,
+        recentObjectsBlock: String? = null,
         failureDetailsWithheld: Boolean
     ): ReplanAttemptResult? {
         val outcome = planningEngine.replan(
@@ -1785,9 +1911,11 @@ class AutonomousTaskOrchestrator(
             modelProvider = modelProvider,
             livePolicyRecheck = unifiedCloudSendRecheck,
             memoryContextBlock = executionPolicy.memoryContextBlock,
+            recentObjectsBlock = recentObjectsBlock,
             originalRequirements = originalRequirements,
             isEgressGrantAllowed = isEgressGrantAllowed,
             allowOneTimeArtifacts = allowOneTimeArtifacts,
+            isOneTimeEgressStillValid = isOneTimeEgressStillValid,
             failureDetailsWithheld = failureDetailsWithheld
         )
         return when (outcome) {
@@ -1882,7 +2010,8 @@ class AutonomousTaskOrchestrator(
         committedLedgerOps: List<AutonomousOperationRecord>,
         isCloudModel: Boolean,
         isEgressGrantAllowed: (String) -> Boolean,
-        allowOneTimeEgress: Boolean
+        allowOneTimeEgress: Boolean,
+        isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null
     ): String = buildString {
         appendLine("=== AUTONOMOUS_PLAN_STEP_DIRECTIVE ===")
         appendLine("Overall User Goal: ${userGoal.take(300)}")
@@ -1911,7 +2040,9 @@ class AutonomousTaskOrchestrator(
                     egressGrantKeys = op.egressGrantKeys,
                     usedOneTimeEgress = op.usedOneTimeEgress,
                     isEgressGrantAllowed = isEgressGrantAllowed,
-                    allowOneTimeEgress = allowOneTimeEgress
+                    allowOneTimeEgress = allowOneTimeEgress,
+                    targetGrantScopeKey = op.targetGrantScopeKey,
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid
                 )
                 if (detailAllowed && !op.businessObjectId.isNullOrBlank()) {
                     appendLine("- step=${op.stepId} app=${op.targetAppId} tool=${op.aapToolName} objectId=${op.businessObjectId} rev=${op.businessRevision ?: "n/a"} idempotencyKey=${op.idempotencyKey}")
@@ -1926,12 +2057,13 @@ class AutonomousTaskOrchestrator(
                     ev = w,
                     isCloudModel = isCloudModel,
                     isEgressGrantAllowed = isEgressGrantAllowed,
-                    allowOneTimeEgress = allowOneTimeEgress
+                    allowOneTimeEgress = allowOneTimeEgress,
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid
                 )
                 appendLine("- $line")
             }
         }
-        appendLine("Execute ONLY what is needed for this step using real tool calls. Report factual outcomes concisely; never claim an action succeeded unless its tool call succeeded.")
+        appendLine("Execute ONLY what is needed for this step using real tool calls. Self-correct minor parameter errors cleanly within this step. Report factual outcomes concisely; never claim an action succeeded unless its tool call succeeded.")
         appendLine("=== END_STEP_DIRECTIVE ===")
     }
 

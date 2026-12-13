@@ -60,6 +60,25 @@ data class PlanStep(
         get() = status == PlanStepStatus.COMPLETED || status == PlanStepStatus.SKIPPED
 }
 
+/**
+ * Optional structured intent parsed directly from the existing Planner JSON output (Phase 3.10 Section 4).
+ * Advisory ONLY — NEVER grants permissions, widens user scope, or weakens immutable user requirements.
+ */
+@Serializable
+data class PlanIntentSummary(
+    val primaryGoal: String = "",
+    val requiredActions: List<String> = emptyList(),
+    val targetObjects: List<String> = emptyList(),
+    val keyFieldConstraints: Map<String, String> = emptyMap(),
+    val quantityConstraints: Map<String, Int> = emptyMap(),
+    val explicitConstraints: List<String> = emptyList(),
+    val flexibleAspects: List<String> = emptyList(),
+    val missingRequiredInfo: List<String> = emptyList(),
+    val needsClarification: Boolean = false,
+    val clarificationQuestion: String? = null,
+    val adviceOnly: Boolean = false
+)
+
 @Serializable
 data class TaskPlan(
     val planId: String,
@@ -68,7 +87,8 @@ data class TaskPlan(
     val steps: List<PlanStep>,
     val successCriteria: List<String> = emptyList(),
     val createdAtIso: String = Instant.now().toString(),
-    val replanReason: String? = null
+    val replanReason: String? = null,
+    val intent: PlanIntentSummary? = null
 ) {
     val completedStepCount: Int
         get() = steps.count { it.status == PlanStepStatus.COMPLETED || it.status == PlanStepStatus.SKIPPED }
@@ -100,7 +120,14 @@ data class GoalRequirement(
     val expectedTargetObjectId: String? = null,
     val immutableFromUserGoal: Boolean = true,
     val expectedActionKind: BusinessActionKind? = null,
-    val expectedAppIdHint: String? = null
+    val expectedAppIdHint: String? = null,
+    /** Phase 3.10 Section 8: Optional deterministic business-content expectations (backward-compatible defaults). */
+    val expectedTitle: String? = null,
+    val expectedContentKeywords: List<String> = emptyList(),
+    val expectedStatus: String? = null,
+    val expectedDateOrTime: String? = null,
+    val expectedDurationMinutes: Int? = null,
+    val expectedMaxCount: Int? = null
 )
 
 /**
@@ -134,7 +161,14 @@ data class TaskEvidenceRef(
     val dataClassification: DataClassification? = null,
     val cloudEgressApproved: Boolean = false,
     val egressGrantKeys: Set<String> = emptySet(),
-    val usedOneTimeEgress: Boolean = false
+    val usedOneTimeEgress: Boolean = false,
+    /**
+     * Phase 3.10 Section 8: In-memory-only structured business fields (title/status/time/content excerpt)
+     * strictly for local deterministic [GoalVerifier] checks. Marked @Transient so private content is
+     * NEVER serialized into encrypted checkpoints or cloud prompts!
+     */
+    @kotlinx.serialization.Transient
+    val localVerifiedFields: Map<String, String> = emptyMap()
 ) {
     companion object {
         fun fromToolRecord(
@@ -185,7 +219,8 @@ data class TaskEvidenceRef(
                 dataClassification = record.dataClassification,
                 cloudEgressApproved = egressApproved,
                 egressGrantKeys = record.egressGrantKeys,
-                usedOneTimeEgress = record.usedOneTimeEgress
+                usedOneTimeEgress = record.usedOneTimeEgress,
+                localVerifiedFields = record.verifiedBusinessFields
             )
         }
     }
@@ -212,7 +247,12 @@ data class BudgetUsageSnapshot(
     val replansUsed: Int,
     val maxReplans: Int,
     val activeElapsedMs: Long,
-    val maxActiveDurationMs: Long
+    val maxActiveDurationMs: Long,
+    /** Phase 3.10 Section 9: Detailed execution efficiency telemetry (backward-compatible defaults). */
+    val planningDurationMs: Long = 0L,
+    val promptTokensUsed: Int = 0,
+    val completionTokensUsed: Int = 0,
+    val userConfirmationsCount: Int = 0
 )
 
 /**

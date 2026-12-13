@@ -118,8 +118,8 @@ class Phase39AutonomousAgentE2eTest {
     @Test
     fun test1_threeAppAutonomousPlanReplanAndComposeUiBilingualScreenshots() {
         val a = app()
-        assertEquals("0.4.9.2", BuildConfig.VERSION_NAME)
-        assertEquals(21, BuildConfig.VERSION_CODE)
+        assertEquals("0.5.0", BuildConfig.VERSION_NAME)
+        assertEquals(22, BuildConfig.VERSION_CODE)
 
         val suffix = System.currentTimeMillis().toString().takeLast(5)
         val zone = ZoneId.systemDefault()

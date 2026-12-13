@@ -1,6 +1,6 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3.9.2 — Phone Agent `v0.4.9.2` (`versionCode=21`): Final Autonomous Agent Reliability Closure.** Completes the Phase 3.9.x autonomous-agent closure with: (1) fail-closed `AutonomousOperationLedger` reads (`LedgerReadResult` distinguishing empty vs. DB read error vs. AES-GCM corruption/integrity failure, zero silent `mapNotNull`/`emptyList`/`null`, `OPERATION_LEDGER_UNAVAILABLE` blocking writes & recovery while preserving `PendingWriteJournal`, terminal `CONFIRMED_SUCCESS` protection); (2) unified privacy-safe execution evidence projection (`StepArtifactManager`) blocking unauthorized `businessObjectId`, `businessRevision`, private content, conflict/error details, and derived summaries from all cloud HTTP request bodies (verified `0` marker leaks via real loopback HTTP Trap); (3) legitimate identical-args multi-write support (same step, distinct planned steps within explicit user count, or explicit duplicate-warning confirmation) while strictly blocking replan/recovery/uncertain-write duplicates (`DUPLICATE_WRITE_PREVENTED`); (4) accurate `GoalVerifier` & `PlanValidator` (`CREATE`/`UPDATE`/`DELETE`/`READ` & `WRITE`/`DESTRUCTIVE` separation, targeted APP/tool matching, canonical deduplication + 1:1 exclusive evidence assignment, Fast Path verification even without write permissions, replan immutable-requirement guard); and (5) tightened 7-scenario `RealCloudLlmBenchmarkTest` + independent `BenchmarkEvaluator` + structured JSON/Markdown reporting (`./scripts/run-real-llm-benchmark.sh`). See [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), and [`docs/PHASE3_9_2_REPORT.md`](docs/PHASE3_9_2_REPORT.md).
+**Phase 3.10 — Phone Agent `v0.5.0` (`versionCode=22`): Agent Intelligence Evaluation & Enhancement.** Shifts focus from framework scaffolding to measurable agent intelligence while closing Phase 3.9.2 residuals without adding heavyweight multi-agent frameworks: (1) closes same-step & cross-step excess identical writes even under freshly generated `logicalOperationId`s with per-`(appId, actionKind)` quota scoping and mandatory non-auto-approvable `isAdditionalDuplicateWarning` confirmation (verified against real `PAOS Notes` Room DB), plus live send-time re-verification of one-time cloud egress in `StepArtifactManager`; (2) embeds optional compact `PlanIntentSummary` directly inside `PlanningEngine` JSON (zero extra intent LLM service, Fast Path unchanged), rejecting advice-only writes (`PLAN_UNSOLICITED_WRITE_FOR_ADVICE`), forbidden privilege keys inside `intent`, and pausing cleanly on ambiguous goals (`WAITING_USER / CLARIFICATION_REQUIRED`); (3) adds privacy-safe session-scoped `BusinessObjectReference` (`UNTRUSTED_RECENT_BUSINESS_OBJECTS_REFERENCE_ONLY`) for natural multi-turn follow-ups (`"把刚才创建的那个待办标记为已完成"` / `"move it to 3pm"`), schema `argHints` in `CapabilityCatalog`, low-cost in-step parameter self-correction, inline-text local tool filtering (`LocalStructuredToolCallParser`), and `AgentSystemPrompt` `v1.3.0`; (4) upgrades `GoalVerifier` to deterministic content-aware verification (`expectedTitle`, `expectedContentKeywords`, `expectedStatus`, `expectedDateOrTime`, `expectedDurationMinutes`, `expectedMaxCount`, `BUSINESS_CONTENT_MISMATCH`), reply-vs-status honesty across Fast & Slow paths, and execution efficiency telemetry (`planningDurationMs`, `promptTokensUsed`, `completionTokensUsed`, `userConfirmationsCount`); and (5) expands the real Cloud LLM benchmark (`RealCloudLlmBenchmarkTest`) to **20 real-world scenarios (`S01`–`S20`, Categories A–E)** with an 8-category failure taxonomy (`FailureCategory`), independent ground-truth `BenchmarkEvaluator`, and unified JSON/Markdown `BenchmarkSuiteReport` (strictly separating `REAL_CLOUD_LLM` from `DETERMINISTIC_MOCK_SUITE`; live cloud evaluation remains honestly `BLOCKED` with exit code `2` when `PAOS_BENCH_*` credentials are absent). See [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md), [`docs/AGENT_SYSTEM_PROMPT.md`](docs/AGENT_SYSTEM_PROMPT.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), and [`docs/PHASE3_10_REPORT.md`](docs/PHASE3_10_REPORT.md).
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -36,7 +36,7 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.9.2, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.5.0, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
@@ -72,7 +72,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.4.9.2`, `versionCode=21`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.5.0`, `versionCode=22`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
@@ -98,8 +98,11 @@ See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for the complete installation, se
 # require the pinned LiteRT-LM weights; screenshots and logs go under .dev-env/logs.
 ./scripts/e2e-verify.sh
 
-# Separate historical v0.4.7.2 upgrade fixture (not part of the E2E command above)
-./scripts/verify-upgrade-v0472.sh
+# Separate cross-version in-place upgrade verification (v0.4.9.2 -> v0.5.0)
+./scripts/verify-upgrade-v0492.sh
+
+# 20-scenario Real Cloud LLM Benchmark (exits 2 / BLOCKED if PAOS_BENCH_* env vars are unset)
+./scripts/run-real-llm-benchmark.sh
 
 # Mac Desktop Gateway & CLI shortcuts
 ./scripts/desktop.sh start --bind 127.0.0.1 --port 8443
@@ -140,7 +143,7 @@ Interactive Phase 1 walkthrough:
 - [System Architecture & Trust Boundaries](docs/ARCHITECTURE.md)
 - [Agent Runtime Architecture (`agent-core`)](docs/AGENT_RUNTIME.md)
 - [Model Provider & OpenAI-Compatible Adapter](docs/MODEL_PROVIDER.md)
-- [Agent System Prompt (`v1.1.0`)](docs/AGENT_SYSTEM_PROMPT.md)
+- [Agent System Prompt (`v1.3.0`)](docs/AGENT_SYSTEM_PROMPT.md)
 - [Agent-Native APP Development Guide](docs/APP_DEVELOPMENT_GUIDE.md)
 - [PAOS Todo APP Specification](docs/TODO_APP.md)
 - [PAOS Calendar APP Specification (`v0.1.1`)](docs/CALENDAR_APP.md)
@@ -177,9 +180,10 @@ Interactive Phase 1 walkthrough:
 - [Phase 3.8 (`v0.4.8`) Mobile Productization & Legacy Security Closure Report](docs/PHASE3_8_REPORT.md)
 - [Phase 3.8.1 (`v0.4.8.1`) Mobile MVP Final Delivery & Security Acceptance Report](docs/PHASE3_8_1_REPORT.md)
 - [Phase 3.8.3 (`v0.4.8.3`) Permission Revocation Reliability & Legacy Authorization Migration Report](docs/PHASE3_8_3_REPORT.md)
-- [Autonomous Planning & Intelligent Execution Agent Architecture (`v0.4.9.2`)](docs/AUTONOMOUS_AGENT.md)
+- [Autonomous Planning & Intelligent Execution Agent Architecture (`v0.5.0`)](docs/AUTONOMOUS_AGENT.md)
 - [Phase 3.9 (`v0.4.9`) Autonomous Agent Acceptance & Benchmark Report](docs/PHASE3_9_REPORT.md)
 - [Phase 3.9.1 (`v0.4.9.1`) Autonomous Agent Reliability & Security Closure Report](docs/PHASE3_9_1_REPORT.md)
 - [Phase 3.9.2 (`v0.4.9.2`) Final Autonomous Agent Reliability Closure Report](docs/PHASE3_9_2_REPORT.md)
-- [User Installation & Setup Guide (`v0.4.9.2`)](docs/USER_GUIDE.md)
+- [Phase 3.10 (`v0.5.0`) Agent Intelligence Evaluation & Enhancement Report](docs/PHASE3_10_REPORT.md)
+- [User Installation & Setup Guide (`v0.5.0`)](docs/USER_GUIDE.md)
 - [Physical Android Phone Self-Acceptance Guide (`v0.4.8.1`)](docs/DEVICE_ACCEPTANCE_GUIDE.md)

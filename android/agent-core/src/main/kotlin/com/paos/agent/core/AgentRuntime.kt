@@ -84,7 +84,9 @@ data class ToolExecutionRecord(
     /** Phase 3.9.2 P1-02: Per-tool cloud egress disposition & grant provenance. */
     val cloudEgressApproved: Boolean = false,
     val egressGrantKeys: Set<String> = emptySet(),
-    val usedOneTimeEgress: Boolean = false
+    val usedOneTimeEgress: Boolean = false,
+    /** Phase 3.10 Section 8: Local-only structured business fields (title/status/time/content excerpt) for content verification. */
+    val verifiedBusinessFields: Map<String, String> = emptyMap()
 ) {
     fun displayOrigin(): String = "$deviceName / $appName / $aapToolName"
 }
@@ -233,7 +235,9 @@ data class AgentRunResult(
     /** Phase 3.9.1 P2-01: Non-null when Fast Path cleanly handed off mid-run to Slow Path at a safe post-tool boundary. */
     val escalatedMidRunReason: String? = null,
     /** Phase 3.9.1 P1-03: Propagates exact GoalVerificationStatus name so UNVERIFIED/WAITING_USER/PARTIALLY_COMPLETED never flatten to COMPLETED. */
-    val verificationStatus: String? = null
+    val verificationStatus: String? = null,
+    /** Phase 3.10 Section 9: Number of approval prompts displayed during this run. */
+    val userConfirmationsCount: Int = 0
 )
 
 /**
@@ -526,6 +530,7 @@ class AgentRuntime(
             val priorMemoryTokens = safePrior.flatMapTo(mutableSetOf()) { it.memoryProvenance }
 
             val workingMessages = mutableListOf<ModelMessage>()
+            var userConfirmationsCount = 0
             workingMessages.add(ModelMessage(role = ChatRole.SYSTEM, content = systemPrompt))
             workingMessages.addAll(trimHistoryMessages(safePrior))
             workingMessages.add(ModelMessage(role = ChatRole.USER, content = userMessage.trim()))
@@ -830,7 +835,8 @@ class AgentRuntime(
                                 hadSideEffects = hadSideEffects,
                                 producedVisibleOutput = producedVisibleOutput || baseAnswer.isNotBlank(),
                                 activeElapsedMs = activeElapsedMs,
-                                countedModelTurns = newlyBilledModelTurns
+                                countedModelTurns = newlyBilledModelTurns,
+                                userConfirmationsCount = userConfirmationsCount
                             )
                         }
 
@@ -1142,6 +1148,7 @@ class AgentRuntime(
                                     planRevision = it.planRevision,
                                     isRecoveryAttempt = it.isRecoveryAttempt,
                                     requestedIdenticalWriteQuota = it.requestedIdenticalWriteQuota,
+                                    operationQuotas = it.operationQuotas,
                                     allowDuplicateConfirmedWrite = it.allowDuplicateConfirmedWrite,
                                     onAfterLedgerConfirmedBeforeJournalClear = it.onAfterLedgerConfirmedBeforeJournalClear
                                 )
@@ -1165,17 +1172,20 @@ class AgentRuntime(
                                     autonomousContext = autoOpCtx,
                                     onStateChanged = { phase, msg ->
                                         when (phase) {
-                                            SecureExecutionPhase.WAITING_APPROVAL -> emitEvent { ts, seq ->
-                                                AgentRunEvent.ToolApprovalRequired(
-                                                    runId = runId,
-                                                    timestampMs = ts,
-                                                    sequence = seq,
-                                                    toolCallId = toolCall.id,
-                                                    appId = tool.trustRef.appId,
-                                                    appName = tool.trustRef.appName,
-                                                    aapToolName = tool.aapToolName,
-                                                    sideEffect = tool.sideEffect
-                                                )
+                                            SecureExecutionPhase.WAITING_APPROVAL -> {
+                                                userConfirmationsCount += 1
+                                                emitEvent { ts, seq ->
+                                                    AgentRunEvent.ToolApprovalRequired(
+                                                        runId = runId,
+                                                        timestampMs = ts,
+                                                        sequence = seq,
+                                                        toolCallId = toolCall.id,
+                                                        appId = tool.trustRef.appId,
+                                                        appName = tool.trustRef.appName,
+                                                        aapToolName = tool.aapToolName,
+                                                        sideEffect = tool.sideEffect
+                                                    )
+                                                }
                                             }
                                             SecureExecutionPhase.EXECUTING_TOOL -> emitEvent { ts, seq ->
                                                 AgentRunEvent.ToolExecutionStarted(
@@ -1468,7 +1478,8 @@ class AgentRuntime(
                                     canonicalArgsHash = canonicalArgsHash,
                                     cloudEgressApproved = toolEgressDecision.allowed && !cloudEgressBlocked,
                                     egressGrantKeys = if (toolEgressDecision.allowed && !cloudEgressBlocked) toolEgressDecision.grantKeys else emptySet(),
-                                    usedOneTimeEgress = toolEgressDecision.allowed && !cloudEgressBlocked && toolEgressDecision.usedOneTime
+                                    usedOneTimeEgress = toolEgressDecision.allowed && !cloudEgressBlocked && toolEgressDecision.usedOneTime,
+                                    verifiedBusinessFields = extractLocalVerifiedBusinessFields(parsedArgs, execResult.output)
                                 )
                             )
 
@@ -1504,7 +1515,8 @@ class AgentRuntime(
                                     producedVisibleOutput = producedVisibleOutput,
                                     activeElapsedMs = activeElapsedMs,
                                     countedModelTurns = newlyBilledModelTurns,
-                                    escalatedMidRunReason = escalationReason
+                                    escalatedMidRunReason = escalationReason,
+                                    userConfirmationsCount = userConfirmationsCount
                                 )
                             }
                         }
@@ -1791,6 +1803,47 @@ class AgentRuntime(
     }
 
     private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000L
+
+    /**
+     * Phase 3.10 Section 8: Captures strictly local-only structured business fields from tool inputs
+     * and returned payloads (preferring returned payload values when present) so [com.paos.agent.core.autonomous.GoalVerifier]
+     * can verify title, content requirements, status, date/time, and duration deterministically
+     * without leaking unapproved private fields to cloud models or disk checkpoints.
+     */
+    private fun extractLocalVerifiedBusinessFields(
+        args: JsonObject,
+        output: JsonObject?
+    ): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        val fieldKeys = listOf(
+            "title", "name", "subject",
+            "content", "body", "description",
+            "status", "completed", "priority",
+            "startAt", "endAt", "dueDate", "timeZone",
+            "noteId", "todoId", "eventId", "id"
+        )
+        fun harvest(obj: JsonObject?) {
+            if (obj == null) return
+            for (k in fieldKeys) {
+                val prim = obj[k] as? kotlinx.serialization.json.JsonPrimitive ?: continue
+                val v = prim.contentOrNull?.trim() ?: continue
+                if (v.isNotEmpty()) {
+                    result[k] = v.take(500)
+                }
+            }
+            val nested = obj["data"] as? JsonObject
+                ?: obj["item"] as? JsonObject
+                ?: obj["event"] as? JsonObject
+                ?: obj["note"] as? JsonObject
+                ?: obj["todo"] as? JsonObject
+            if (nested != null && nested !== obj) {
+                harvest(nested)
+            }
+        }
+        harvest(args)
+        harvest(output)
+        return result
+    }
 
     companion object {
         internal val ALLOWED_TOOL_CALL_FINISH_REASONS = setOf("tool_calls", "function_call")

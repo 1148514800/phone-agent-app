@@ -111,7 +111,68 @@ object GoalRequirementExtractor {
                 }
             }
         }
+
+        // Phase 3.10 Section 4 & 8: Merge optional planner-extracted key field constraints additively
+        // (planner may tighten content checks such as title/date/status, NEVER weaken immutable user requirements).
+        val intentFields = initialPlan?.intent?.keyFieldConstraints.orEmpty()
+        if (intentFields.isNotEmpty() && reqs.isNotEmpty()) {
+            val intentTitle = intentFields["title"]?.trim()?.takeIf { it.length in 2..120 }
+            val intentStatus = intentFields["status"]?.trim()?.takeIf { it.isNotEmpty() }
+            val intentTime = (intentFields["time"] ?: intentFields["date"] ?: intentFields["startAt"])?.trim()?.takeIf { it.isNotEmpty() }
+            val userMutating = reqs.filter { it.immutableFromUserGoal && (it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE) }
+            if (userMutating.size == 1) {
+                val idx = reqs.indexOf(userMutating.first())
+                val existing = reqs[idx]
+                reqs[idx] = existing.copy(
+                    expectedTitle = existing.expectedTitle ?: intentTitle,
+                    expectedStatus = existing.expectedStatus ?: intentStatus,
+                    expectedDateOrTime = existing.expectedDateOrTime ?: intentTime
+                )
+            }
+        }
         return reqs
+    }
+
+    /**
+     * Phase 3.10 Section 3: Builds operation-scoped identical-write quotas keyed by
+     * `"$appId|${actionKind.name}"` or `"*|${actionKind.name}"` so a count targeting one APP
+     * (e.g. "create 3 todos and save 1 note") never inflates another APP's duplicate quota!
+     */
+    fun buildOperationQuotas(
+        userGoal: String,
+        catalog: CapabilityCatalog? = null,
+        planIntent: PlanIntentSummary? = null
+    ): Map<String, Int> {
+        val reqs = extract(userGoal, catalog = catalog).filter { it.immutableFromUserGoal }
+        val quotas = linkedMapOf<String, Int>()
+        for (req in reqs) {
+            if (req.expectedSideEffect != SideEffect.WRITE && req.expectedSideEffect != SideEffect.DESTRUCTIVE) continue
+            val action = (req.expectedActionKind ?: BusinessActionKind.CREATE).name
+            val key = if (!req.expectedAppIdHint.isNullOrBlank()) {
+                "${req.expectedAppIdHint}|$action"
+            } else {
+                "*|$action"
+            }
+            quotas[key] = (quotas[key] ?: 0) + req.expectedMinCount.coerceAtLeast(1)
+        }
+        // Only apply planner quantity constraints if they do NOT widen an already-extracted explicit user constraint
+        // and only for keys not already bounded by the user prompt.
+        planIntent?.quantityConstraints?.forEach { (rawKey, count) ->
+            val lower = rawKey.lowercase()
+            val appId = when {
+                lower.contains("note") -> "paos.notes"
+                lower.contains("todo") -> "paos.todo"
+                lower.contains("calendar") || lower.contains("event") -> "paos.calendar"
+                else -> null
+            }
+            if (appId != null) {
+                val key = "$appId|CREATE"
+                if (key !in quotas && count in 1..20) {
+                    quotas[key] = count
+                }
+            }
+        }
+        return quotas
     }
 
     private fun extractSingleClauseRequirement(
@@ -124,11 +185,14 @@ object GoalRequirementExtractor {
         val targetId = extractExplicitTargetObjectId(clause) ?: fallbackTargetId
         val matchedAppId = resolveSingleTargetedAppId(lower, catalog)
 
-        // Strip compound nouns where "安排" / "schedule" appear as read-only nouns
-        // (e.g. "查询我今天的日程安排", "查看会议安排", "check my schedule for today").
+        // Strip compound nouns where "安排" / "schedule" appear as read-only nouns, and strip
+        // anaphoric past-reference modifiers like "刚才创建的那个待办" or "the todo I just created"
+        // so follow-up update/complete/delete requests are not misclassified as CREATE.
         val verbCheckText = lower
             .replace(ZH_SCHEDULE_NOUN_PHRASE_REGEX, " ")
             .replace(EN_SCHEDULE_NOUN_PHRASE_REGEX, " ")
+            .replace(ZH_ANAPHORIC_PAST_REF_REGEX, " ")
+            .replace(EN_ANAPHORIC_PAST_REF_REGEX, " ")
 
         val isDelete = DELETE_INTENT_REGEX.containsMatchIn(verbCheckText)
         val isUpdate = UPDATE_INTENT_REGEX.containsMatchIn(verbCheckText)
@@ -145,6 +209,10 @@ object GoalRequirementExtractor {
         if (!hasBusinessObjectHint && !EXPLICIT_APP_WRITE_VERB_REGEX.containsMatchIn(lower)) return null
 
         val count = extractExplicitCount(clause) ?: 1
+        val expectedTitle = extractExplicitTitle(clause)
+        val expectedStatus = extractExplicitStatus(lower)
+        val expectedDateOrTime = extractExplicitDateOrTime(clause)
+        val expectedDurationMin = extractExplicitDurationMinutes(lower)
         return when {
             isDelete -> GoalRequirement(
                 requirementId = reqId,
@@ -154,7 +222,8 @@ object GoalRequirementExtractor {
                 expectedTargetObjectId = targetId,
                 immutableFromUserGoal = true,
                 expectedActionKind = BusinessActionKind.DELETE,
-                expectedAppIdHint = matchedAppId
+                expectedAppIdHint = matchedAppId,
+                expectedTitle = expectedTitle
             )
             isUpdate && !isCreate -> GoalRequirement(
                 requirementId = reqId,
@@ -164,7 +233,11 @@ object GoalRequirementExtractor {
                 expectedTargetObjectId = targetId,
                 immutableFromUserGoal = true,
                 expectedActionKind = BusinessActionKind.UPDATE,
-                expectedAppIdHint = matchedAppId
+                expectedAppIdHint = matchedAppId,
+                expectedTitle = expectedTitle,
+                expectedStatus = expectedStatus,
+                expectedDateOrTime = expectedDateOrTime,
+                expectedDurationMinutes = expectedDurationMin
             )
             else -> GoalRequirement(
                 requirementId = reqId,
@@ -174,7 +247,11 @@ object GoalRequirementExtractor {
                 expectedTargetObjectId = targetId,
                 immutableFromUserGoal = true,
                 expectedActionKind = if (isCreate) BusinessActionKind.CREATE else BusinessActionKind.ANY_MUTATION,
-                expectedAppIdHint = matchedAppId
+                expectedAppIdHint = matchedAppId,
+                expectedTitle = expectedTitle,
+                expectedStatus = expectedStatus,
+                expectedDateOrTime = expectedDateOrTime,
+                expectedDurationMinutes = expectedDurationMin
             )
         }
     }
@@ -245,6 +322,39 @@ object GoalRequirementExtractor {
         return null
     }
 
+    internal fun extractExplicitTitle(text: String): String? {
+        ZH_TITLE_QUOTED_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.length in 2..120 }?.let { return it }
+        EN_TITLE_QUOTED_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.length in 2..120 }?.let { return it }
+        return null
+    }
+
+    internal fun extractExplicitStatus(lower: String): String? = when {
+        Regex("(标记为?已完成|标记完成|完成该待办|\\bmark\\s+(?:as\\s+)?completed?\\b)").containsMatchIn(lower) -> "completed"
+        else -> null
+    }
+
+    internal fun extractExplicitDateOrTime(text: String): String? {
+        ISO_DATE_REGEX.find(text)?.value?.let { return it }
+        HHMM_TIME_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { return it }
+        return null
+    }
+
+    internal fun extractExplicitDurationMinutes(lower: String): Int? {
+        ZH_DURATION_HOUR_REGEX.find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { h ->
+            if (h in 1..12) return h * 60
+        }
+        ZH_DURATION_MIN_REGEX.find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { m ->
+            if (m in 5..720) return m
+        }
+        EN_DURATION_HOUR_REGEX.find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { h ->
+            if (h in 1..12) return h * 60
+        }
+        EN_DURATION_MIN_REGEX.find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { m ->
+            if (m in 5..720) return m
+        }
+        return null
+    }
+
     private val CLAUSE_SPLIT_REGEX = Regex("[\\n；;]+|(?:^|\\s)[1-9１-９][.、)）]\\s*|，然后|，再|，并|，同时|,\\s*and\\s+(?=create|add|save|schedule|update|delete|remove|mark)|\\band then\\b")
     private val CREATE_INTENT_REGEX = Regex(
         "(创建|新建|添加|新增|写入|保存|记一条|记下来|安排|预约|预定|\\b(create|add|save|schedule|book)\\b)"
@@ -255,11 +365,17 @@ object GoalRequirementExtractor {
     private val EN_SCHEDULE_NOUN_PHRASE_REGEX = Regex(
         "\\b(?:my|the|today'?s|tomorrow'?s|this\\s+week'?s|weekly|daily|on|check|view|show|list|see|get|query|read)\\s+schedule\\b"
     )
-    private val UPDATE_INTENT_REGEX = Regex(
-        "(修改|更新|编辑|改为|重命名|改期|标记为?完成|完成待办|\\b(update|edit|modify|rename|reschedule|mark\\s+complete|complete\\s+the)\\b)"
+    private val ZH_ANAPHORIC_PAST_REF_REGEX = Regex(
+        "(?:刚才|刚刚|之前|前面|上次|方才|刚|已|已经)(?:创建|新建|添加|建立|记录|保存|安排|预约|建|写)的"
     )
-    private val DELETE_INTENT_REGEX = Regex("(删除|移除|清空|\\b(delete|remove)\\b)")
-    private val EXPLICIT_APP_WRITE_VERB_REGEX = Regex("(创建|新建|添加|新增|写入|保存|记一条|安排|预约|删除|移除|修改|更新|标记为?完成|\\b(create|add|save|schedule|book|update|delete|remove)\\b)")
+    private val EN_ANAPHORIC_PAST_REF_REGEX = Regex(
+        "\\b(?:just|previously|earlier|recently)\\s+(?:created|added|saved|scheduled|booked|made|written)\\b"
+    )
+    private val UPDATE_INTENT_REGEX = Regex(
+        "(修改|更新|编辑|改为|改成|重命名|改期|标记为?已?完成|完成待办|完成该|\\b(update|edit|modify|rename|reschedule|mark\\s+(?:it\\s+)?(?:as\\s+)?completed?|complete\\s+(?:the|that|it))\\b)"
+    )
+    private val DELETE_INTENT_REGEX = Regex("(删除|移除|清空|删掉|\\b(delete|remove)\\b)")
+    private val EXPLICIT_APP_WRITE_VERB_REGEX = Regex("(创建|新建|添加|新增|写入|保存|记一条|安排|预约|删除|移除|删掉|修改|更新|改成|改为|标记为?已?完成|\\b(create|add|save|schedule|book|update|delete|remove|mark\\s+(?:it\\s+)?(?:as\\s+)?completed?)\\b)")
     private val BUSINESS_OBJECT_NOUN_REGEX = Regex("(笔记|便签|备忘|待办|任务|清单|日程|日历|会议|约会|记录|条目|\\b(note|notes|todo|todos|task|tasks|calendar|event|meeting|record|item|entry|tracker)\\b)")
     private val PURE_TEXT_GENERATION_REGEX = Regex("(诗|文章|故事|自我介绍|代码|邮件草稿|翻译|解释|\\b(poem|story|essay|joke|translate|explain|code|sentence|hello)\\b)")
     private val NOTES_NOUN_REGEX = Regex("(笔记|便签|备忘|\\bnotes?\\b)")
@@ -278,6 +394,14 @@ object GoalRequirementExtractor {
         "\\b(?:evt|event|note|todo|item|rec|obj|task)[-_][A-Za-z0-9_-]{2,64}\\b",
         RegexOption.IGNORE_CASE
     )
+    private val ZH_TITLE_QUOTED_REGEX = Regex("(?:标题(?:为|是|叫)?|名称(?:为|是|叫)?)[\\s:：]*[“\"「『']([^”\"」』'\\n]{2,120})[”\"」』']")
+    private val EN_TITLE_QUOTED_REGEX = Regex("\\b(?:titled|with\\s+title|title\\s*[:=]|named)\\s*[\"“']([^\"”'\\n]{2,120})[\"”']", RegexOption.IGNORE_CASE)
+    private val ISO_DATE_REGEX = Regex("\\b20[2-9][0-9]-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])\\b")
+    private val HHMM_TIME_REGEX = Regex("\\b([01]?[0-9]|2[0-3]):[0-5][0-9]\\b")
+    private val ZH_DURATION_HOUR_REGEX = Regex("(?:时长|持续|为期)\\s*([0-9]{1,2})\\s*(?:个)?小时")
+    private val ZH_DURATION_MIN_REGEX = Regex("(?:时长|持续|为期)\\s*([0-9]{1,3})\\s*分钟")
+    private val EN_DURATION_HOUR_REGEX = Regex("\\bfor\\s+([0-9]{1,2})\\s*hours?\\b")
+    private val EN_DURATION_MIN_REGEX = Regex("\\bfor\\s+([0-9]{1,3})\\s*(?:minutes?|mins?)\\b")
     private val EN_WORD_NUMBERS = mapOf(
         "two" to 2, "three" to 3, "four" to 4, "five" to 5,
         "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9, "ten" to 10
@@ -302,7 +426,8 @@ private data class CanonicalOpEvidence(
     val actionKind: BusinessActionKind,
     val writeCommitted: Boolean,
     val businessObjectId: String?,
-    val targetObjectIdArg: String?
+    val targetObjectIdArg: String?,
+    val localVerifiedFields: Map<String, String> = emptyMap()
 )
 
 /**
@@ -337,7 +462,8 @@ class GoalVerifier(
         catalog: CapabilityCatalog? = null,
         ledgerReadError: String? = null,
         isEgressGrantAllowed: (String) -> Boolean = { true },
-        allowOneTimeArtifacts: Boolean = true
+        allowOneTimeArtifacts: Boolean = true,
+        isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null
     ): GoalVerificationReport {
         val canonicalAll = buildCanonicalEvidencePool(evidenceRefs, operationLedgerRecords)
         val verifiedToolEvidence = evidenceRefs.filter { isVerifiedSuccess(it) }
@@ -548,7 +674,8 @@ class GoalVerifier(
                 budget = budget,
                 livePolicyRecheck = livePolicyRecheck,
                 isEgressGrantAllowed = isEgressGrantAllowed,
-                allowOneTimeArtifacts = allowOneTimeArtifacts
+                allowOneTimeArtifacts = allowOneTimeArtifacts,
+                isOneTimeEgressStillValid = isOneTimeEgressStillValid
             )
             if (semantic == null) {
                 return GoalVerificationReport(
@@ -717,13 +844,15 @@ class GoalVerifier(
                 actionKind = GoalRequirementExtractor.inferToolActionKind(ev.aapToolName, ev.sideEffect),
                 writeCommitted = ev.writeCommitted,
                 businessObjectId = ev.businessObjectId ?: existing?.businessObjectId,
-                targetObjectIdArg = ev.targetObjectIdArg ?: existing?.targetObjectIdArg
+                targetObjectIdArg = ev.targetObjectIdArg ?: existing?.targetObjectIdArg,
+                localVerifiedFields = (existing?.localVerifiedFields.orEmpty()) + ev.localVerifiedFields
             )
             byKey[key] = if (existing != null) {
                 existing.copy(
                     writeCommitted = existing.writeCommitted || candidate.writeCommitted,
                     businessObjectId = existing.businessObjectId ?: candidate.businessObjectId,
-                    targetObjectIdArg = existing.targetObjectIdArg ?: candidate.targetObjectIdArg
+                    targetObjectIdArg = existing.targetObjectIdArg ?: candidate.targetObjectIdArg,
+                    localVerifiedFields = existing.localVerifiedFields + candidate.localVerifiedFields
                 )
             } else {
                 candidate
@@ -793,10 +922,10 @@ class GoalVerifier(
             for (req in ordered) {
                 val requiresMutation = req.expectedSideEffect == SideEffect.WRITE || req.expectedSideEffect == SideEffect.DESTRUCTIVE
                 if (requiresMutation) {
-                    val availableMatching = committedWrites.filter { ev ->
+                    val structurallyMatching = committedWrites.filter { ev ->
                         ev.dedupKey !in consumedKeys && matchesRequirement(req, ev)
                     }
-                    if (availableMatching.isEmpty()) {
+                    if (structurallyMatching.isEmpty()) {
                         val anyWrongActionOrApp = committedWrites.any { it.dedupKey !in consumedKeys }
                         val reason = when {
                             req.expectedActionKind == BusinessActionKind.DELETE || req.expectedSideEffect == SideEffect.DESTRUCTIVE ->
@@ -819,6 +948,19 @@ class GoalVerifier(
                             unverifiedReasonCode = reason
                         )
                     }
+                    // Phase 3.10 Section 8: Deterministic business-content verification (title, content keywords,
+                    // status/completion, date/time, duration) so creating "今日计划" for requested "明日计划" NEVER passes!
+                    val contentMatching = structurallyMatching.filter { ev -> matchesBusinessContent(req, ev) }
+                    if (contentMatching.isEmpty()) {
+                        return GoalVerificationReport(
+                            status = GoalVerificationStatus.FAILED,
+                            summary = "Operation executed on '${structurallyMatching.first().aapToolName}', but actual business content did not match required criteria for '${req.description}'.",
+                            verifiedEvidenceCount = verifiedEvidenceCount,
+                            writeCommittedCount = committedWrites.size,
+                            unverifiedReasonCode = "BUSINESS_CONTENT_MISMATCH"
+                        )
+                    }
+                    val availableMatching = contentMatching
                     if (availableMatching.size < req.expectedMinCount) {
                         return GoalVerificationReport(
                             status = GoalVerificationStatus.PARTIALLY_COMPLETED,
@@ -826,6 +968,15 @@ class GoalVerifier(
                             verifiedEvidenceCount = verifiedEvidenceCount,
                             writeCommittedCount = committedWrites.size,
                             unverifiedReasonCode = "INSUFFICIENT_WRITE_COUNT"
+                        )
+                    }
+                    if (req.expectedMaxCount != null && availableMatching.size > req.expectedMaxCount) {
+                        return GoalVerificationReport(
+                            status = GoalVerificationStatus.FAILED,
+                            summary = "Goal expected at most ${req.expectedMaxCount} operation(s) for '${req.description}', but ${availableMatching.size} committed.",
+                            verifiedEvidenceCount = verifiedEvidenceCount,
+                            writeCommittedCount = committedWrites.size,
+                            unverifiedReasonCode = "EXCESS_WRITE_COUNT"
                         )
                     }
                     // Consume exact required count exclusively so a single operation CANNOT satisfy a second independent requirement!
@@ -883,6 +1034,65 @@ class GoalVerifier(
         return true
     }
 
+    /**
+     * Phase 3.10 Section 8: Deterministic verification of actual business fields captured locally
+     * from tool inputs & outputs (title, content keywords, status, date/time, event duration).
+     */
+    private fun matchesBusinessContent(req: GoalRequirement, ev: CanonicalOpEvidence): Boolean {
+        val fields = ev.localVerifiedFields
+        if (!req.expectedTitle.isNullOrBlank()) {
+            val actualTitle = fields["title"] ?: fields["name"] ?: fields["subject"]
+            if (actualTitle != null) {
+                val expectedNorm = req.expectedTitle.trim()
+                if (!actualTitle.contains(expectedNorm, ignoreCase = true) &&
+                    !expectedNorm.equals(actualTitle.trim(), ignoreCase = true)
+                ) {
+                    return false
+                }
+            } else if (fields.isNotEmpty() && req.expectedActionKind == BusinessActionKind.CREATE) {
+                return false
+            }
+        }
+        if (req.expectedContentKeywords.isNotEmpty() && fields.isNotEmpty()) {
+            val haystack = listOfNotNull(fields["title"], fields["content"], fields["body"], fields["description"]).joinToString(" ")
+            if (req.expectedContentKeywords.any { kw -> !haystack.contains(kw, ignoreCase = true) }) {
+                return false
+            }
+        }
+        if (!req.expectedStatus.isNullOrBlank()) {
+            val exp = req.expectedStatus.trim().lowercase()
+            val actualStatus = fields["status"]?.lowercase()
+            val completedBool = fields["completed"]?.lowercase()
+            val toolImpliesComplete = ev.aapToolName.endsWith(".complete") || ev.aapToolName.endsWith(".mark_complete")
+            val ok = when (exp) {
+                "completed", "done" -> actualStatus == "completed" || completedBool == "true" || toolImpliesComplete
+                else -> actualStatus == null || actualStatus == exp
+            }
+            if (!ok) return false
+        }
+        if (!req.expectedDateOrTime.isNullOrBlank() && fields.isNotEmpty()) {
+            val dateHaystack = listOfNotNull(fields["startAt"], fields["endAt"], fields["dueDate"]).joinToString(" ")
+            if (dateHaystack.isNotBlank() && !dateHaystack.contains(req.expectedDateOrTime.trim(), ignoreCase = true)) {
+                return false
+            }
+        }
+        if (req.expectedDurationMinutes != null) {
+            val startRaw = fields["startAt"]
+            val endRaw = fields["endAt"]
+            if (!startRaw.isNullOrBlank() && !endRaw.isNullOrBlank()) {
+                val actualMin = runCatching {
+                    val s = java.time.OffsetDateTime.parse(startRaw).toInstant()
+                    val e = java.time.OffsetDateTime.parse(endRaw).toInstant()
+                    java.time.Duration.between(s, e).toMinutes().toInt()
+                }.getOrNull()
+                if (actualMin != null && kotlin.math.abs(actualMin - req.expectedDurationMinutes) > 5) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
     private fun isVerifiedSuccess(ev: TaskEvidenceRef): Boolean =
         !ev.outcomeUncertain && !ev.businessRejected && !ev.permissionDenied &&
             (ev.status == "SUCCESS" || ev.status == "REPLAYED" || ev.status == "SUCCESS_EGRESS_DENIED")
@@ -897,7 +1107,8 @@ class GoalVerifier(
         budget: ExecutionBudgetTracker,
         livePolicyRecheck: (() -> String?)?,
         isEgressGrantAllowed: (String) -> Boolean,
-        allowOneTimeArtifacts: Boolean
+        allowOneTimeArtifacts: Boolean,
+        isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null
     ): SemanticVerdict? {
         currentCoroutineContext().ensureActive()
         if (livePolicyRecheck?.invoke() != null) return null
@@ -919,7 +1130,8 @@ class GoalVerifier(
                     step = st,
                     isCloudModel = isCloud,
                     isEgressGrantAllowed = isEgressGrantAllowed,
-                    allowOneTimeEgress = allowOneTimeArtifacts
+                    allowOneTimeEgress = allowOneTimeArtifacts,
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid
                 )
                 appendLine("- ${st.stepId} [${st.status.name}]: ${st.stepGoal} | summary=$safeSummary")
             }
@@ -929,7 +1141,8 @@ class GoalVerifier(
                     ev = ev,
                     isCloudModel = isCloud,
                     isEgressGrantAllowed = isEgressGrantAllowed,
-                    allowOneTimeEgress = allowOneTimeArtifacts
+                    allowOneTimeEgress = allowOneTimeArtifacts,
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid
                 )
                 appendLine("- $safeLine")
             }

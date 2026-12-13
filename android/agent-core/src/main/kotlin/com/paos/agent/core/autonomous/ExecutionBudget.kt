@@ -78,6 +78,14 @@ class ExecutionBudgetTracker(
         private set
     var activeElapsedMs: Long = initialActiveElapsedMs
         private set
+    var planningDurationMs: Long = 0L
+        private set
+    var promptTokensUsed: Int = 0
+        private set
+    var completionTokensUsed: Int = 0
+        private set
+    var userConfirmationsCount: Int = 0
+        private set
     var consecutiveFailedSteps: Int = 0
         private set
     var noProgressSteps: Int = 0
@@ -104,6 +112,19 @@ class ExecutionBudgetTracker(
 
     fun recordActiveDurationMs(durationMs: Long) {
         if (durationMs > 0L) activeElapsedMs += durationMs
+    }
+
+    fun recordPlanningDurationMs(durationMs: Long) {
+        if (durationMs > 0L) planningDurationMs += durationMs
+    }
+
+    fun recordTokenUsage(promptTokens: Int?, completionTokens: Int?) {
+        if (promptTokens != null && promptTokens > 0) promptTokensUsed += promptTokens
+        if (completionTokens != null && completionTokens > 0) completionTokensUsed += completionTokens
+    }
+
+    fun recordUserConfirmations(count: Int) {
+        if (count > 0) userConfirmationsCount += count
     }
 
     fun recordStepProgress(madeProgress: Boolean, failed: Boolean, failureSignature: String? = null) {
@@ -202,6 +223,10 @@ class ExecutionBudgetTracker(
         replansUsed = replansUsed,
         maxReplans = config.maxReplans,
         activeElapsedMs = activeElapsedMs,
-        maxActiveDurationMs = config.maxActiveDurationMs
+        maxActiveDurationMs = config.maxActiveDurationMs,
+        planningDurationMs = planningDurationMs,
+        promptTokensUsed = promptTokensUsed,
+        completionTokensUsed = completionTokensUsed,
+        userConfirmationsCount = userConfirmationsCount
     )
 }

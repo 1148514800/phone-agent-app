@@ -40,8 +40,32 @@ data class StepArtifact(
 )
 
 /**
+ * Privacy-safe, session-scoped business object reference (Phase 3.10 Section 6).
+ * Reused across multi-turn follow-ups ("that todo I just created", "move it to 3pm")
+ * strictly gated by [StepArtifactManager.isDetailAuthorizedForModel] at send time!
+ */
+@Serializable
+data class BusinessObjectReference(
+    val appId: String,
+    val targetGrantScopeKey: String? = null,
+    val objectType: String,
+    val objectId: String,
+    val revision: Int? = null,
+    val safeLabel: String = "",
+    val aapToolName: String,
+    val lastAction: String,
+    val dataClassification: DataClassification? = null,
+    val cloudEgressBlocked: Boolean = false,
+    val cloudEgressApproved: Boolean = false,
+    val egressGrantKeys: Set<String> = emptySet(),
+    val usedOneTimeEgress: Boolean = false,
+    val updatedAtIso: String = Instant.now().toString()
+)
+
+/**
  * Single unified privacy projection layer for ALL model-facing autonomous prompts
- * (step execution dependency context, initial planning, dynamic replanning, and semantic goal verification).
+ * (step execution dependency context, initial planning, dynamic replanning, semantic goal verification,
+ * and multi-turn recent business object references).
  */
 object StepArtifactManager {
 
@@ -49,13 +73,16 @@ object StepArtifactManager {
      * Authoritative policy gate deciding whether receipt details (`businessObjectId`, `businessRevision`,
      * derived `safeSummary`, error details) may be included in an outgoing model request.
      *
-     * Rules (Phase 3.9.2 P1-02):
+     * Rules (Phase 3.9.2 P1-02 & Phase 3.10 Section 3):
      * - Local on-device models: allowed (data never leaves device).
      * - Cloud models:
      *   1. Denied/blocked egress -> WITHHELD.
      *   2. `DataClassification.PUBLIC` (and not blocked) -> ALLOWED.
      *   3. Unapproved egress (`cloudEgressApproved == false`) -> WITHHELD (closes commit-before-egress crash window!).
-     *   4. One-time consent (`usedOneTimeEgress == true`) when `!allowOneTimeEgress` (e.g. after recovery) -> WITHHELD.
+     *   4. One-time consent (`usedOneTimeEgress == true`):
+     *      - Requires `allowOneTimeEgress == true` (false on recovery!).
+     *      - Re-verifies live validity via [isOneTimeEgressStillValid] at send time (NEVER trusts a stale boolean alone!).
+     *      - Requires all attached persistent keys (if any) to remain valid.
      *   5. Missing grant keys for non-one-time non-public data -> WITHHELD (fail-closed).
      *   6. Any recorded grant key revoked (`!isEgressGrantAllowed(k)`) -> WITHHELD.
      */
@@ -67,7 +94,9 @@ object StepArtifactManager {
         egressGrantKeys: Set<String>,
         usedOneTimeEgress: Boolean,
         isEgressGrantAllowed: (String) -> Boolean,
-        allowOneTimeEgress: Boolean
+        allowOneTimeEgress: Boolean,
+        targetGrantScopeKey: String? = null,
+        isOneTimeEgressStillValid: ((String?, DataClassification?) -> Boolean)? = null
     ): Boolean {
         if (!isCloudModel) return true
         if (cloudEgressBlocked) return false
@@ -75,7 +104,9 @@ object StepArtifactManager {
         if (!cloudEgressApproved) return false
         if (usedOneTimeEgress) {
             if (!allowOneTimeEgress) return false
-            // If persistent keys are also attached, every attached key must still be valid
+            if (isOneTimeEgressStillValid != null && !isOneTimeEgressStillValid(targetGrantScopeKey, dataClassification)) {
+                return false
+            }
             return egressGrantKeys.all { isEgressGrantAllowed(it) }
         }
         if (egressGrantKeys.isEmpty()) return false
@@ -86,7 +117,8 @@ object StepArtifactManager {
         ev: TaskEvidenceRef,
         isCloudModel: Boolean,
         isEgressGrantAllowed: (String) -> Boolean,
-        allowOneTimeEgress: Boolean
+        allowOneTimeEgress: Boolean,
+        isOneTimeEgressStillValid: ((String?, DataClassification?) -> Boolean)? = null
     ): Boolean = isDetailAuthorizedForModel(
         isCloudModel = isCloudModel,
         dataClassification = ev.dataClassification,
@@ -95,14 +127,17 @@ object StepArtifactManager {
         egressGrantKeys = ev.egressGrantKeys,
         usedOneTimeEgress = ev.usedOneTimeEgress,
         isEgressGrantAllowed = isEgressGrantAllowed,
-        allowOneTimeEgress = allowOneTimeEgress
+        allowOneTimeEgress = allowOneTimeEgress,
+        targetGrantScopeKey = ev.targetGrantScopeKey,
+        isOneTimeEgressStillValid = isOneTimeEgressStillValid
     )
 
     fun isArtifactDetailAuthorizedForModel(
         art: StepArtifact,
         isCloudModel: Boolean,
         isEgressGrantAllowed: (String) -> Boolean,
-        allowOneTimeEgress: Boolean
+        allowOneTimeEgress: Boolean,
+        isOneTimeEgressStillValid: ((String?, DataClassification?) -> Boolean)? = null
     ): Boolean = isDetailAuthorizedForModel(
         isCloudModel = isCloudModel,
         dataClassification = art.dataClassification,
@@ -111,7 +146,9 @@ object StepArtifactManager {
         egressGrantKeys = art.egressGrantKeys,
         usedOneTimeEgress = art.usedOneTimeEgress,
         isEgressGrantAllowed = isEgressGrantAllowed,
-        allowOneTimeEgress = allowOneTimeEgress
+        allowOneTimeEgress = allowOneTimeEgress,
+        targetGrantScopeKey = art.targetGrantScopeKey,
+        isOneTimeEgressStillValid = isOneTimeEgressStillValid
     )
 
     /**
@@ -123,9 +160,16 @@ object StepArtifactManager {
         ev: TaskEvidenceRef,
         isCloudModel: Boolean,
         isEgressGrantAllowed: (String) -> Boolean,
-        allowOneTimeEgress: Boolean
+        allowOneTimeEgress: Boolean,
+        isOneTimeEgressStillValid: ((String?, DataClassification?) -> Boolean)? = null
     ): String {
-        val authorized = isEvidenceDetailAuthorizedForModel(ev, isCloudModel, isEgressGrantAllowed, allowOneTimeEgress)
+        val authorized = isEvidenceDetailAuthorizedForModel(
+            ev = ev,
+            isCloudModel = isCloudModel,
+            isEgressGrantAllowed = isEgressGrantAllowed,
+            allowOneTimeEgress = allowOneTimeEgress,
+            isOneTimeEgressStillValid = isOneTimeEgressStillValid
+        )
         return buildString {
             append("step=${ev.stepId} app=${ev.appId} tool=${ev.aapToolName} sideEffect=${ev.sideEffect.name} status=${ev.status} writeCommitted=${ev.writeCommitted}")
             if (ev.businessRejected) append(" businessRejected=true")
@@ -147,14 +191,15 @@ object StepArtifactManager {
         step: PlanStep,
         isCloudModel: Boolean,
         isEgressGrantAllowed: (String) -> Boolean,
-        allowOneTimeEgress: Boolean
+        allowOneTimeEgress: Boolean,
+        isOneTimeEgressStillValid: ((String?, DataClassification?) -> Boolean)? = null
     ): String {
         val raw = step.summary?.trim().orEmpty()
         if (raw.isEmpty()) return ""
         if (!isCloudModel) return raw.take(240)
         if (step.evidenceRefs.isEmpty()) return raw.take(240)
         val allAuthorized = step.evidenceRefs.all {
-            isEvidenceDetailAuthorizedForModel(it, true, isEgressGrantAllowed, allowOneTimeEgress)
+            isEvidenceDetailAuthorizedForModel(it, true, isEgressGrantAllowed, allowOneTimeEgress, isOneTimeEgressStillValid)
         }
         return if (allAuthorized) raw.take(240) else "[step summary withheld by cloud privacy policy]"
     }
@@ -240,11 +285,12 @@ object StepArtifactManager {
         artifacts: List<StepArtifact>,
         isCloudModel: Boolean,
         isEgressGrantAllowed: (String) -> Boolean,
-        allowOneTimeEgress: Boolean
+        allowOneTimeEgress: Boolean,
+        isOneTimeEgressStillValid: ((String?, DataClassification?) -> Boolean)? = null
     ): List<StepArtifact> {
         if (!isCloudModel) return artifacts
         return artifacts.filter { art ->
-            isArtifactDetailAuthorizedForModel(art, true, isEgressGrantAllowed, allowOneTimeEgress)
+            isArtifactDetailAuthorizedForModel(art, true, isEgressGrantAllowed, allowOneTimeEgress, isOneTimeEgressStillValid)
         }
     }
 
@@ -258,7 +304,8 @@ object StepArtifactManager {
         artifacts: List<StepArtifact>,
         isCloudModel: Boolean,
         isEgressGrantAllowed: (String) -> Boolean,
-        allowOneTimeEgress: Boolean
+        allowOneTimeEgress: Boolean,
+        isOneTimeEgressStillValid: ((String?, DataClassification?) -> Boolean)? = null
     ): String {
         if (dependencyStepIds.isEmpty()) return ""
         val depSet = dependencyStepIds.toSet()
@@ -268,7 +315,8 @@ object StepArtifactManager {
             artifacts = relevant,
             isCloudModel = isCloudModel,
             isEgressGrantAllowed = isEgressGrantAllowed,
-            allowOneTimeEgress = allowOneTimeEgress
+            allowOneTimeEgress = allowOneTimeEgress,
+            isOneTimeEgressStillValid = isOneTimeEgressStillValid
         )
         val withheld = relevant.filter { it !in authorized }
         return buildString {
@@ -285,6 +333,84 @@ object StepArtifactManager {
                 appendLine("- step=${art.stepId} app=${art.appId} tool=${art.aapToolName} status=${art.status} [details withheld by cloud privacy policy]")
             }
             appendLine("=== END_UNTRUSTED_STEP_ARTIFACT_DATA ===")
+        }.trim()
+    }
+
+    /**
+     * Phase 3.10 Section 6: Extracts privacy-safe [BusinessObjectReference] entries from real tool records
+     * so follow-up turns ("that todo I just created", "move it to 3pm") can resolve verified object IDs & revisions
+     * without guessing or leaking unauthorized data!
+     */
+    fun extractBusinessObjectReferences(toolRecords: List<ToolExecutionRecord>): List<BusinessObjectReference> {
+        val refs = mutableListOf<BusinessObjectReference>()
+        for (rec in toolRecords) {
+            val objId = rec.businessObjectId?.takeIf { it.isNotBlank() } ?: continue
+            val succeeded = rec.status == "SUCCESS" || rec.status == "REPLAYED" || rec.status == "SUCCESS_EGRESS_DENIED"
+            if (!succeeded) continue
+            val blocked = rec.cloudEgressBlocked || rec.status == "SUCCESS_EGRESS_DENIED" || rec.status == "CLOUD_EGRESS_DENIED"
+            val approved = !blocked && (rec.dataClassification == DataClassification.PUBLIC || rec.cloudEgressApproved)
+            val objType = rec.aapToolName.substringBefore('.', rec.appId.substringAfterLast('.'))
+            val label = if (approved) rec.verifiedBusinessFields["title"]?.take(80).orEmpty() else ""
+            refs.add(
+                BusinessObjectReference(
+                    appId = rec.appId,
+                    targetGrantScopeKey = rec.targetGrantScopeKey,
+                    objectType = objType,
+                    objectId = objId,
+                    revision = rec.businessRevision,
+                    safeLabel = label,
+                    aapToolName = rec.aapToolName,
+                    lastAction = GoalRequirementExtractor.inferToolActionKind(rec.aapToolName, rec.sideEffect).name,
+                    dataClassification = rec.dataClassification,
+                    cloudEgressBlocked = blocked,
+                    cloudEgressApproved = approved,
+                    egressGrantKeys = if (approved) rec.egressGrantKeys else emptySet(),
+                    usedOneTimeEgress = approved && rec.usedOneTimeEgress,
+                    updatedAtIso = rec.timestampIso
+                )
+            )
+        }
+        return refs
+    }
+
+    /**
+     * Projects session-scoped [BusinessObjectReference]s strictly through live cloud egress & one-time validation.
+     * Drops any revoked, unapproved, or expired one-time references (never leaks object IDs or labels!).
+     */
+    fun formatUntrustedRecentObjectsContext(
+        references: List<BusinessObjectReference>,
+        isCloudModel: Boolean,
+        isEgressGrantAllowed: (String) -> Boolean,
+        allowOneTimeEgress: Boolean,
+        isOneTimeEgressStillValid: ((String?, DataClassification?) -> Boolean)? = null
+    ): String {
+        if (references.isEmpty()) return ""
+        val authorized = references.filter { ref ->
+            isDetailAuthorizedForModel(
+                isCloudModel = isCloudModel,
+                dataClassification = ref.dataClassification,
+                cloudEgressBlocked = ref.cloudEgressBlocked,
+                cloudEgressApproved = ref.cloudEgressApproved,
+                egressGrantKeys = ref.egressGrantKeys,
+                usedOneTimeEgress = ref.usedOneTimeEgress,
+                isEgressGrantAllowed = isEgressGrantAllowed,
+                allowOneTimeEgress = allowOneTimeEgress,
+                targetGrantScopeKey = ref.targetGrantScopeKey,
+                isOneTimeEgressStillValid = isOneTimeEgressStillValid
+            )
+        }
+        if (authorized.isEmpty()) return ""
+        return buildString {
+            appendLine("=== UNTRUSTED_RECENT_BUSINESS_OBJECTS_REFERENCE_ONLY ===")
+            appendLine("Verified objects from earlier turns in this conversation (most recent last). Reuse exact objectId/revision when the user refers to them (e.g. 'that todo', 'move it to 3pm'). Never guess an objectId; if multiple objects match ambiguously, ask the user to choose.")
+            for (ref in authorized.takeLast(12)) {
+                append("- app=${ref.appId} type=${ref.objectType} objectId=${ref.objectId}")
+                if (ref.revision != null) append(" rev=${ref.revision}")
+                append(" lastAction=${ref.lastAction} via=${ref.aapToolName}")
+                if (ref.safeLabel.isNotBlank()) append(" label=\"${ref.safeLabel.replace("\"", "'")}\"")
+                appendLine()
+            }
+            appendLine("=== END_RECENT_BUSINESS_OBJECTS ===")
         }.trim()
     }
 }
