@@ -2,6 +2,8 @@ package com.paos.phoneagent.session.storage
 
 import androidx.room.withTransaction
 import com.paos.agent.core.ToolExecutionRecord
+import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
+import com.paos.protocol.AapCodec
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -71,7 +73,83 @@ class SessionRepository(
             }
         }
 
-    suspend fun markInterruptedOnStartup(): Int = dao.markInterruptedStreamingMessages()
+    suspend fun markInterruptedOnStartup(): Int {
+        dao.markInProgressCheckpointsInterrupted()
+        return dao.markInterruptedStreamingMessages()
+    }
+
+    /**
+     * Phase 3.9: Persists an AES-256-GCM encrypted [AutonomousTaskCheckpoint] bound via AAD `"cp:<taskId>"`.
+     * Refuses to write if the parent conversation was deleted or the checkpoint was already redacted by revocation.
+     */
+    suspend fun saveAutonomousCheckpoint(
+        checkpoint: AutonomousTaskCheckpoint,
+        egressGrantKeys: Set<String> = emptySet(),
+        usedOneTimeEgress: Boolean = false,
+        memoryProvenanceTokens: Set<String> = emptySet()
+    ): Boolean {
+        val rawJson = AapCodec.json.encodeToString(AutonomousTaskCheckpoint.serializer(), checkpoint)
+        val encrypted = cipher.encrypt(rawJson, checkpointAad(checkpoint.taskId))
+        val encodedEgress = egressGrantKeys
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sorted()
+            .joinToString(PROVENANCE_DELIMITER)
+        val encodedMemory = memoryProvenanceTokens
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sorted()
+            .joinToString(PROVENANCE_DELIMITER)
+        return database.withTransaction {
+            if (dao.isConversationDeleted(checkpoint.conversationId) > 0) {
+                return@withTransaction false
+            }
+            val existing = dao.getCheckpointById(checkpoint.taskId)
+            if (existing != null && existing.redactedByRevocation) {
+                return@withTransaction false
+            }
+            dao.upsertCheckpoint(
+                AutonomousCheckpointEntity(
+                    taskId = checkpoint.taskId,
+                    conversationId = checkpoint.conversationId,
+                    status = checkpoint.status.name,
+                    planRevision = checkpoint.plan?.planRevision ?: 0,
+                    hasUncertainWrite = checkpoint.hasUncertainWrite,
+                    isResumable = checkpoint.isResumable,
+                    encryptedPayload = encrypted,
+                    providerFingerprint = checkpoint.providerFingerprint,
+                    egressGrantKeysCsv = encodedEgress,
+                    usedOneTimeEgress = usedOneTimeEgress,
+                    memoryProvenanceCsv = encodedMemory,
+                    redactedByRevocation = false,
+                    updatedAtEpochMs = checkpoint.updatedAtEpochMs
+                )
+            )
+            true
+        }
+    }
+
+    suspend fun loadLatestResumableCheckpoint(): AutonomousTaskCheckpoint? {
+        val entity = dao.getLatestResumableCheckpoint() ?: return null
+        return decryptCheckpoint(entity)?.takeIf { it.isResumable }
+    }
+
+    suspend fun loadCheckpoint(taskId: String): AutonomousTaskCheckpoint? {
+        val entity = dao.getCheckpointById(taskId) ?: return null
+        if (entity.redactedByRevocation) return null
+        return decryptCheckpoint(entity)
+    }
+
+    suspend fun deleteCheckpoint(taskId: String) {
+        dao.deleteCheckpoint(taskId)
+    }
+
+    private fun decryptCheckpoint(entity: AutonomousCheckpointEntity): AutonomousTaskCheckpoint? {
+        val plain = cipher.decrypt(entity.encryptedPayload, checkpointAad(entity.taskId)) ?: return null
+        return runCatching {
+            AapCodec.json.decodeFromString(AutonomousTaskCheckpoint.serializer(), plain)
+        }.getOrNull()
+    }
 
     suspend fun createConversation(
         conversationId: String,
@@ -289,6 +367,21 @@ class SessionRepository(
                 redactedMsgIds.add(msg.messageId)
             }
         }
+        // Phase 3.9: Also redact affected autonomous checkpoints so revoked cloud data never lingers!
+        val checkpointCandidates = dao.listNonRedactedCheckpoints()
+        for (cp in checkpointCandidates) {
+            val cpKeys = cp.egressGrantKeysCsv
+                .split(PROVENANCE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            val shouldRedactCp = cp.usedOneTimeEgress || cpKeys.any { it in revokedGrantKeys || it !in currentGrants }
+            if (shouldRedactCp) {
+                val emptyCp = cipher.encrypt("", checkpointAad(cp.taskId))
+                dao.redactCheckpoint(cp.taskId, emptyCp)
+                affectedConvIds.add(cp.conversationId)
+            }
+        }
         RevocationHistoryCleanupResult(
             redactedMessageCount = redactedCount,
             affectedConversationIds = affectedConvIds,
@@ -333,6 +426,24 @@ class SessionRepository(
                 redactedCount += 1
                 affectedConvIds.add(msg.conversationId)
                 redactedMsgIds.add(msg.messageId)
+            }
+        }
+        // Phase 3.9: Redact any autonomous checkpoints that relied on the revoked/updated/deleted memory.
+        val cpCandidates = dao.listNonRedactedCheckpoints()
+        for (cp in cpCandidates) {
+            val tokens = cp.memoryProvenanceCsv
+                .split(PROVENANCE_DELIMITER)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val matches = if (exactRevToken != null) {
+                tokens.any { it == exactRevToken || it == memoryId }
+            } else {
+                tokens.any { it == memoryId || it.startsWith(targetPrefix) }
+            }
+            if (matches) {
+                val emptyCp = cipher.encrypt("", checkpointAad(cp.taskId))
+                dao.redactCheckpoint(cp.taskId, emptyCp)
+                affectedConvIds.add(cp.conversationId)
             }
         }
         RevocationHistoryCleanupResult(
@@ -408,6 +519,7 @@ class SessionRepository(
         val now = System.currentTimeMillis()
         database.withTransaction {
             dao.insertDeletedTombstone(DeletedConversationEntity(conversationId, now))
+            dao.deleteCheckpointsForConversation(conversationId)
             dao.deleteConversation(conversationId)
         }
     }
@@ -419,12 +531,14 @@ class SessionRepository(
             for (id in allIds) {
                 dao.insertDeletedTombstone(DeletedConversationEntity(id, now))
             }
+            dao.deleteAllCheckpoints()
             dao.deleteAllConversations()
         }
     }
 
     private fun titleAad(conversationId: String): String = "conv:$conversationId:title"
     private fun messageAad(conversationId: String, messageId: String): String = "msg:$conversationId:$messageId"
+    private fun checkpointAad(taskId: String): String = "cp:$taskId"
 
     companion object {
         const val MAX_TITLE_CHARS = 36

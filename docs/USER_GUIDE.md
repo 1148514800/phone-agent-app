@@ -1,8 +1,8 @@
-# PAOS User Guide (v0.4.8.3)
+# PAOS User Guide (v0.4.9)
 
 This guide explains how to install, upgrade, configure, and use **PAOS (Personal Agent OS)** on Android, including its four standalone apps:
 
-- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.8.3`, `versionCode=18`) — Unified assistant, APP capability gateway, task center, memory manager, execution authority controls, and permission hub.
+- **PAOS Phone Agent** (`com.paos.phoneagent`, `v0.4.9`, `versionCode=19`) — Unified autonomous assistant, APP capability gateway, task center, memory manager, execution authority controls, and permission hub.
 - **PAOS Notes** (`com.paos.notes`, `v0.1.4`, `versionCode=5`) — Standalone offline notes app with read/write/delete AAP tools.
 - **PAOS Todo** (`com.paos.todo`, `v0.1.3`, `versionCode=4`) — Standalone offline task list app with read/write/delete AAP tools.
 - **PAOS Calendar** (`com.paos.calendar`, `v0.1.3`, `versionCode=4`) — Standalone offline calendar app with conflict-safe read/write/delete AAP tools.
@@ -27,9 +27,9 @@ Install **PAOS Phone Agent first**, then **Notes**, **Todo**, and **Calendar**. 
 ./scripts/install.sh --serial <device-serial> --launch
 ```
 
-### Upgrading to `v0.4.8.3` (including from `v0.4.8.2`)
+### Upgrading to `v0.4.9` (including from `v0.4.8.3` / `v0.4.8.2`)
 - `./scripts/install.sh` always uses `adb install -r` (in-place upgrade) and **never uninstalls or clears data**.
-- Your notes, todos, calendar events, encrypted chat history, encrypted memories, scheduled tasks, model configuration, and verified user permissions are preserved.
+- `paos_sessions.db` automatically migrates from Room v3 to v4 (`MIGRATION_3_4`) to add encrypted autonomous task checkpoints while preserving all existing conversations, messages, notes, todos, calendar events, memories, scheduled tasks, model configuration, and verified user permissions.
 - Existing users are **not** forced back through the first-launch onboarding wizard.
 - **Legacy Model Routing Mode Migration**: PAOS now uses two explicit model running modes (**Cloud** and **Local**). If your previous installation used `LOCAL_FIRST` or `AUTO`, it is safely migrated to strict **Local** mode (never silently expanding cloud access). Users migrating from `AUTO` see a one-time notice allowing them to actively switch to **Cloud** mode if desired.
 - **Review old grants**: All three previous modes could leave grants of uncertain origin. Even the first ledger format sometimes marked these as user grants. PAOS now checks local APP permissions, APP cloud scopes and foreground memory grants on startup. An unverifiable grant is removed and blocked from automatic reuse. Dismissing the notice does not authorize anything.
@@ -55,7 +55,7 @@ Completing setup **never** auto-grants APP, cloud egress, memory, or remote devi
 
 1. **Chat (`聊天`)**:
    - **New-Session Home**: Displays PAOS status, current model mode, connected APPs, live AAP-sourced summaries for Today's Todos, Today's Schedule, and Recent Notes (strictly respecting existing read permissions; zero direct DB reads and zero unapproved cloud calls), and quick prompt chips.
-   - **Conversation**: Multi-turn context-retaining text chat, streaming responses, collapsible tool execution details, explicit write/delete approval & cloud-egress dialogs (with **Always Allow** or **Allow Once** for non-sensitive data), and safe-only retry on failed read requests.
+   - **Conversation**: Multi-turn context-retaining text chat, streaming responses, collapsible tool execution details, **Autonomous Task Plan Card** (for multi-step / multi-app goals showing real plan progress, dynamic replanning badges, goal verification status, and Stop control; collapses step details by default in Simple Mode while preserving safety/verification notices), **Safe Checkpoint Recovery** banner (explicit user-initiated Resume after interruptions; never auto-resumes or duplicates completed writes), explicit write/delete approval & cloud-egress dialogs (with **Always Allow** or **Allow Once** for non-sensitive data), and safe-only retry on failed read requests.
    - **Simple Mode (`简洁模式`)**: Available at the top of **Settings** to hide technical details, model banners, and empty dashboard cards while **always** keeping Execution Authority safety warnings visible.
 2. **Apps (`应用`)**:
    - Dynamically lists all discovered signed AAP APPs (not hardcoded to 3), with status, version, read/write capability counts, authorization summary, **Open APP**, and **Details** (expandable raw JSON Schema, per-APP permissions, cloud egress, and recent call history).

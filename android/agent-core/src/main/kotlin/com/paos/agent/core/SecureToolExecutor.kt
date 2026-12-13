@@ -279,6 +279,9 @@ class SecureToolExecutor(
 
     suspend fun listAuthorizedTools(): List<AgentCallableTool> = toolExecutor.listAuthorizedTools()
 
+    suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String? =
+        toolExecutor.queryAppInstanceGeneration(trustRef)
+
     fun hasUnresolvedWrite(): Boolean =
         _unresolvedWrite.value != null || _unresolvedWriteSummary.value != null || pendingWriteJournal.load() != null
 

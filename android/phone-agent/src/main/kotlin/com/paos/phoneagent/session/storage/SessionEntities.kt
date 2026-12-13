@@ -103,3 +103,38 @@ data class ToolExecutionSummaryEntity(
     val deviceName: String = "Android",
     val createdAtEpochMs: Long
 )
+
+/**
+ * Phase 3.9 Encrypted Autonomous Task Checkpoint (stored in `paos_sessions.db` v4).
+ *
+ * Security invariants:
+ * - `encryptedPayload` is AES-256-GCM encrypted JSON of [com.paos.agent.core.autonomous.AutonomousTaskCheckpoint]
+ *   with AAD = `"cp:<taskId>"` — zero plaintext goals/plans/step summaries in SQLite!
+ * - Tracks provenance (`providerFingerprint`, `egressGrantKeysCsv`, `usedOneTimeEgress`, `memoryProvenanceCsv`)
+ *   so cloud egress or memory revocation redacts affected checkpoints automatically.
+ * - Never stores API keys, raw private tool arguments, or full raw private tool outputs.
+ */
+@Entity(
+    tableName = "autonomous_task_checkpoints",
+    indices = [
+        Index(value = ["conversationId"]),
+        Index(value = ["updatedAtEpochMs"])
+    ]
+)
+data class AutonomousCheckpointEntity(
+    @PrimaryKey
+    val taskId: String,
+    val conversationId: String,
+    val status: String, // INTERRUPTED, PARTIALLY_COMPLETED, WAITING_USER, COMPLETED, FAILED, CANCELLED, UNVERIFIED, REDACTED
+    val planRevision: Int,
+    val hasUncertainWrite: Boolean,
+    val isResumable: Boolean,
+    /** AES-256-GCM encrypted AutonomousTaskCheckpoint JSON (AAD = "cp:<taskId>"). */
+    val encryptedPayload: String,
+    val providerFingerprint: String? = null,
+    val egressGrantKeysCsv: String = "",
+    val usedOneTimeEgress: Boolean = false,
+    val memoryProvenanceCsv: String = "",
+    val redactedByRevocation: Boolean = false,
+    val updatedAtEpochMs: Long
+)

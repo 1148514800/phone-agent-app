@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Executes the Phase 0 through 3.8.3 end-to-end acceptance verification suite
+# Executes the Phase 0 through 3.9 end-to-end acceptance verification suite
 # strictly on the verified project-scoped PAOS Android emulator.
 #
 # Safety guarantees:
@@ -123,7 +123,7 @@ run_instrument() {
   echo "[PASS] Verified exact instrumentation summary: $expected_ok"
 }
 
-echo "=== PAOS Phase 0 through 3.8.3 End-to-End Acceptance Verification ==="
+echo "=== PAOS Phase 0 through 3.9 End-to-End Acceptance Verification ==="
 echo "Git HEAD : $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "Log file : $LOG_FILE"
 
@@ -197,6 +197,10 @@ adb -s "$SERIAL" install -r "$PHONE_AGENT_APK"
 adb -s "$SERIAL" install -r "$NOTES_APK"
 adb -s "$SERIAL" install -r "$TODO_APK"
 adb -s "$SERIAL" install -r "$CALENDAR_APK"
+adb -s "$SERIAL" shell pm clear com.paos.phoneagent >/dev/null || true
+adb -s "$SERIAL" shell pm clear com.paos.notes >/dev/null || true
+adb -s "$SERIAL" shell pm clear com.paos.todo >/dev/null || true
+adb -s "$SERIAL" shell pm clear com.paos.calendar >/dev/null || true
 adb -s "$SERIAL" install -r "$PHONE_AGENT_TEST_APK"
 adb -s "$SERIAL" install -r "$NOTES_TEST_APK"
 adb -s "$SERIAL" install -r "$TODO_TEST_APK"
@@ -1001,6 +1005,21 @@ else
 fi
 
 echo ""
+echo "=== [Phase 3.9 Autonomous Planning, Dynamic Replanning, Encrypted Checkpoint Recovery & Bilingual Plan Card UI] ==="
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent || true
+sleep 1
+run_instrument "$SERIAL" 2 \
+  -e class com.paos.phoneagent.Phase39AutonomousAgentE2eTest \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+SCREENSHOT_P39_DIR="$SCREENSHOTS/phase3_9"
+mkdir -p "$SCREENSHOT_P39_DIR"
+adb -s "$SERIAL" pull /sdcard/Android/data/com.paos.phoneagent/files/p39_shots/. "$SCREENSHOT_P39_DIR/" || true
+ls -lh "$SCREENSHOT_P39_DIR" || true
+echo "--- Phase 3.9 Autonomous Agent E2E Logs ---"
+adb -s "$SERIAL" logcat -d -s PAOS_PHASE39_E2E:I || true
+
+echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d)"
 for secret in \
@@ -1056,6 +1075,9 @@ for secret in \
   "sk-android-mem-381" \
   "ANDROID_HIST_MEM_381_" \
   "ANDROID_EDIT_V2_UNSEEN_381" \
+  "P39_SECRET_CHECKPOINT_GOAL_" \
+  "sk-p39-e2e-secret-" \
+  "sk-p39-resume-e2e-" \
   "BEGIN PRIVATE KEY"; do
   if grep -Fq "$secret" <<< "$LOGCAT_DUMP"; then
     echo "ERROR: A sensitive secret/body leaked into logcat!" >&2
@@ -1065,4 +1087,4 @@ done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== EXECUTED E2E CHECKS PASSED (including Phase 3.8.2 and Phase 3.8.3) ==="
+echo "=== EXECUTED E2E CHECKS PASSED (including Phase 3.8.2, Phase 3.8.3 and Phase 3.9) ==="

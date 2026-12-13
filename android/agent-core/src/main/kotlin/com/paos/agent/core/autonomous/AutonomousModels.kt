@@ -1,0 +1,237 @@
+package com.paos.agent.core.autonomous
+
+import com.paos.agent.core.AgentRunResult
+import com.paos.agent.core.CloudEgressGrantKey
+import com.paos.agent.core.PendingWriteRetry
+import com.paos.agent.core.RunState
+import com.paos.agent.core.TokenUsage
+import com.paos.agent.core.ToolExecutionRecord
+import com.paos.protocol.SideEffect
+import kotlinx.serialization.Serializable
+import java.time.Instant
+
+@Serializable
+enum class TaskExecutionPath {
+    FAST,
+    SLOW,
+    FAST_ESCALATED_TO_SLOW
+}
+
+@Serializable
+enum class PlanStepStatus {
+    PENDING,
+    IN_PROGRESS,
+    COMPLETED,
+    FAILED,
+    SKIPPED,
+    BLOCKED,
+    CANCELLED
+}
+
+@Serializable
+enum class GoalVerificationStatus {
+    COMPLETED,
+    PARTIALLY_COMPLETED,
+    FAILED,
+    CANCELLED,
+    INTERRUPTED,
+    WAITING_USER,
+    UNVERIFIED
+}
+
+@Serializable
+data class PlanStep(
+    val stepId: String,
+    val stepGoal: String,
+    val dependencies: List<String> = emptyList(),
+    val expectedOutcome: String = "",
+    val successCriteria: String = "",
+    /** Advisory tool aliases/names suggested by the planner; NEVER grants permissions. */
+    val suggestedTools: List<String> = emptyList(),
+    val status: PlanStepStatus = PlanStepStatus.PENDING,
+    /** Privacy-safe concise execution summary (never raw private tool outputs if cloud egress denied). */
+    val summary: String? = null,
+    val errorCode: String? = null,
+    val evidenceRefs: List<TaskEvidenceRef> = emptyList(),
+    val durationMs: Long = 0L
+) {
+    val isTerminalSuccess: Boolean
+        get() = status == PlanStepStatus.COMPLETED || status == PlanStepStatus.SKIPPED
+}
+
+@Serializable
+data class TaskPlan(
+    val planId: String,
+    val planRevision: Int = 1,
+    val goal: String,
+    val steps: List<PlanStep>,
+    val successCriteria: List<String> = emptyList(),
+    val createdAtIso: String = Instant.now().toString(),
+    val replanReason: String? = null
+) {
+    val completedStepCount: Int
+        get() = steps.count { it.status == PlanStepStatus.COMPLETED || it.status == PlanStepStatus.SKIPPED }
+
+    val failedStepCount: Int
+        get() = steps.count { it.status == PlanStepStatus.FAILED || it.status == PlanStepStatus.BLOCKED }
+}
+
+/**
+ * Privacy-safe, structured execution evidence bound to a real tool invocation.
+ * NEVER stores private note bodies, raw tool arguments, or API keys.
+ */
+@Serializable
+data class TaskEvidenceRef(
+    val stepId: String,
+    val toolCallId: String,
+    val appId: String,
+    val appName: String,
+    val aapToolName: String,
+    val sideEffect: SideEffect,
+    val status: String,
+    val idempotencyKey: String? = null,
+    val writeCommitted: Boolean = false,
+    val outcomeUncertain: Boolean = false,
+    val cloudEgressBlocked: Boolean = false,
+    val businessRejected: Boolean = false,
+    val permissionDenied: Boolean = false,
+    val appInstanceGeneration: String? = null,
+    val timestampIso: String = Instant.now().toString()
+) {
+    companion object {
+        fun fromToolRecord(
+            stepId: String,
+            record: ToolExecutionRecord,
+            appInstanceGeneration: String? = null
+        ): TaskEvidenceRef {
+            val isWrite = record.sideEffect == SideEffect.WRITE || record.sideEffect == SideEffect.DESTRUCTIVE
+            val committed = isWrite && (
+                record.status == "SUCCESS" ||
+                    record.status == "REPLAYED" ||
+                    record.status == "SUCCESS_EGRESS_DENIED"
+                )
+            val businessRejected = record.status == "BUSINESS_REJECTED"
+            val permissionDenied = record.status == "DENIED_PERMISSION" ||
+                record.status == "USER_REJECTED" ||
+                record.status == "DENIED_UNREGISTERED" ||
+                record.status == "DENIED_DESTRUCTIVE_POLICY"
+            return TaskEvidenceRef(
+                stepId = stepId,
+                toolCallId = record.toolCallId,
+                appId = record.appId,
+                appName = record.appName,
+                aapToolName = record.aapToolName,
+                sideEffect = record.sideEffect,
+                status = record.status,
+                idempotencyKey = record.idempotencyKey,
+                writeCommitted = committed,
+                outcomeUncertain = record.outcomeUncertain || record.status == "OUTCOME_UNKNOWN" || record.status == "TIMEOUT_OUTCOME_UNKNOWN",
+                cloudEgressBlocked = record.cloudEgressBlocked || record.status == "SUCCESS_EGRESS_DENIED" || record.status == "CLOUD_EGRESS_DENIED",
+                businessRejected = businessRejected,
+                permissionDenied = permissionDenied,
+                appInstanceGeneration = appInstanceGeneration,
+                timestampIso = record.timestampIso
+            )
+        }
+    }
+}
+
+@Serializable
+data class GoalVerificationReport(
+    val status: GoalVerificationStatus,
+    val summary: String,
+    val verifiedEvidenceCount: Int = 0,
+    val writeCommittedCount: Int = 0,
+    val writeCommittedButUnverified: Boolean = false,
+    val unverifiedReasonCode: String? = null,
+    val semanticCheckPerformed: Boolean = false
+)
+
+@Serializable
+data class BudgetUsageSnapshot(
+    val maxPlanSteps: Int,
+    val modelCallsUsed: Int,
+    val maxModelCalls: Int,
+    val toolCallsUsed: Int,
+    val maxToolCalls: Int,
+    val replansUsed: Int,
+    val maxReplans: Int,
+    val activeElapsedMs: Long,
+    val maxActiveDurationMs: Long
+)
+
+/**
+ * Serializable, privacy-safe checkpoint persisted encrypted in Room (`paos_sessions.db`).
+ *
+ * Security invariants:
+ * - Never stores API keys, raw private tool arguments, or full private tool outputs.
+ * - Never auto-resumes on cold restart; requires explicit user resume + live re-verification
+ *   of permissions, provider fingerprint, PendingWriteJournal, and APP `instanceGeneration`.
+ */
+@Serializable
+data class AutonomousTaskCheckpoint(
+    val taskId: String,
+    val conversationId: String,
+    val logicalRunId: String,
+    val userGoal: String,
+    val path: TaskExecutionPath,
+    val plan: TaskPlan?,
+    val status: GoalVerificationStatus,
+    val evidenceRefs: List<TaskEvidenceRef> = emptyList(),
+    /** Maps `grantScopeKey` -> APP `instanceGeneration` observed when steps executed. */
+    val observedAppInstanceGenerations: Map<String, String> = emptyMap(),
+    val budgetUsage: BudgetUsageSnapshot,
+    val providerFingerprint: String? = null,
+    val hasUncertainWrite: Boolean = false,
+    val lastErrorCode: String? = null,
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
+) {
+    val isResumable: Boolean
+        get() = plan != null &&
+            !hasUncertainWrite &&
+            (status == GoalVerificationStatus.INTERRUPTED ||
+                status == GoalVerificationStatus.PARTIALLY_COMPLETED ||
+                status == GoalVerificationStatus.WAITING_USER) &&
+            plan.steps.any { it.status == PlanStepStatus.PENDING || it.status == PlanStepStatus.IN_PROGRESS }
+}
+
+/**
+ * Callback interface injected by the Android host (or JVM test harness) to persist encrypted checkpoints.
+ */
+fun interface TaskCheckpointSink {
+    suspend fun saveCheckpoint(
+        checkpoint: AutonomousTaskCheckpoint,
+        egressGrantKeys: Set<String>,
+        usedOneTimeEgress: Boolean,
+        memoryProvenanceTokens: Set<String>
+    )
+}
+
+/**
+ * Complete result returned by [AutonomousTaskOrchestrator].
+ * Wraps the unified [AgentRunResult] fields cleanly so existing callers remain 100% compatible.
+ */
+data class AutonomousExecutionResult(
+    val taskId: String,
+    val logicalRunId: String,
+    val executionPath: TaskExecutionPath,
+    val routingReasonCode: String,
+    val plan: TaskPlan?,
+    val verification: GoalVerificationReport,
+    val budgetUsage: BudgetUsageSnapshot,
+    val evidenceRefs: List<TaskEvidenceRef>,
+    val runResult: AgentRunResult,
+    val checkpoint: AutonomousTaskCheckpoint? = null
+) {
+    val finalState: RunState get() = runResult.finalState
+    val assistantMessage: String? get() = runResult.assistantMessage
+    val toolRecords: List<ToolExecutionRecord> get() = runResult.toolRecords
+    val errorMessage: String? get() = runResult.errorMessage
+    val hasUncertainWrite: Boolean get() = runResult.hasUncertainWrite
+    val pendingWriteRetry: PendingWriteRetry? get() = runResult.pendingWriteRetry
+    val egressProvenanceUsed: Set<CloudEgressGrantKey> get() = runResult.egressProvenanceUsed
+    val usedOneTimeEgress: Boolean get() = runResult.usedOneTimeEgress
+    val memoryProvenanceUsed: Set<String> get() = runResult.memoryProvenanceUsed
+    val usedOneTimeMemory: Boolean get() = runResult.usedOneTimeMemory
+    val usage: TokenUsage? get() = runResult.usage
+}

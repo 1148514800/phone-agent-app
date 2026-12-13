@@ -85,4 +85,32 @@ interface SessionDao {
 
     @Query("SELECT * FROM tool_execution_summaries WHERE conversationId = :conversationId ORDER BY id ASC")
     suspend fun getToolSummariesForConversation(conversationId: String): List<ToolExecutionSummaryEntity>
+
+    // Phase 3.9 Encrypted Autonomous Task Checkpoints
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCheckpoint(checkpoint: AutonomousCheckpointEntity)
+
+    @Query("SELECT * FROM autonomous_task_checkpoints WHERE taskId = :taskId LIMIT 1")
+    suspend fun getCheckpointById(taskId: String): AutonomousCheckpointEntity?
+
+    @Query("SELECT * FROM autonomous_task_checkpoints WHERE isResumable = 1 AND redactedByRevocation = 0 ORDER BY updatedAtEpochMs DESC LIMIT 1")
+    suspend fun getLatestResumableCheckpoint(): AutonomousCheckpointEntity?
+
+    @Query("SELECT * FROM autonomous_task_checkpoints WHERE redactedByRevocation = 0 ORDER BY updatedAtEpochMs DESC")
+    suspend fun listNonRedactedCheckpoints(): List<AutonomousCheckpointEntity>
+
+    @Query("UPDATE autonomous_task_checkpoints SET status = 'INTERRUPTED' WHERE status = 'IN_PROGRESS' AND redactedByRevocation = 0")
+    suspend fun markInProgressCheckpointsInterrupted(): Int
+
+    @Query("UPDATE autonomous_task_checkpoints SET encryptedPayload = :emptyEncrypted, status = 'REDACTED', isResumable = 0, redactedByRevocation = 1 WHERE taskId = :taskId")
+    suspend fun redactCheckpoint(taskId: String, emptyEncrypted: String)
+
+    @Query("DELETE FROM autonomous_task_checkpoints WHERE taskId = :taskId")
+    suspend fun deleteCheckpoint(taskId: String)
+
+    @Query("DELETE FROM autonomous_task_checkpoints WHERE conversationId = :conversationId")
+    suspend fun deleteCheckpointsForConversation(conversationId: String)
+
+    @Query("DELETE FROM autonomous_task_checkpoints")
+    suspend fun deleteAllCheckpoints()
 }

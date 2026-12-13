@@ -1,6 +1,6 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3.8.3 — Phone Agent `v0.4.8.3` (`versionCode=18`): Permission Revocation Reliability & Legacy Authorization Migration.** Local tools, APP cloud data and foreground memory now require live authorization at use. Unverified historical grants, including ambiguous entries from the first ledger format, require confirmation after upgrade. Scheduled tasks keep their separate grants. See the [upgrade guide](docs/USER_GUIDE.md) and [acceptance report](docs/PHASE3_8_3_REPORT.md).
+**Phase 3.9 — Phone Agent `v0.4.9` (`versionCode=19`): Autonomous Planning & Intelligent Execution Agent.** Adds a pure-JVM autonomous orchestration layer above `AgentRuntime` and `SecureToolExecutor` (zero-LLM `TaskRouter` with Fast/Slow paths and mid-run escalation, dynamic `CapabilityCatalog`, structured `PlanningEngine` + fail-closed `PlanValidator`, serial DAG execution, conflict-aware dynamic replanning preserving committed writes, evidence-first `GoalVerifier`, monotonic `ExecutionBudgetTracker`, Room v4 `AES-256-GCM` encrypted task checkpoints with explicit safe recovery, and bilingual event-driven Chat Plan Cards). See [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), and [`docs/PHASE3_9_REPORT.md`](docs/PHASE3_9_REPORT.md).
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -30,13 +30,13 @@ phone-agent-app/
 ├── android/
 │   ├── protocol-core/               # Pure Kotlin/JVM protocol engine & In-Memory transport
 │   ├── memory-core/                 # Pure Kotlin/JVM Long-Term Memory models, secret guard, extractor, retriever, policy & context builder
-│   ├── agent-core/                  # Pure Kotlin/JVM SecureToolExecutor, AgentRuntime, ToolRegistry, Privacy/Approval
+│   ├── agent-core/                  # Pure Kotlin/JVM SecureToolExecutor, AgentRuntime, ToolRegistry, Privacy/Approval, Autonomous Planning/Routing/Verification (`autonomous/`)
 │   ├── model-openai-compatible/     # Pure Kotlin/JVM OpenAI-compatible HTTPS + SSE streaming adapter (Native Tool Calling)
 │   ├── transport-binder/            # Minimal AIDL + BoundedIpcExecutor + BinderAapTransport
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.8.3, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.9, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
@@ -72,7 +72,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.4.8.3`, `versionCode=18`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.4.9`, `versionCode=19`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
@@ -176,5 +176,8 @@ Interactive Phase 1 walkthrough:
 - [Phase 3.7.2 (`v0.4.7.2`) Request-Level Authorization & Transaction Safety Closure Report](docs/PHASE3_7_2_REPORT.md)
 - [Phase 3.8 (`v0.4.8`) Mobile Productization & Legacy Security Closure Report](docs/PHASE3_8_REPORT.md)
 - [Phase 3.8.1 (`v0.4.8.1`) Mobile MVP Final Delivery & Security Acceptance Report](docs/PHASE3_8_1_REPORT.md)
-- [User Installation & Setup Guide (`v0.4.8.3`)](docs/USER_GUIDE.md)
+- [Phase 3.8.3 (`v0.4.8.3`) Permission Revocation Reliability & Legacy Authorization Migration Report](docs/PHASE3_8_3_REPORT.md)
+- [Autonomous Planning & Intelligent Execution Agent Architecture (`v0.4.9`)](docs/AUTONOMOUS_AGENT.md)
+- [Phase 3.9 (`v0.4.9`) Autonomous Agent Acceptance & Benchmark Report](docs/PHASE3_9_REPORT.md)
+- [User Installation & Setup Guide (`v0.4.9`)](docs/USER_GUIDE.md)
 - [Physical Android Phone Self-Acceptance Guide (`v0.4.8.1`)](docs/DEVICE_ACCEPTANCE_GUIDE.md)

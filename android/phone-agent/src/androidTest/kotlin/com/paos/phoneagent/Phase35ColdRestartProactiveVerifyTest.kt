@@ -1,10 +1,12 @@
 package com.paos.phoneagent
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.paos.phoneagent.ui.MainActivity
@@ -40,9 +42,12 @@ class Phase35ColdRestartProactiveVerifyTest {
         composeRule.waitUntil(8_000L) {
             composeRule.onAllNodesWithTag("list_proactive_tasks").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("card_task_${taskWithRuns!!.taskId}").assertIsDisplayed()
+        composeRule.onNodeWithTag("list_proactive_tasks")
+            .performScrollToNode(hasTestTag("card_task_${taskWithRuns!!.taskId}"))
+        composeRule.onNodeWithTag("card_task_${taskWithRuns.taskId}").assertIsDisplayed()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn_task_history_${taskWithRuns.taskId}").performClick()
-        composeRule.waitUntil(5_000L) {
+        composeRule.waitUntil(8_000L) {
             composeRule.onAllNodesWithTag("dialog_task_runs").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("btn_task_runs_close").performClick()

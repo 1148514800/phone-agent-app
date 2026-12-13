@@ -41,6 +41,14 @@ import com.paos.agent.core.ToolCallingSupport
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.agent.core.TrustedCallerPrincipal
+import com.paos.agent.core.autonomous.AutonomousExecutionBudgetConfig
+import com.paos.agent.core.autonomous.AutonomousExecutionResult
+import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
+import com.paos.agent.core.autonomous.AutonomousTaskOrchestrator
+import com.paos.agent.core.autonomous.GoalVerificationStatus
+import com.paos.agent.core.autonomous.PlanStepStatus
+import com.paos.agent.core.autonomous.TaskCheckpointSink
+import com.paos.agent.core.autonomous.TaskExecutionPath
 import com.paos.memory.InMemoryMemoryRepository
 import com.paos.memory.MemoryCandidate
 import com.paos.memory.MemoryCategory
@@ -177,6 +185,39 @@ data class LiveToolStepUi(
     val reasonCode: String? = null
 )
 
+/**
+ * Phase 3.9 real-time event-driven Plan step UI model (strictly reflects actual execution events).
+ */
+data class AutonomousPlanStepUi(
+    val stepId: String,
+    val title: String,
+    val status: PlanStepStatus = PlanStepStatus.PENDING,
+    val durationMs: Long = 0L,
+    val reasonCode: String? = null
+)
+
+/**
+ * Phase 3.9 real-time event-driven Autonomous Plan Card UI state.
+ * Never displays hidden reasoning, raw private tool arguments, or API keys.
+ */
+data class ActiveAutonomousPlanUi(
+    val taskId: String,
+    val planId: String,
+    val planRevision: Int,
+    val goalSummary: String,
+    val steps: List<AutonomousPlanStepUi>,
+    val replanCount: Int = 0,
+    val lastReplanReason: String? = null,
+    val verificationStatus: GoalVerificationStatus? = null,
+    val verifiedEvidenceCount: Int = 0,
+    val unverifiedReason: String? = null,
+    val isRunning: Boolean = true,
+    val budgetExhaustedKind: String? = null
+) {
+    val completedCount: Int
+        get() = steps.count { it.status == PlanStepStatus.COMPLETED || it.status == PlanStepStatus.SKIPPED }
+}
+
 data class PendingEgressUi(
     val request: CloudEgressPromptRequest,
     val deferred: CompletableDeferred<CloudEgressPromptDecision>
@@ -258,6 +299,18 @@ class AgentSessionController(
 
     private val _liveToolSteps = MutableStateFlow<List<LiveToolStepUi>>(emptyList())
     val liveToolSteps: StateFlow<List<LiveToolStepUi>> = _liveToolSteps.asStateFlow()
+
+    /** Phase 3.9: Event-driven Autonomous Plan Card state (null for Fast Path direct turns). */
+    private val _activePlanUi = MutableStateFlow<ActiveAutonomousPlanUi?>(null)
+    val activePlanUi: StateFlow<ActiveAutonomousPlanUi?> = _activePlanUi.asStateFlow()
+
+    /** Phase 3.9: Latest encrypted resumable checkpoint on disk (requires explicit user Resume). */
+    private val _recoverableCheckpoint = MutableStateFlow<AutonomousTaskCheckpoint?>(null)
+    val recoverableCheckpoint: StateFlow<AutonomousTaskCheckpoint?> = _recoverableCheckpoint.asStateFlow()
+
+    /** Phase 3.9: Last autonomous execution summary (useful for diagnostics & E2E verification). */
+    private val _lastAutonomousResult = MutableStateFlow<AutonomousExecutionResult?>(null)
+    val lastAutonomousResult: StateFlow<AutonomousExecutionResult?> = _lastAutonomousResult.asStateFlow()
 
     val pendingApproval: StateFlow<PendingApprovalUi?> = interactionCoordinator.pendingApproval
     val pendingCrossDeviceEgress: StateFlow<PendingCrossDeviceEgressUi?> = interactionCoordinator.pendingCrossDeviceEgress
@@ -441,16 +494,20 @@ class AgentSessionController(
     )
 
     val sharedAgentRuntime: AgentRuntime get() = runtime
+    val autonomousOrchestrator: AutonomousTaskOrchestrator = AutonomousTaskOrchestrator(runtime = runtime)
     val runStatus: StateFlow<AgentRunStatusSnapshot> = runtime.status
     val runEvents: SharedFlow<AgentRunEvent> = runtime.events
     val restoredPendingWrite: StateFlow<PersistedPendingWriteSummary?> = runtime.unresolvedWriteSummary
     val activeCoordinatedRun: StateFlow<CoordinatedActiveRun?> = runCoordinator.activeRun
 
     init {
-        // Cold-startup recovery: mark any previously-streaming rows as INTERRUPTED (never auto-resume!)
+        // Cold-startup recovery: mark any previously-streaming rows & in-progress checkpoints as INTERRUPTED (never auto-resume!)
         sessionRepository?.let { repo ->
             scope.launch {
-                runCatching { repo.markInterruptedOnStartup() }
+                runCatching {
+                    repo.markInterruptedOnStartup()
+                    _recoverableCheckpoint.value = repo.loadLatestResumableCheckpoint()
+                }
             }
             scope.launch {
                 repo.observeConversations().collect { list ->
@@ -653,8 +710,98 @@ class AgentSessionController(
             is AgentRunEvent.RunFailed,
             is AgentRunEvent.RunCancelled -> {
                 flushStreamingUiNow(currentGen)
+                _activePlanUi.value = _activePlanUi.value?.copy(isRunning = false)
+            }
+            is AgentRunEvent.TaskRouted,
+            is AgentRunEvent.TaskEscalatedToSlowPath,
+            is AgentRunEvent.PlanValidated,
+            is AgentRunEvent.TaskCheckpointSaved -> Unit
+            is AgentRunEvent.PlanCreated -> {
+                val steps = event.stepIds.mapIndexed { idx, stepId ->
+                    AutonomousPlanStepUi(
+                        stepId = stepId,
+                        title = event.stepTitles.getOrElse(idx) { stepId },
+                        status = PlanStepStatus.PENDING
+                    )
+                }
+                _activePlanUi.value = ActiveAutonomousPlanUi(
+                    taskId = event.taskId,
+                    planId = event.planId,
+                    planRevision = event.planRevision,
+                    goalSummary = event.goalSummary,
+                    steps = steps,
+                    isRunning = true
+                )
+            }
+            is AgentRunEvent.PlanReplanned -> {
+                val prevById = _activePlanUi.value?.steps?.associateBy { it.stepId }.orEmpty()
+                val updatedSteps = event.stepIds.mapIndexed { idx, stepId ->
+                    val prev = prevById[stepId]
+                    if (prev != null && prev.status == PlanStepStatus.COMPLETED) {
+                        prev
+                    } else {
+                        AutonomousPlanStepUi(
+                            stepId = stepId,
+                            title = event.stepTitles.getOrElse(idx) { stepId },
+                            status = PlanStepStatus.PENDING
+                        )
+                    }
+                }
+                val current = _activePlanUi.value
+                _activePlanUi.value = ActiveAutonomousPlanUi(
+                    taskId = event.taskId,
+                    planId = event.planId,
+                    planRevision = event.newPlanRevision,
+                    goalSummary = current?.goalSummary.orEmpty(),
+                    steps = updatedSteps,
+                    replanCount = event.replanCount,
+                    lastReplanReason = event.reasonCode,
+                    isRunning = true
+                )
+            }
+            is AgentRunEvent.PlanStepStarted -> {
+                updateActivePlanStep(event.stepId) {
+                    it.copy(status = PlanStepStatus.IN_PROGRESS, reasonCode = null)
+                }
+            }
+            is AgentRunEvent.PlanStepCompleted -> {
+                val parsed = runCatching { PlanStepStatus.valueOf(event.status) }.getOrDefault(PlanStepStatus.COMPLETED)
+                updateActivePlanStep(event.stepId) {
+                    it.copy(status = parsed, durationMs = event.durationMs, reasonCode = null)
+                }
+            }
+            is AgentRunEvent.PlanStepFailed -> {
+                val failedStatus = if (event.reasonCode == "DENIED_PERMISSION" || event.reasonCode == "USER_REJECTED" || event.reasonCode == "OUTCOME_UNKNOWN") {
+                    PlanStepStatus.BLOCKED
+                } else {
+                    PlanStepStatus.FAILED
+                }
+                updateActivePlanStep(event.stepId) {
+                    it.copy(status = failedStatus, reasonCode = event.reasonCode)
+                }
+            }
+            is AgentRunEvent.GoalVerificationStarted -> Unit
+            is AgentRunEvent.GoalVerified -> {
+                val parsed = runCatching { GoalVerificationStatus.valueOf(event.verificationStatus) }.getOrNull()
+                _activePlanUi.value = _activePlanUi.value?.copy(
+                    verificationStatus = parsed,
+                    verifiedEvidenceCount = event.evidenceCount,
+                    unverifiedReason = event.unverifiedReason,
+                    isRunning = false
+                )
+            }
+            is AgentRunEvent.BudgetExhausted -> {
+                _activePlanUi.value = _activePlanUi.value?.copy(
+                    budgetExhaustedKind = event.budgetKind
+                )
             }
         }
+    }
+
+    private fun updateActivePlanStep(stepId: String, transform: (AutonomousPlanStepUi) -> AutonomousPlanStepUi) {
+        val current = _activePlanUi.value ?: return
+        val updated = current.steps.map { if (it.stepId == stepId) transform(it) else it }
+        _activePlanUi.value = current.copy(steps = updated)
     }
 
     private fun upsertLiveToolStep(step: LiveToolStepUi) {
@@ -735,6 +882,7 @@ class AgentSessionController(
         activeStreamConversationId = null
         activeEventRunId = null
         _liveToolSteps.value = emptyList()
+        _activePlanUi.value = null
         _activeConversationId.value = null
         _activeConversationTitle.value = null
         _viewingReadOnlyHistory.value = false
@@ -772,6 +920,7 @@ class AgentSessionController(
             activeStreamConversationId = null
             activeEventRunId = null
             _liveToolSteps.value = emptyList()
+            _activePlanUi.value = null
             if (inFlightMsgId != null) {
                 _messages.value = _messages.value.map { msg ->
                     if (msg.id == inFlightMsgId) {
@@ -805,6 +954,7 @@ class AgentSessionController(
                 }
                 repo.redactDerivedHistoryForRevokedGrants(revokedGrants, currentGrants)
             }.onSuccess { cleanup ->
+                _recoverableCheckpoint.value = runCatching { repo.loadLatestResumableCheckpoint() }.getOrNull()
                 val allRedactedIds = cleanup.redactedMessageIds + listOfNotNull(inFlightMsgId)
                 if (allRedactedIds.isNotEmpty()) {
                     // Redact ONLY matching derived message IDs in place — never clobber newer post-revocation turns!
@@ -845,6 +995,7 @@ class AgentSessionController(
             activeEventRunId = null
             activeRunMemoryIds = emptySet()
             _liveToolSteps.value = emptyList()
+            _activePlanUi.value = null
             if (inFlightMsgId != null) {
                 _messages.value = _messages.value.map { msg ->
                     if (msg.id == inFlightMsgId) {
@@ -890,6 +1041,7 @@ class AgentSessionController(
                     revokedRevision = if (event.kind == MemoryMutationKind.UPDATED) event.previousRevision else null
                 )
             }.onSuccess { cleanup ->
+                _recoverableCheckpoint.value = runCatching { repo.loadLatestResumableCheckpoint() }.getOrNull()
                 val allRedactedIds = cleanup.redactedMessageIds +
                     if (activeUsedMemory && inFlightMsgId != null) setOf(inFlightMsgId) else emptySet()
                 if (allRedactedIds.isNotEmpty()) {
@@ -1312,6 +1464,7 @@ class AgentSessionController(
         activeRunGeneration = myGen
         activeEventRunId = null
         _liveToolSteps.value = emptyList()
+        _activePlanUi.value = null
         synchronized(streamBufferLock) { streamTextBuffer.setLength(0) }
 
         val userMsgId = UUID.randomUUID().toString()
@@ -1437,12 +1590,34 @@ class AgentSessionController(
                 ) {
                     runCatching { autoGrantLocalPermissionsForAutonomous?.invoke() }
                 }
-                runtime.executeRun(
-                    userMessage = text,
+                val cpSink = sessionRepository?.let { repo ->
+                    TaskCheckpointSink { cp, egressKeys, usedOnce, memTokens ->
+                        repo.saveAutonomousCheckpoint(
+                            checkpoint = cp,
+                            egressGrantKeys = egressKeys,
+                            usedOneTimeEgress = usedOnce,
+                            memoryProvenanceTokens = memTokens
+                        )
+                        _recoverableCheckpoint.value = if (cp.isResumable) cp else repo.loadLatestResumableCheckpoint()
+                    }
+                }
+                val autoResult = autonomousOrchestrator.execute(
+                    userGoal = text,
                     priorMessages = priorSnapshot,
                     modelProvider = provider,
-                    executionPolicy = runExecutionPolicy
+                    executionPolicy = runExecutionPolicy,
+                    conversationId = convId,
+                    checkpointSink = cpSink
                 )
+                _lastAutonomousResult.value = autoResult
+                if (autoResult.verification.status == GoalVerificationStatus.COMPLETED && autoResult.checkpoint != null) {
+                    sessionRepository?.let { repo ->
+                        runCatching {
+                            _recoverableCheckpoint.value = repo.loadLatestResumableCheckpoint()
+                        }
+                    }
+                }
+                autoResult.runResult
             }
 
             // Phase 3.7.2 Section 4 (P1-02): Safe On-Device -> Cloud fallback MUST satisfy BOTH:
@@ -2103,6 +2278,7 @@ class AgentSessionController(
         sessionGeneration.incrementAndGet()
         synchronized(sessionHistory) { sessionHistory.clear() }
         _liveToolSteps.value = emptyList()
+        _activePlanUi.value = null
         _lastError.value = null
         _lastErrorNotice.value = null
         _activeConversationId.value = conversationId
@@ -2303,6 +2479,236 @@ class AgentSessionController(
         return runtime.dismissUnresolvedWrite()
     }
 
+    /**
+     * Phase 3.9: Refreshes latest encrypted resumable checkpoint from Room (never auto-resumes).
+     */
+    fun refreshRecoverableCheckpoint() {
+        val repo = sessionRepository ?: return
+        scope.launch {
+            runCatching { repo.loadLatestResumableCheckpoint() }
+                .onSuccess { _recoverableCheckpoint.value = it }
+        }
+    }
+
+    /**
+     * Phase 3.9: Explicitly dismisses/deletes a persisted resumable checkpoint without touching PendingWriteJournal.
+     */
+    fun dismissRecoverableCheckpoint(taskId: String? = _recoverableCheckpoint.value?.taskId) {
+        val targetId = taskId ?: return
+        if (_recoverableCheckpoint.value?.taskId == targetId) {
+            _recoverableCheckpoint.value = null
+        }
+        val repo = sessionRepository ?: return
+        scope.launch {
+            runCatching {
+                repo.deleteCheckpoint(targetId)
+                _recoverableCheckpoint.value = repo.loadLatestResumableCheckpoint()
+            }
+        }
+    }
+
+    /**
+     * Phase 3.9 Section 10: Explicit user-initiated safe checkpoint recovery.
+     *
+     * Security guarantees:
+     * - NEVER auto-invoked on startup; requires explicit user tap.
+     * - Acquires unified [RunCoordinator] lease and fresh [TaskAuthorizationHandle] + [CloudRun].
+     * - NEVER restores expired Full Autonomous or one-time cloud/memory grants.
+     * - Re-verifies live permissions, [ModelRoutingPolicy], [PendingWriteJournal], and APP `instanceGeneration`.
+     * - Skips already-completed steps so confirmed writes are NEVER duplicated.
+     */
+    fun resumeRecoverableCheckpoint(
+        checkpoint: AutonomousTaskCheckpoint? = _recoverableCheckpoint.value,
+        cancelBackgroundIfRunning: Boolean = false
+    ) {
+        val target = checkpoint ?: return
+        if (activeJob?.isActive == true) {
+            _lastError.value = "A task is already running. Stop it or wait for completion."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.TASK_ALREADY_RUNNING)
+            return
+        }
+        if (runCoordinator.isBackgroundTaskRunning() && !cancelBackgroundIfRunning) {
+            val activeLabel = runCoordinator.activeRun.value?.label
+            _lastError.value = "A scheduled background task (${activeLabel ?: "task"}) is running. Cancel it before resuming."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.BACKGROUND_TASK_RUNNING, activeLabel)
+            return
+        }
+        if (target.hasUncertainWrite || runtime.hasUnresolvedWrite()) {
+            _lastError.value = "Cannot resume while an OUTCOME_UNKNOWN write is unresolved. Use Safe Retry or Mark Resolved first."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.SAFE_RETRY_FAILED, "UNRESOLVED_WRITE_BLOCKS_RESUME")
+            return
+        }
+
+        val taskRunId = "resume-${UUID.randomUUID().toString().take(10)}"
+        val grantEpoch = autonomousGrantLedger?.epoch
+        // Security invariant: NEVER auto-restore Full Autonomous privileges across restart/recovery!
+        val startedAutonomous = false
+        val taskAuth = modelRoutingPolicy?.createTaskAuthorization(
+            taskRunId = taskRunId,
+            origin = ModelRequestOrigin.FOREGROUND_CHAT
+        )
+        val initialPolicySnap = modelRoutingPolicy?.currentSnapshot()
+        val activeRoutingMode = taskAuth?.context?.createdRoutingMode
+            ?: initialPolicySnap?.routingMode
+            ?: localModelManager?.status?.value?.config?.routingMode
+            ?: ModelRoutingMode.CLOUD
+
+        val provider: ModelProvider = if (activeRoutingMode == ModelRoutingMode.LOCAL) {
+            localModelProvider ?: run {
+                _lastError.value = "Local model provider is unavailable."
+                _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.LOCAL_MODEL_UNAVAILABLE)
+                return
+            }
+        } else {
+            if (ledgerDenial(grantEpoch) != null) {
+                _lastError.value = "Cloud authorization unavailable."
+                _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.CLOUD_AUTH_REVOKED, "GRANT_LEDGER_UNAVAILABLE")
+                return
+            }
+            val cloudProv = modelConfigStore.buildProvider(
+                origin = ModelRequestOrigin.FOREGROUND_CHAT,
+                expectedRevision = taskAuth?.context?.createdPolicyRevision ?: initialPolicySnap?.revision,
+                policyOverride = modelRoutingPolicy,
+                dispatchTestHooks = dispatchTestHooks,
+                taskAuthorization = taskAuth
+            ) ?: run {
+                _lastError.value = "Model API is not configured. Open Settings to configure Base URL, Model ID, and API Key."
+                _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.MODEL_NOT_CONFIGURED)
+                return
+            }
+            val policyGate = modelRoutingPolicy?.evaluateCloudRequest(
+                origin = ModelRequestOrigin.FOREGROUND_CHAT,
+                expectedProviderFingerprint = cloudProv.providerFingerprint,
+                expectedRevision = initialPolicySnap?.revision
+            )
+            if (policyGate != null && !policyGate.allowed) {
+                _lastError.value = "Current model routing policy blocks cloud model access (${policyGate.reasonCode})."
+                _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.CLOUD_BLOCKED_BY_MODE, policyGate.reasonCode)
+                return
+            }
+            cloudProv
+        }
+
+        val myGen = sessionGeneration.get()
+        val isLocal = provider.capabilities.kind == ModelProviderKind.LOCAL
+        val cloudRun = if (isLocal) null else CloudRun(
+            provider.providerFingerprint, grantEpoch, myGen, startedAutonomous, taskAuth, ModelRequestOrigin.FOREGROUND_CHAT
+        )
+        val convId = _activeConversationId.value ?: target.conversationId.ifBlank { UUID.randomUUID().toString() }
+        _activeConversationId.value = convId
+        _lastError.value = null
+        _lastErrorNotice.value = null
+        activeRunGeneration = myGen
+        activeEventRunId = null
+        _liveToolSteps.value = emptyList()
+        _activePlanUi.value = null
+        val assistantMsgId = UUID.randomUUID().toString()
+        val runStartRevEpoch = revocationEpoch.get()
+        activeStreamMessageId = assistantMsgId
+        activeStreamConversationId = convId
+        _messages.value = _messages.value + ChatUiMessage(
+            id = assistantMsgId,
+            isUser = false,
+            text = "",
+            isStreaming = true,
+            modelSourceTarget = if (isLocal) ExecutionRouteTarget.LOCAL_LLM else ExecutionRouteTarget.CLOUD_LLM,
+            modelSourceName = provider.modelId
+        )
+
+        activeJob = scope.launch {
+            if (cancelBackgroundIfRunning && runCoordinator.isBackgroundTaskRunning()) {
+                runCoordinator.cancelActiveBackgroundTask()
+            }
+            val leaseId = "resume-${UUID.randomUUID().toString().take(10)}"
+            val acquired = runCoordinator.tryAcquire(
+                leaseId = leaseId,
+                kind = CoordinatedRunKind.MANUAL_CHAT,
+                label = "Resume: ${SessionRepository.deriveCompactTitle(target.userGoal)}",
+                job = activeJob
+            )
+            if (acquired !is RunAcquireResult.Acquired) {
+                if (sessionGeneration.get() == myGen) {
+                    _messages.value = _messages.value.filterNot { it.id == assistantMsgId }
+                }
+                return@launch
+            }
+            val lease = acquired.lease
+            try {
+                activeTaskAuth = taskAuth
+                activeCloudProvider = if (isLocal) null else provider
+                activeCloudOrigin = if (isLocal) null else ModelRequestOrigin.FOREGROUND_CHAT
+                val policy = foregroundPolicy(
+                    provider = provider,
+                    cloud = cloudRun,
+                    memory = MemoryContextPayload.EMPTY,
+                    priorTokens = emptySet(),
+                    expectedRevocationEpoch = runStartRevEpoch
+                )
+                val cpSink = sessionRepository?.let { repo ->
+                    TaskCheckpointSink { cp, egressKeys, usedOnce, memTokens ->
+                        repo.saveAutonomousCheckpoint(cp, egressKeys, usedOnce, memTokens)
+                        _recoverableCheckpoint.value = if (cp.isResumable) cp else repo.loadLatestResumableCheckpoint()
+                    }
+                }
+                val resumed = autonomousOrchestrator.resumeFromCheckpoint(
+                    checkpoint = target,
+                    modelProvider = provider,
+                    executionPolicy = policy,
+                    checkpointSink = cpSink
+                )
+                _lastAutonomousResult.value = resumed
+                val result = resumed.runResult
+                val replyText = result.assistantMessage ?: result.errorMessage ?: resumed.verification.summary
+                val finalUi = ChatUiMessage(
+                    id = assistantMsgId,
+                    isUser = false,
+                    text = replyText,
+                    toolRecords = result.toolRecords,
+                    isError = result.finalState == RunState.FAILED,
+                    hasUncertainWrite = result.hasUncertainWrite,
+                    isStreaming = false,
+                    isCancelled = result.finalState == RunState.CANCELLED,
+                    modelSourceTarget = if (isLocal) ExecutionRouteTarget.LOCAL_LLM else ExecutionRouteTarget.CLOUD_LLM,
+                    modelSourceName = provider.modelId
+                )
+                if (sessionGeneration.get() == myGen) {
+                    replaceMessageByIdOrAppend(assistantMsgId, finalUi)
+                    _liveToolSteps.value = emptyList()
+                }
+                sessionRepository?.let { repo ->
+                    runCatching {
+                        repo.saveMessageAndTools(
+                            conversationId = convId,
+                            messageId = assistantMsgId,
+                            isUser = false,
+                            content = replyText,
+                            messageStatus = result.finalState.name,
+                            hasUncertainWrite = result.hasUncertainWrite,
+                            runId = result.runId,
+                            toolRecords = result.toolRecords,
+                            providerFingerprint = provider.providerFingerprint,
+                            egressGrantKeys = result.egressProvenanceUsed.map { it.storageKey }.toSet(),
+                            usedOneTimeEgress = result.usedOneTimeEgress,
+                            createConversationIfMissing = true
+                        )
+                        _recoverableCheckpoint.value = repo.loadLatestResumableCheckpoint()
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    activeTaskAuth?.let { modelRoutingPolicy?.cancelPermitsForTask(it.context.taskRunId, "RESUME_FINISHED") }
+                    activeCloudProvider = null
+                    activeCloudOrigin = null
+                    activeTaskAuth = null
+                    activeStreamMessageId = null
+                    activeStreamConversationId = null
+                    activeEventRunId = null
+                    lease.release()
+                }
+            }
+        }
+    }
+
     fun startNewChat() {
         sessionGeneration.incrementAndGet()
         finalizeActiveStreamingMessageInStorage("CANCELLED")
@@ -2311,6 +2717,7 @@ class AgentSessionController(
         activeStreamConversationId = null
         activeEventRunId = null
         _liveToolSteps.value = emptyList()
+        _activePlanUi.value = null
         _activeConversationId.value = null
         _activeConversationTitle.value = null
         _viewingReadOnlyHistory.value = false

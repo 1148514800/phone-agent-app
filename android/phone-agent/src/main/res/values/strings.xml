@@ -831,4 +831,32 @@
     <string name="perm_revoke_app_cloud">Revoke all cloud access for this app</string>
     <string name="authority_full_confirm_body_v2">When enabled, first-party PAOS APPs (Notes, Todo, Calendar) receive traceable automatic tool permissions, and non-sensitive app data may be used per-run without permanent cloud upload grants.\n\nSensitive data still requires single-use confirmation. Any permission you actively revoke will never be re-granted automatically. Disabling this mode or restarting the app reclaims all automatic permissions while preserving your manual grants.</string>
     <string name="action_dismiss">Dismiss</string>
+    <!-- Phase 3.9 Autonomous Plan Card & Safe Checkpoint Recovery -->
+    <string name="plan_card_title">Task Plan</string>
+    <string name="plan_card_revision">Rev %1$d</string>
+    <string name="plan_card_progress">%1$d/%2$d steps</string>
+    <string name="plan_card_replanned">Adjusted plan (%1$d)</string>
+    <string name="plan_card_expand">Show steps</string>
+    <string name="plan_card_collapse">Hide steps</string>
+    <string name="plan_card_stop">Stop</string>
+    <string name="plan_card_budget_exhausted">Execution limit reached (%1$s). Completed steps were preserved.</string>
+    <string name="plan_card_evidence_summary">Verified with %1$d tool action(s)</string>
+    <string name="plan_step_pending">Pending</string>
+    <string name="plan_step_in_progress">Running</string>
+    <string name="plan_step_completed">Completed</string>
+    <string name="plan_step_failed">Failed</string>
+    <string name="plan_step_skipped">Skipped</string>
+    <string name="plan_step_blocked">Blocked</string>
+    <string name="plan_step_cancelled">Cancelled</string>
+    <string name="plan_verify_completed">Goal verified</string>
+    <string name="plan_verify_partial">Partially completed</string>
+    <string name="plan_verify_failed">Failed</string>
+    <string name="plan_verify_cancelled">Cancelled</string>
+    <string name="plan_verify_interrupted">Interrupted</string>
+    <string name="plan_verify_waiting_user">Waiting for your action</string>
+    <string name="plan_verify_unverified">Not fully verified</string>
+    <string name="checkpoint_card_title">Interrupted Task Available</string>
+    <string name="checkpoint_card_progress">Completed %1$d/%2$d steps · Permissions will be re-verified before resuming; completed writes will not repeat.</string>
+    <string name="checkpoint_btn_resume">Resume Task</string>
+    <string name="checkpoint_btn_dismiss">Dismiss</string>
 </resources>

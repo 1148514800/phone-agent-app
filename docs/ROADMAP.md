@@ -191,6 +191,23 @@ Goal: Close execution-authority lifecycle, Full Autonomous grant provenance/recl
 
 ---
 
+## Phase 3.9 (`v0.4.9`, code 19) — Autonomous Planning & Intelligent Execution Agent — CONDITIONAL PASS
+
+Goal: Upgrade PAOS from multi-turn tool calling to a goal-directed autonomous planning, dynamic replanning, evidence-verified execution, encrypted checkpoint recovery, and reproducible benchmark system without creating a second tool execution chain or weakening Phase 3.8.3 security invariants.
+
+- **Pure-JVM Autonomous Core (`android/agent-core/.../autonomous/`)**:
+  - `CapabilityCatalog` (dynamic live tool/APP discovery, untrusted metadata wrapping, zero hardcoded Notes/Todo/Calendar workflows).
+  - `TaskRouter` (zero-extra-LLM Fast/Slow path selection, decoupled from Cloud/Local mode, mid-run `FAST_ESCALATED_TO_SLOW` preserving committed writes).
+  - `PlanningEngine` & `PlanValidator` (structured JSON DAG planning, Kahn cycle check, live tool verification, max step budget, no privilege fields, bounded repair & explicit degradation).
+  - `AutonomousTaskOrchestrator` (serial DAG execution via unified `AgentRuntime` + `SecureToolExecutor`, conflict-aware dynamic replanning preserving committed writes, `OUTCOME_UNKNOWN` pause, `ExecutionBudgetTracker` with loop/no-progress guards, explicit safe checkpoint recovery checking live permissions & APP `instanceGeneration`).
+  - `GoalVerifier` (evidence-first verification across 7 statuses preventing false success without matching tool evidence and distinguishing write-committed-but-unverified).
+- **Android Integration, Encrypted Checkpoints & UI (`android/phone-agent/`)**:
+  - `SessionDatabase` v3 -> v4 (`MIGRATION_3_4`) adding `AES-256-GCM` encrypted `autonomous_task_checkpoints` table with revocation redaction and zero auto-resume on restart.
+  - Event-driven bilingual `AutonomousPlanCard` & `RecoverableCheckpointCard` embedded cleanly in `ChatHomeTab` (Simple Mode default collapse preserving safety/verification notices; Light/Dark support; zero hidden reasoning).
+- **Gate Status**: **`CONDITIONAL PASS`** — **231 / 231 JVM unit & 15-scenario Deterministic Mock Benchmark + HTTP-Trap tests PASS** + **85 unique / 94 executed Android Emulator E2E methods PASS** across 3 verified logs on final `v0.4.9` APK (including Phase 3.7–3.8 real `Qwen2.5-1.5B-Instruct`, OS offline, `pm clear`, in-place upgrade, mTLS replay rejection, Phase 3.9 3-APP conflict replan + Room v3->v4 encrypted recovery + 4 bilingual screenshots + Logcat zero-leak audit). Real external Cloud LLM Benchmark (`Real LLM Suite`), physical Android phone hardware (Criterion O), and Android <= 12 persistence remain **`BLOCKED`** pending live cloud API credentials / physical phone hardware (see [`docs/AUTONOMOUS_AGENT.md`](AUTONOMOUS_AGENT.md) and [`docs/PHASE3_9_REPORT.md`](PHASE3_9_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

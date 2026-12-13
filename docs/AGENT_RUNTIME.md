@@ -108,3 +108,17 @@ Every tool call requested by the model passes through six mandatory local gates 
   3. Immediately halts any new model requests or tool calls on cancellation.
 - `AgentRuntime.retryTimedOutWriteWithSameKey(retry)` re-verifies the canonical argument hash, live `listAuthorizedTools()` identity/permissions, and live `inputSchema`, then replays the **exact original `idempotencyKey`** so the target APP's atomic transaction replays (`replayed: true`) with zero duplicates.
 - `trimWorkingMessages(...)` partitions context into atomic Tool Calling groups (`ASSISTANT(tool_calls)` + all matching `TOOL` results) within both `maxContextMessages` and `maxContextChars`, guaranteeing zero orphaned `TOOL` messages. Every tool call is bounded by remaining `maxRunActiveDurationMs`.
+
+---
+
+## 7. Phase 3.9 Autonomous Planning & Verification Layer
+
+In **Phase 3.9 (`v0.4.9`)**, `android/agent-core` adds a pure-JVM autonomous orchestration layer under `com.paos.agent.core.autonomous` directly above `AgentRuntime` (never creating a second tool execution pipeline):
+
+- `CapabilityCatalog` dynamically discovers live authorized tools from `SecureToolExecutor.listAuthorizedTools()` with untrusted metadata framing.
+- `TaskRouter` selects `FAST` vs. `SLOW` path with zero extra LLM calls and supports mid-run `FAST_ESCALATED_TO_SLOW` while preserving committed write evidence.
+- `PlanningEngine` & `PlanValidator` generate and strictly validate acyclic DAG `TaskPlan`s (unique step IDs, live tools, step budget, no privilege fields, bounded repair).
+- `AutonomousTaskOrchestrator` executes steps serially through `AgentRuntime.executeRun(...)` sharing a single `logicalRunId`, unified `AgentRuntime.events` stream, unified `ExecutionBudgetTracker`, and live `livePolicyRecheck` / `cloudSendRecheck`, supporting dynamic replanning without duplicating committed writes and explicit safe checkpoint recovery.
+- `GoalVerifier` enforces evidence-first verification (`COMPLETED`, `PARTIALLY_COMPLETED`, `FAILED`, `CANCELLED`, `INTERRUPTED`, `WAITING_USER`, `UNVERIFIED`), preventing model prose from fabricating success.
+
+See [`docs/AUTONOMOUS_AGENT.md`](AUTONOMOUS_AGENT.md) for the full Phase 3.9 design specification.

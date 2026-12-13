@@ -946,6 +946,8 @@ private fun ChatHomeTab(
     val messages by sessionController.messages.collectAsState()
     val runStatus by sessionController.runStatus.collectAsState()
     val liveToolSteps by sessionController.liveToolSteps.collectAsState()
+    val activePlanUi by sessionController.activePlanUi.collectAsState()
+    val recoverableCheckpoint by sessionController.recoverableCheckpoint.collectAsState()
     val viewingReadOnlyHistory by sessionController.viewingReadOnlyHistory.collectAsState()
     val pendingEgress by sessionController.pendingEgress.collectAsState()
     val pendingWriteRetry by sessionController.pendingWriteRetry.collectAsState()
@@ -972,7 +974,7 @@ private fun ChatHomeTab(
     }
     val lastMessageTextLength = messages.lastOrNull()?.text?.length ?: 0
     val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(messages.size, lastMessageTextLength, liveToolSteps.size, imeBottomPx) {
+    LaunchedEffect(messages.size, lastMessageTextLength, liveToolSteps.size, activePlanUi?.completedCount, imeBottomPx) {
         if (messages.isEmpty()) {
             autoScrollEnabled = true
         } else if (autoScrollEnabled) {
@@ -1260,6 +1262,16 @@ private fun ChatHomeTab(
             }
         }
 
+        val checkpoint = recoverableCheckpoint
+        if (checkpoint != null && !isRunning && pendingWriteRetry == null && restoredPendingWrite == null) {
+            RecoverableCheckpointCard(
+                checkpoint = checkpoint,
+                onResume = { sessionController.resumeRecoverableCheckpoint(checkpoint) },
+                onDismiss = { sessionController.dismissRecoverableCheckpoint(checkpoint.taskId) },
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+            )
+        }
+
         if (messages.isEmpty()) {
             Column(
                 modifier = Modifier
@@ -1308,6 +1320,15 @@ private fun ChatHomeTab(
                             )
                         }
                     )
+                }
+
+                activePlanUi?.let { planUi ->
+                    item(key = "autonomous_plan_${planUi.planId}") {
+                        AutonomousPlanCard(
+                            planUi = planUi,
+                            onStop = { sessionController.stopActiveRun() }
+                        )
+                    }
                 }
 
                 item(key = "chat_bottom_spacer") { Spacer(Modifier.height(8.dp)) }

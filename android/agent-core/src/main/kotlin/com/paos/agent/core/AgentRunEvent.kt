@@ -143,4 +143,141 @@ sealed interface AgentRunEvent {
         override val sequence: Long,
         val hasUncertainWrite: Boolean
     ) : AgentRunEvent
+
+    // Phase 3.9 Autonomous Planning & Execution lifecycle events (privacy-safe, 1-to-1 with real execution).
+
+    data class TaskRouted(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val path: String, // FAST, SLOW
+        val reasonCode: String
+    ) : AgentRunEvent
+
+    data class TaskEscalatedToSlowPath(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val reasonCode: String,
+        val preservedToolCount: Int
+    ) : AgentRunEvent
+
+    data class PlanCreated(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val planId: String,
+        val planRevision: Int,
+        val goalSummary: String,
+        val stepCount: Int,
+        val stepIds: List<String>,
+        val stepTitles: List<String>
+    ) : AgentRunEvent
+
+    data class PlanValidated(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val planId: String,
+        val planRevision: Int,
+        val valid: Boolean,
+        val errorCode: String? = null
+    ) : AgentRunEvent
+
+    data class PlanStepStarted(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val planId: String,
+        val stepId: String,
+        val stepIndex: Int,
+        val totalSteps: Int,
+        val stepTitle: String
+    ) : AgentRunEvent
+
+    data class PlanStepCompleted(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val planId: String,
+        val stepId: String,
+        val stepIndex: Int,
+        val totalSteps: Int,
+        val status: String,
+        val durationMs: Long
+    ) : AgentRunEvent
+
+    data class PlanStepFailed(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val planId: String,
+        val stepId: String,
+        val stepIndex: Int,
+        val totalSteps: Int,
+        val reasonCode: String?
+    ) : AgentRunEvent
+
+    data class PlanReplanned(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val planId: String,
+        val newPlanRevision: Int,
+        val replanCount: Int,
+        val reasonCode: String,
+        val stepCount: Int,
+        val stepIds: List<String>,
+        val stepTitles: List<String>
+    ) : AgentRunEvent
+
+    data class GoalVerificationStarted(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val planId: String,
+        val planRevision: Int
+    ) : AgentRunEvent
+
+    data class GoalVerified(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val planId: String,
+        val verificationStatus: String,
+        val evidenceCount: Int,
+        val unverifiedReason: String? = null
+    ) : AgentRunEvent
+
+    data class TaskCheckpointSaved(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val planId: String,
+        val planRevision: Int,
+        val completedStepCount: Int,
+        val totalStepCount: Int,
+        val checkpointStatus: String
+    ) : AgentRunEvent
+
+    data class BudgetExhausted(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val budgetKind: String,
+        val used: Long,
+        val limit: Long
+    ) : AgentRunEvent
 }

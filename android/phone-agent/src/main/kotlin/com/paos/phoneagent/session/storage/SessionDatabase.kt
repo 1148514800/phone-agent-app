@@ -12,9 +12,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ConversationEntity::class,
         ChatMessageEntity::class,
         ToolExecutionSummaryEntity::class,
-        DeletedConversationEntity::class
+        DeletedConversationEntity::class,
+        AutonomousCheckpointEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SessionDatabase : RoomDatabase() {
@@ -52,14 +53,41 @@ abstract class SessionDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Phase 3.9: Adds encrypted `autonomous_task_checkpoints` table preserving all existing
+         * encrypted conversations, messages, and tool execution summaries across in-place upgrades.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS autonomous_task_checkpoints (" +
+                        "taskId TEXT NOT NULL PRIMARY KEY, " +
+                        "conversationId TEXT NOT NULL, " +
+                        "status TEXT NOT NULL, " +
+                        "planRevision INTEGER NOT NULL, " +
+                        "hasUncertainWrite INTEGER NOT NULL, " +
+                        "isResumable INTEGER NOT NULL, " +
+                        "encryptedPayload TEXT NOT NULL, " +
+                        "providerFingerprint TEXT, " +
+                        "egressGrantKeysCsv TEXT NOT NULL DEFAULT '', " +
+                        "usedOneTimeEgress INTEGER NOT NULL DEFAULT 0, " +
+                        "memoryProvenanceCsv TEXT NOT NULL DEFAULT '', " +
+                        "redactedByRevocation INTEGER NOT NULL DEFAULT 0, " +
+                        "updatedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_autonomous_task_checkpoints_conversationId ON autonomous_task_checkpoints(conversationId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_autonomous_task_checkpoints_updatedAtEpochMs ON autonomous_task_checkpoints(updatedAtEpochMs)")
+            }
+        }
+
         fun create(context: Context, dbName: String = DB_NAME): SessionDatabase =
             Room.databaseBuilder(context.applicationContext, SessionDatabase::class.java, dbName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
 
         fun createInMemory(context: Context): SessionDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, SessionDatabase::class.java)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .allowMainThreadQueries()
                 .build()
     }

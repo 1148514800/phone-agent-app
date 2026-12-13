@@ -140,7 +140,10 @@ class Phase38ProductizationAndSecurityE2eTest {
             composeRule.onAllNodesWithTag("txt_app_version").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("txt_app_version").performScrollTo().assertIsDisplayed()
-        assertTrue("Expected version 0.4.8.x, got ${BuildConfig.VERSION_NAME}", BuildConfig.VERSION_NAME.startsWith("0.4.8"))
+        assertTrue(
+            "Expected version 0.4.8.x or 0.4.9.x, got ${BuildConfig.VERSION_NAME}",
+            BuildConfig.VERSION_NAME.startsWith("0.4.8") || BuildConfig.VERSION_NAME.startsWith("0.4.9")
+        )
         Log.i("PAOS_PHASE38_E2E", "test1_onboardingSkipCompleteAndUpgradePreservation PASS (v${BuildConfig.VERSION_NAME})")
     }
 

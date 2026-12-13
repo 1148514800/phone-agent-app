@@ -154,7 +154,19 @@ data class AgentRunExecutionPolicy(
      * Any prior message carrying memory provenance is DROPPED unless this returns true (default-deny).
      */
     val priorMemoryTokenValidator: ((Set<String>) -> Boolean)? = null,
-    val foregroundCloudEgress: ForegroundCloudEgress? = null
+    val foregroundCloudEgress: ForegroundCloudEgress? = null,
+    /** Phase 3.9: Optional outer logical task runId so step sub-runs share one event/correlation ID. */
+    val runIdOverride: String? = null,
+    /** Phase 3.9: False when invoked as an inner step of AutonomousTaskOrchestrator (outer emits RunStarted/Completed/Failed/Cancelled). */
+    val emitOuterLifecycleEvents: Boolean = true,
+    /** Phase 3.9: Optional scoped step directive appended to the system prompt (never expands permissions). */
+    val extraSystemDirective: String? = null,
+    /** Phase 3.9: Persistent egress grants already relied upon by earlier steps of the same logical task. */
+    val preExistingEgressGrants: Set<CloudEgressGrantKey> = emptySet(),
+    /** Phase 3.9: True for intermediate autonomous steps so raw intermediate text doesn't overwrite the final chat bubble stream. */
+    val suppressStreamingDeltas: Boolean = false,
+    /** Phase 3.9: Optional pre-fetched Turn 1 ModelResult.Success when Slow Path planner degrades on direct tool_calls. */
+    val initialPrefetchedModelResult: ModelResult.Success? = null
 ) {
     fun bindingKeyFor(tool: AgentCallableTool): String =
         "${tool.trustRef.grantScopeKey}|${tool.aapToolName}|${tool.toolDefinitionHash()}"
@@ -249,6 +261,16 @@ class AgentRuntime(
         _events.tryEmit(factory(System.currentTimeMillis(), eventSequence.incrementAndGet()))
     }
 
+    /** Phase 3.9: Allows [com.paos.agent.core.autonomous.AutonomousTaskOrchestrator] to emit real lifecycle events on the unified runtime stream. */
+    fun publishEvent(factory: (ts: Long, seq: Long) -> AgentRunEvent) {
+        emitEvent(factory)
+    }
+
+    /** Phase 3.9: Updates the unified runtime status snapshot for planning/replanning/verification states. */
+    fun updateStatusSnapshot(snapshot: AgentRunStatusSnapshot) {
+        _status.value = snapshot
+    }
+
     val unresolvedWrite: StateFlow<PendingWriteRetry?> = secureExecutor.unresolvedWrite
     val unresolvedWriteSummary: StateFlow<PersistedPendingWriteSummary?> = secureExecutor.unresolvedWriteSummary
 
@@ -308,7 +330,9 @@ class AgentRuntime(
         val effectiveMaxRunDurationMs = executionPolicy.maxRunActiveDurationMsOverride
             ?.coerceIn(1_000L, limits.maxRunActiveDurationMs) ?: limits.maxRunActiveDurationMs
 
-        val runId = "run-${UUID.randomUUID().toString().take(12)}"
+        val runId = executionPolicy.runIdOverride?.takeIf { it.isNotBlank() }
+            ?: "run-${UUID.randomUUID().toString().take(12)}"
+        val emitOuterEvents = executionPolicy.emitOuterLifecycleEvents
         val toolRecords = mutableListOf<ToolExecutionRecord>()
         var hasUncertainWrite = secureExecutor.hasUnresolvedWrite()
         var pendingWriteRetry: PendingWriteRetry? = secureExecutor.unresolvedWrite.value
@@ -321,7 +345,7 @@ class AgentRuntime(
         var activeToolCallId: String? = null
         var activeToolAlias: String? = null
         var committedLocalWritePendingEgress: ToolExecutionRecord? = null
-        val runPersistentGrantsUsed = mutableSetOf<CloudEgressGrantKey>()
+        val runPersistentGrantsUsed = executionPolicy.preExistingEgressGrants.toMutableSet()
         val runOneTimeGrants = mutableSetOf<CloudEgressGrantKey>()
         val taskEgressTools = mutableSetOf<AgentCallableTool>()
         var runUsedOneTimeEgress = false
@@ -416,7 +440,9 @@ class AgentRuntime(
 
         try {
             currentCoroutineContext().ensureActive()
-            emitEvent { ts, seq -> AgentRunEvent.RunStarted(runId, ts, seq) }
+            if (emitOuterEvents) {
+                emitEvent { ts, seq -> AgentRunEvent.RunStarted(runId, ts, seq) }
+            }
             _status.value = AgentRunStatusSnapshot(
                 runId = runId,
                 state = RunState.THINKING,
@@ -436,10 +462,17 @@ class AgentRuntime(
                 availableTools = registry.registeredTools
             )
             val memBlock = executionPolicy.memoryContextBlock?.trim().orEmpty()
-            val systemPrompt = if (memBlock.isNotEmpty()) {
-                "$baseSystemPrompt\n\n$memBlock"
-            } else {
-                baseSystemPrompt
+            val extraDirective = executionPolicy.extraSystemDirective?.trim().orEmpty()
+            val systemPrompt = buildString {
+                append(baseSystemPrompt)
+                if (memBlock.isNotEmpty()) {
+                    append("\n\n")
+                    append(memBlock)
+                }
+                if (extraDirective.isNotEmpty()) {
+                    append("\n\n")
+                    append(extraDirective)
+                }
             }
 
             val safePrior = filterValidPriorMessages(
@@ -458,13 +491,16 @@ class AgentRuntime(
             workingMessages.add(ModelMessage(role = ChatRole.USER, content = userMessage.trim()))
 
             val seenToolCallIdsAcrossRun = mutableSetOf<String>()
+            var pendingPrefetchedFirstTurn = executionPolicy.initialPrefetchedModelResult
 
             while (!hasModelTurnLimit || modelTurns < effectiveMaxModelTurns) {
                 currentCoroutineContext().ensureActive()
 
                 liveDenial()?.let { denialReason ->
                     val errMsg = "POLICY_REVOKED: $denialReason"
-                    emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "POLICY_REVOKED", hasUncertainWrite) }
+                    if (emitOuterEvents) {
+                        emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "POLICY_REVOKED", hasUncertainWrite) }
+                    }
                     _status.value = AgentRunStatusSnapshot(
                         runId = runId,
                         state = RunState.FAILED,
@@ -577,40 +613,48 @@ class AgentRuntime(
                     timeoutMs = modelTurnTimeout,
                     cloudSendRecheck = cloudSendRecheck
                 )
-                val modelResult = try {
-                    withTimeout(modelTurnTimeout) {
-                        val turnJob = currentCoroutineContext().job
-                        val checkedRequest = if (cloudSendRecheck == null) modelRequest else modelRequest.copy(
-                            cloudSendRecheck = { if (turnJob.isActive) cloudSendRecheck() else "MODEL_TURN_ENDED" }
-                        )
-                        checkedRequest.cloudSendRecheck?.invoke()?.let {
-                            return@withTimeout ModelResult.Failure(ModelError(ModelErrorType.AUTHORIZATION_REVOKED, it))
-                        }
-                        if (useStreaming) {
-                            modelProvider.completeStream(checkedRequest) { delta ->
-                                if (delta.isNotEmpty()) {
-                                    producedVisibleOutput = true
-                                    partialTurnText.append(delta)
-                                    emitEvent { ts, seq ->
-                                        AgentRunEvent.ModelTextDelta(runId, ts, seq, modelTurns, delta)
+                val modelResult = if (pendingPrefetchedFirstTurn != null) {
+                    val prefetched = pendingPrefetchedFirstTurn!!
+                    pendingPrefetchedFirstTurn = null
+                    prefetched
+                } else {
+                    try {
+                        withTimeout(modelTurnTimeout) {
+                            val turnJob = currentCoroutineContext().job
+                            val checkedRequest = if (cloudSendRecheck == null) modelRequest else modelRequest.copy(
+                                cloudSendRecheck = { if (turnJob.isActive) cloudSendRecheck() else "MODEL_TURN_ENDED" }
+                            )
+                            checkedRequest.cloudSendRecheck?.invoke()?.let {
+                                return@withTimeout ModelResult.Failure(ModelError(ModelErrorType.AUTHORIZATION_REVOKED, it))
+                            }
+                            if (useStreaming) {
+                                modelProvider.completeStream(checkedRequest) { delta ->
+                                    if (delta.isNotEmpty()) {
+                                        producedVisibleOutput = true
+                                        partialTurnText.append(delta)
+                                        if (!executionPolicy.suppressStreamingDeltas) {
+                                            emitEvent { ts, seq ->
+                                                AgentRunEvent.ModelTextDelta(runId, ts, seq, modelTurns, delta)
+                                            }
+                                        }
                                     }
                                 }
+                            } else {
+                                modelProvider.complete(checkedRequest)
                             }
-                        } else {
-                            modelProvider.complete(checkedRequest)
                         }
-                    }
-                } catch (_: TimeoutCancellationException) {
-                    runCatching { modelProvider.cancelActiveRequest() }
-                    ModelResult.Failure(
-                        ModelError(
-                            type = ModelErrorType.TIMEOUT,
-                            message = "Model request timed out after ${modelTurnTimeout}ms",
-                            retryable = true
+                    } catch (_: TimeoutCancellationException) {
+                        runCatching { modelProvider.cancelActiveRequest() }
+                        ModelResult.Failure(
+                            ModelError(
+                                type = ModelErrorType.TIMEOUT,
+                                message = "Model request timed out after ${modelTurnTimeout}ms",
+                                retryable = true
+                            )
                         )
-                    )
-                } finally {
-                    activeElapsedMs += elapsedMs(modelStartNs)
+                    } finally {
+                        activeElapsedMs += elapsedMs(modelStartNs)
+                    }
                 }
 
                 currentCoroutineContext().ensureActive()
@@ -621,7 +665,9 @@ class AgentRuntime(
                             throw CancellationException(modelResult.error.message)
                         }
                         val safeErr = SafeErrorSanitizer.sanitize(modelResult.error.message, "Model request failed.")
-                        emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, modelResult.error.type.name, hasUncertainWrite) }
+                        if (emitOuterEvents) {
+                            emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, modelResult.error.type.name, hasUncertainWrite) }
+                        }
                         _status.value = AgentRunStatusSnapshot(
                             runId = runId,
                             state = RunState.FAILED,
@@ -667,7 +713,9 @@ class AgentRuntime(
                             val normalizedEmptyFinish = modelResult.finishReason?.trim()?.lowercase()
                             if (normalizedEmptyFinish in ALLOWED_TOOL_CALL_FINISH_REASONS) {
                                 val errMsg = "CONTRADICTORY_FINISH_REASON: Model returned finish_reason='${modelResult.finishReason}' with zero tool_calls."
-                                emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "CONTRADICTORY_FINISH_REASON", hasUncertainWrite) }
+                                if (emitOuterEvents) {
+                                    emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "CONTRADICTORY_FINISH_REASON", hasUncertainWrite) }
+                                }
                                 _status.value = AgentRunStatusSnapshot(
                                     runId = runId,
                                     state = RunState.FAILED,
@@ -707,8 +755,10 @@ class AgentRuntime(
                                     baseAnswer + truncatedSuffix
                             }
 
-                            emitEvent { ts, seq ->
-                                AgentRunEvent.RunCompleted(runId, ts, seq, modelTurns, toolCallsExecuted, hasUncertainWrite)
+                            if (emitOuterEvents) {
+                                emitEvent { ts, seq ->
+                                    AgentRunEvent.RunCompleted(runId, ts, seq, modelTurns, toolCallsExecuted, hasUncertainWrite)
+                                }
                             }
                             _status.value = AgentRunStatusSnapshot(
                                 runId = runId,
@@ -739,7 +789,9 @@ class AgentRuntime(
                         val normalizedToolFinish = modelResult.finishReason?.trim()?.lowercase()
                         if (normalizedToolFinish == null || normalizedToolFinish !in ALLOWED_TOOL_CALL_FINISH_REASONS) {
                             val errMsg = "INVALID_TOOL_CALL_FINISH_REASON: Refused to dispatch tool_calls with finish_reason='${modelResult.finishReason ?: "null"}'."
-                            emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "INVALID_TOOL_CALL_FINISH_REASON", hasUncertainWrite) }
+                            if (emitOuterEvents) {
+                                emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "INVALID_TOOL_CALL_FINISH_REASON", hasUncertainWrite) }
+                            }
                             _status.value = AgentRunStatusSnapshot(
                                 runId = runId,
                                 state = RunState.FAILED,
@@ -1380,7 +1432,9 @@ class AgentRuntime(
                 else ->
                     "Cancelled by user."
             }
-            emitEvent { ts, seq -> AgentRunEvent.RunCancelled(runId, ts, seq, uncertain) }
+            if (emitOuterEvents) {
+                emitEvent { ts, seq -> AgentRunEvent.RunCancelled(runId, ts, seq, uncertain) }
+            }
             _status.value = AgentRunStatusSnapshot(
                 runId = runId,
                 state = RunState.CANCELLED,

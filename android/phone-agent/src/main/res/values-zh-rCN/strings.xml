@@ -828,4 +828,32 @@
     <string name="perm_revoke_app_cloud">撤销此应用的全部云端授权</string>
     <string name="authority_full_confirm_body_v2">开启后，仅第一方 PAOS 应用（笔记、待办、日历）会自动获得可追踪的工具权限，普通应用数据仅按当前任务范围使用，不会写入永久云端外传授权。\n\n高敏感数据仍须手动单次确认；你主动撤销的任何权限都不会被自动恢复。关闭本模式或重启应用后，将自动回收全部自动授权，并保留你原本手动开启的权限。</string>
     <string name="action_dismiss">知道了</string>
+    <!-- Phase 3.9 Autonomous Plan Card & Safe Checkpoint Recovery -->
+    <string name="plan_card_title">任务执行计划</string>
+    <string name="plan_card_revision">第 %1$d 版</string>
+    <string name="plan_card_progress">%1$d/%2$d 步</string>
+    <string name="plan_card_replanned">已动态调整计划（%1$d 次）</string>
+    <string name="plan_card_expand">展开步骤</string>
+    <string name="plan_card_collapse">收起步骤</string>
+    <string name="plan_card_stop">停止</string>
+    <string name="plan_card_budget_exhausted">已达到执行预算上限（%1$s），已完成步骤已保留。</string>
+    <string name="plan_card_evidence_summary">已核验 %1$d 项真实工具执行</string>
+    <string name="plan_step_pending">待执行</string>
+    <string name="plan_step_in_progress">执行中</string>
+    <string name="plan_step_completed">已完成</string>
+    <string name="plan_step_failed">失败</string>
+    <string name="plan_step_skipped">已跳过</string>
+    <string name="plan_step_blocked">已阻塞</string>
+    <string name="plan_step_cancelled">已取消</string>
+    <string name="plan_verify_completed">目标已验证</string>
+    <string name="plan_verify_partial">部分完成</string>
+    <string name="plan_verify_failed">执行失败</string>
+    <string name="plan_verify_cancelled">已取消</string>
+    <string name="plan_verify_interrupted">已中断</string>
+    <string name="plan_verify_waiting_user">等待用户处理</string>
+    <string name="plan_verify_unverified">未完全验证</string>
+    <string name="checkpoint_card_title">发现未完成的任务</string>
+    <string name="checkpoint_card_progress">已完成 %1$d/%2$d 步 · 恢复前将重新校验权限，已确认写入不会重复执行。</string>
+    <string name="checkpoint_btn_resume">安全恢复任务</string>
+    <string name="checkpoint_btn_dismiss">忽略</string>
 </resources>
