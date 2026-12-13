@@ -117,7 +117,8 @@ In **Phase 3.9 (`v0.4.9`)**, `android/agent-core` adds a pure-JVM autonomous orc
 
 - `CapabilityCatalog` dynamically discovers live authorized tools from `SecureToolExecutor.listAuthorizedTools()` with untrusted metadata framing.
 - `TaskRouter` selects `FAST` vs. `SLOW` path with zero extra LLM calls and supports mid-run `FAST_ESCALATED_TO_SLOW` while preserving committed write evidence.
-- `PlanningEngine` & `PlanValidator` generate and strictly validate acyclic DAG `TaskPlan`s (unique step IDs, live tools, step budget, no privilege fields, bounded repair).
+- `PlanningEngine` & `PlanValidator` generate and strictly validate acyclic DAG `TaskPlan`s (unique step IDs, live tools, step budget, no privilege fields, bounded repair, and Phase 3.9.2 replan immutable-requirement retention).
+- In **Phase 3.9.1–3.9.2 (`v0.4.9.1` -> `v0.4.9.2`)**, `AutonomousOperationLedger` enforces fail-closed reads (`LedgerReadResult` -> `OPERATION_LEDGER_UNAVAILABLE`) and terminal `CONFIRMED_SUCCESS` protection; `StepArtifactManager` centralizes cloud-facing evidence privacy projection (`0` unauthorized ID/revision/summary leaks); `SecureToolExecutor` distinguishes legitimate identical-args independent writes from replan/recovery duplicates; and `GoalVerifier` enforces canonical 1:1 business-action/APP/target-ID verification across both Slow Path and Fast Path.
 - `AutonomousTaskOrchestrator` executes steps serially through `AgentRuntime.executeRun(...)` sharing a single `logicalRunId`, unified `AgentRuntime.events` stream, unified `ExecutionBudgetTracker`, and live `livePolicyRecheck` / `cloudSendRecheck`, supporting dynamic replanning without duplicating committed writes and explicit safe checkpoint recovery.
 - `GoalVerifier` enforces evidence-first verification (`COMPLETED`, `PARTIALLY_COMPLETED`, `FAILED`, `CANCELLED`, `INTERRUPTED`, `WAITING_USER`, `UNVERIFIED`), preventing model prose from fabricating success.
 

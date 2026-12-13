@@ -18,7 +18,9 @@ data class RecoveryValidationContext(
     val liveCatalog: CapabilityCatalog,
     val queryAppInstanceGeneration: suspend (AgentAppTrustRef) -> String?,
     val hasUnresolvedWrite: Boolean = false,
-    val persistedLedgerRecords: List<AutonomousOperationRecord> = emptyList()
+    val persistedLedgerRecords: List<AutonomousOperationRecord> = emptyList(),
+    /** Phase 3.9.2 P1-01: Non-null if reading/decrypting the operation ledger failed -> MUST fail closed! */
+    val ledgerReadError: String? = null
 )
 
 sealed interface CheckpointRecoveryValidation {
@@ -55,6 +57,14 @@ object CheckpointRecoveryValidator {
         checkpoint: AutonomousTaskCheckpoint,
         ctx: RecoveryValidationContext
     ): CheckpointRecoveryValidation {
+        if (!ctx.ledgerReadError.isNullOrBlank()) {
+            return CheckpointRecoveryValidation.Blocked(
+                reasonCode = "OPERATION_LEDGER_UNAVAILABLE",
+                message = "Cannot safely resume task: operation ledger could not be read or verified (${ctx.ledgerReadError}). Refusing recovery to prevent duplicate writes.",
+                verificationStatus = GoalVerificationStatus.FAILED
+            )
+        }
+
         if (checkpoint.checkpointSchemaVersion < AutonomousTaskCheckpoint.CURRENT_SCHEMA_VERSION) {
             return CheckpointRecoveryValidation.Blocked(
                 reasonCode = "LEGACY_CHECKPOINT_UNSUPPORTED",

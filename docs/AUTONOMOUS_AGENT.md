@@ -1,6 +1,6 @@
-# PAOS Autonomous Planning & Intelligent Execution Agent (`v0.4.9.1`)
+# PAOS Autonomous Planning & Intelligent Execution Agent (`v0.4.9.2`)
 
-本文档说明 PAOS Phase 3.9（`v0.4.9`）与 Phase 3.9.1（`Phone Agent v0.4.9.1`, `versionCode = 20`）在现有 AAP v0.1、`AgentRuntime`、`SecureToolExecutor` 与安全权限体系之上构建的**自主规划、操作级持久化防重与证据核验执行闭环**。
+本文档说明 PAOS Phase 3.9（`v0.4.9`）、Phase 3.9.1（`v0.4.9.1`, `versionCode = 20`）与 Phase 3.9.2（`Phone Agent v0.4.9.2`, `versionCode = 21`）在现有 AAP v0.1、`AgentRuntime`、`SecureToolExecutor` 与安全权限体系之上构建的**自主规划、操作级持久化防重与证据核验执行闭环**。
 
 ---
 
@@ -118,3 +118,26 @@ Phase 3.9.1 在不重构整体架构的前提下，针对自主执行全链路�
    - 预算追踪器排除人工等待时长、避免降级执行重复计费，并支持用户显式恢复时的有界 `BudgetExtension`。
 6. **可复现 Real Cloud LLM Benchmark 入口**：
    - 新增 `RealCloudLlmBenchmarkTest`（7 个真实云端场景）与 `./scripts/run-real-llm-benchmark.sh`；未配置 `PAOS_BENCH_*` 环境变量时诚实以退出码 `2` 报告 `BLOCKED`，绝不伪造结果。
+
+---
+
+## 5. Phase 3.9.2 (`v0.4.9.2`) 最终可靠性与隐私收口
+
+Phase 3.9.2 针对 Phase 3.9.1 静态审查发现的四项 P1 风险及真实云端模型基准评测完成最终收口（详见 [`docs/PHASE3_9_2_REPORT.md`](PHASE3_9_2_REPORT.md)）：
+
+1. **P1-01 操作账本读取失败 Fail-Closed（`LedgerReadResult` + `OPERATION_LEDGER_UNAVAILABLE`）**：
+   - `AutonomousOperationLedger` 与 `SessionRepository` 严格区分空记录、正常记录、数据库读取异常（`STORAGE_READ_ERROR`）与单条记录 AES-GCM 解密/完整性失败（`DECRYPTION_OR_CORRUPTION`）；彻底消除 `mapNotNull` / `getOrDefault(emptyList())` / `null` 吞错。
+   - 任何写入前查重或检查点恢复遇到账本读取失败均立刻以 `OPERATION_LEDGER_UNAVAILABLE` 阻断，绝不自动清空账本，并保留 `PendingWriteJournal`。
+   - 账本状态机强制保护终态 `CONFIRMED_SUCCESS` 不被普通失败路径覆盖或降级。
+2. **P1-02 执行证据统一隐私投影（`StepArtifactManager`）**：
+   - 严格区分**本地完整可信证据**（供幂等、恢复与确定性 `GoalVerifier` 使用）与**当前授权允许外传给云端模型的证据投影**。
+   - `businessObjectId`、`businessRevision`、私人正文、冲突错误详情与派生摘要全部受实际 `DataClassification` 与实时云端外传授权约束；规划、步骤指令、重规划、目标语义核验与恢复上下文统一经过 `StepArtifactManager` 投影。
+   - 写操作在确认落盘时默认标记 `cloudEgressApproved = (dataClassification == PUBLIC)`，仅在通过 `AgentRuntime` 外传授权后再更新为已授权，关闭“写成功但未完成外传审批前崩溃”的隐私泄露窗口；历史一次性授权在恢复后永不复活。
+3. **P1-03 区分合法重复写入与非法重试/重规划重复**：
+   - 同一逻辑操作（`logicalOperationId`）在重试、重规划与崩溃恢复中保持稳定身份；`planRevision` 变更后的重规划重复、恢复重复或存在 `DISPATCHED`/`OUTCOME_UNKNOWN` 未决写入时一律硬阻断（`DUPLICATE_WRITE_PREVENTED` / `WRITE_PAUSED_PENDING_RESOLUTION`）。
+   - 合法独立同参操作（同步骤多条独立写调用、用户明确要求创建 N 条的跨步骤配额内写入、或歧义场景下弹出不可自动通过的 `isAdditionalDuplicateWarning` 人工二次确认）各自获得独立 `logicalOperationId` 与 `pt2-...` 幂等键，可在真实 `PAOS Notes` 中写入多条完全相同标题与正文的笔记。
+4. **P1-04 精准业务目标核验与重规划防偷删（`GoalVerifier` + `PlanValidator`）**：
+   - 严格区分 `READ`/`CREATE`/`UPDATE`/`DELETE` 与 `WRITE`/`DESTRUCTIVE`，强制校验目标 APP/工具匹配、`logicalOperationId`/`idempotencyKey` 规范化去重以及跨独立需求的 **1:1 排他证据分配**（1 条写入绝不重复满足 2 条独立需求），并在无写权限时依然核验 Fast Path 外部写意图（`REQUIRED_PERMISSION_OR_TOOL_UNAVAILABLE`），同时避免误判中文/英文只读日程查询（如“查询我今天的日程安排”、“我今天下午有什么安排吗？”）。
+   - `PlanValidator` 在重规划时禁止静默丢弃用户原始目标中尚未满足的不可变写/删需求（`PLAN_DROPPED_REQUIRED_ACTION`）。
+5. **Real Cloud LLM Benchmark 严格验收与独立评测器（`BenchmarkEvaluator`）**：
+   - 收紧 7 个真实云端场景断言（真三 APP 协同、真实日历冲突重规划、严格权限拒绝、真实中途打断 + 恢复零重复写入、独立真值目标核验），新增结构化 JSON 与 Markdown 评测报告输出，以及常驻运行的 `T12` 评测器防伪验证。

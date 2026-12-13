@@ -230,6 +230,26 @@ Goal: Close all P1/P2 autonomous execution reliability, crash-recovery, privacy-
 
 ---
 
+## Phase 3.9.2 (`v0.4.9.2`, code 21) — Final Autonomous Agent Reliability Closure — CONDITIONAL PASS
+
+Goal: Close the final four P1 reliability/privacy/verification gaps identified in Phase 3.9.1 static audit and tighten the `RealCloudLlmBenchmarkTest` harness without expanding scope into Phase 4.
+
+- **P1-01 Fail-Closed Operation Ledger Reads (`AutonomousOperationLedger.kt`, `SessionRepository.kt`, `CheckpointRecoveryValidator.kt`, `SecureToolExecutor.kt`, `AutonomousTaskOrchestrator.kt`)**:
+  - Replaced silent `emptyList()`/`null`/`mapNotNull` fallbacks with `LedgerReadResult<T>` distinguishing empty vs. `STORAGE_READ_ERROR` vs. `DECRYPTION_OR_CORRUPTION` (verifying AES-256-GCM decryption, JSON parse, and SQLite row-vs-payload integrity).
+  - Any ledger read failure fails closed with `OPERATION_LEDGER_UNAVAILABLE`, blocks write dispatch and checkpoint recovery, never auto-clears the ledger, and preserves `PendingWriteJournal`. Terminal `CONFIRMED_SUCCESS` records cannot be downgraded or overwritten by ordinary failure/cancellation paths.
+- **P1-02 Unified Privacy-Safe Execution Evidence Projection (`StepArtifactManager.kt`, `AgentRuntime.kt`, `SecureToolExecutor.kt`, `PlanningEngine.kt`, `GoalVerifier.kt`, `AutonomousTaskOrchestrator.kt`)**:
+  - Strictly separated full local trusted evidence from cloud-facing evidence projections routed centrally through `StepArtifactManager` across planning, step execution, replanning, semantic verification, and recovery.
+  - `businessObjectId`, `businessRevision`, private content, conflict/error details, and derived summaries never enter cloud HTTP request bodies when egress is denied, unapproved (including write-commit-before-egress crash window where commits default to `cloudEgressApproved = (dataClassification == PUBLIC)`), revoked, or expired one-time (`allowOneTimeArtifacts = false` on recovery). Verified `0` marker leaks across raw loopback HTTP request bodies (`Phase392PrivacyHttpTrapTest`).
+- **P1-03 Legitimate Identical-Args Independent Writes vs. Illegal Retries (`SecureToolExecutor.kt`, `ApprovalAndPrivacy.kt`, `UiInteractionCoordinator.kt`)**:
+  - Preserves hard blocking (`DUPLICATE_WRITE_PREVENTED`) for same `logicalOperationId` retries, `planRevision` replan duplicates, recovery repeats, and `DISPATCHED`/`OUTCOME_UNKNOWN` unresolved writes, while allowing legitimate identical-args writes (same step, distinct planned steps within explicit user multi-count, or explicit non-auto-approvable `isAdditionalDuplicateWarning` confirmation). Verified against real `PAOS Notes` Room DB (`2` identical notes created cleanly; `1` note on replan/recovery).
+- **P1-04 Accurate `GoalVerifier` & `PlanValidator` (`GoalVerifier.kt`, `PlanValidator.kt`)**:
+  - Enforces strict `READ`/`CREATE`/`UPDATE`/`DELETE` & `WRITE`/`DESTRUCTIVE` separation, targeted APP/tool matching, canonical deduplication by `logicalOperationId`/`idempotencyKey` with 1:1 exclusive evidence assignment across independent requirements, Fast Path external-action verification even without write permissions (`REQUIRED_PERMISSION_OR_TOOL_UNAVAILABLE`), read-only schedule query exemption (`查询我今天的日程安排` / `我今天下午有什么安排吗？` / `check my schedule`), and `PlanValidator` rejection of replans that drop unmet immutable requirements (`PLAN_DROPPED_REQUIRED_ACTION`).
+- **Tightened `RealCloudLlmBenchmarkTest` + `BenchmarkEvaluator`**:
+  - Tightened all 7 live cloud benchmark assertions (true tri-APP Notes+Todo+Calendar, Calendar conflict replan, strict permission denial, real mid-task interrupt + checkpoint resume zero-duplicate, independent ground-truth `BenchmarkEvaluator`) plus structured JSON & Markdown report output and always-running `T12` evaluator verification (`./scripts/run-real-llm-benchmark.sh` exits honestly with code `2` / `BLOCKED` when `PAOS_BENCH_*` absent).
+- **Gate Status**: **`CONDITIONAL PASS`** — **252 / 252 executed JVM tests PASS** (`0` failures, `0` errors across 16 modules with `--rerun-tasks`, `214/214` Gradle tasks executed, plus `7` cleanly skipped live-benchmark tests; includes `T01`–`T12` and `LocalizationResourcesIntegrityTest`) + **91 unique Android E2E test methods (`93` executions) PASS in one single unbroken `./scripts/e2e-verify.sh` run** (`e2e-verify-20261213-180441.log`, `15m47s`, including real Room SQLite ledger corruption fail-closed + real `PAOS Notes` identical-args writes, real two-process `am force-stop` recovery, real `Qwen2.5-1.5B-Instruct` `6/6` fixed + `3/3` open-ended tool calling with `cloudHits=0`, static `aapt2` audits, and Logcat zero-leak scan) + **real cross-version in-place upgrade `./scripts/verify-upgrade-v0491.sh` (`v0.4.9.1 / code 20 -> v0.4.9.2 / code 21`) PASSED**. Live external Cloud LLM Benchmark (`PAOS_BENCH_*` absent), physical Android phone hardware (Criterion O), and Android <= 12 locale persistence remain **`BLOCKED`** (see [`docs/PHASE3_9_2_REPORT.md`](PHASE3_9_2_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

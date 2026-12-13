@@ -6,6 +6,7 @@ import com.paos.agent.core.PendingWriteRetry
 import com.paos.agent.core.RunState
 import com.paos.agent.core.TokenUsage
 import com.paos.agent.core.ToolExecutionRecord
+import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.serialization.Serializable
 import java.time.Instant
@@ -76,9 +77,18 @@ data class TaskPlan(
         get() = steps.count { it.status == PlanStepStatus.FAILED || it.status == PlanStepStatus.BLOCKED }
 }
 
+@Serializable
+enum class BusinessActionKind {
+    READ,
+    CREATE,
+    UPDATE,
+    DELETE,
+    ANY_MUTATION
+}
+
 /**
  * Structured, immutable requirement captured from the user's original goal and/or initial plan
- * so dynamic replanning cannot drop requirements to fabricate completion (Phase 3.9.1 P1-03).
+ * so dynamic replanning cannot drop requirements to fabricate completion (Phase 3.9.1 / 3.9.2 P1-04).
  */
 @Serializable
 data class GoalRequirement(
@@ -88,7 +98,9 @@ data class GoalRequirement(
     val expectedToolHint: String? = null,
     val expectedMinCount: Int = 1,
     val expectedTargetObjectId: String? = null,
-    val immutableFromUserGoal: Boolean = true
+    val immutableFromUserGoal: Boolean = true,
+    val expectedActionKind: BusinessActionKind? = null,
+    val expectedAppIdHint: String? = null
 )
 
 /**
@@ -117,7 +129,12 @@ data class TaskEvidenceRef(
     val logicalOperationId: String? = null,
     val businessObjectId: String? = null,
     val businessRevision: Int? = null,
-    val targetObjectIdArg: String? = null
+    val targetObjectIdArg: String? = null,
+    /** Phase 3.9.2 P1-02: Per-evidence cloud egress provenance for strict privacy projection. */
+    val dataClassification: DataClassification? = null,
+    val cloudEgressApproved: Boolean = false,
+    val egressGrantKeys: Set<String> = emptySet(),
+    val usedOneTimeEgress: Boolean = false
 ) {
     companion object {
         fun fromToolRecord(
@@ -137,6 +154,13 @@ data class TaskEvidenceRef(
                 record.status == "USER_REJECTED" ||
                 record.status == "DENIED_UNREGISTERED" ||
                 record.status == "DENIED_DESTRUCTIVE_POLICY"
+            val egressBlocked = record.cloudEgressBlocked ||
+                record.status == "SUCCESS_EGRESS_DENIED" ||
+                record.status == "CLOUD_EGRESS_DENIED"
+            val egressApproved = !egressBlocked && (
+                record.dataClassification == DataClassification.PUBLIC ||
+                    record.cloudEgressApproved
+                )
             return TaskEvidenceRef(
                 stepId = stepId,
                 toolCallId = record.toolCallId,
@@ -148,7 +172,7 @@ data class TaskEvidenceRef(
                 idempotencyKey = record.idempotencyKey,
                 writeCommitted = committed,
                 outcomeUncertain = record.outcomeUncertain || record.status == "OUTCOME_UNKNOWN" || record.status == "TIMEOUT_OUTCOME_UNKNOWN",
-                cloudEgressBlocked = record.cloudEgressBlocked || record.status == "SUCCESS_EGRESS_DENIED" || record.status == "CLOUD_EGRESS_DENIED",
+                cloudEgressBlocked = egressBlocked,
                 businessRejected = businessRejected,
                 permissionDenied = permissionDenied,
                 appInstanceGeneration = appInstanceGeneration,
@@ -157,7 +181,11 @@ data class TaskEvidenceRef(
                 logicalOperationId = record.logicalOperationId,
                 businessObjectId = record.businessObjectId,
                 businessRevision = record.businessRevision,
-                targetObjectIdArg = record.targetObjectIdArg
+                targetObjectIdArg = record.targetObjectIdArg,
+                dataClassification = record.dataClassification,
+                cloudEgressApproved = egressApproved,
+                egressGrantKeys = record.egressGrantKeys,
+                usedOneTimeEgress = record.usedOneTimeEgress
             )
         }
     }

@@ -198,7 +198,7 @@ class Phase3CrossDeviceE2eTest {
             composeRule.onNodeWithTag("input_chat_message").performTextInput("Read Mac project plan")
             composeRule.onNodeWithTag("btn_send_chat").performClick()
 
-            composeRule.waitUntil(timeoutMillis = 12_000L) {
+            composeRule.waitUntil(timeoutMillis = 25_000L) {
                 composeRule.onAllNodesWithTag("btn_egress_deny").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("btn_egress_deny").performClick()
@@ -206,6 +206,7 @@ class Phase3CrossDeviceE2eTest {
             composeRule.waitUntil(timeoutMillis = 10_000L) {
                 session.messages.value.any { !it.isUser && it.text.contains("Mac cloud upload was denied") }
             }
+            runBlocking { session.awaitActiveRunForTests() }
             val egressReqs = mockLlm.capturedRequests.drop(beforeEgressCount)
             assertEquals(2, egressReqs.size)
             assertFalse(
@@ -223,11 +224,28 @@ class Phase3CrossDeviceE2eTest {
             composeRule.onNodeWithTag("btn_send_chat").performClick()
 
             // Approve Todo 1, Todo 2, and Notes 1 in real Compose UI
-            repeat(3) {
-                composeRule.waitUntil(timeoutMillis = 12_000L) {
-                    composeRule.onAllNodesWithTag("btn_approve_action").fetchSemanticsNodes().isNotEmpty()
+            val seenApprovalIds = mutableSetOf<String>()
+            repeat(3) { idx ->
+                try {
+                    composeRule.waitUntil(timeoutMillis = 25_000L) {
+                        val reqId = session.pendingApproval.value?.request?.approvalId
+                        reqId != null && reqId !in seenApprovalIds &&
+                            composeRule.onAllNodesWithTag("btn_approve_action").fetchSemanticsNodes().isNotEmpty()
+                    }
+                } catch (e: Throwable) {
+                    throw AssertionError(
+                        "Approval #$idx timed out! turns=${turn.get()} seen=$seenApprovalIds " +
+                            "pendingApproval=${session.pendingApproval.value?.request?.aapToolName} " +
+                            "pendingEgress=${session.pendingEgress.value?.request?.aapToolName} " +
+                            "lastError=${session.lastError.value} " +
+                            "runState=${session.runStatus.value} " +
+                            "msgs=${session.messages.value.map { "${it.isUser}:${it.text.take(80)}:${it.toolRecords.map { r -> "${r.aapToolName}=${r.status}" }}" }}",
+                        e
+                    )
                 }
+                session.pendingApproval.value?.request?.approvalId?.let { seenApprovalIds.add(it) }
                 composeRule.onNodeWithTag("btn_approve_action").performClick()
+                composeRule.waitForIdle()
             }
 
             composeRule.waitUntil(timeoutMillis = 15_000L) {

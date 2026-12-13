@@ -34,7 +34,9 @@ data class ApprovalRequest(
     val canonicalArgsHash: String = CanonicalJson.sha256Hex(arguments),
     val impactSummary: String,
     val callerSummary: String = "Local Phone Agent",
-    val callerNamespace: String = "local:agent"
+    val callerNamespace: String = "local:agent",
+    /** Phase 3.9.2 P1-03: True when an identical write already succeeded and intent is ambiguous -> NEVER auto-approve! */
+    val isAdditionalDuplicateWarning: Boolean = false
 ) {
     fun approve(): ApprovalReceipt = ApprovalReceipt(
         approvalId = approvalId,

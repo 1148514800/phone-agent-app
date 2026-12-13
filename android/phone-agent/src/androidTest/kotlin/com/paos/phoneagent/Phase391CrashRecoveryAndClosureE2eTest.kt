@@ -11,6 +11,8 @@ import com.paos.agent.core.autonomous.AutonomousOperationState
 import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
 import com.paos.agent.core.autonomous.BudgetUsageSnapshot
 import com.paos.agent.core.autonomous.GoalVerificationStatus
+import com.paos.agent.core.autonomous.LedgerErrorKind
+import com.paos.agent.core.autonomous.LedgerReadResult
 import com.paos.agent.core.autonomous.PlanStep
 import com.paos.agent.core.autonomous.PlanStepStatus
 import com.paos.agent.core.autonomous.TaskEvidenceRef
@@ -78,23 +80,28 @@ class Phase391CrashRecoveryAndClosureE2eTest {
                 val sock = try { server.accept() } catch (_: Exception) { break }
                 try {
                     sock.soTimeout = 5_000
-                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
-                    var contentLength = 0
+                    val inp = sock.getInputStream()
+                    val headerBuf = java.io.ByteArrayOutputStream()
+                    var prev3 = 0; var prev2 = 0; var prev1 = 0
                     while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isEmpty()) break
-                        if (line.lowercase().startsWith("content-length:")) {
-                            contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
-                        }
+                        val b = inp.read()
+                        if (b == -1) break
+                        headerBuf.write(b)
+                        if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) break
+                        prev3 = prev2; prev2 = prev1; prev1 = b
                     }
-                    val buf = CharArray(contentLength)
+                    val headerText = headerBuf.toString(Charsets.UTF_8.name())
+                    val contentLength = headerText.lines()
+                        .firstOrNull { it.lowercase().startsWith("content-length:") }
+                        ?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
+                    val bodyBytes = ByteArray(contentLength)
                     var read = 0
                     while (read < contentLength) {
-                        val r = reader.read(buf, read, contentLength - read)
+                        val r = inp.read(bodyBytes, read, contentLength - read)
                         if (r <= 0) break
                         read += r
                     }
-                    val body = String(buf, 0, read)
+                    val body = String(bodyBytes, 0, read, Charsets.UTF_8)
                     val n = hits.incrementAndGet()
                     val (code, resp) = responder(n, body)
                     val bytes = resp.toByteArray(Charsets.UTF_8)
@@ -134,8 +141,8 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun test1_roomMigration4To5EncryptedLedgerAndDeletedCheckpointTombstone() {
         val a = app()
-        assertEquals("0.4.9.1", BuildConfig.VERSION_NAME)
-        assertEquals(20, BuildConfig.VERSION_CODE)
+        assertEquals("0.4.9.2", BuildConfig.VERSION_NAME)
+        assertEquals(21, BuildConfig.VERSION_CODE)
 
         val suffix = System.currentTimeMillis().toString().takeLast(5)
         val dbName = "paos_p391_mig45_$suffix.db"
@@ -236,7 +243,9 @@ class Phase391CrashRecoveryAndClosureE2eTest {
                             businessRevision = 1
                         )
                     )
-                    val loadedOp = ledger.findByLogicalOperationId("v2-task-$suffix", "v2-task-$suffix#op-1")
+                    val loadedOpRes = ledger.findByLogicalOperationId("v2-task-$suffix", "v2-task-$suffix#op-1")
+                    assertTrue(loadedOpRes is LedgerReadResult.Success)
+                    val loadedOp = (loadedOpRes as LedgerReadResult.Success).value
                     assertNotNull(loadedOp)
                     assertEquals(AutonomousOperationState.CONFIRMED_SUCCESS, loadedOp!!.state)
                     assertEquals(secretOpObjId, loadedOp.businessObjectId)
@@ -562,8 +571,8 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun verifyLiveUpgradedFromV049State() {
         val a = app()
-        assertEquals("0.4.9.1", BuildConfig.VERSION_NAME)
-        assertEquals(20, BuildConfig.VERSION_CODE)
+        assertEquals("0.4.9.2", BuildConfig.VERSION_NAME)
+        assertEquals(21, BuildConfig.VERSION_CODE)
 
         // 1. Real upgraded SessionDatabase (paos_sessions.db) migrated v4 -> v5 & preserved v0.4.9 chat history
         val convs = runBlocking { a.sessionRepository.observeConversations().first() }
@@ -650,6 +659,154 @@ class Phase391CrashRecoveryAndClosureE2eTest {
             assertEquals(GoalVerificationStatus.FAILED, res!!.verification.status)
             assertEquals("LEGACY_CHECKPOINT_UNSUPPORTED", res.verification.unverifiedReasonCode)
             assertEquals("Legacy v4 checkpoint MUST send ZERO HTTP requests on resume!", 0, server.hits.get())
+        }
+    }
+
+    /**
+     * Phase 3.9.2 Android E2E Closure (T01/T02 on real Room SQLite + T06 on real PAOS Notes Room DB):
+     * 1. Corrupts one encrypted row in real `autonomous_operation_records` SQLite table and proves
+     *    SessionRepository.createOperationLedger() fails closed (`DECRYPTION_OR_CORRUPTION`) and
+     *    blocks checkpoint resume (`OPERATION_LEDGER_UNAVAILABLE`) with ZERO HTTP hits.
+     * 2. Executes a 2-step autonomous task creating 2 completely IDENTICAL notes and verifies via
+     *    real Binder IPC that `PAOS Notes` Room DB persisted EXACTLY 2 distinct notes.
+     */
+    @Test
+    fun test4_phase392CorruptedLedgerRowFailClosedAndIdenticalArgsNotesInRealRoomDb() {
+        val a = app()
+        assertEquals("0.4.9.2", BuildConfig.VERSION_NAME)
+        assertEquals(21, BuildConfig.VERSION_CODE)
+
+        val suffix = System.currentTimeMillis().toString().takeLast(5)
+        val corruptTaskId = "p392-corrupt-$suffix"
+        val ledger = a.sessionRepository.createOperationLedger()
+
+        // 1. Seed a real encrypted operation record into paos_sessions.db, then corrupt its ciphertext directly in SQLite!
+        val apps = runBlocking { a.gateway.rescanApps() }
+        val notesApp = apps.first { it.appId == "paos.notes" }
+        val notesGen = runBlocking { a.gateway.queryLiveAppInstanceGeneration("paos.notes") }!!
+
+        runBlocking {
+            assertTrue(
+                ledger.recordPrepared(
+                    com.paos.agent.core.autonomous.AutonomousOperationRecord(
+                        taskId = corruptTaskId,
+                        logicalOperationId = "$corruptTaskId#op-1",
+                        stepId = "s1",
+                        operationSequence = 1,
+                        targetGrantScopeKey = notesApp.identity.grantScopeKey,
+                        targetAppId = "paos.notes",
+                        targetAppName = "PAOS Notes",
+                        appInstanceGeneration = notesGen,
+                        aapToolName = "notes.create",
+                        sideEffect = SideEffect.WRITE,
+                        canonicalArgsHash = "hash-corrupt-$suffix",
+                        idempotencyKey = "pt2-corrupt-$suffix",
+                        state = AutonomousOperationState.CONFIRMED_SUCCESS,
+                        businessObjectId = "note-secret-$suffix",
+                        businessRevision = 1,
+                        statusCode = "SUCCESS"
+                    )
+                )
+            )
+        }
+
+        // Corrupt the single encrypted payload row directly in SQLite (simulating disk corruption / tampered ciphertext)
+        a.sessionDatabase.openHelper.writableDatabase.execSQL(
+            "UPDATE autonomous_operation_records SET encryptedPayload = 'enc:v1:CORRUPTED_CIPHERTEXT' WHERE taskId = ?",
+            arrayOf(corruptTaskId)
+        )
+
+        val listRes = runBlocking { ledger.listForTask(corruptTaskId) }
+        assertTrue("Corrupted row MUST return Failure, NEVER emptyList! got=$listRes", listRes is LedgerReadResult.Failure)
+        assertEquals(LedgerErrorKind.DECRYPTION_OR_CORRUPTION, (listRes as LedgerReadResult.Failure).kind)
+
+        val findRes = runBlocking { ledger.findByLogicalOperationId(corruptTaskId, "$corruptTaskId#op-1") }
+        assertTrue("Corrupted single lookup MUST return Failure, NEVER null! got=$findRes", findRes is LedgerReadResult.Failure)
+
+        // Verify checkpoint resume fails closed (OPERATION_LEDGER_UNAVAILABLE) with ZERO HTTP hits!
+        val trapServer = LoopbackHttpServer { _, _ ->
+            200 to """{"id":"trap","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"NEVER"}}]}"""
+        }
+        trapServer.use { srv ->
+            val cfg = ModelProviderConfig("CorruptTrap", srv.baseUrl, "trap-m", allowInsecureHttpForTests = true, streamingEnabled = false)
+            a.modelRoutingPolicy.update(routingMode = ModelRoutingMode.CLOUD)
+            a.modelConfigStore.saveConfig(cfg, "sk-p392-corrupt-trap").getOrThrow()
+            val fp = cfg.computeFingerprint()
+            grantNotesAndTodo(fp)
+
+            val cp = AutonomousTaskCheckpoint(
+                taskId = corruptTaskId,
+                conversationId = "conv-corrupt-$suffix",
+                logicalRunId = "run-corrupt-$suffix",
+                userGoal = "1. Create note\n2. Create todo",
+                path = TaskExecutionPath.SLOW,
+                plan = TaskPlan(
+                    "p-corrupt", 1, "Goal",
+                    listOf(
+                        PlanStep("s1", "Create note", status = PlanStepStatus.COMPLETED, suggestedTools = listOf("notes__create")),
+                        PlanStep("s2", "Create todo", dependencies = listOf("s1"), status = PlanStepStatus.PENDING, suggestedTools = listOf("todo__create"))
+                    )
+                ),
+                status = GoalVerificationStatus.INTERRUPTED,
+                observedAppInstanceGenerations = mapOf(notesApp.identity.grantScopeKey to notesGen),
+                budgetUsage = BudgetUsageSnapshot(20, 1, 30, 1, 50, 0, 3, 100L, 300_000L),
+                providerFingerprint = fp,
+                checkpointSchemaVersion = AutonomousTaskCheckpoint.CURRENT_SCHEMA_VERSION,
+                nextOperationSequence = 2
+            )
+            runBlocking { a.sessionRepository.saveAutonomousCheckpoint(cp) }
+            a.sessionController.resumeRecoverableCheckpoint(cp)
+            runBlocking { withTimeout(25_000L) { a.sessionController.awaitActiveRunForTests() } }
+
+            val blocked = a.sessionController.lastAutonomousResult.value!!
+            assertEquals(GoalVerificationStatus.FAILED, blocked.verification.status)
+            assertEquals("OPERATION_LEDGER_UNAVAILABLE", blocked.verification.unverifiedReasonCode)
+            assertEquals("Corrupted ledger MUST send ZERO HTTP hits on resume!", 0, srv.hits.get())
+        }
+
+        // Clean up corrupted test row so subsequent tests stay spotless
+        a.sessionDatabase.openHelper.writableDatabase.execSQL(
+            "DELETE FROM autonomous_operation_records WHERE taskId = ?",
+            arrayOf(corruptTaskId)
+        )
+        runBlocking { a.sessionRepository.deleteCheckpoint(corruptTaskId) }
+
+        // 2. Real PAOS Notes Room DB test for T06: 2 distinct steps creating 2 completely IDENTICAL notes -> count == 2!
+        val identicalTitle = "P392_Identical_Note_$suffix"
+        val identicalBody = "ExactSameContent_$suffix"
+        val dupServer = LoopbackHttpServer { _, body ->
+            when {
+                body.contains("strict goal verifier") -> 200 to """{"id":"v","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"goalSatisfied\":true,\"reason\":\"2 identical notes created\"}"}}]}"""
+                body.contains("Output ONLY a valid JSON object") -> 200 to """{"id":"p","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"goal\":\"创建2条完全相同的笔记\",\"steps\":[{\"stepId\":\"s1\",\"stepGoal\":\"Create first identical note\",\"dependencies\":[],\"suggestedTools\":[\"notes__create\"]},{\"stepId\":\"s2\",\"stepGoal\":\"Create second identical note\",\"dependencies\":[\"s1\"],\"suggestedTools\":[\"notes__create\"]}]}"}}]}"""
+                body.contains("Execute step s1:") && !body.contains("\"role\":\"tool\"") -> 200 to """{"id":"s1","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"id1","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"$identicalTitle\",\"content\":\"$identicalBody\"}"}}]}}]}"""
+                body.contains("Execute step s2:") && !body.contains("\"role\":\"tool\"") -> 200 to """{"id":"s2","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"id2","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"$identicalTitle\",\"content\":\"$identicalBody\"}"}}]}}]}"""
+                else -> 200 to """{"id":"ok","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done"}}]}"""
+            }
+        }
+        dupServer.use { srv ->
+            val cfg = ModelProviderConfig("IdenticalNotesMock", srv.baseUrl, "mock-dup", allowInsecureHttpForTests = true, streamingEnabled = false)
+            a.modelRoutingPolicy.update(routingMode = ModelRoutingMode.CLOUD)
+            a.modelConfigStore.saveConfig(cfg, "sk-p392-identical").getOrThrow()
+            val fp = cfg.computeFingerprint()
+            grantNotesAndTodo(fp)
+            runBlocking { a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.AUTO_APPROVE_WRITES).getOrThrow() }
+
+            a.sessionController.startNewChat()
+            a.sessionController.sendMessage("1. 创建2条完全相同的笔记：$identicalTitle\n2. 确认完成")
+            runBlocking { withTimeout(25_000L) { a.sessionController.awaitActiveRunForTests() } }
+
+            val res = a.sessionController.lastAutonomousResult.value!!
+            assertEquals("Expected COMPLETED, got ${res.verification}", GoalVerificationStatus.COMPLETED, res.verification.status)
+
+            val notesList = runBlocking { a.gateway.callTool("paos.notes", "notes.list", buildJsonObject {}) }
+            assertTrue(notesList.envelope.isSuccess)
+            val notesOut = notesList.envelope.result?.jsonObject?.get("output")?.jsonObject ?: notesList.envelope.result?.jsonObject
+            val exactMatches = (notesOut?.get("items") as? JsonArray).orEmpty().count {
+                it.jsonObject["title"]?.jsonPrimitive?.contentOrNull == identicalTitle
+            }
+            assertEquals("REAL PAOS Notes Room DB MUST contain EXACTLY 2 identical notes!", 2, exactMatches)
+
+            runBlocking { a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.STANDARD).getOrThrow() }
         }
     }
 

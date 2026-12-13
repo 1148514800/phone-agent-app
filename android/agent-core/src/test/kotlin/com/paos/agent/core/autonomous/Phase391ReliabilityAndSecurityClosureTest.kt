@@ -336,7 +336,7 @@ class Phase391ReliabilityAndSecurityClosureTest {
         )
 
         assertEquals(1, executorB.requests.size)
-        assertEquals(1, ledgerB.listForTask(crashedRes.taskId).count { it.state == AutonomousOperationState.CONFIRMED_SUCCESS })
+        assertEquals(1, (ledgerB.listForTask(crashedRes.taskId) as LedgerReadResult.Success).value.count { it.state == AutonomousOperationState.CONFIRMED_SUCCESS })
         // Simulate process restart clearing resolved journal after reconciling confirmed ledger record, then resuming:
         journalB.clear()
         rtB.dismissUnresolvedWrite()
@@ -421,7 +421,7 @@ class Phase391ReliabilityAndSecurityClosureTest {
         journal.clear()
         rt.dismissUnresolvedWrite()
         // Update ledger op-2 from OUTCOME_UNKNOWN -> DEFINITELY_FAILED for clean resume
-        val ops = ledger.listForTask(firstRun.taskId)
+        val ops = (ledger.listForTask(firstRun.taskId) as LedgerReadResult.Success).value
         ops.filter { it.state != AutonomousOperationState.CONFIRMED_SUCCESS }.forEach {
             ledger.markDefinitelyFailed(it.taskId, it.logicalOperationId, "SIMULATED_ABORT_BEFORE_COMMIT")
         }
@@ -830,7 +830,7 @@ class Phase391ReliabilityAndSecurityClosureTest {
         val orch = AutonomousTaskOrchestrator(rt, operationLedger = ledger)
         val res = orch.execute("1. Create first note\n2. Create second note", emptyList(), provider, enableSemanticVerification = false)
 
-        val ops = ledger.listForTask(res.taskId)
+        val ops = (ledger.listForTask(res.taskId) as LedgerReadResult.Success).value
         assertEquals(2, ops.size)
         assertEquals(listOf(1, 2), ops.map { it.operationSequence })
         assertTrue(ops.all { it.idempotencyKey.startsWith("pt2-") && it.idempotencyKey.length <= 64 })
@@ -910,17 +910,20 @@ class Phase391ReliabilityAndSecurityClosureTest {
                 stepId = "s1", appId = "paos.notes", aapToolName = "notes.create",
                 sideEffect = SideEffect.WRITE, businessObjectId = "note-77", businessRevision = 1,
                 status = "SUCCESS", safeSummary = "Created note-77",
-                egressGrantKeys = setOf(allowedKey), usedOneTimeEgress = false
+                egressGrantKeys = setOf(allowedKey), usedOneTimeEgress = false,
+                cloudEgressApproved = true
             ),
             StepArtifact(
                 stepId = "s1", appId = "paos.todo", aapToolName = "todo.list",
                 sideEffect = SideEffect.READ_ONLY, status = "SUCCESS", safeSummary = "SECRET_REVOKED_DATA",
-                egressGrantKeys = setOf(revokedKey), usedOneTimeEgress = false
+                egressGrantKeys = setOf(revokedKey), usedOneTimeEgress = false,
+                cloudEgressApproved = true
             ),
             StepArtifact(
                 stepId = "s1", appId = "paos.calendar", aapToolName = "calendar.list",
                 sideEffect = SideEffect.READ_ONLY, status = "SUCCESS", safeSummary = "SECRET_ONETIME_DATA",
-                egressGrantKeys = emptySet(), usedOneTimeEgress = true
+                egressGrantKeys = emptySet(), usedOneTimeEgress = true,
+                cloudEgressApproved = true
             )
         )
 
@@ -936,7 +939,7 @@ class Phase391ReliabilityAndSecurityClosureTest {
         assertTrue(formatted.contains("objectId=note-77"))
         assertFalse("Revoked artifact MUST NOT appear in cloud dependency prompt", formatted.contains("SECRET_REVOKED_DATA"))
         assertFalse("Expired one-time artifact MUST NOT appear on recovery", formatted.contains("SECRET_ONETIME_DATA"))
-        assertTrue(formatted.contains("2 earlier artifact(s) omitted"))
+        assertTrue(formatted.contains("withheld by cloud privacy policy"))
     }
 
     // ---------- R17: Accurate Active Duration Budget & DirectToolCallsFallback Turn Accounting ----------

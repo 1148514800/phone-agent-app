@@ -167,7 +167,8 @@ object PlanValidator {
         if (structural is PlanValidationResult.Invalid) return structural
 
         // Phase 3.9.1 P1-03: Prevent planner from omitting all suggestedTools to bypass write evidence checks
-        // when the user's goal clearly requires a mutating tool and write tools exist in the live catalog!
+        // Phase 3.9.1 / 3.9.2 P1-04: Reject plans (and replans!) that omit required mutating tools
+        // or silently drop an unmet immutable requirement when matching tools exist in the live catalog!
         val requiresWrite = originalRequirements.any {
             it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE
         }
@@ -187,6 +188,34 @@ object PlanValidator {
                     "PLAN_MISSING_REQUIRED_TOOLS",
                     "User goal requires mutating tool action(s), but plan omitted suggestedTools for all steps."
                 )
+            }
+        }
+        if (existingPlanId != null) {
+            // Replan check: ensure no unmet immutable mutation requirement with an available catalog tool was silently dropped
+            val pendingSuggestedTools = candidatePlan.steps
+                .filter { it.status == PlanStepStatus.PENDING }
+                .flatMap { it.suggestedTools }
+                .mapNotNull { catalog.resolveToolIdentifier(it)?.tool }
+            for (req in originalRequirements.filter { it.immutableFromUserGoal && (it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE) }) {
+                val alreadySatisfied = preservedCommittedTools.any { ev ->
+                    (req.expectedSideEffect == null || ev.sideEffect == req.expectedSideEffect) &&
+                        (req.expectedAppIdHint.isNullOrBlank() || ev.appId == req.expectedAppIdHint)
+                }
+                if (alreadySatisfied) continue
+                val catalogCanSatisfy = catalog.allTools.any { t ->
+                    t.sideEffect == req.expectedSideEffect &&
+                        (req.expectedAppIdHint.isNullOrBlank() || t.appId == req.expectedAppIdHint)
+                }
+                val replanAddresses = pendingSuggestedTools.any { t ->
+                    t.sideEffect == req.expectedSideEffect &&
+                        (req.expectedAppIdHint.isNullOrBlank() || t.trustRef.appId == req.expectedAppIdHint)
+                }
+                if (catalogCanSatisfy && !replanAddresses && candidatePlan.steps.any { it.status == PlanStepStatus.PENDING }) {
+                    return PlanValidationResult.Invalid(
+                        "PLAN_DROPPED_REQUIRED_ACTION",
+                        "Replan dropped required '${req.expectedSideEffect}' action for '${req.description}' even though matching tools are available."
+                    )
+                }
             }
         }
 

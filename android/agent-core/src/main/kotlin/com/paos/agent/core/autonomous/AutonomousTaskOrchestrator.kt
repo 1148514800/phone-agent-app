@@ -94,6 +94,7 @@ class AutonomousTaskOrchestrator(
         }
 
         // === FAST PATH (zero extra LLM planning overhead, with safe mid-run P2-01 escalation!) ===
+        val requestedWriteQuota = (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
         if (routeDecision.path == TaskExecutionPath.FAST) {
             val fastAttemptStartSeq = opSeqCounter.get() + 1
             val midRunProbe: ((List<ToolExecutionRecord>, Int) -> String?)? =
@@ -117,6 +118,9 @@ class AutonomousTaskOrchestrator(
                         operationLedger = operationLedger,
                         operationSequenceCounter = opSeqCounter,
                         attemptStartOperationSequence = fastAttemptStartSeq,
+                        planRevision = 1,
+                        isRecoveryAttempt = false,
+                        requestedIdenticalWriteQuota = requestedWriteQuota,
                         onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
                     ),
                     midRunEscalationCheck = midRunProbe
@@ -211,13 +215,14 @@ class AutonomousTaskOrchestrator(
                     priorMemoryTokens = executionPolicy.memoryProvenanceTokens + fastResult.memoryProvenanceUsed,
                     priorUsedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant || fastResult.usedOneTimeMemory,
                     observedAppGenerations = observedGens,
-                    initialOriginalRequirements = GoalRequirementExtractor.extract(userGoal),
+                    initialOriginalRequirements = GoalRequirementExtractor.extract(userGoal, catalog = liveCatalogForFast),
                     checkpointSink = checkpointSink,
                     enableSemanticVerification = enableSemanticVerification,
                     escalationReason = "${escalation.reasonCode}: ${fastResult.errorMessage.orEmpty()}",
                     credentialRevision = credentialRevision,
                     isEgressGrantAllowed = isEgressGrantAllowed,
                     allowOneTimeArtifacts = true,
+                    isResumedExecution = false,
                     onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
                 )
             }
@@ -230,9 +235,16 @@ class AutonomousTaskOrchestrator(
                 userGoal = userGoal,
                 result = fastResult,
                 evidence = evidence,
-                hasAuthorizedWriteTools = hasWriteTools
+                hasAuthorizedWriteTools = hasWriteTools,
+                catalog = initialCatalog
             )
             val honestFastResult = fastResult.copy(
+                finalState = when (verification.status) {
+                    GoalVerificationStatus.COMPLETED, GoalVerificationStatus.PARTIALLY_COMPLETED -> fastResult.finalState
+                    GoalVerificationStatus.WAITING_USER -> RunState.WAITING_APPROVAL
+                    GoalVerificationStatus.CANCELLED, GoalVerificationStatus.INTERRUPTED -> RunState.CANCELLED
+                    GoalVerificationStatus.UNVERIFIED, GoalVerificationStatus.FAILED -> RunState.FAILED
+                },
                 verificationStatus = verification.status.name
             )
             emitTerminalRunEvent(logicalRunId, honestFastResult)
@@ -274,13 +286,14 @@ class AutonomousTaskOrchestrator(
             priorMemoryTokens = executionPolicy.memoryProvenanceTokens,
             priorUsedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
             observedAppGenerations = mutableMapOf(),
-            initialOriginalRequirements = GoalRequirementExtractor.extract(userGoal),
+            initialOriginalRequirements = GoalRequirementExtractor.extract(userGoal, catalog = initialCatalog),
             checkpointSink = checkpointSink,
             enableSemanticVerification = enableSemanticVerification,
             escalationReason = null,
             credentialRevision = credentialRevision,
             isEgressGrantAllowed = isEgressGrantAllowed,
             allowOneTimeArtifacts = true,
+            isResumedExecution = false,
             onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
         )
     }
@@ -321,7 +334,17 @@ class AutonomousTaskOrchestrator(
         runtime.publishEvent { ts, seq -> AgentRunEvent.RunStarted(logicalRunId, ts, seq) }
 
         val liveCatalog = discoverLiveCatalog(executionPolicy, modelProvider)
-        val ledgerRecords = runCatching { operationLedger.listForTask(checkpoint.taskId) }.getOrDefault(emptyList())
+        val ledgerRead = try {
+            operationLedger.listForTask(checkpoint.taskId)
+        } catch (e: Exception) {
+            LedgerReadResult.Failure(LedgerErrorKind.READ_ERROR, "Operation ledger read threw: ${e.javaClass.simpleName}")
+        }
+        val ledgerRecords: List<AutonomousOperationRecord> = when (ledgerRead) {
+            is LedgerReadResult.Success -> ledgerRead.value
+            is LedgerReadResult.Failure -> emptyList()
+        }
+        val ledgerReadError: String? = (ledgerRead as? LedgerReadResult.Failure)?.let { "${it.kind}: ${it.message}" }
+
         val egressChecker: (String) -> Boolean = isEgressGrantAllowed ?: { key ->
             val fg = executionPolicy.foregroundCloudEgress
             if (fg == null) true else {
@@ -348,7 +371,8 @@ class AutonomousTaskOrchestrator(
                 liveCatalog = liveCatalog,
                 queryAppInstanceGeneration = { ref -> runtime.secureExecutor.queryAppInstanceGeneration(ref) },
                 hasUnresolvedWrite = runtime.hasUnresolvedWrite(),
-                persistedLedgerRecords = ledgerRecords
+                persistedLedgerRecords = ledgerRecords,
+                ledgerReadError = ledgerReadError
             )
         )
 
@@ -405,7 +429,12 @@ class AutonomousTaskOrchestrator(
                         writeCommitted = true,
                         outcomeUncertain = false,
                         businessObjectId = rec.businessObjectId ?: ev.businessObjectId,
-                        businessRevision = rec.businessRevision ?: ev.businessRevision
+                        businessRevision = rec.businessRevision ?: ev.businessRevision,
+                        cloudEgressBlocked = rec.cloudEgressBlocked || ev.cloudEgressBlocked,
+                        dataClassification = rec.dataClassification ?: ev.dataClassification,
+                        cloudEgressApproved = rec.cloudEgressApproved && !rec.cloudEgressBlocked && !ev.cloudEgressBlocked,
+                        egressGrantKeys = (rec.egressGrantKeys + ev.egressGrantKeys),
+                        usedOneTimeEgress = rec.usedOneTimeEgress || ev.usedOneTimeEgress
                     )
                     AutonomousOperationState.DEFINITELY_FAILED -> ev.copy(
                         status = rec.statusCode ?: "FAILED",
@@ -438,7 +467,11 @@ class AutonomousTaskOrchestrator(
                     targetGrantScopeKey = rec.targetGrantScopeKey,
                     logicalOperationId = rec.logicalOperationId,
                     businessObjectId = rec.businessObjectId,
-                    businessRevision = rec.businessRevision
+                    businessRevision = rec.businessRevision,
+                    dataClassification = rec.dataClassification,
+                    cloudEgressApproved = rec.cloudEgressApproved && !rec.cloudEgressBlocked,
+                    egressGrantKeys = rec.egressGrantKeys,
+                    usedOneTimeEgress = rec.usedOneTimeEgress
                 )
             }
         val combinedEvidence = (reconciledCheckpointEvidence + reconciledStepEvidence + recoveredLedgerEvidence)
@@ -470,13 +503,14 @@ class AutonomousTaskOrchestrator(
             priorMemoryTokens = executionPolicy.memoryProvenanceTokens + allowed.preservedMemoryTokens,
             priorUsedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant || checkpoint.usedOneTimeMemory,
             observedAppGenerations = checkpoint.observedAppInstanceGenerations.toMutableMap(),
-            initialOriginalRequirements = checkpoint.originalRequirements.ifEmpty { GoalRequirementExtractor.extract(checkpoint.userGoal) },
+            initialOriginalRequirements = checkpoint.originalRequirements.ifEmpty { GoalRequirementExtractor.extract(checkpoint.userGoal, catalog = liveCatalog) },
             checkpointSink = checkpointSink,
             enableSemanticVerification = enableSemanticVerification,
             escalationReason = null,
             credentialRevision = credentialRevision ?: checkpoint.credentialRevision,
             isEgressGrantAllowed = egressChecker,
             allowOneTimeArtifacts = false,
+            isResumedExecution = true,
             onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
         )
     }
@@ -511,6 +545,7 @@ class AutonomousTaskOrchestrator(
         credentialRevision: Long?,
         isEgressGrantAllowed: ((String) -> Boolean)?,
         allowOneTimeArtifacts: Boolean,
+        isResumedExecution: Boolean = false,
         onAfterLedgerConfirmedBeforeJournalClear: (suspend (AutonomousOperationRecord) -> Unit)?
     ): AutonomousExecutionResult {
         val allToolRecords = priorToolRecords.toMutableList()
@@ -642,7 +677,9 @@ class AutonomousTaskOrchestrator(
                     memoryContextBlock = executionPolicy.memoryContextBlock,
                     preservedCompletedSteps = preservedCompletedSteps,
                     escalationReason = escalationReason,
-                    originalRequirements = originalRequirements
+                    originalRequirements = originalRequirements,
+                    isEgressGrantAllowed = egressChecker,
+                    allowOneTimeArtifacts = allowOneTimeArtifacts
                 )
                 when (planOutcome) {
                     is PlanningOutcome.DirectToolCallsFallback -> {
@@ -1048,7 +1085,10 @@ class AutonomousTaskOrchestrator(
                         modelProvider = modelProvider,
                         executionPolicy = executionPolicy,
                         unifiedCloudSendRecheck = unifiedCloudSendRecheck,
-                        originalRequirements = originalRequirements
+                        originalRequirements = originalRequirements,
+                        isEgressGrantAllowed = egressChecker,
+                        allowOneTimeArtifacts = allowOneTimeArtifacts,
+                        failureDetailsWithheld = false
                     )
                     if (replanAttempt != null) {
                         if (replanAttempt.revokedError != null) {
@@ -1094,8 +1134,37 @@ class AutonomousTaskOrchestrator(
                     }
                 }
 
-                val persistedLedgerCommitted = runCatching { operationLedger.listForTask(taskId) }
-                    .getOrDefault(emptyList())
+                // Phase 3.9.2 P1-01: Fail-closed ledger read before executing step!
+                val stepLedgerRead = try {
+                    operationLedger.listForTask(taskId)
+                } catch (e: Exception) {
+                    LedgerReadResult.Failure(LedgerErrorKind.READ_ERROR, "Operation ledger read threw: ${e.javaClass.simpleName}")
+                }
+                if (stepLedgerRead is LedgerReadResult.Failure) {
+                    currentPlan = updateStepInPlan(currentPlan!!, step.stepId) {
+                        it.copy(
+                            status = PlanStepStatus.BLOCKED,
+                            errorCode = "OPERATION_LEDGER_UNAVAILABLE",
+                            summary = "Operation ledger unavailable (${stepLedgerRead.kind}); halted step before dispatch."
+                        )
+                    }
+                    runtime.publishEvent { ts, seq ->
+                        AgentRunEvent.PlanStepFailed(
+                            runId = logicalRunId,
+                            timestampMs = ts,
+                            sequence = seq,
+                            taskId = taskId,
+                            planId = currentPlan!!.planId,
+                            stepId = step.stepId,
+                            stepIndex = stepIndex,
+                            totalSteps = currentPlan!!.steps.size,
+                            reasonCode = "OPERATION_LEDGER_UNAVAILABLE"
+                        )
+                    }
+                    persistCheckpoint(GoalVerificationStatus.FAILED, errorCode = "OPERATION_LEDGER_UNAVAILABLE")
+                    break@loop
+                }
+                val persistedLedgerCommitted = (stepLedgerRead as LedgerReadResult.Success).value
                     .filter { it.state == AutonomousOperationState.CONFIRMED_SUCCESS }
 
                 val dependencyArtifactContext = StepArtifactManager.formatUntrustedDependencyContext(
@@ -1112,10 +1181,14 @@ class AutonomousTaskOrchestrator(
                     step = step,
                     untrustedDependencyBlock = dependencyArtifactContext,
                     committedWrites = allEvidenceRefs.filter { it.writeCommitted },
-                    committedLedgerOps = persistedLedgerCommitted
+                    committedLedgerOps = persistedLedgerCommitted,
+                    isCloudModel = isCloudProvider,
+                    isEgressGrantAllowed = egressChecker,
+                    allowOneTimeEgress = allowOneTimeArtifacts
                 )
 
                 val stepAttemptStartSeq = opSeqCounter.get() + 1
+                val requestedWriteQuota = (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
                 val stepPolicy = executionPolicy.copy(
                     runIdOverride = logicalRunId,
                     emitOuterLifecycleEvents = false,
@@ -1132,6 +1205,9 @@ class AutonomousTaskOrchestrator(
                         operationLedger = operationLedger,
                         operationSequenceCounter = opSeqCounter,
                         attemptStartOperationSequence = stepAttemptStartSeq,
+                        planRevision = currentPlan!!.planRevision,
+                        isRecoveryAttempt = isResumedExecution,
+                        requestedIdenticalWriteQuota = requestedWriteQuota,
                         onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
                     )
                 )
@@ -1245,7 +1321,8 @@ class AutonomousTaskOrchestrator(
                     throw CancellationException(stepResult.errorMessage ?: "Cancelled")
                 }
 
-                // Inspect step business rejection, permission denial, ledger persistence failure, or failure
+                // Inspect step business rejection, permission denial, ledger persistence/read failure, or failure
+                val hadLedgerUnavailable = stepEvidence.any { it.status == "OPERATION_LEDGER_UNAVAILABLE" }
                 val hadLedgerWriteFailure = stepEvidence.any { it.status == "OPERATION_LEDGER_WRITE_FAILED" }
                 val hadBusinessReject = stepEvidence.any { it.businessRejected }
                 val hadPermDenied = stepEvidence.any { it.permissionDenied }
@@ -1254,7 +1331,7 @@ class AutonomousTaskOrchestrator(
                 }
                 val hadUnrecoveredReject = hadBusinessReject && !hadVerifiedSuccessInStep
                 val hadUnrecoveredPermDeny = hadPermDenied && !hadVerifiedSuccessInStep
-                val stepFailed = hadLedgerWriteFailure || stepResult.finalState != RunState.COMPLETED || hadUnrecoveredReject || hadUnrecoveredPermDeny
+                val stepFailed = hadLedgerUnavailable || hadLedgerWriteFailure || stepResult.finalState != RunState.COMPLETED || hadUnrecoveredReject || hadUnrecoveredPermDeny
 
                 if (!stepFailed) {
                     val anyEgressBlocked = stepEvidence.any { it.cloudEgressBlocked }
@@ -1298,13 +1375,17 @@ class AutonomousTaskOrchestrator(
                     }
                 } else {
                     val reasonCode = when {
+                        hadLedgerUnavailable -> "OPERATION_LEDGER_UNAVAILABLE"
                         hadLedgerWriteFailure -> "OPERATION_LEDGER_WRITE_FAILED"
                         hadUnrecoveredPermDeny -> stepEvidence.firstOrNull { it.permissionDenied }?.status ?: "DENIED_PERMISSION"
                         hadUnrecoveredReject -> "BUSINESS_REJECTED"
                         else -> stepResult.errorMessage?.substringBefore(':')?.take(48) ?: "STEP_FAILED"
                     }
-                    val stepStatus = if (hadUnrecoveredPermDeny) PlanStepStatus.BLOCKED else PlanStepStatus.FAILED
-                    val safeFailureSummary = if (stepEvidence.any { it.cloudEgressBlocked }) {
+                    val stepStatus = if (hadUnrecoveredPermDeny || hadLedgerUnavailable) PlanStepStatus.BLOCKED else PlanStepStatus.FAILED
+                    val failureEgressWithheld = stepEvidence.any {
+                        it.cloudEgressBlocked || (!it.cloudEgressApproved && it.dataClassification != com.paos.protocol.DataClassification.PUBLIC)
+                    }
+                    val safeFailureSummary = if (failureEgressWithheld) {
                         "Step failed with $reasonCode (details restricted by privacy egress policy)."
                     } else {
                         (stepResult.errorMessage ?: stepResult.assistantMessage ?: "Step failed ($reasonCode)").take(300)
@@ -1334,7 +1415,7 @@ class AutonomousTaskOrchestrator(
                     val failureSig = "${step.stepId}:$reasonCode"
                     budget.recordStepProgress(madeProgress = false, failed = true, failureSignature = failureSig)
 
-                    if (hadLedgerWriteFailure || hadUnrecoveredPermDeny) {
+                    if (hadLedgerUnavailable || hadLedgerWriteFailure || hadUnrecoveredPermDeny) {
                         persistCheckpoint(
                             if (hadUnrecoveredPermDeny) GoalVerificationStatus.WAITING_USER else GoalVerificationStatus.FAILED,
                             errorCode = reasonCode
@@ -1358,7 +1439,10 @@ class AutonomousTaskOrchestrator(
                             modelProvider = modelProvider,
                             executionPolicy = executionPolicy,
                             unifiedCloudSendRecheck = unifiedCloudSendRecheck,
-                            originalRequirements = originalRequirements
+                            originalRequirements = originalRequirements,
+                            isEgressGrantAllowed = egressChecker,
+                            allowOneTimeArtifacts = allowOneTimeArtifacts,
+                            failureDetailsWithheld = failureEgressWithheld
                         )
                         if (replanAttempt != null) {
                             if (replanAttempt.revokedError != null) {
@@ -1494,7 +1578,16 @@ class AutonomousTaskOrchestrator(
                 )
             }
 
-            val ledgerRecordsForVerify = runCatching { operationLedger.listForTask(taskId) }.getOrDefault(emptyList())
+            val verifyLedgerRead = try {
+                operationLedger.listForTask(taskId)
+            } catch (e: Exception) {
+                LedgerReadResult.Failure(LedgerErrorKind.READ_ERROR, "Operation ledger read threw: ${e.javaClass.simpleName}")
+            }
+            val ledgerRecordsForVerify = when (verifyLedgerRead) {
+                is LedgerReadResult.Success -> verifyLedgerRead.value
+                is LedgerReadResult.Failure -> emptyList()
+            }
+            val verifyLedgerError = (verifyLedgerRead as? LedgerReadResult.Failure)?.let { "${it.kind}: ${it.message}" }
             val verification = goalVerifier.verify(
                 userGoal = userGoal,
                 plan = finalPlan,
@@ -1509,7 +1602,10 @@ class AutonomousTaskOrchestrator(
                 allowSemanticCheck = enableSemanticVerification,
                 originalRequirements = originalRequirements,
                 operationLedgerRecords = ledgerRecordsForVerify,
-                catalog = liveCatalog
+                catalog = liveCatalog,
+                ledgerReadError = verifyLedgerError,
+                isEgressGrantAllowed = egressChecker,
+                allowOneTimeArtifacts = allowOneTimeArtifacts
             )
 
             runtime.publishEvent { ts, seq ->
@@ -1674,7 +1770,10 @@ class AutonomousTaskOrchestrator(
         modelProvider: ModelProvider,
         executionPolicy: AgentRunExecutionPolicy,
         unifiedCloudSendRecheck: () -> String?,
-        originalRequirements: List<GoalRequirement>
+        originalRequirements: List<GoalRequirement>,
+        isEgressGrantAllowed: (String) -> Boolean,
+        allowOneTimeArtifacts: Boolean,
+        failureDetailsWithheld: Boolean
     ): ReplanAttemptResult? {
         val outcome = planningEngine.replan(
             userGoal = userGoal,
@@ -1686,7 +1785,10 @@ class AutonomousTaskOrchestrator(
             modelProvider = modelProvider,
             livePolicyRecheck = unifiedCloudSendRecheck,
             memoryContextBlock = executionPolicy.memoryContextBlock,
-            originalRequirements = originalRequirements
+            originalRequirements = originalRequirements,
+            isEgressGrantAllowed = isEgressGrantAllowed,
+            allowOneTimeArtifacts = allowOneTimeArtifacts,
+            failureDetailsWithheld = failureDetailsWithheld
         )
         return when (outcome) {
             is PlanningOutcome.Success -> {
@@ -1777,7 +1879,10 @@ class AutonomousTaskOrchestrator(
         step: PlanStep,
         untrustedDependencyBlock: String,
         committedWrites: List<TaskEvidenceRef>,
-        committedLedgerOps: List<AutonomousOperationRecord>
+        committedLedgerOps: List<AutonomousOperationRecord>,
+        isCloudModel: Boolean,
+        isEgressGrantAllowed: (String) -> Boolean,
+        allowOneTimeEgress: Boolean
     ): String = buildString {
         appendLine("=== AUTONOMOUS_PLAN_STEP_DIRECTIVE ===")
         appendLine("Overall User Goal: ${userGoal.take(300)}")
@@ -1798,12 +1903,32 @@ class AutonomousTaskOrchestrator(
             val seenKeys = mutableSetOf<String>()
             for (op in committedLedgerOps) {
                 seenKeys.add(op.idempotencyKey)
-                appendLine("- step=${op.stepId} app=${op.targetAppId} tool=${op.aapToolName} objectId=${op.businessObjectId ?: "recorded"} idempotencyKey=${op.idempotencyKey}")
+                val detailAllowed = StepArtifactManager.isDetailAuthorizedForModel(
+                    isCloudModel = isCloudModel,
+                    dataClassification = op.dataClassification,
+                    cloudEgressBlocked = op.cloudEgressBlocked,
+                    cloudEgressApproved = op.cloudEgressApproved,
+                    egressGrantKeys = op.egressGrantKeys,
+                    usedOneTimeEgress = op.usedOneTimeEgress,
+                    isEgressGrantAllowed = isEgressGrantAllowed,
+                    allowOneTimeEgress = allowOneTimeEgress
+                )
+                if (detailAllowed && !op.businessObjectId.isNullOrBlank()) {
+                    appendLine("- step=${op.stepId} app=${op.targetAppId} tool=${op.aapToolName} objectId=${op.businessObjectId} rev=${op.businessRevision ?: "n/a"} idempotencyKey=${op.idempotencyKey}")
+                } else {
+                    appendLine("- step=${op.stepId} app=${op.targetAppId} tool=${op.aapToolName} status=COMMITTED [receipt details withheld by cloud privacy policy]")
+                }
             }
             for (w in committedWrites) {
                 val k = w.idempotencyKey
                 if (k != null && k in seenKeys) continue
-                appendLine("- step=${w.stepId} app=${w.appId} tool=${w.aapToolName} objectId=${w.businessObjectId ?: "recorded"} idempotencyKey=${k ?: "recorded"}")
+                val line = StepArtifactManager.projectEvidenceLineForModel(
+                    ev = w,
+                    isCloudModel = isCloudModel,
+                    isEgressGrantAllowed = isEgressGrantAllowed,
+                    allowOneTimeEgress = allowOneTimeEgress
+                )
+                appendLine("- $line")
             }
         }
         appendLine("Execute ONLY what is needed for this step using real tool calls. Report factual outcomes concisely; never claim an action succeeded unless its tool call succeeded.")

@@ -1043,6 +1043,12 @@ run_instrument "$SERIAL" 1 \
   com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
 
 echo ""
+echo "=== [Phase 3.9.2] Real Room Ledger Corruption Fail-Closed & Real PAOS Notes Identical-Args Independent Writes ==="
+run_instrument "$SERIAL" 1 \
+  -e class com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test4_phase392CorruptedLedgerRowFailClosedAndIdenticalArgsNotesInRealRoomDb \
+  com.paos.phoneagent.test/androidx.test.runner.AndroidJUnitRunner
+
+echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d)"
 for secret in \
@@ -1115,4 +1121,4 @@ done
 echo "[PASS] Zero private note/todo/calendar/chat/proactive bodies, API keys, or private keys found in Logcat."
 
 echo ""
-echo "=== EXECUTED E2E CHECKS PASSED (including Phase 3.8.2, Phase 3.8.3, Phase 3.9 and Phase 3.9.1) ==="
+echo "=== EXECUTED E2E CHECKS PASSED (including Phase 3.8.2, Phase 3.8.3, Phase 3.9, Phase 3.9.1 and Phase 3.9.2) ==="

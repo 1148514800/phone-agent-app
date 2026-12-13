@@ -139,12 +139,12 @@ interface SessionDao {
             "WHERE taskId = :taskId AND state = 'CONFIRMED_SUCCESS' " +
             "AND targetGrantScopeKey = :targetGrantScopeKey " +
             "AND aapToolName = :aapToolName AND canonicalArgsHash = :canonicalArgsHash " +
-            "ORDER BY operationSequence ASC LIMIT 1"
+            "ORDER BY operationSequence ASC"
     )
-    suspend fun findConfirmedDuplicateOperation(
+    suspend fun listConfirmedDuplicateOperations(
         taskId: String,
         targetGrantScopeKey: String,
         aapToolName: String,
         canonicalArgsHash: String
-    ): AutonomousOperationEntity?
+    ): List<AutonomousOperationEntity>
 }

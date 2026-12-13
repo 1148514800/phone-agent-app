@@ -80,7 +80,11 @@ data class ToolExecutionRecord(
     val businessRevision: Int? = null,
     val targetObjectIdArg: String? = null,
     val dataClassification: DataClassification? = null,
-    val canonicalArgsHash: String? = null
+    val canonicalArgsHash: String? = null,
+    /** Phase 3.9.2 P1-02: Per-tool cloud egress disposition & grant provenance. */
+    val cloudEgressApproved: Boolean = false,
+    val egressGrantKeys: Set<String> = emptySet(),
+    val usedOneTimeEgress: Boolean = false
 ) {
     fun displayOrigin(): String = "$deviceName / $appName / $aapToolName"
 }
@@ -411,23 +415,30 @@ class AgentRuntime(
             }
         }.getOrDefault("POLICY_CHECK_FAILED")
 
+        data class OutputEgressDecision(
+            val allowed: Boolean,
+            val grantKeys: Set<String> = emptySet(),
+            val usedOneTime: Boolean = false
+        )
+
         // The same gate handles successful output and business-rejection details. Background
         // tasks never consult interactive grants, even if their own evaluator is absent.
-        suspend fun authorizeOutput(tool: AgentCallableTool, callId: String, preview: String): Boolean {
+        suspend fun authorizeOutput(tool: AgentCallableTool, callId: String, preview: String): OutputEgressDecision {
             val classification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
-            val scope = CloudEgressClassifier.requiredScopeForClassification(classification) ?: return true
-            if (isLocalOnDeviceModel) return true
-            if (liveDenial() != null || fingerprint.isBlank()) return false
-            if (taskEvaluator != null) {
-                if (!runCatching { taskAllows(tool) }.getOrDefault(false)) return false
-                taskEgressTools.add(tool)
-                return true
-            }
-            if (!executionPolicy.allowInteractivePrompts) return false
+            val scope = CloudEgressClassifier.requiredScopeForClassification(classification)
+                ?: return OutputEgressDecision(allowed = true)
+            if (isLocalOnDeviceModel) return OutputEgressDecision(allowed = true)
+            if (liveDenial() != null || fingerprint.isBlank()) return OutputEgressDecision(allowed = false)
             val key = CloudEgressGrantKey(tool.trustRef.grantScopeKey, fingerprint, scope)
+            if (taskEvaluator != null) {
+                if (!runCatching { taskAllows(tool) }.getOrDefault(false)) return OutputEgressDecision(allowed = false)
+                taskEgressTools.add(tool)
+                return OutputEgressDecision(allowed = true, grantKeys = setOf(key.storageKey))
+            }
+            if (!executionPolicy.allowInteractivePrompts) return OutputEgressDecision(allowed = false)
             if (persistentAllowed(key)) {
                 runPersistentGrantsUsed.add(key)
-                return true
+                return OutputEgressDecision(allowed = true, grantKeys = setOf(key.storageKey))
             }
             emitEvent { ts, seq ->
                 AgentRunEvent.DataEgressRequired(
@@ -449,21 +460,22 @@ class AgentRuntime(
                 )
             )
             currentCoroutineContext().ensureActive()
-            if (decision == CloudEgressPromptDecision.DENY || liveDenial() != null) return false
-            if (decision == CloudEgressPromptDecision.ALLOW_ALWAYS && scope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) {
+            if (decision == CloudEgressPromptDecision.DENY || liveDenial() != null) return OutputEgressDecision(allowed = false)
+            return if (decision == CloudEgressPromptDecision.ALLOW_ALWAYS && scope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) {
                 // Standalone JVM fixtures can grant only in memory. Production never writes here.
                 if (foreground == null) {
-                    if (cloudEgressStore !is InMemoryCloudEgressStore || requireCloudPolicy) return false
+                    if (cloudEgressStore !is InMemoryCloudEgressStore || requireCloudPolicy) return OutputEgressDecision(allowed = false)
                     cloudEgressStore.grant(key.appGrantScopeKey, fingerprint, scope)
                 }
-                if (!persistentAllowed(key)) return false
+                if (!persistentAllowed(key)) return OutputEgressDecision(allowed = false)
                 runPersistentGrantsUsed.add(key)
+                OutputEgressDecision(allowed = true, grantKeys = setOf(key.storageKey), usedOneTime = false)
             } else {
-                if (foreground?.allowsOnce(key) == false) return false
+                if (foreground?.allowsOnce(key) == false) return OutputEgressDecision(allowed = false)
                 runOneTimeGrants.add(key)
                 runUsedOneTimeEgress = true
+                OutputEgressDecision(allowed = true, grantKeys = emptySet(), usedOneTime = true)
             }
-            return true
         }
 
         try {
@@ -1127,6 +1139,10 @@ class AgentRuntime(
                                     operationSequence = opSeq,
                                     operationLedger = it.operationLedger,
                                     attemptStartOperationSequence = it.attemptStartOperationSequence,
+                                    planRevision = it.planRevision,
+                                    isRecoveryAttempt = it.isRecoveryAttempt,
+                                    requestedIdenticalWriteQuota = it.requestedIdenticalWriteQuota,
+                                    allowDuplicateConfirmedWrite = it.allowDuplicateConfirmedWrite,
                                     onAfterLedgerConfirmedBeforeJournalClear = it.onAfterLedgerConfirmedBeforeJournalClear
                                 )
                             }
@@ -1282,16 +1298,21 @@ class AgentRuntime(
                             }
 
                             // 4. Enforce UNIFIED DataClassification Cloud Egress Policy on BOTH local & remote tool outputs
-                            //    AND on structured BUSINESS_REJECTED details (Phase 3.4 Section 2 — zero Calendar hardcoding)!
+                            //    AND on structured BUSINESS_REJECTED details (Phase 3.4 Section 2 & Phase 3.9.2 P1-02)!
                             var cloudEgressBlocked = false
+                            var toolEgressDecision = OutputEgressDecision(allowed = false)
                             val toolMessageContent: String = if (execResult.isBusinessRejected) {
                                 val rawDetails = execResult.errorDetails
                                 val hasDetails = !rawDetails.isNullOrEmpty()
-                                cloudEgressBlocked = (hasDetails || !execResult.safeErrorMessage.isNullOrBlank()) &&
-                                    !authorizeOutput(
+                                toolEgressDecision = if (hasDetails || !execResult.safeErrorMessage.isNullOrBlank()) {
+                                    authorizeOutput(
                                         tool, toolCall.id,
                                         "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Business rejection metadata | Fields: ${rawDetails?.keys?.sorted()?.joinToString().orEmpty()}"
                                     )
+                                } else {
+                                    OutputEgressDecision(allowed = true)
+                                }
+                                cloudEgressBlocked = !toolEgressDecision.allowed
                                 val rejectionPayload = buildJsonObject {
                                     put("status", "BUSINESS_REJECTED")
                                     put("writeCommitted", false)
@@ -1317,6 +1338,7 @@ class AgentRuntime(
                                 // Phase 3.1 Section 2: Remote operation SUCCEEDED, but remote cross-device egress withheld payload!
                                 // Never treat this as execution failure and explicitly warn model NOT to repeat the write.
                                 cloudEgressBlocked = true
+                                toolEgressDecision = OutputEgressDecision(allowed = false)
                                 val obj = buildJsonObject {
                                     put("status", "SUCCESS_EGRESS_DENIED")
                                     put("executionSucceeded", true)
@@ -1337,12 +1359,12 @@ class AgentRuntime(
                                 val effectiveClassification = CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
                                 val requiredScope = CloudEgressClassifier.requiredScopeForClassification(effectiveClassification)
 
-                                val allowedToSend = authorizeOutput(
+                                toolEgressDecision = authorizeOutput(
                                     tool, toolCall.id,
                                     "Origin: ${tool.trustRef.displayOrigin(tool.aapToolName)} | Classification: ${effectiveClassification.name.lowercase()} | Fields: ${execResult.output.keys.sorted().joinToString()}"
                                 )
 
-                                if (allowedToSend) {
+                                if (toolEgressDecision.allowed) {
                                     CloudEgressClassifier.wrapUntrustedToolOutput(
                                         appId = tool.trustRef.appId,
                                         aapToolName = tool.aapToolName,
@@ -1360,10 +1382,25 @@ class AgentRuntime(
                                     )
                                 }
                             } else {
+                                // Phase 3.9.2 P1-02: Non-success tool errors also never bypass cloud egress for private details!
+                                toolEgressDecision = OutputEgressDecision(allowed = false)
                                 buildToolErrorPayload(
                                     status = if (execResult.isOutcomeUncertain) "OUTCOME_UNKNOWN" else execResult.status.name,
                                     message = execResult.safeErrorMessage ?: "Tool execution failed (${execResult.errorType ?: execResult.status.name})."
                                 )
+                            }
+
+                            // Phase 3.9.2 P1-02 #10: Persist final post-write egress disposition into operation ledger!
+                            if (isWriteOp && execResult.isSuccess && stepBinding != null && logicalOpId != null) {
+                                runCatching {
+                                    stepBinding.operationLedger.markEgressDecision(
+                                        taskId = stepBinding.taskId,
+                                        logicalOperationId = logicalOpId,
+                                        approved = toolEgressDecision.allowed && !cloudEgressBlocked,
+                                        egressGrantKeys = toolEgressDecision.grantKeys,
+                                        usedOneTimeEgress = toolEgressDecision.usedOneTime
+                                    )
+                                }
                             }
 
                             committedLocalWritePendingEgress = null
@@ -1428,7 +1465,10 @@ class AgentRuntime(
                                     businessRevision = receiptMeta.businessRevision,
                                     targetObjectIdArg = targetIdArg,
                                     dataClassification = tool.outputDataClassification,
-                                    canonicalArgsHash = canonicalArgsHash
+                                    canonicalArgsHash = canonicalArgsHash,
+                                    cloudEgressApproved = toolEgressDecision.allowed && !cloudEgressBlocked,
+                                    egressGrantKeys = if (toolEgressDecision.allowed && !cloudEgressBlocked) toolEgressDecision.grantKeys else emptySet(),
+                                    usedOneTimeEgress = toolEgressDecision.allowed && !cloudEgressBlocked && toolEgressDecision.usedOneTime
                                 )
                             )
 

@@ -347,6 +347,8 @@ class AgentSessionController(
     private val sessionHistory = mutableListOf<ModelMessage>()
     private val sessionGeneration = AtomicLong(0L)
 
+    private val providerBindingLock = Any()
+
     @Volatile
     private var boundProviderFingerprint: String? = modelConfigStore.state.value.config?.computeFingerprint()
 
@@ -544,15 +546,17 @@ class AgentSessionController(
         scope.launch {
             modelConfigStore.state.collect { state ->
                 val nextFp = state.config?.computeFingerprint()
-                val prevFp = boundProviderFingerprint
-                if (prevFp != null && nextFp != prevFp) {
-                    boundProviderFingerprint = nextFp
-                    isolateSessionForPolicyChange(
-                        noticeCode = SessionNoticeCode.PROVIDER_CHANGED,
-                        notice = "Model provider or configuration changed. Previous conversation context was isolated to prevent cross-provider data leakage."
-                    )
-                } else if (prevFp == null && nextFp != null) {
-                    boundProviderFingerprint = nextFp
+                synchronized(providerBindingLock) {
+                    val prevFp = boundProviderFingerprint
+                    if (prevFp != null && nextFp != prevFp) {
+                        boundProviderFingerprint = nextFp
+                        isolateSessionForPolicyChange(
+                            noticeCode = SessionNoticeCode.PROVIDER_CHANGED,
+                            notice = "Model provider or configuration changed. Previous conversation context was isolated to prevent cross-provider data leakage."
+                        )
+                    } else if (prevFp == null && nextFp != null) {
+                        boundProviderFingerprint = nextFp
+                    }
                 }
             }
         }
@@ -1425,15 +1429,24 @@ class AgentSessionController(
             _viewingReadOnlyHistory.value = false
         }
 
-        if (boundProviderFingerprint != null && boundProviderFingerprint != provider.providerFingerprint) {
-            boundProviderFingerprint = provider.providerFingerprint
-            sessionGeneration.incrementAndGet()
-            synchronized(sessionHistory) { sessionHistory.clear() }
-            _messages.value = emptyList()
-            _activeConversationId.value = null
-            _activeConversationTitle.value = null
-        } else {
-            boundProviderFingerprint = provider.providerFingerprint
+        synchronized(providerBindingLock) {
+            if (boundProviderFingerprint != null && boundProviderFingerprint != provider.providerFingerprint) {
+                boundProviderFingerprint = provider.providerFingerprint
+                sessionGeneration.incrementAndGet()
+                finalizeActiveStreamingMessageInStorage("INTERRUPTED")
+                stopActiveRun()
+                activeStreamMessageId = null
+                activeStreamConversationId = null
+                activeEventRunId = null
+                _liveToolSteps.value = emptyList()
+                _activePlanUi.value = null
+                synchronized(sessionHistory) { sessionHistory.clear() }
+                _messages.value = emptyList()
+                _activeConversationId.value = null
+                _activeConversationTitle.value = null
+            } else {
+                boundProviderFingerprint = provider.providerFingerprint
+            }
         }
 
         val isInitialLocalProvider = provider.capabilities.kind == ModelProviderKind.LOCAL

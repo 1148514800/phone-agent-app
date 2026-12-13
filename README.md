@@ -1,6 +1,6 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3.9.1 — Phone Agent `v0.4.9.1` (`versionCode=20`): Autonomous Agent Reliability & Security Closure.** Hardens Phase 3.9 autonomous planning/execution with an AES-256-GCM encrypted operation-level persistence ledger (`autonomous_operation_records`, Room `v5` `MIGRATION_4_5`) closing the write-to-checkpoint crash window (`CONFIRMED_SUCCESS` persisted before clearing `PendingWriteJournal`), logical-task-level monotonic idempotency keys (`pt2-<40hex>`), fail-closed `CheckpointRecoveryValidator` (rejecting legacy `v1` checkpoints, cross-provider/rotated-credential reuse, expired one-time consents, revoked egress/memory, and missing/drifted APP `instanceGeneration`), deleted-checkpoint tombstones, business-evidence `GoalVerifier`, structured untrusted `StepArtifact` context, real mid-run `Fast -> Slow` escalation, active-only budget accounting, and a reproducible `RealCloudLlmBenchmarkTest` entry (`./scripts/run-real-llm-benchmark.sh`). See [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), and [`docs/PHASE3_9_1_REPORT.md`](docs/PHASE3_9_1_REPORT.md).
+**Phase 3.9.2 — Phone Agent `v0.4.9.2` (`versionCode=21`): Final Autonomous Agent Reliability Closure.** Completes the Phase 3.9.x autonomous-agent closure with: (1) fail-closed `AutonomousOperationLedger` reads (`LedgerReadResult` distinguishing empty vs. DB read error vs. AES-GCM corruption/integrity failure, zero silent `mapNotNull`/`emptyList`/`null`, `OPERATION_LEDGER_UNAVAILABLE` blocking writes & recovery while preserving `PendingWriteJournal`, terminal `CONFIRMED_SUCCESS` protection); (2) unified privacy-safe execution evidence projection (`StepArtifactManager`) blocking unauthorized `businessObjectId`, `businessRevision`, private content, conflict/error details, and derived summaries from all cloud HTTP request bodies (verified `0` marker leaks via real loopback HTTP Trap); (3) legitimate identical-args multi-write support (same step, distinct planned steps within explicit user count, or explicit duplicate-warning confirmation) while strictly blocking replan/recovery/uncertain-write duplicates (`DUPLICATE_WRITE_PREVENTED`); (4) accurate `GoalVerifier` & `PlanValidator` (`CREATE`/`UPDATE`/`DELETE`/`READ` & `WRITE`/`DESTRUCTIVE` separation, targeted APP/tool matching, canonical deduplication + 1:1 exclusive evidence assignment, Fast Path verification even without write permissions, replan immutable-requirement guard); and (5) tightened 7-scenario `RealCloudLlmBenchmarkTest` + independent `BenchmarkEvaluator` + structured JSON/Markdown reporting (`./scripts/run-real-llm-benchmark.sh`). See [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), and [`docs/PHASE3_9_2_REPORT.md`](docs/PHASE3_9_2_REPORT.md).
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -36,7 +36,7 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.9.1, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.4.9.2, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
@@ -72,7 +72,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.4.9.1`, `versionCode=20`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.4.9.2`, `versionCode=21`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
@@ -177,7 +177,9 @@ Interactive Phase 1 walkthrough:
 - [Phase 3.8 (`v0.4.8`) Mobile Productization & Legacy Security Closure Report](docs/PHASE3_8_REPORT.md)
 - [Phase 3.8.1 (`v0.4.8.1`) Mobile MVP Final Delivery & Security Acceptance Report](docs/PHASE3_8_1_REPORT.md)
 - [Phase 3.8.3 (`v0.4.8.3`) Permission Revocation Reliability & Legacy Authorization Migration Report](docs/PHASE3_8_3_REPORT.md)
-- [Autonomous Planning & Intelligent Execution Agent Architecture (`v0.4.9`)](docs/AUTONOMOUS_AGENT.md)
+- [Autonomous Planning & Intelligent Execution Agent Architecture (`v0.4.9.2`)](docs/AUTONOMOUS_AGENT.md)
 - [Phase 3.9 (`v0.4.9`) Autonomous Agent Acceptance & Benchmark Report](docs/PHASE3_9_REPORT.md)
-- [User Installation & Setup Guide (`v0.4.9`)](docs/USER_GUIDE.md)
+- [Phase 3.9.1 (`v0.4.9.1`) Autonomous Agent Reliability & Security Closure Report](docs/PHASE3_9_1_REPORT.md)
+- [Phase 3.9.2 (`v0.4.9.2`) Final Autonomous Agent Reliability Closure Report](docs/PHASE3_9_2_REPORT.md)
+- [User Installation & Setup Guide (`v0.4.9.2`)](docs/USER_GUIDE.md)
 - [Physical Android Phone Self-Acceptance Guide (`v0.4.8.1`)](docs/DEVICE_ACCEPTANCE_GUIDE.md)

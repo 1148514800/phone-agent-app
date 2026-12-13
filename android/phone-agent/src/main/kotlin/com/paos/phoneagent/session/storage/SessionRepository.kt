@@ -6,7 +6,10 @@ import com.paos.agent.core.autonomous.AutonomousOperationLedger
 import com.paos.agent.core.autonomous.AutonomousOperationRecord
 import com.paos.agent.core.autonomous.AutonomousOperationState
 import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
+import com.paos.agent.core.autonomous.LedgerErrorKind
+import com.paos.agent.core.autonomous.LedgerReadResult
 import com.paos.protocol.AapCodec
+import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -167,18 +170,50 @@ class SessionRepository(
     }
 
     /**
-     * Phase 3.9.1 P1-01: Encrypted Room-backed [AutonomousOperationLedger] stored in `paos_sessions.db` v5.
-     * Never stores plaintext private arguments or tool bodies — full payload is AES-256-GCM encrypted with AAD.
+     * Phase 3.9.1 / 3.9.2 P1-01: Fail-closed encrypted Room-backed [AutonomousOperationLedger]
+     * stored in `paos_sessions.db` v5.
+     *
+     * Security invariants:
+     * - Never converts SQLite/IO exceptions or decryption/integrity failures into empty lists or null.
+     * - Verifies row metadata (`taskId`, `logicalOperationId`, `state`, `idempotencyKey`) against the
+     *   authenticated AES-256-GCM payload so corrupted/tampered rows fail closed (`DECRYPTION_OR_CORRUPTION`).
+     * - Refuses any state transition that would downgrade or overwrite an already `CONFIRMED_SUCCESS` record.
      */
     fun createOperationLedger(): AutonomousOperationLedger = object : AutonomousOperationLedger {
         private fun opKey(taskId: String, logicalOperationId: String): String = "$taskId|$logicalOperationId"
         private fun opAad(taskId: String, logicalOperationId: String): String = "op:$taskId:$logicalOperationId"
 
-        private fun decryptOp(entity: AutonomousOperationEntity): AutonomousOperationRecord? {
-            val plain = cipher.decrypt(entity.encryptedPayload, opAad(entity.taskId, entity.logicalOperationId)) ?: return null
-            return runCatching {
+        private fun decryptOpStrict(entity: AutonomousOperationEntity): LedgerReadResult<AutonomousOperationRecord> {
+            val plain = try {
+                cipher.decrypt(entity.encryptedPayload, opAad(entity.taskId, entity.logicalOperationId))
+            } catch (e: Exception) {
+                return LedgerReadResult.Failure(
+                    LedgerErrorKind.DECRYPTION_OR_CORRUPTION,
+                    "Operation ledger decryption threw for '${entity.logicalOperationId}': ${e.javaClass.simpleName}"
+                )
+            } ?: return LedgerReadResult.Failure(
+                LedgerErrorKind.DECRYPTION_OR_CORRUPTION,
+                "Operation ledger record '${entity.logicalOperationId}' failed AES-GCM decryption"
+            )
+            val decoded = try {
                 AapCodec.json.decodeFromString(AutonomousOperationRecord.serializer(), plain)
-            }.getOrNull()
+            } catch (e: Exception) {
+                return LedgerReadResult.Failure(
+                    LedgerErrorKind.DECRYPTION_OR_CORRUPTION,
+                    "Operation ledger record '${entity.logicalOperationId}' JSON corrupted: ${e.javaClass.simpleName}"
+                )
+            }
+            if (decoded.taskId != entity.taskId ||
+                decoded.logicalOperationId != entity.logicalOperationId ||
+                decoded.idempotencyKey != entity.idempotencyKey ||
+                decoded.state.name != entity.state
+            ) {
+                return LedgerReadResult.Failure(
+                    LedgerErrorKind.DECRYPTION_OR_CORRUPTION,
+                    "Operation ledger integrity mismatch between row metadata and authenticated payload for '${entity.logicalOperationId}'"
+                )
+            }
+            return LedgerReadResult.Success(decoded)
         }
 
         private fun toEntity(rec: AutonomousOperationRecord): AutonomousOperationEntity {
@@ -201,15 +236,22 @@ class SessionRepository(
         }
 
         override suspend fun recordPrepared(record: AutonomousOperationRecord): Boolean = runCatching {
-            val entity = toEntity(record)
             database.withTransaction {
-                dao.upsertOperationRecord(entity)
+                val existing = dao.getOperationRecord(opKey(record.taskId, record.logicalOperationId))
+                if (existing != null) {
+                    if (existing.state == AutonomousOperationState.CONFIRMED_SUCCESS.name) return@withTransaction false
+                    val dec = decryptOpStrict(existing)
+                    if (dec !is LedgerReadResult.Success || dec.value.state == AutonomousOperationState.CONFIRMED_SUCCESS) {
+                        return@withTransaction false
+                    }
+                }
+                dao.upsertOperationRecord(toEntity(record))
+                true
             }
-            true
         }.getOrDefault(false)
 
         override suspend fun markDispatched(taskId: String, logicalOperationId: String, updatedAtEpochMs: Long): Boolean =
-            updateState(taskId, logicalOperationId) {
+            updateState(taskId, logicalOperationId, allowFromConfirmed = false) {
                 it.copy(state = AutonomousOperationState.DISPATCHED, updatedAtEpochMs = updatedAtEpochMs)
             }
 
@@ -220,14 +262,39 @@ class SessionRepository(
             businessRevision: Int?,
             statusCode: String,
             cloudEgressBlocked: Boolean,
+            dataClassification: DataClassification?,
+            cloudEgressApproved: Boolean,
+            egressGrantKeys: Set<String>,
+            usedOneTimeEgress: Boolean,
             updatedAtEpochMs: Long
-        ): Boolean = updateState(taskId, logicalOperationId) {
+        ): Boolean = updateState(taskId, logicalOperationId, allowFromConfirmed = true) {
             it.copy(
                 state = AutonomousOperationState.CONFIRMED_SUCCESS,
                 businessObjectId = businessObjectId ?: it.businessObjectId,
                 businessRevision = businessRevision ?: it.businessRevision,
                 statusCode = statusCode,
                 cloudEgressBlocked = cloudEgressBlocked,
+                dataClassification = dataClassification ?: it.dataClassification,
+                cloudEgressApproved = cloudEgressApproved || it.cloudEgressApproved,
+                egressGrantKeys = it.egressGrantKeys + egressGrantKeys,
+                usedOneTimeEgress = it.usedOneTimeEgress || usedOneTimeEgress,
+                updatedAtEpochMs = updatedAtEpochMs
+            )
+        }
+
+        override suspend fun markEgressDecision(
+            taskId: String,
+            logicalOperationId: String,
+            approved: Boolean,
+            egressGrantKeys: Set<String>,
+            usedOneTimeEgress: Boolean,
+            updatedAtEpochMs: Long
+        ): Boolean = updateState(taskId, logicalOperationId, allowFromConfirmed = true) {
+            it.copy(
+                cloudEgressBlocked = !approved,
+                cloudEgressApproved = approved,
+                egressGrantKeys = if (approved) it.egressGrantKeys + egressGrantKeys else emptySet(),
+                usedOneTimeEgress = approved && usedOneTimeEgress,
                 updatedAtEpochMs = updatedAtEpochMs
             )
         }
@@ -237,7 +304,7 @@ class SessionRepository(
             logicalOperationId: String,
             statusCode: String,
             updatedAtEpochMs: Long
-        ): Boolean = updateState(taskId, logicalOperationId) {
+        ): Boolean = updateState(taskId, logicalOperationId, allowFromConfirmed = false) {
             it.copy(
                 state = AutonomousOperationState.DEFINITELY_FAILED,
                 statusCode = statusCode,
@@ -250,7 +317,7 @@ class SessionRepository(
             logicalOperationId: String,
             statusCode: String,
             updatedAtEpochMs: Long
-        ): Boolean = updateState(taskId, logicalOperationId) {
+        ): Boolean = updateState(taskId, logicalOperationId, allowFromConfirmed = false) {
             it.copy(
                 state = AutonomousOperationState.OUTCOME_UNKNOWN,
                 statusCode = statusCode,
@@ -261,44 +328,94 @@ class SessionRepository(
         private suspend fun updateState(
             taskId: String,
             logicalOperationId: String,
+            allowFromConfirmed: Boolean,
             transform: (AutonomousOperationRecord) -> AutonomousOperationRecord
         ): Boolean = runCatching {
             database.withTransaction {
                 val existingEntity = dao.getOperationRecord(opKey(taskId, logicalOperationId)) ?: return@withTransaction false
-                val existing = decryptOp(existingEntity) ?: return@withTransaction false
+                val decoded = decryptOpStrict(existingEntity)
+                if (decoded !is LedgerReadResult.Success) return@withTransaction false
+                val existing = decoded.value
+                if (!allowFromConfirmed && existing.state == AutonomousOperationState.CONFIRMED_SUCCESS) {
+                    return@withTransaction false
+                }
                 val updated = transform(existing)
                 dao.upsertOperationRecord(toEntity(updated))
                 true
             }
         }.getOrDefault(false)
 
-        override suspend fun findByLogicalOperationId(taskId: String, logicalOperationId: String): AutonomousOperationRecord? {
-            val entity = dao.getOperationRecord(opKey(taskId, logicalOperationId)) ?: return null
-            return decryptOp(entity)
+        override suspend fun findByLogicalOperationId(
+            taskId: String,
+            logicalOperationId: String
+        ): LedgerReadResult<AutonomousOperationRecord?> = try {
+            val entity = dao.getOperationRecord(opKey(taskId, logicalOperationId))
+            if (entity == null) {
+                LedgerReadResult.Success(null)
+            } else {
+                decryptOpStrict(entity)
+            }
+        } catch (e: Exception) {
+            LedgerReadResult.Failure(LedgerErrorKind.READ_ERROR, "Operation ledger query failed: ${e.javaClass.simpleName}")
         }
 
-        override suspend fun findByIdempotencyKey(idempotencyKey: String): AutonomousOperationRecord? {
-            val entity = dao.getOperationRecordByIdempotencyKey(idempotencyKey) ?: return null
-            return decryptOp(entity)
+        override suspend fun findByIdempotencyKey(idempotencyKey: String): LedgerReadResult<AutonomousOperationRecord?> = try {
+            val entity = dao.getOperationRecordByIdempotencyKey(idempotencyKey)
+            if (entity == null) {
+                LedgerReadResult.Success(null)
+            } else {
+                decryptOpStrict(entity)
+            }
+        } catch (e: Exception) {
+            LedgerReadResult.Failure(LedgerErrorKind.READ_ERROR, "Operation ledger key lookup failed: ${e.javaClass.simpleName}")
         }
 
-        override suspend fun findConfirmedDuplicate(
+        override suspend fun findConfirmedDuplicates(
             taskId: String,
             targetGrantScopeKey: String,
             aapToolName: String,
             canonicalArgsHash: String
-        ): AutonomousOperationRecord? {
-            val entity = dao.findConfirmedDuplicateOperation(
-                taskId = taskId,
-                targetGrantScopeKey = targetGrantScopeKey,
-                aapToolName = aapToolName,
-                canonicalArgsHash = canonicalArgsHash
-            ) ?: return null
-            return decryptOp(entity)
+        ): LedgerReadResult<List<AutonomousOperationRecord>> {
+            return try {
+                // Also verify ALL rows for this task decrypt cleanly so a corrupted confirmed row can never be missed!
+                val allEntities = dao.listOperationRecordsForTask(taskId)
+                val matches = mutableListOf<AutonomousOperationRecord>()
+                for (entity in allEntities) {
+                    when (val dec = decryptOpStrict(entity)) {
+                        is LedgerReadResult.Failure -> return dec
+                        is LedgerReadResult.Success -> {
+                            val rec = dec.value
+                            if (rec.state == AutonomousOperationState.CONFIRMED_SUCCESS &&
+                                rec.targetGrantScopeKey == targetGrantScopeKey &&
+                                rec.aapToolName == aapToolName &&
+                                rec.canonicalArgsHash == canonicalArgsHash
+                            ) {
+                                matches.add(rec)
+                            }
+                        }
+                    }
+                }
+                LedgerReadResult.Success(matches)
+            } catch (e: Exception) {
+                LedgerReadResult.Failure(LedgerErrorKind.READ_ERROR, "Operation ledger duplicate scan failed: ${e.javaClass.simpleName}")
+            }
         }
 
-        override suspend fun listForTask(taskId: String): List<AutonomousOperationRecord> =
-            dao.listOperationRecordsForTask(taskId).mapNotNull { decryptOp(it) }
+        override suspend fun listForTask(taskId: String): LedgerReadResult<List<AutonomousOperationRecord>> {
+            return try {
+                val entities = dao.listOperationRecordsForTask(taskId)
+                val result = ArrayList<AutonomousOperationRecord>(entities.size)
+                for (entity in entities) {
+                    when (val dec = decryptOpStrict(entity)) {
+                        is LedgerReadResult.Failure -> return dec
+                        is LedgerReadResult.Success -> result.add(dec.value)
+                    }
+                }
+                LedgerReadResult.Success(result)
+            } catch (e: Exception) {
+                LedgerReadResult.Failure(LedgerErrorKind.READ_ERROR, "Operation ledger task listing failed: ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     private fun decryptCheckpoint(entity: AutonomousCheckpointEntity): AutonomousTaskCheckpoint? {

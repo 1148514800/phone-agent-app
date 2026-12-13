@@ -954,7 +954,10 @@ class Phase39AutonomousAgentBenchmarkTest {
         assertEquals(TaskExecutionPath.FAST, res.executionPath)
         assertEquals("LOCAL_MODEL_FAST_PATH_ONLY", res.routingReasonCode)
         assertEquals(0, cloudHits.get())
-        assertEquals(GoalVerificationStatus.COMPLETED, res.verification.status)
+        // Phase 3.9.2 P1-04 #10: Prompt asked to schedule a calendar meeting, but local model has supportsWriteTools=false;
+        // MUST honestly report non-COMPLETED (WAITING_USER / REQUIRED_PERMISSION_OR_TOOL_UNAVAILABLE) rather than fake COMPLETED!
+        assertEquals(GoalVerificationStatus.WAITING_USER, res.verification.status)
+        assertEquals("REQUIRED_PERMISSION_OR_TOOL_UNAVAILABLE", res.verification.unverifiedReasonCode)
     }
 
     // ---------- Benchmark Scenario 14: Dynamic Synthetic New APP (Zero Hardcoded Planner Changes) ----------
