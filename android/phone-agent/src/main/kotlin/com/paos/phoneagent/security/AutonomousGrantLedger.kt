@@ -12,7 +12,7 @@ import com.paos.gateway.TrustedAppIdentity
 import com.paos.memory.MemoryGrantScope
 import com.paos.memory.MemoryPolicy
 import com.paos.memory.MemoryRepository
-import java.security.MessageDigest
+import com.paos.protocol.sha256Utf8
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -116,8 +116,7 @@ class AutonomousGrantLedger(
     internal var onBeforeRevokeKeyForTests: ((String) -> Unit)? = null
     internal var migrationCheckpointForTests: ((String) -> Unit)? = null
 
-    private fun digest(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
-        .joinToString("") { "%02x".format(it) }
+    private fun digest(value: String) = sha256Utf8(value)
 
     private fun load(): AutonomousLedgerState = runCatching {
         val raw = prefs?.getString(KEY_LEDGER_STATE, null)

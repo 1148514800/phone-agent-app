@@ -16,7 +16,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 class LocalizationResourcesIntegrityTest {
 
     private fun resolveRepoRoot(): File {
-        var dir = File(System.getProperty("user.dir")).canonicalFile
+        var dir = File(".").canonicalFile
         repeat(6) {
             if (File(dir, "settings.gradle.kts").exists()) return dir
             dir = dir.parentFile ?: return dir

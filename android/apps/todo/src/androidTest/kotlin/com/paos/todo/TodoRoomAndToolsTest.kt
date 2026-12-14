@@ -122,7 +122,11 @@ class TodoRoomAndToolsTest {
 
         val listHigh = client.callTool(fullCaller, "todo.list", buildJsonObject { put("priority", "high"); put("dueDate", "2026-12-01") })
         assertTrue(listHigh.isSuccess)
-        assertEquals(1, listHigh.result!!["output"]!!.jsonObject["items"]!!.jsonArray.size)
+        val high = listHigh.result!!["output"]!!.jsonObject
+        assertEquals(1, high.getValue("items").jsonArray.size)
+        assertEquals(1, high.getValue("totalCount").jsonPrimitive.int)
+        assertEquals(2, high.getValue("pendingCount").jsonPrimitive.int)
+        assertEquals(0, high.getValue("completedCount").jsonPrimitive.int)
 
         // Pagination check
         val page1 = client.callTool(fullCaller, "todo.list", buildJsonObject { put("limit", 1); put("offset", 0) })

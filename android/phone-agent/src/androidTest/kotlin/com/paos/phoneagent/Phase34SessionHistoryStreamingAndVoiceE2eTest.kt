@@ -17,12 +17,12 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.PersistedPendingWriteSummary
 import com.paos.locale.AppLanguageOption
 import com.paos.locale.AppLocaleManager
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.phoneagent.session.storage.SessionDatabase
+import com.paos.phoneagent.ui.ExecutionAuthorityLevel
 import com.paos.phoneagent.ui.MainActivity
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
@@ -35,6 +35,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -66,9 +67,15 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
 
+    private val app get() = composeRule.activity.application as PhoneAgentApplication
+
+    @Before
+    fun requireApproval(): Unit = runBlocking {
+        app.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.STANDARD).getOrThrow()
+    }
+
     @After
     fun cleanup() {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PhoneAgentApplication
         app.pendingWriteJournal.clear()
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             AppLocaleManager.applyOption(AppLanguageOption.FOLLOW_SYSTEM)
@@ -77,21 +84,23 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
 
     @Test
     fun test1StrictTriAppJointPlanningOverRealSseStreamingVerifiesToolOutputsAndDatabases() {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PhoneAgentApplication
         val zone = ZoneId.systemDefault()
-        val planDate = LocalDate.now(zone).plusDays(7)
+        val planDate = runBlocking {
+            app.grantFirstPartyReadWriteForTest()
+            app.emptyCalendarDay(zone, 7)
+        }
         val isoFmt = DateTimeFormatter.ISO_OFFSET_DATE_TIME
-        val dayStart = ZonedDateTime.of(planDate.year, planDate.monthValue, planDate.dayOfMonth, 0, 0, 0, 0, zone).format(isoFmt)
-        val dayEnd = ZonedDateTime.of(planDate.plusDays(1).year, planDate.plusDays(1).monthValue, planDate.plusDays(1).dayOfMonth, 0, 0, 0, 0, zone).format(isoFmt)
+        fun at(hour: Int) = planDate.atTime(hour, 0).atZone(zone).format(isoFmt)
+        val dayStart = planDate.atStartOfDay(zone).format(isoFmt)
+        val dayEnd = planDate.plusDays(1).atStartOfDay(zone).format(isoFmt)
+        val existStart = at(10)
+        val existEnd = at(11)
+        val slot1Start = existEnd
+        val slot1End = at(12)
+        val slot2Start = at(14)
+        val slot2End = at(15)
 
-        val existStart = ZonedDateTime.of(planDate.year, planDate.monthValue, planDate.dayOfMonth, 10, 0, 0, 0, zone).format(isoFmt)
-        val existEnd = ZonedDateTime.of(planDate.year, planDate.monthValue, planDate.dayOfMonth, 11, 0, 0, 0, zone).format(isoFmt)
-        val slot1Start = ZonedDateTime.of(planDate.year, planDate.monthValue, planDate.dayOfMonth, 11, 0, 0, 0, zone).format(isoFmt)
-        val slot1End = ZonedDateTime.of(planDate.year, planDate.monthValue, planDate.dayOfMonth, 12, 0, 0, 0, zone).format(isoFmt)
-        val slot2Start = ZonedDateTime.of(planDate.year, planDate.monthValue, planDate.dayOfMonth, 14, 0, 0, 0, zone).format(isoFmt)
-        val slot2End = ZonedDateTime.of(planDate.year, planDate.monthValue, planDate.dayOfMonth, 15, 0, 0, 0, zone).format(isoFmt)
-
-        val suffix = System.currentTimeMillis().toString().takeLast(5)
+        val suffix = System.currentTimeMillis().toString()
         val projectNoteTitle = "Project_Alpha_Brief_$suffix"
         val projectNoteSecretBody = "PROJECT_ALPHA_BODY_MILESTONE_SHIP_V044_$suffix"
         val highTodoTitle = "Alpha_High_Priority_Design_$suffix"
@@ -106,17 +115,6 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
         var lowTodoId = ""
 
         runBlocking {
-            app.gateway.rescanApps()
-            val notes = app.gateway.apps.value.first { it.appId == "paos.notes" }
-            val todo = app.gateway.apps.value.first { it.appId == "paos.todo" }
-            val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
-            app.userSetLocalAppPermission(notes.identity, "notes.read", true).getOrThrow()
-            app.userSetLocalAppPermission(notes.identity, "notes.write", true).getOrThrow()
-            app.userSetLocalAppPermission(todo.identity, "todo.read", true).getOrThrow()
-            app.userSetLocalAppPermission(todo.identity, "todo.write", true).getOrThrow()
-            app.userSetLocalAppPermission(cal.identity, "calendar.read", true).getOrThrow()
-            app.userSetLocalAppPermission(cal.identity, "calendar.write", true).getOrThrow()
-
             val nRes = app.gateway.callTool(
                 "paos.notes",
                 "notes.create",
@@ -129,7 +127,7 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
             val tHigh = app.gateway.callTool(
                 "paos.todo",
                 "todo.create",
-                buildJsonObject { put("title", highTodoTitle); put("priority", "high") },
+                buildJsonObject { put("title", highTodoTitle); put("priority", "high"); put("dueDate", planDate.toString()) },
                 idempotencyKey = "p34-seed-thigh-$suffix"
             )
             assertTrue(tHigh.envelope.isSuccess)
@@ -138,7 +136,7 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
             val tLow = app.gateway.callTool(
                 "paos.todo",
                 "todo.create",
-                buildJsonObject { put("title", lowTodoTitle); put("priority", "low") },
+                buildJsonObject { put("title", lowTodoTitle); put("priority", "low"); put("dueDate", planDate.toString()) },
                 idempotencyKey = "p34-seed-tlow-$suffix"
             )
             assertTrue(tLow.envelope.isSuccess)
@@ -171,7 +169,7 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
             when (turn.incrementAndGet()) {
                 1 -> 200 to sseToolCalls(
                     """{"id":"s1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"p34-n-list","type":"function","function":{"name":"notes__list","arguments":"{\"limit\":20}"}}]},"finish_reason":null}]}""",
-                    """{"id":"s1","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"p34-t-list","type":"function","function":{"name":"todo__list","arguments":"{\"status\":\"pending\",\"limit\":20}"}}]},"finish_reason":null}]}""",
+                    """{"id":"s1","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"p34-t-list","type":"function","function":{"name":"todo__list","arguments":"{\"status\":\"pending\",\"dueDate\":\"$planDate\"}"}}]},"finish_reason":null}]}""",
                     """{"id":"s1","choices":[{"index":0,"delta":{"tool_calls":[{"index":2,"id":"p34-c-list","type":"function","function":{"name":"calendar__list","arguments":"{\"rangeStart\":\"$dayStart\",\"rangeEnd\":\"$dayEnd\"}"}}]},"finish_reason":"tool_calls"}]}"""
                 )
                 2 -> {
@@ -219,16 +217,9 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
                 streamingEnabled = true
             )
             app.modelConfigStore.saveConfig(cfg, newApiKey = "sk-p34-triapp-secret")
-            val fp = cfg.computeFingerprint()
-            val notes = app.gateway.apps.value.first { it.appId == "paos.notes" }
-            val todo = app.gateway.apps.value.first { it.appId == "paos.todo" }
-            val cal = app.gateway.apps.value.first { it.appId == "paos.calendar" }
             runBlocking {
                 app.userRevokeAllCloudEgress().getOrThrow()
-                listOf(notes, todo, cal).forEach { a ->
-                    app.userSetCloudEgress(a.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
-                    app.userSetCloudEgress(a.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY, true).getOrThrow()
-                }
+                app.grantFirstPartyEgressForTest(cfg.computeFingerprint())
             }
             app.sessionController.startNewChat()
 
@@ -268,8 +259,8 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
                 assertEquals("All 3 events (existing + 2 new) must exist in Calendar DB", 3, our3.size)
                 // Pairwise zero overlap check using half-open [start, end)
                 val intervals = our3.map {
-                    Instant.parse(ZonedDateTime.parse(it["startAt"]!!.jsonPrimitive.content).toInstant().toString()).toEpochMilli() to
-                        Instant.parse(ZonedDateTime.parse(it["endAt"]!!.jsonPrimitive.content).toInstant().toString()).toEpochMilli()
+                    ZonedDateTime.parse(it["startAt"]!!.jsonPrimitive.content).toInstant().toEpochMilli() to
+                        ZonedDateTime.parse(it["endAt"]!!.jsonPrimitive.content).toInstant().toEpochMilli()
                 }
                 for (i in intervals.indices) {
                     for (j in i + 1 until intervals.size) {
@@ -299,16 +290,15 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
 
     @Test
     fun test2BusinessRejectedWithDeniedEgressEncryptedSqliteAuditHistoryLifecycleAndJournalIsolation() {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PhoneAgentApplication
         val zone = ZoneId.systemDefault()
         val conflictDay = LocalDate.now(zone).plusDays(9)
         val isoFmt = DateTimeFormatter.ISO_OFFSET_DATE_TIME
-        val slotStart = ZonedDateTime.of(conflictDay.year, conflictDay.monthValue, conflictDay.dayOfMonth, 15, 0, 0, 0, zone).format(isoFmt)
-        val slotEnd = ZonedDateTime.of(conflictDay.year, conflictDay.monthValue, conflictDay.dayOfMonth, 16, 0, 0, 0, zone).format(isoFmt)
-        val dayStart = ZonedDateTime.of(conflictDay.year, conflictDay.monthValue, conflictDay.dayOfMonth, 0, 0, 0, 0, zone).format(isoFmt)
-        val dayEnd = ZonedDateTime.of(conflictDay.plusDays(1).year, conflictDay.plusDays(1).monthValue, conflictDay.plusDays(1).dayOfMonth, 0, 0, 0, 0, zone).format(isoFmt)
+        val slotStart = conflictDay.atTime(15, 0).atZone(zone).format(isoFmt)
+        val slotEnd = conflictDay.atTime(16, 0).atZone(zone).format(isoFmt)
+        val dayStart = conflictDay.atStartOfDay(zone).format(isoFmt)
+        val dayEnd = conflictDay.plusDays(1).atStartOfDay(zone).format(isoFmt)
 
-        val suffix = System.currentTimeMillis().toString().takeLast(5)
+        val suffix = System.currentTimeMillis().toString()
         val uniqueUserSecret = "PRIVATE_CHAT_BODY_SECRET_TOKEN_$suffix"
         val blockingTitle = "Blocking_Slot_$suffix"
         val rejectedTitle = "Should_Not_Be_Created_$suffix"
@@ -470,7 +460,6 @@ class Phase34SessionHistoryStreamingAndVoiceE2eTest {
 
     @Test
     fun test3ImeDraftRequiresExplicitSendAndNoMicrophonePermission() {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PhoneAgentApplication
         val info = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
         assertFalse(Manifest.permission.RECORD_AUDIO in info.requestedPermissions.orEmpty())
         app.sessionController.startNewChat()

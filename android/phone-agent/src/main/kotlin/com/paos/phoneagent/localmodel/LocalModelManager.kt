@@ -10,6 +10,7 @@ import android.os.StatFs
 import android.provider.OpenableColumns
 import com.paos.agent.core.DefaultModelRoutingPolicy
 import com.paos.agent.core.ModelRoutingMode
+import com.paos.protocol.lowerHex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -499,7 +500,7 @@ class LocalModelManager(
                 )
             }
 
-            val fullSha256Hex = digest.digest().joinToString("") { "%02x".format(it) }
+            val fullSha256Hex = digest.digest().lowerHex()
             val normalizedExpectedSha = expectedSha256Hex?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
             val verificationLevel = if (normalizedExpectedSha != null) {
                 if (fullSha256Hex != normalizedExpectedSha) {
@@ -1125,7 +1126,7 @@ class LocalModelManager(
                     digest.update(buf, 0, read)
                 }
             }
-            return digest.digest().joinToString("") { "%02x".format(it) }
+            return digest.digest().lowerHex()
         }
 
         internal fun validateModelHeaderFromFile(file: File, extension: String): String? {

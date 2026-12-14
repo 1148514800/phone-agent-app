@@ -96,94 +96,31 @@ class ScheduleCalculator(
         val zone = validateIanaZone(timeZone)
         val targetTime = parseLocalTime(localTime)
         val afterInstant = Instant.ofEpochMilli(afterEpochMs)
-        val zonedAfter = afterInstant.atZone(zone)
-        val skipped = mutableListOf<SkippedDstOccurrence>()
-
-        return when (scheduleType) {
-            ScheduleType.ONCE -> {
-                val date = parseLocalDate(
-                    requireNotNull(onceDateIso) { "ONCE schedule requires onceDateIso (YYYY-MM-DD)" }
-                )
-                val resolved = resolveSingleWallClock(date, targetTime, zone)
-                if (resolved == null) {
-                    skipped.add(
-                        SkippedDstOccurrence(
-                            localDateTimeIso = LocalDateTime.of(date, targetTime).toString(),
-                            timeZone = zone.id,
-                            reason = DST_GAP_REASON
-                        )
-                    )
-                    NextTriggerResult(nextTriggerAtEpochMs = null, skippedDstOccurrences = skipped)
-                } else {
-                    val triggerMs = resolved.toInstant().toEpochMilli()
-                    val isEligible = if (inclusive) triggerMs >= afterEpochMs else triggerMs > afterEpochMs
-                    NextTriggerResult(
-                        nextTriggerAtEpochMs = if (isEligible) triggerMs else null,
-                        skippedDstOccurrences = skipped
-                    )
-                }
-            }
-            ScheduleType.DAILY -> {
-                var candidateDate = zonedAfter.toLocalDate()
-                for (dayOffset in 0..MAX_SEARCH_DAYS) {
-                    val date = candidateDate.plusDays(dayOffset.toLong())
-                    val resolved = resolveSingleWallClock(date, targetTime, zone)
-                    if (resolved == null) {
-                        val approxInstant = LocalDateTime.of(date, targetTime)
-                            .atOffset(zone.rules.getStandardOffset(afterInstant))
-                            .toInstant()
-                        if (approxInstant.toEpochMilli() > afterEpochMs - 2 * 3600_000L) {
-                            skipped.add(
-                                SkippedDstOccurrence(
-                                    localDateTimeIso = LocalDateTime.of(date, targetTime).toString(),
-                                    timeZone = zone.id,
-                                    reason = DST_GAP_REASON
-                                )
-                            )
-                        }
-                        continue
-                    }
-                    val triggerMs = resolved.toInstant().toEpochMilli()
-                    val isEligible = if (inclusive) triggerMs >= afterEpochMs else triggerMs > afterEpochMs
-                    if (isEligible) {
-                        return NextTriggerResult(nextTriggerAtEpochMs = triggerMs, skippedDstOccurrences = skipped)
-                    }
-                }
-                NextTriggerResult(nextTriggerAtEpochMs = null, skippedDstOccurrences = skipped)
-            }
-            ScheduleType.WEEKLY -> {
-                require(daysOfWeek.isNotEmpty() && daysOfWeek.all { it in 1..7 }) {
-                    "WEEKLY schedule requires at least one valid ISO day of week (1..7)"
-                }
-                val startDate = zonedAfter.toLocalDate()
-                for (dayOffset in 0..MAX_SEARCH_DAYS) {
-                    val date = startDate.plusDays(dayOffset.toLong())
-                    if (date.dayOfWeek.value !in daysOfWeek) continue
-                    val resolved = resolveSingleWallClock(date, targetTime, zone)
-                    if (resolved == null) {
-                        val approxInstant = LocalDateTime.of(date, targetTime)
-                            .atOffset(zone.rules.getStandardOffset(afterInstant))
-                            .toInstant()
-                        if (approxInstant.toEpochMilli() > afterEpochMs - 2 * 3600_000L) {
-                            skipped.add(
-                                SkippedDstOccurrence(
-                                    localDateTimeIso = LocalDateTime.of(date, targetTime).toString(),
-                                    timeZone = zone.id,
-                                    reason = DST_GAP_REASON
-                                )
-                            )
-                        }
-                        continue
-                    }
-                    val triggerMs = resolved.toInstant().toEpochMilli()
-                    val isEligible = if (inclusive) triggerMs >= afterEpochMs else triggerMs > afterEpochMs
-                    if (isEligible) {
-                        return NextTriggerResult(nextTriggerAtEpochMs = triggerMs, skippedDstOccurrences = skipped)
-                    }
-                }
-                NextTriggerResult(nextTriggerAtEpochMs = null, skippedDstOccurrences = skipped)
-            }
+        val once = scheduleType == ScheduleType.ONCE
+        val weekly = scheduleType == ScheduleType.WEEKLY
+        if (weekly) require(daysOfWeek.isNotEmpty() && daysOfWeek.all { it in 1..7 }) {
+            "WEEKLY schedule requires at least one valid ISO day of week (1..7)"
         }
+        val startDate = if (once) {
+            parseLocalDate(requireNotNull(onceDateIso) { "ONCE schedule requires onceDateIso (YYYY-MM-DD)" })
+        } else afterInstant.atZone(zone).toLocalDate()
+
+        val skipped = mutableListOf<SkippedDstOccurrence>()
+        for (dayOffset in 0..(if (once) 0 else MAX_SEARCH_DAYS)) {
+            val date = startDate.plusDays(dayOffset.toLong())
+            if (weekly && date.dayOfWeek.value !in daysOfWeek) continue
+            val resolved = resolveSingleWallClock(date, targetTime, zone)
+            if (resolved == null) {
+                val local = date.atTime(targetTime)
+                if (once || local.toInstant(zone.rules.getStandardOffset(afterInstant)).isAfter(afterInstant.minusSeconds(7200))) {
+                    skipped.add(SkippedDstOccurrence(local.toString(), zone.id, DST_GAP_REASON))
+                }
+                continue
+            }
+            val trigger = resolved.toInstant().toEpochMilli()
+            if (trigger > afterEpochMs || (inclusive && trigger == afterEpochMs)) return NextTriggerResult(trigger, skipped)
+        }
+        return NextTriggerResult(null, skipped)
     }
 
     /**

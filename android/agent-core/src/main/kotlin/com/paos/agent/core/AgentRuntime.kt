@@ -24,7 +24,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.util.UUID
@@ -363,7 +363,7 @@ class AgentRuntime(
         val hasModelTurnLimit = effectiveMaxModelTurns > 0 && effectiveMaxModelTurns != Int.MAX_VALUE
         val hasToolCallLimit = effectiveMaxToolCalls >= 0 && effectiveMaxToolCalls != Int.MAX_VALUE
         val effectiveMaxRunDurationMs = executionPolicy.maxRunActiveDurationMsOverride
-            ?.coerceIn(1_000L, limits.maxRunActiveDurationMs) ?: limits.maxRunActiveDurationMs
+            ?.coerceAtMost(limits.maxRunActiveDurationMs) ?: limits.maxRunActiveDurationMs
 
         val runId = executionPolicy.runIdOverride?.takeIf { it.isNotBlank() }
             ?: "run-${UUID.randomUUID().toString().take(12)}"
@@ -500,6 +500,7 @@ class AgentRuntime(
                     (!isLocalOnDeviceModel || localSupportsWriteTools || tool.sideEffect == SideEffect.READ_ONLY)
             }
             val registry = ToolRegistry.fromAuthorizedTools(authorizedTools)
+            val modelTools = registry.toModelDefinitions()
             val baseSystemPrompt = AgentSystemPrompt.build(
                 providerName = modelProvider.providerName,
                 modelId = modelProvider.modelId,
@@ -531,6 +532,37 @@ class AgentRuntime(
 
             val workingMessages = mutableListOf<ModelMessage>()
             var userConfirmationsCount = 0
+
+            // Every exit accounts for actual work, including failed or partially executed batches.
+            fun failure(message: String, keepPartial: Boolean = false) = AgentRunResult(
+                runId = runId,
+                finalState = RunState.FAILED,
+                assistantMessage = null,
+                toolRecords = toolRecords.toList(),
+                errorMessage = message,
+                hasUncertainWrite = hasUncertainWrite,
+                pendingWriteRetry = pendingWriteRetry,
+                totalModelTurns = modelTurns,
+                totalToolCalls = toolCallsExecuted,
+                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
+                usedOneTimeEgress = runUsedOneTimeEgress,
+                memoryProvenanceUsed = executionPolicy.memoryProvenanceTokens + priorMemoryTokens,
+                usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
+                partialAssistantText = if (keepPartial) partialTurnText.toString().ifBlank { null } else null,
+                hadSideEffects = hadSideEffects,
+                producedVisibleOutput = producedVisibleOutput,
+                activeElapsedMs = activeElapsedMs,
+                countedModelTurns = newlyBilledModelTurns,
+                userConfirmationsCount = userConfirmationsCount
+            )
+
+            fun timedOut(): AgentRunResult {
+                val message = "Agent run timed out after ${effectiveMaxRunDurationMs}ms of active execution."
+                _status.value = AgentRunStatusSnapshot(runId, RunState.FAILED, hasUncertainWrite = hasUncertainWrite, statusMessage = message)
+                return failure(message)
+            }
+
             workingMessages.add(ModelMessage(role = ChatRole.SYSTEM, content = systemPrompt))
             workingMessages.addAll(trimHistoryMessages(safePrior))
             workingMessages.add(ModelMessage(role = ChatRole.USER, content = userMessage.trim()))
@@ -552,31 +584,12 @@ class AgentRuntime(
                         hasUncertainWrite = hasUncertainWrite,
                         statusMessage = errMsg
                     )
-                    return AgentRunResult(
-                        runId = runId,
-                        finalState = RunState.FAILED,
-                        assistantMessage = null,
-                        toolRecords = toolRecords.toList(),
-                        errorMessage = errMsg,
-                        hasUncertainWrite = hasUncertainWrite,
-                        pendingWriteRetry = pendingWriteRetry,
-                        totalModelTurns = modelTurns,
-                        totalToolCalls = toolCallsExecuted,
-                        usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
-                        egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                        usedOneTimeEgress = runUsedOneTimeEgress,
-                        activeElapsedMs = activeElapsedMs,
-                        countedModelTurns = newlyBilledModelTurns
-                    )
+                    return failure(errMsg)
                 }
 
                 val remainingRunMs = effectiveMaxRunDurationMs - activeElapsedMs
                 if (remainingRunMs <= 0L) {
-                    return failWithBudgetTimeout(
-                        runId, toolRecords, hasUncertainWrite, pendingWriteRetry,
-                        modelTurns, toolCallsExecuted, hasUsage, promptTokensSum, completionTokensSum,
-                        runPersistentGrantsUsed, runUsedOneTimeEgress, activeElapsedMs, newlyBilledModelTurns
-                    )
+                    return timedOut()
                 }
 
                 // Re-verify ALL persistent cloud egress grants relied upon in workingMessages BEFORE every CLOUD model HTTP request!
@@ -593,22 +606,7 @@ class AgentRuntime(
                             hasUncertainWrite = hasUncertainWrite,
                             statusMessage = revokedMsg
                         )
-                        return AgentRunResult(
-                            runId = runId,
-                            finalState = RunState.FAILED,
-                            assistantMessage = null,
-                            toolRecords = toolRecords.toList(),
-                            errorMessage = "CLOUD_EGRESS_REVOKED: $revokedMsg",
-                            hasUncertainWrite = hasUncertainWrite,
-                            pendingWriteRetry = pendingWriteRetry,
-                            totalModelTurns = modelTurns,
-                            totalToolCalls = toolCallsExecuted,
-                            usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
-                            egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                            usedOneTimeEgress = runUsedOneTimeEgress,
-                            activeElapsedMs = activeElapsedMs,
-                            countedModelTurns = newlyBilledModelTurns
-                        )
+                        return failure("CLOUD_EGRESS_REVOKED: $revokedMsg")
                     }
                 }
 
@@ -657,7 +655,7 @@ class AgentRuntime(
                 }
                 val modelRequest = ModelRequest(
                     messages = trimWorkingMessages(workingMessages),
-                    tools = registry.toModelDefinitions(),
+                    tools = modelTools,
                     maxOutputTokens = limits.maxOutputTokens,
                     timeoutMs = modelTurnTimeout,
                     cloudSendRecheck = cloudSendRecheck
@@ -724,25 +722,7 @@ class AgentRuntime(
                             hasUncertainWrite = hasUncertainWrite,
                             statusMessage = safeErr
                         )
-                        return AgentRunResult(
-                            runId = runId,
-                            finalState = RunState.FAILED,
-                            assistantMessage = null,
-                            toolRecords = toolRecords.toList(),
-                            errorMessage = "${modelResult.error.type}: $safeErr",
-                            hasUncertainWrite = hasUncertainWrite,
-                            pendingWriteRetry = pendingWriteRetry,
-                            totalModelTurns = modelTurns,
-                            totalToolCalls = toolCallsExecuted,
-                            usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
-                            egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                            usedOneTimeEgress = runUsedOneTimeEgress,
-                            partialAssistantText = partialTurnText.toString().ifBlank { null },
-                            hadSideEffects = hadSideEffects,
-                            producedVisibleOutput = producedVisibleOutput,
-                            activeElapsedMs = activeElapsedMs,
-                            countedModelTurns = newlyBilledModelTurns
-                        )
+                        return failure("${modelResult.error.type}: $safeErr", keepPartial = true)
                     }
                     is ModelResult.Success -> {
                         emitEvent { ts, seq ->
@@ -774,21 +754,7 @@ class AgentRuntime(
                                     hasUncertainWrite = hasUncertainWrite,
                                     statusMessage = errMsg
                                 )
-                                return AgentRunResult(
-                                    runId = runId,
-                                    finalState = RunState.FAILED,
-                                    assistantMessage = null,
-                                    toolRecords = toolRecords.toList(),
-                                    errorMessage = errMsg,
-                                    hasUncertainWrite = hasUncertainWrite,
-                                    pendingWriteRetry = pendingWriteRetry,
-                                    totalModelTurns = modelTurns,
-                                    totalToolCalls = toolCallsExecuted,
-                                    usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
-                                    egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                                    usedOneTimeEgress = runUsedOneTimeEgress,
-                                    partialAssistantText = partialTurnText.toString().ifBlank { null }
-                                )
+                                return failure(errMsg, keepPartial = true)
                             }
                             val baseAnswer = modelResult.assistantText?.trim().orEmpty()
                             val truncatedSuffix = if (modelResult.finishReason == "length") {
@@ -853,21 +819,7 @@ class AgentRuntime(
                                 hasUncertainWrite = hasUncertainWrite,
                                 statusMessage = errMsg
                             )
-                            return AgentRunResult(
-                                runId = runId,
-                                finalState = RunState.FAILED,
-                                assistantMessage = null,
-                                toolRecords = toolRecords.toList(),
-                                errorMessage = errMsg,
-                                hasUncertainWrite = hasUncertainWrite,
-                                pendingWriteRetry = pendingWriteRetry,
-                                totalModelTurns = modelTurns,
-                                totalToolCalls = toolCallsExecuted,
-                                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
-                                egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                                usedOneTimeEgress = runUsedOneTimeEgress,
-                                partialAssistantText = partialTurnText.toString().ifBlank { null }
-                            )
+                            return failure(errMsg, keepPartial = true)
                         }
 
                         // Reject turns containing duplicate tool_call IDs BEFORE dispatching any tool in the batch
@@ -884,21 +836,7 @@ class AgentRuntime(
                                 hasUncertainWrite = hasUncertainWrite,
                                 statusMessage = errMsg
                             )
-                            return AgentRunResult(
-                                runId = runId,
-                                finalState = RunState.FAILED,
-                                assistantMessage = null,
-                                toolRecords = toolRecords.toList(),
-                                errorMessage = errMsg,
-                                hasUncertainWrite = hasUncertainWrite,
-                                pendingWriteRetry = pendingWriteRetry,
-                                totalModelTurns = modelTurns,
-                                totalToolCalls = toolCallsExecuted,
-                                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
-                                egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                                usedOneTimeEgress = runUsedOneTimeEgress,
-                                partialAssistantText = partialTurnText.toString().ifBlank { null }
-                            )
+                            return failure(errMsg, keepPartial = true)
                         }
 
                         // Append assistant tool_calls turn BEFORE matching TOOL results
@@ -949,20 +887,7 @@ class AgentRuntime(
                                     hasUncertainWrite = hasUncertainWrite,
                                     statusMessage = limitMsg
                                 )
-                                return AgentRunResult(
-                                    runId = runId,
-                                    finalState = RunState.FAILED,
-                                    assistantMessage = null,
-                                    toolRecords = toolRecords.toList(),
-                                    errorMessage = limitMsg,
-                                    hasUncertainWrite = hasUncertainWrite,
-                                    pendingWriteRetry = pendingWriteRetry,
-                                    totalModelTurns = modelTurns,
-                                    totalToolCalls = toolCallsExecuted,
-                                    usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
-                                    egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                                    usedOneTimeEgress = runUsedOneTimeEgress
-                                )
+                                return failure(limitMsg)
                             }
 
                             liveDenial()?.let { denialReason ->
@@ -974,29 +899,12 @@ class AgentRuntime(
                                     hasUncertainWrite = hasUncertainWrite,
                                     statusMessage = errMsg
                                 )
-                                return AgentRunResult(
-                                    runId = runId,
-                                    finalState = RunState.FAILED,
-                                    assistantMessage = null,
-                                    toolRecords = toolRecords.toList(),
-                                    errorMessage = errMsg,
-                                    hasUncertainWrite = hasUncertainWrite,
-                                    pendingWriteRetry = pendingWriteRetry,
-                                    totalModelTurns = modelTurns,
-                                    totalToolCalls = toolCallsExecuted,
-                                    usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
-                                    egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                                    usedOneTimeEgress = runUsedOneTimeEgress
-                                )
+                                return failure(errMsg)
                             }
 
                             val remainingBeforeToolMs = effectiveMaxRunDurationMs - activeElapsedMs
                             if (remainingBeforeToolMs <= 0L) {
-                                return failWithBudgetTimeout(
-                                    runId, toolRecords, hasUncertainWrite, pendingWriteRetry,
-                                    modelTurns, toolCallsExecuted, hasUsage, promptTokensSum, completionTokensSum,
-                                    runPersistentGrantsUsed, runUsedOneTimeEgress, activeElapsedMs, newlyBilledModelTurns
-                                )
+                                return timedOut()
                             }
 
                             toolCallsExecuted += 1
@@ -1431,7 +1339,7 @@ class AgentRuntime(
                                         appId = tool.trustRef.appId,
                                         appName = tool.trustRef.appName,
                                         aapToolName = tool.aapToolName,
-                                        reasonCode = execResult.errorDetails?.get("reason")?.jsonPrimitive?.contentOrNull,
+                                        reasonCode = (execResult.errorDetails?.get("reason") as? JsonPrimitive)?.contentOrNull,
                                         durationMs = execResult.durationMs,
                                         detailsEgressBlocked = cloudEgressBlocked
                                     )
@@ -1531,22 +1439,7 @@ class AgentRuntime(
                 hasUncertainWrite = hasUncertainWrite,
                 statusMessage = limitMsg
             )
-            return AgentRunResult(
-                runId = runId,
-                finalState = RunState.FAILED,
-                assistantMessage = null,
-                toolRecords = toolRecords.toList(),
-                errorMessage = limitMsg,
-                hasUncertainWrite = hasUncertainWrite,
-                pendingWriteRetry = pendingWriteRetry,
-                totalModelTurns = modelTurns,
-                totalToolCalls = toolCallsExecuted,
-                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
-                egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-                usedOneTimeEgress = runUsedOneTimeEgress,
-                activeElapsedMs = activeElapsedMs,
-                countedModelTurns = newlyBilledModelTurns
-            )
+            return failure(limitMsg)
         } catch (_: CancellationException) {
             runCatching { modelProvider.cancelActiveRequest() }
             val committedBeforeCancel = committedLocalWritePendingEgress
@@ -1640,45 +1533,6 @@ class AgentRuntime(
         } finally {
             runMutex.unlock()
         }
-    }
-
-    private fun failWithBudgetTimeout(
-        runId: String,
-        toolRecords: List<ToolExecutionRecord>,
-        hasUncertainWrite: Boolean,
-        pendingWriteRetry: PendingWriteRetry?,
-        modelTurns: Int,
-        toolCallsExecuted: Int,
-        hasUsage: Boolean,
-        promptTokensSum: Int,
-        completionTokensSum: Int,
-        runPersistentGrantsUsed: Set<CloudEgressGrantKey>,
-        runUsedOneTimeEgress: Boolean,
-        activeElapsedMs: Long,
-        countedModelTurns: Int
-    ): AgentRunResult {
-        _status.value = AgentRunStatusSnapshot(
-            runId = runId,
-            state = RunState.FAILED,
-            hasUncertainWrite = hasUncertainWrite,
-            statusMessage = "Run exceeded active timeout (${limits.maxRunActiveDurationMs / 1000}s)"
-        )
-        return AgentRunResult(
-            runId = runId,
-            finalState = RunState.FAILED,
-            assistantMessage = null,
-            toolRecords = toolRecords.toList(),
-            errorMessage = "Agent run timed out after ${limits.maxRunActiveDurationMs / 1000}s of active execution.",
-            hasUncertainWrite = hasUncertainWrite,
-            pendingWriteRetry = pendingWriteRetry,
-            totalModelTurns = modelTurns,
-            totalToolCalls = toolCallsExecuted,
-            usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
-            egressProvenanceUsed = runPersistentGrantsUsed.toSet(),
-            usedOneTimeEgress = runUsedOneTimeEgress,
-            activeElapsedMs = activeElapsedMs,
-            countedModelTurns = countedModelTurns
-        )
     }
 
     private fun filterValidPriorMessages(

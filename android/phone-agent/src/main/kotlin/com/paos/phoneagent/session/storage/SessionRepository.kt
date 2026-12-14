@@ -12,7 +12,7 @@ import com.paos.protocol.AapCodec
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flow
 import java.time.Instant
 
 data class ConversationSummary(
@@ -64,20 +64,29 @@ class SessionRepository(
 ) {
     private val dao = database.sessionDao()
 
-    fun observeConversations(): Flow<List<ConversationSummary>> =
-        dao.observeAllConversations().map { rows ->
-            rows.map { row ->
+    fun observeConversations(): Flow<List<ConversationSummary>> = flow {
+        // A message touches updatedAt, not the title. Reuse only successful decryptions from
+        // the immediately preceding emission of this collector, with identical AAD and ciphertext.
+        var previous = emptyMap<String, Pair<String, String>>()
+        dao.observeAllConversations().collect { rows ->
+            val next = HashMap<String, Pair<String, String>>(rows.size)
+            val summaries = rows.map { row ->
+                val id = row.conversationId
+                val cached = previous[id]?.takeIf { it.first == row.encryptedTitle }
+                    ?: cipher.decrypt(row.encryptedTitle, titleAad(id))?.let { row.encryptedTitle to it }
+                if (cached != null) next[id] = cached
                 ConversationSummary(
-                    conversationId = row.conversationId,
-                    title = cipher.decrypt(row.encryptedTitle, titleAad(row.conversationId))
-                        ?.ifBlank { DEFAULT_FALLBACK_TITLE }
-                        ?: DEFAULT_FALLBACK_TITLE,
+                    conversationId = id,
+                    title = cached?.second?.ifBlank { DEFAULT_FALLBACK_TITLE } ?: DEFAULT_FALLBACK_TITLE,
                     createdAtEpochMs = row.createdAtEpochMs,
                     updatedAtEpochMs = row.updatedAtEpochMs,
                     providerFingerprint = row.providerFingerprint
                 )
             }
+            previous = next
+            emit(summaries)
         }
+    }
 
     suspend fun markInterruptedOnStartup(): Int {
         dao.markInProgressCheckpointsInterrupted()
@@ -375,30 +384,13 @@ class SessionRepository(
             targetGrantScopeKey: String,
             aapToolName: String,
             canonicalArgsHash: String
-        ): LedgerReadResult<List<AutonomousOperationRecord>> {
-            return try {
-                // Also verify ALL rows for this task decrypt cleanly so a corrupted confirmed row can never be missed!
-                val allEntities = dao.listOperationRecordsForTask(taskId)
-                val matches = mutableListOf<AutonomousOperationRecord>()
-                for (entity in allEntities) {
-                    when (val dec = decryptOpStrict(entity)) {
-                        is LedgerReadResult.Failure -> return dec
-                        is LedgerReadResult.Success -> {
-                            val rec = dec.value
-                            if (rec.state == AutonomousOperationState.CONFIRMED_SUCCESS &&
-                                rec.targetGrantScopeKey == targetGrantScopeKey &&
-                                rec.aapToolName == aapToolName &&
-                                rec.canonicalArgsHash == canonicalArgsHash
-                            ) {
-                                matches.add(rec)
-                            }
-                        }
-                    }
-                }
-                LedgerReadResult.Success(matches)
-            } catch (e: Exception) {
-                LedgerReadResult.Failure(LedgerErrorKind.READ_ERROR, "Operation ledger duplicate scan failed: ${e.javaClass.simpleName}")
-            }
+        ): LedgerReadResult<List<AutonomousOperationRecord>> = when (val records = listForTask(taskId)) {
+            // Validate every encrypted row before filtering, including unrelated tool records.
+            is LedgerReadResult.Failure -> records
+            is LedgerReadResult.Success -> LedgerReadResult.Success(records.value.filter { rec ->
+                rec.state == AutonomousOperationState.CONFIRMED_SUCCESS && rec.targetGrantScopeKey == targetGrantScopeKey &&
+                    rec.aapToolName == aapToolName && rec.canonicalArgsHash == canonicalArgsHash
+            })
         }
 
         override suspend fun listForTask(taskId: String): LedgerReadResult<List<AutonomousOperationRecord>> {
@@ -433,19 +425,16 @@ class SessionRepository(
     ): ConversationSummary {
         val cleanTitle = deriveCompactTitle(rawTitle)
         val encryptedTitle = cipher.encrypt(cleanTitle, titleAad(conversationId))
-        dao.upsertConversation(
-            ConversationEntity(
-                conversationId = conversationId,
-                encryptedTitle = encryptedTitle,
-                createdAtEpochMs = nowEpochMs,
-                updatedAtEpochMs = nowEpochMs,
-                providerFingerprint = providerFingerprint
-            )
-        )
+        val created = database.withTransaction {
+            check(dao.isConversationDeleted(conversationId) == 0) { "Conversation was deleted" }
+            val createdAt = dao.getConversation(conversationId)?.createdAtEpochMs ?: nowEpochMs
+            dao.upsertConversation(ConversationEntity(conversationId, encryptedTitle, createdAt, nowEpochMs, providerFingerprint))
+            createdAt
+        }
         return ConversationSummary(
             conversationId = conversationId,
             title = cleanTitle,
-            createdAtEpochMs = nowEpochMs,
+            createdAtEpochMs = created,
             updatedAtEpochMs = nowEpochMs,
             providerFingerprint = providerFingerprint
         )
@@ -479,27 +468,27 @@ class SessionRepository(
         createConversationIfMissing: Boolean = true,
         nowEpochMs: Long = System.currentTimeMillis()
     ): Boolean {
-        val encContent = cipher.encrypt(content, messageAad(conversationId, messageId))
-        val encodedGrantKeys = egressGrantKeys
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .sorted()
-            .joinToString(PROVENANCE_DELIMITER)
-        val encodedMemoryProv = memoryProvenanceTokens
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .sorted()
-            .joinToString(PROVENANCE_DELIMITER)
+        val redacted = messageStatus == "REDACTED"
+        val body = if (redacted) "" else content
+        val encContent = cipher.encrypt(body, messageAad(conversationId, messageId))
+        val encodedGrantKeys = egressGrantKeys.encodedProvenance()
+        val encodedMemoryProv = memoryProvenanceTokens.encodedProvenance()
         return database.withTransaction {
             if (dao.isConversationDeleted(conversationId) > 0) {
                 return@withTransaction false
+            }
+            val previous = dao.getMessageById(messageId)
+            if (previous != null) {
+                if (previous.conversationId != conversationId || previous.role != (if (isUser) "user" else "assistant")) return@withTransaction false
+                if (previous.redactedByRevocation && messageStatus != "REDACTED") return@withTransaction false
+                if (messageStatus == "STREAMING" && previous.messageStatus != "STREAMING") return@withTransaction false
             }
             val existing = dao.getConversation(conversationId)
             if (existing == null) {
                 if (!createConversationIfMissing) {
                     return@withTransaction false
                 }
-                val title = deriveCompactTitle(content)
+                val title = deriveCompactTitle(body)
                 dao.upsertConversation(
                     ConversationEntity(
                         conversationId = conversationId,
@@ -513,19 +502,13 @@ class SessionRepository(
                 dao.touchConversation(conversationId, nowEpochMs, providerFingerprint)
             }
 
-            val existingMsg = dao.getMessageById(messageId)
-            if (existingMsg != null && existingMsg.redactedByRevocation && messageStatus != "REDACTED") {
-                // Phase 3.6 Section 2.4: Never allow a late unredacted write to overwrite a message already redacted by revocation!
-                return@withTransaction false
-            }
-
             dao.insertMessage(
                 ChatMessageEntity(
                     messageId = messageId,
                     conversationId = conversationId,
                     role = if (isUser) "user" else "assistant",
                     encryptedContent = encContent,
-                    createdAtEpochMs = nowEpochMs,
+                    createdAtEpochMs = previous?.createdAtEpochMs ?: nowEpochMs,
                     messageStatus = messageStatus,
                     hasUncertainWrite = hasUncertainWrite,
                     noticeCode = noticeCode,
@@ -533,11 +516,13 @@ class SessionRepository(
                     egressGrantKeysCsv = encodedGrantKeys,
                     usedOneTimeEgress = usedOneTimeEgress,
                     provenanceVersion = provenanceVersion,
-                    redactedByRevocation = messageStatus == "REDACTED",
+                    redactedByRevocation = redacted,
                     memoryProvenanceCsv = encodedMemoryProv
                 )
             )
 
+            // Summaries have generated IDs, so REPLACE on the message alone cannot deduplicate them.
+            if (previous != null) dao.deleteToolSummaries(conversationId, messageId)
             if (toolRecords.isNotEmpty()) {
                 dao.insertToolSummaries(
                     toolRecords.map { rec ->
@@ -574,10 +559,11 @@ class SessionRepository(
         terminalStatus: String,
         partialContent: String
     ): Boolean = database.withTransaction {
+        if (terminalStatus != "CANCELLED" && terminalStatus != "INTERRUPTED") return@withTransaction false
         if (dao.isConversationDeleted(conversationId) > 0) return@withTransaction false
         if (dao.getConversation(conversationId) == null) return@withTransaction false
         val enc = cipher.encrypt(partialContent, messageAad(conversationId, messageId))
-        dao.finalizeStreamingMessage(messageId, terminalStatus, enc) > 0
+        dao.finalizeStreamingMessage(conversationId, messageId, terminalStatus, enc) > 0
     }
 
     /**
@@ -609,129 +595,60 @@ class SessionRepository(
     suspend fun redactDerivedHistoryForRevokedGrants(
         revokedGrantKeys: Set<String>,
         currentGrants: Set<String>
-    ): RevocationHistoryCleanupResult = database.withTransaction {
-        val candidates = dao.listNonRedactedAssistantMessages()
-        var redactedCount = 0
-        val affectedConvIds = mutableSetOf<String>()
-        val redactedMsgIds = mutableSetOf<String>()
-
-        for (msg in candidates) {
-            val recordedKeys = msg.egressGrantKeysCsv
-                .split(PROVENANCE_DELIMITER)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .toSet()
-
-            val shouldRedact = when {
-                msg.messageStatus == "STREAMING" -> true // Phase 3.6 Section 2.4: never skip in-flight streaming placeholders!
-                msg.provenanceVersion <= 0 -> true // Conservative cleanup for unknown-provenance legacy rows
-                msg.usedOneTimeEgress -> true
-                recordedKeys.any { it in revokedGrantKeys || it !in currentGrants } -> true
-                else -> false
-            }
-            if (shouldRedact) {
-                val emptyCiphertext = cipher.encrypt("", messageAad(msg.conversationId, msg.messageId))
-                dao.redactMessage(
-                    messageId = msg.messageId,
-                    encryptedContent = emptyCiphertext,
-                    noticeCode = NOTICE_REDACTED_ON_REVOCATION
-                )
-                redactedCount += 1
-                affectedConvIds.add(msg.conversationId)
-                redactedMsgIds.add(msg.messageId)
-            }
-        }
-        // Phase 3.9: Also redact affected autonomous checkpoints so revoked cloud data never lingers!
-        val checkpointCandidates = dao.listNonRedactedCheckpoints()
-        for (cp in checkpointCandidates) {
-            val cpKeys = cp.egressGrantKeysCsv
-                .split(PROVENANCE_DELIMITER)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .toSet()
-            val shouldRedactCp = cp.usedOneTimeEgress || cpKeys.any { it in revokedGrantKeys || it !in currentGrants }
-            if (shouldRedactCp) {
-                val emptyCp = cipher.encrypt("", checkpointAad(cp.taskId))
-                dao.redactCheckpoint(cp.taskId, emptyCp)
-                affectedConvIds.add(cp.conversationId)
-            }
-        }
-        RevocationHistoryCleanupResult(
-            redactedMessageCount = redactedCount,
-            affectedConversationIds = affectedConvIds,
-            redactedMessageIds = redactedMsgIds
+    ): RevocationHistoryCleanupResult {
+        fun revoked(csv: String) = csv.tokens().any { it in revokedGrantKeys || it !in currentGrants }
+        return redactHistory(
+            messageMatches = { it.provenanceVersion <= 0 || it.usedOneTimeEgress || revoked(it.egressGrantKeysCsv) },
+            checkpointMatches = { it.usedOneTimeEgress || revoked(it.egressGrantKeysCsv) }
         )
     }
 
-    /**
-     * Phase 3.6 Section 11.4: Redacts persisted derived assistant messages that depended on a
-     * revoked, disabled, updated, or deleted long-term memory (plus in-flight STREAMING placeholders).
-     */
     suspend fun redactDerivedHistoryForRevokedMemory(
         memoryId: String,
         revokedRevision: Int? = null
-    ): RevocationHistoryCleanupResult = database.withTransaction {
-        val candidates = dao.listNonRedactedAssistantMessages()
-        var redactedCount = 0
-        val affectedConvIds = mutableSetOf<String>()
-        val redactedMsgIds = mutableSetOf<String>()
-        val targetPrefix = "$memoryId:"
-        val exactRevToken = revokedRevision?.let { "$memoryId:r$it" }
-
-        for (msg in candidates) {
-            val tokens = msg.memoryProvenanceCsv
-                .split(PROVENANCE_DELIMITER)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-
-            val matchesMemory = if (exactRevToken != null) {
-                tokens.any { it == exactRevToken || it == memoryId }
-            } else {
-                tokens.any { it == memoryId || it.startsWith(targetPrefix) }
-            }
-            val shouldRedact = matchesMemory || msg.messageStatus == "STREAMING"
-            if (shouldRedact) {
-                val emptyCiphertext = cipher.encrypt("", messageAad(msg.conversationId, msg.messageId))
-                dao.redactMessage(
-                    messageId = msg.messageId,
-                    encryptedContent = emptyCiphertext,
-                    noticeCode = NOTICE_REDACTED_ON_REVOCATION
-                )
-                redactedCount += 1
-                affectedConvIds.add(msg.conversationId)
-                redactedMsgIds.add(msg.messageId)
-            }
+    ): RevocationHistoryCleanupResult {
+        val prefix = "$memoryId:"
+        val exact = revokedRevision?.let { "${prefix}r$it" }
+        fun revoked(csv: String) = csv.tokens().any {
+            it == memoryId || if (exact == null) it.startsWith(prefix) else it == exact
         }
-        // Phase 3.9: Redact any autonomous checkpoints that relied on the revoked/updated/deleted memory.
-        val cpCandidates = dao.listNonRedactedCheckpoints()
-        for (cp in cpCandidates) {
-            val tokens = cp.memoryProvenanceCsv
-                .split(PROVENANCE_DELIMITER)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-            val matches = if (exactRevToken != null) {
-                tokens.any { it == exactRevToken || it == memoryId }
-            } else {
-                tokens.any { it == memoryId || it.startsWith(targetPrefix) }
-            }
-            if (matches || cp.usedOneTimeMemory) {
-                val emptyCp = cipher.encrypt("", checkpointAad(cp.taskId))
-                dao.redactCheckpoint(cp.taskId, emptyCp)
-                affectedConvIds.add(cp.conversationId)
-            }
-        }
-        RevocationHistoryCleanupResult(
-            redactedMessageCount = redactedCount,
-            affectedConversationIds = affectedConvIds,
-            redactedMessageIds = redactedMsgIds
+        return redactHistory(
+            messageMatches = { revoked(it.memoryProvenanceCsv) },
+            checkpointMatches = { it.usedOneTimeMemory || revoked(it.memoryProvenanceCsv) }
         )
     }
+
+    // Streaming placeholders have incomplete provenance and must always be scrubbed.
+    private suspend fun redactHistory(
+        messageMatches: (MessageProvenance) -> Boolean,
+        checkpointMatches: (CheckpointProvenance) -> Boolean
+    ): RevocationHistoryCleanupResult = database.withTransaction {
+        val conversations = mutableSetOf<String>()
+        val messages = mutableSetOf<String>()
+        for (msg in dao.listNonRedactedAssistantMessages()) {
+            if (msg.messageStatus != "STREAMING" && !messageMatches(msg)) continue
+            val empty = cipher.encrypt("", messageAad(msg.conversationId, msg.messageId))
+            dao.redactMessage(msg.messageId, empty, NOTICE_REDACTED_ON_REVOCATION)
+            conversations.add(msg.conversationId)
+            messages.add(msg.messageId)
+        }
+        for (cp in dao.listNonRedactedCheckpoints()) {
+            if (!checkpointMatches(cp)) continue
+            dao.redactCheckpoint(cp.taskId, cipher.encrypt("", checkpointAad(cp.taskId)))
+            conversations.add(cp.conversationId)
+        }
+        RevocationHistoryCleanupResult(messages.size, conversations, messages)
+    }
+
+    private fun String.tokens() = splitToSequence(PROVENANCE_DELIMITER).map { it.trim() }.filter { it.isNotEmpty() }
+    private fun Set<String>.encodedProvenance() =
+        map { it.trim() }.filter { it.isNotEmpty() }.sorted().joinToString(PROVENANCE_DELIMITER)
 
     suspend fun loadConversationMessages(conversationId: String): List<PersistedChatMessage> {
         val msgRows = dao.getMessagesForConversation(conversationId)
         val toolRowsByMsg = dao.getToolSummariesForConversation(conversationId).groupBy { it.messageId }
         return msgRows.map { row ->
-            val decrypted = cipher.decrypt(row.encryptedContent, messageAad(conversationId, row.messageId)).orEmpty()
+            val decrypted = if (row.redactedByRevocation) "" else cipher.decrypt(row.encryptedContent, messageAad(conversationId, row.messageId)).orEmpty()
             val tools = toolRowsByMsg[row.messageId].orEmpty().map { t ->
                 ToolExecutionRecord(
                     toolCallId = t.toolCallId,
@@ -760,19 +677,11 @@ class SessionRepository(
                 noticeCode = row.noticeCode,
                 toolRecords = tools,
                 providerFingerprint = row.providerFingerprint,
-                egressGrantKeys = row.egressGrantKeysCsv
-                    .split(PROVENANCE_DELIMITER)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .toSet(),
+                egressGrantKeys = row.egressGrantKeysCsv.tokens().toSet(),
                 usedOneTimeEgress = row.usedOneTimeEgress,
                 provenanceVersion = row.provenanceVersion,
                 redactedByRevocation = row.redactedByRevocation,
-                memoryProvenanceTokens = row.memoryProvenanceCsv
-                    .split(PROVENANCE_DELIMITER)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .toSet()
+                memoryProvenanceTokens = row.memoryProvenanceCsv.tokens().toSet()
             )
         }
     }
@@ -801,10 +710,7 @@ class SessionRepository(
     suspend fun clearAllConversations() {
         val now = System.currentTimeMillis()
         database.withTransaction {
-            val allIds = dao.listAllConversationIds()
-            for (id in allIds) {
-                dao.insertDeletedTombstone(DeletedConversationEntity(id, now))
-            }
+            dao.markAllConversationsDeleted(now)
             dao.deleteAllCheckpoints()
             dao.deleteAllConversations()
         }

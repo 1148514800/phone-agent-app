@@ -85,17 +85,7 @@ class Phase310AgentIntelligenceAndHardeningTest {
         sideEffect: SideEffect,
         vararg req: String,
         cls: DataClassification = if (sideEffect == SideEffect.READ_ONLY) DataClassification.PRIVATE_CONTENT else DataClassification.METADATA
-    ) = AgentCallableTool(
-        trustRef = trust,
-        aapToolName = name,
-        description = desc,
-        sideEffect = sideEffect,
-        inputSchema = objSchema(*req),
-        outputSchema = objSchema(),
-        requiredPermissions = listOf("${name.substringBefore('.')}.${if (sideEffect == SideEffect.READ_ONLY) "read" else "write"}"),
-        outputDataClassification = cls,
-        idempotencyRequired = sideEffect != SideEffect.READ_ONLY
-    )
+    ) = scenarioTool(trust, name, desc, sideEffect, objSchema(*req), objSchema(), cls)
 
     private fun standardTools(): List<AgentCallableTool> = listOf(
         tool(notesTrust, "notes.list", "List notes", SideEffect.READ_ONLY),
@@ -141,6 +131,61 @@ class Phase310AgentIntelligenceAndHardeningTest {
         }
 
         override suspend fun testConnection(): ConnectionTestReport = ConnectionTestReport(true, true, true, "ok")
+    }
+
+    @Test
+    fun fastPlannedAndDirectFallbackCannotExceedCallerOrTaskLimits() = runBlocking {
+        for (path in listOf("fast", "planned", "fallback")) {
+            for (callerLimit in listOf(true, false)) {
+                val executed = AtomicInteger()
+                val executor = object : AgentToolExecutor {
+                    override suspend fun listAuthorizedTools() = standardTools()
+                    override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                        executed.incrementAndGet()
+                        return AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject {})
+                    }
+                }
+                val secure = SecureToolExecutor(executor, approvalGate { it.reject() })
+                val runner = AutonomousTaskOrchestrator(AgentRuntime(secure, InMemoryCloudEgressStore(), allowAllPrompt()))
+                val provider = ScriptedModelProvider { turn, _ ->
+                    if (path == "planned" && turn == 1) {
+                        ModelResult.Success("""{"goal":"List notes","steps":[{"stepId":"a","stepGoal":"Read notes","suggestedTools":["notes__list"]}]}""", emptyList())
+                    } else ModelResult.Success(null, listOf(ToolCallSpec("tc-$turn", "notes__list", "{}")), finishReason = "tool_calls")
+                }
+                val result = runner.execute("List notes", emptyList(), provider,
+                    executionPolicy = AgentRunExecutionPolicy(maxToolCallsOverride = if (callerLimit) 0 else 10),
+                    budgetConfig = AutonomousExecutionBudgetConfig(maxModelCalls = 3, maxToolCalls = if (callerLimit) 10 else 0),
+                    forcePath = if (path == "fast") TaskExecutionPath.FAST else TaskExecutionPath.SLOW,
+                    enableSemanticVerification = false)
+                assertEquals("$path callerLimit=$callerLimit", 0, executed.get())
+                assertEquals(provider.calls.get(), result.budgetUsage.modelCallsUsed)
+                assertEquals(0, result.budgetUsage.toolCallsUsed)
+            }
+        }
+    }
+
+    @Test
+    fun prefetchedTurnIsChargedOnceAndRespectsSingleModelCallLimit() = runBlocking {
+        for (path in listOf(TaskExecutionPath.FAST, TaskExecutionPath.SLOW)) {
+            val executor = object : AgentToolExecutor {
+                override suspend fun listAuthorizedTools() = standardTools()
+                override suspend fun executeTool(request: AgentToolCallRequest) =
+                    AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject {})
+            }
+            val secure = SecureToolExecutor(executor, approvalGate { it.reject() })
+            val runner = AutonomousTaskOrchestrator(AgentRuntime(secure, InMemoryCloudEgressStore(), allowAllPrompt()))
+            val provider = ScriptedModelProvider { turn, _ ->
+                if (turn == 1) ModelResult.Success(null, listOf(ToolCallSpec("t1", "notes__list", "{}")),
+                    finishReason = "tool_calls", usage = TokenUsage(13, 7, 20))
+                else ModelResult.Success("Done", emptyList(), usage = TokenUsage(5, 2, 7))
+            }
+            val result = runner.execute("List notes", emptyList(), provider, forcePath = path,
+                budgetConfig = AutonomousExecutionBudgetConfig(maxModelCalls = 1), enableSemanticVerification = false)
+            assertEquals(path.name, 1, provider.calls.get())
+            assertEquals(1, result.budgetUsage.modelCallsUsed)
+            assertEquals(13, result.budgetUsage.promptTokensUsed)
+            assertEquals(7, result.budgetUsage.completionTokensUsed)
+        }
     }
 
     @Test

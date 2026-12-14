@@ -38,13 +38,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Phase 3.9.2 P1-02 Real Loopback HTTP Trap Evidence Privacy Tests (T04 & T05).
@@ -60,60 +53,6 @@ import java.util.concurrent.atomic.AtomicInteger
  * dynamic replanning, semantic goal verification, and checkpoint recovery — asserting ZERO leaks!
  */
 class Phase392PrivacyHttpTrapTest {
-
-    private class HttpBodyCaptureServer(
-        private val responder: (Int, String) -> Pair<Int, String>
-    ) : AutoCloseable {
-        private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        val baseUrl = "http://127.0.0.1:${server.localPort}/v1"
-        val capturedBodies = CopyOnWriteArrayList<String>()
-        val hits = AtomicInteger(0)
-        private val running = AtomicBoolean(true)
-
-        private val thread = Thread {
-            while (running.get()) {
-                val sock = try { server.accept() } catch (_: Exception) { break }
-                try {
-                    sock.soTimeout = 5_000
-                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
-                    var contentLength = 0
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isEmpty()) break
-                        if (line.lowercase().startsWith("content-length:")) {
-                            contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
-                        }
-                    }
-                    val buf = CharArray(contentLength)
-                    var read = 0
-                    while (read < contentLength) {
-                        val r = reader.read(buf, read, contentLength - read)
-                        if (r <= 0) break
-                        read += r
-                    }
-                    val body = String(buf, 0, read)
-                    capturedBodies.add(body)
-                    val n = hits.incrementAndGet()
-                    val (code, resp) = responder(n, body)
-                    val bytes = resp.toByteArray(Charsets.UTF_8)
-                    val hdr = "HTTP/1.1 $code OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
-                    val out = sock.getOutputStream()
-                    out.write(hdr.toByteArray(Charsets.UTF_8))
-                    out.write(bytes)
-                    out.flush()
-                } catch (_: Exception) {
-                } finally {
-                    runCatching { sock.close() }
-                }
-            }
-        }.apply { isDaemon = true; start() }
-
-        override fun close() {
-            running.set(false)
-            runCatching { server.close() }
-            runCatching { thread.join(500) }
-        }
-    }
 
     private val notesTrust = AgentAppTrustRef("local-android", "android-binder", "cert-n", "paos.notes", "PAOS Notes")
     private val calTrust = AgentAppTrustRef("local-android", "android-binder", "cert-c", "paos.calendar", "PAOS Calendar")
@@ -182,7 +121,7 @@ class Phase392PrivacyHttpTrapTest {
             }
         }
 
-        val httpTrap = HttpBodyCaptureServer { _, body ->
+        val httpTrap = LoopbackModelServer { _, body ->
             when {
                 body.contains("strict goal verifier") -> 200 to """{"id":"v1","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"goalSatisfied\":true,\"reason\":\"ok\"}"}}]}"""
                 body.contains("Output ONLY the updated JSON plan object") -> 200 to """{"id":"rp1","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"goal\":\"Replan\",\"steps\":[{\"stepId\":\"s1\",\"stepGoal\":\"Create note\",\"dependencies\":[],\"suggestedTools\":[\"notes__create\"]},{\"stepId\":\"s2_alt\",\"stepGoal\":\"Retry calendar\",\"dependencies\":[\"s1\"],\"suggestedTools\":[\"calendar__create\"]}]}"}}]}"""
@@ -283,7 +222,7 @@ class Phase392PrivacyHttpTrapTest {
             }
         }
 
-        val trapA = HttpBodyCaptureServer { _, body ->
+        val trapA = LoopbackModelServer { _, body ->
             when {
                 body.contains("Output ONLY a valid JSON object") -> 200 to """{"id":"p1","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"goal\":\"Note then todo\",\"steps\":[{\"stepId\":\"s1\",\"stepGoal\":\"Create note\",\"dependencies\":[],\"suggestedTools\":[\"notes__create\"]},{\"stepId\":\"s2\",\"stepGoal\":\"Create todo\",\"dependencies\":[\"s1\"],\"suggestedTools\":[\"todo__create\"]}]}"}}]}"""
                 body.contains("Execute step s1:") && !body.contains("\"role\":\"tool\"") -> 200 to """{"id":"s1","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"N1\",\"content\":\"B1\"}"}}]}}]}"""
@@ -291,7 +230,7 @@ class Phase392PrivacyHttpTrapTest {
                 else -> 200 to """{"id":"ok","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"$secretSummary"}}]}"""
             }
         }
-        val trapB = HttpBodyCaptureServer { _, _ ->
+        val trapB = LoopbackModelServer { _, _ ->
             200 to """{"id":"trapB","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"SHOULD NEVER RECEIVE"}}]}"""
         }
 

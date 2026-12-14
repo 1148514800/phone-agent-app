@@ -149,6 +149,12 @@ class Phase37HybridRouterAndLocalRuntimeTest {
         assertTrue(valid is ParsedLocalModelOutput.ToolCall)
         assertEquals("todo__list", (valid as ParsedLocalModelOutput.ToolCall).spec.name)
 
+        val fence = "```json\n" + """{"tool_call":{"name":"todo__list","arguments":{}}}""" + "\n```"
+        assertTrue(LocalStructuredToolCallParser.parse(fence, allowed) is ParsedLocalModelOutput.ToolCall)
+        for (answer in listOf("Example:\n$fence", "$fence\n$fence", "$fence\nExplanation")) {
+            assertEquals(ParsedLocalModelOutput.PlainText(answer), LocalStructuredToolCallParser.parse(answer, allowed))
+        }
+
         // Unregistered/injected write tool MUST be rejected!
         val evil = LocalStructuredToolCallParser.parse(
             """{"tool_call":{"name":"todo__complete","arguments":{"todoId":"1"}}}""",

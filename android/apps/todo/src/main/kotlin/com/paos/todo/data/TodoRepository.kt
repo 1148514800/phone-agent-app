@@ -112,21 +112,7 @@ class TodoRepository(private val database: TodoDatabase) {
         val validPriority = TodoValues.validatePriority(priority)
         val validDueDate = TodoValues.validateOptionalDueDate(dueDate)
 
-        return database.withTransaction {
-            val existing = idempotencyDao.find(callerId, toolName, idempotencyKey)
-            if (existing != null) {
-                if (existing.requestHash == canonicalArgsHash) {
-                    val savedOutput = AapCodec.json.parseToJsonElement(existing.responseJson).jsonObject
-                    return@withTransaction IdempotentWriteResult(output = savedOutput, replayed = true)
-                } else {
-                    throw AapException(
-                        errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
-                        message = "Idempotency key '$idempotencyKey' was already used with different arguments",
-                        details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
-                    )
-                }
-            }
-
+        return writeOnce(callerId, toolName, idempotencyKey, canonicalArgsHash) {
             val nowMs = System.currentTimeMillis()
             val nowIso = formatLocalOffsetIso(nowMs)
             val todo = TodoEntity(
@@ -149,20 +135,8 @@ class TodoRepository(private val database: TodoDatabase) {
                 put("priority", todo.priority)
                 put("createdAt", todo.createdAtIso)
             }
-            val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
-
             todoDao.insert(todo)
-            idempotencyDao.insert(
-                TodoIdempotencyRecordEntity(
-                    callerId = callerId,
-                    toolName = toolName,
-                    idempotencyKey = idempotencyKey,
-                    requestHash = canonicalArgsHash,
-                    responseJson = outputJson,
-                    createdAtEpochMs = nowMs
-                )
-            )
-            IdempotentWriteResult(output = output, replayed = false)
+            output to nowMs
         }
     }
 
@@ -183,21 +157,7 @@ class TodoRepository(private val database: TodoDatabase) {
             throw AapException(AapErrorType.INVALID_ARGUMENTS, "todoId must be 1..64 non-blank characters")
         }
 
-        return database.withTransaction {
-            val existingIdem = idempotencyDao.find(callerId, toolName, idempotencyKey)
-            if (existingIdem != null) {
-                if (existingIdem.requestHash == canonicalArgsHash) {
-                    val savedOutput = AapCodec.json.parseToJsonElement(existingIdem.responseJson).jsonObject
-                    return@withTransaction IdempotentWriteResult(output = savedOutput, replayed = true)
-                } else {
-                    throw AapException(
-                        errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
-                        message = "Idempotency key '$idempotencyKey' was already used with different arguments",
-                        details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
-                    )
-                }
-            }
-
+        return writeOnce(callerId, toolName, idempotencyKey, canonicalArgsHash) {
             val todo = todoDao.getById(cleanId)
                 ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Todo not found for todoId='$cleanId'")
 
@@ -227,19 +187,7 @@ class TodoRepository(private val database: TodoDatabase) {
                 put("alreadyCompleted", alreadyCompleted)
                 put("completedAt", effectiveCompletedAt)
             }
-            val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
-
-            idempotencyDao.insert(
-                TodoIdempotencyRecordEntity(
-                    callerId = callerId,
-                    toolName = toolName,
-                    idempotencyKey = idempotencyKey,
-                    requestHash = canonicalArgsHash,
-                    responseJson = outputJson,
-                    createdAtEpochMs = nowMs
-                )
-            )
-            IdempotentWriteResult(output = output, replayed = false)
+            output to nowMs
         }
     }
 
@@ -256,19 +204,13 @@ class TodoRepository(private val database: TodoDatabase) {
         val boundedLimit = limit.coerceIn(1, MAX_LIST_LIMIT)
         val boundedOffset = offset.coerceIn(0, MAX_LIST_OFFSET)
 
-        val total = todoDao.countFiltered(validStatus, validPriority, validDueDate)
-        val pendingCount = todoDao.countPending()
-        val completedCount = todoDao.countCompleted()
-        val items = todoDao.listFilteredPage(validStatus, validPriority, validDueDate, boundedLimit, boundedOffset)
-        val hasMore = boundedOffset + items.size < total
-        return TodoPage(
-            items = items,
-            totalCount = total,
-            pendingCount = pendingCount,
-            completedCount = completedCount,
-            hasMore = hasMore,
-            nextOffset = if (hasMore) boundedOffset + items.size else null
-        )
+        return database.withTransaction {
+            val counts = todoDao.counts(validStatus, validPriority, validDueDate)
+            val items = todoDao.listFilteredPage(validStatus, validPriority, validDueDate, boundedLimit, boundedOffset)
+            val end = boundedOffset + items.size
+            val hasMore = end < counts.total
+            TodoPage(items, counts.total, counts.pending, counts.completed, hasMore, end.takeIf { hasMore })
+        }
     }
 
     suspend fun getTodo(todoId: String): TodoEntity? = todoDao.getById(todoId)
@@ -294,21 +236,7 @@ class TodoRepository(private val database: TodoDatabase) {
         if (cleanId.isEmpty() || cleanId.length > 64) {
             throw AapException(AapErrorType.INVALID_ARGUMENTS, "todoId must be 1..64 non-blank characters")
         }
-        return database.withTransaction {
-            val existingIdem = idempotencyDao.find(callerId, toolName, idempotencyKey)
-            if (existingIdem != null) {
-                if (existingIdem.requestHash == canonicalArgsHash) {
-                    val savedOutput = AapCodec.json.parseToJsonElement(existingIdem.responseJson).jsonObject
-                    return@withTransaction IdempotentWriteResult(output = savedOutput, replayed = true)
-                } else {
-                    throw AapException(
-                        errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
-                        message = "Idempotency key '$idempotencyKey' was already used with different arguments",
-                        details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
-                    )
-                }
-            }
-
+        return writeOnce(callerId, toolName, idempotencyKey, canonicalArgsHash) {
             val deletedRows = todoDao.deleteById(cleanId)
             if (deletedRows == 0) {
                 throw AapException(
@@ -329,19 +257,35 @@ class TodoRepository(private val database: TodoDatabase) {
                 put("deleted", true)
                 put("deletedAt", nowIso)
             }
-            val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
-            idempotencyDao.insert(
-                TodoIdempotencyRecordEntity(
-                    callerId = callerId,
-                    toolName = toolName,
-                    idempotencyKey = idempotencyKey,
-                    requestHash = canonicalArgsHash,
-                    responseJson = outputJson,
-                    createdAtEpochMs = nowMs
-                )
-            )
-            IdempotentWriteResult(output = output, replayed = false)
+            output to nowMs
         }
+    }
+
+    // Replay must precede business checks, including conflicts against the original write.
+    // Persist the receipt and the mutation in one transaction so a failed insert rolls back both.
+    private suspend fun writeOnce(
+        callerId: String,
+        toolName: String,
+        idempotencyKey: String,
+        canonicalArgsHash: String,
+        mutate: suspend () -> Pair<JsonObject, Long>
+    ): IdempotentWriteResult = database.withTransaction {
+        val saved = idempotencyDao.find(callerId, toolName, idempotencyKey)
+        if (saved != null) {
+            if (saved.requestHash != canonicalArgsHash) throw AapException(
+                AapErrorType.IDEMPOTENCY_CONFLICT,
+                "Idempotency key '$idempotencyKey' was already used with different arguments",
+                details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
+            )
+            return@withTransaction IdempotentWriteResult(AapCodec.json.parseToJsonElement(saved.responseJson).jsonObject, replayed = true)
+        }
+        val (output, nowMs) = mutate()
+        idempotencyDao.insert(TodoIdempotencyRecordEntity(
+            callerId = callerId, toolName = toolName, idempotencyKey = idempotencyKey,
+            requestHash = canonicalArgsHash, responseJson = AapCodec.json.encodeToString(JsonObject.serializer(), output),
+            createdAtEpochMs = nowMs
+        ))
+        IdempotentWriteResult(output, replayed = false)
     }
 
     private fun formatLocalOffsetIso(epochMs: Long): String =

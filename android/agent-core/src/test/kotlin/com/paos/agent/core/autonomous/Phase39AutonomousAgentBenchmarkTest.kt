@@ -9,7 +9,6 @@ import com.paos.agent.core.AgentRuntime
 import com.paos.agent.core.AgentToolCallRequest
 import com.paos.agent.core.AgentToolCallResult
 import com.paos.agent.core.AgentToolExecutor
-import com.paos.agent.core.ApprovalDecision
 import com.paos.agent.core.ApprovalGate
 import com.paos.agent.core.ApprovalReceipt
 import com.paos.agent.core.ApprovalRequest
@@ -32,7 +31,6 @@ import com.paos.agent.core.SecureToolExecutor
 import com.paos.agent.core.ToolCallSpec
 import com.paos.agent.core.ToolCallingSupport
 import com.paos.agent.core.ToolExecutionStatus
-import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -88,112 +86,21 @@ class Phase39AutonomousAgentBenchmarkTest {
         put("required", buildJsonArray { requiredFields.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
     }
 
-    private fun buildDefaultTools(includeSyntheticTracker: Boolean = false): List<AgentCallableTool> = buildList {
-        add(
-            AgentCallableTool(
-                trustRef = notesTrust,
-                aapToolName = "notes.list",
-                description = "List user notes",
-                inputSchema = emptyObjSchema,
-                outputSchema = emptyObjSchema,
-                requiredPermissions = listOf("notes.read"),
-                sideEffect = SideEffect.READ_ONLY,
-                idempotencyRequired = false,
-                outputDataClassification = DataClassification.PRIVATE_CONTENT
-            )
-        )
-        add(
-            AgentCallableTool(
-                trustRef = notesTrust,
-                aapToolName = "notes.create",
-                description = "Create a note",
-                inputSchema = simpleStringSchema("title", "content"),
-                outputSchema = emptyObjSchema,
-                requiredPermissions = listOf("notes.write"),
-                sideEffect = SideEffect.WRITE,
-                idempotencyRequired = true,
-                outputDataClassification = DataClassification.METADATA
-            )
-        )
-        add(
-            AgentCallableTool(
-                trustRef = todoTrust,
-                aapToolName = "todo.list",
-                description = "List user todos",
-                inputSchema = emptyObjSchema,
-                outputSchema = emptyObjSchema,
-                requiredPermissions = listOf("todo.read"),
-                sideEffect = SideEffect.READ_ONLY,
-                idempotencyRequired = false,
-                outputDataClassification = DataClassification.PRIVATE_CONTENT
-            )
-        )
-        add(
-            AgentCallableTool(
-                trustRef = todoTrust,
-                aapToolName = "todo.create",
-                description = "Create a todo item",
-                inputSchema = simpleStringSchema("title"),
-                outputSchema = emptyObjSchema,
-                requiredPermissions = listOf("todo.write"),
-                sideEffect = SideEffect.WRITE,
-                idempotencyRequired = true,
-                outputDataClassification = DataClassification.METADATA
-            )
-        )
-        add(
-            AgentCallableTool(
-                trustRef = calendarTrust,
-                aapToolName = "calendar.list",
-                description = "List calendar schedule events",
-                inputSchema = emptyObjSchema,
-                outputSchema = emptyObjSchema,
-                requiredPermissions = listOf("calendar.read"),
-                sideEffect = SideEffect.READ_ONLY,
-                idempotencyRequired = false,
-                outputDataClassification = DataClassification.PRIVATE_CONTENT
-            )
-        )
-        add(
-            AgentCallableTool(
-                trustRef = calendarTrust,
-                aapToolName = "calendar.create",
-                description = "Create a calendar schedule event",
-                inputSchema = simpleStringSchema("title", "slot"),
-                outputSchema = emptyObjSchema,
-                requiredPermissions = listOf("calendar.write"),
-                sideEffect = SideEffect.WRITE,
-                idempotencyRequired = true,
-                outputDataClassification = DataClassification.METADATA
-            )
-        )
+    private fun buildDefaultTools(includeSyntheticTracker: Boolean = false) = buildList {
+        fun read(trust: AgentAppTrustRef, name: String, description: String) =
+            scenarioTool(trust, name, description, SideEffect.READ_ONLY, emptyObjSchema, emptyObjSchema)
+        fun write(trust: AgentAppTrustRef, name: String, description: String, vararg fields: String) =
+            scenarioTool(trust, name, description, SideEffect.WRITE, simpleStringSchema(*fields), emptyObjSchema)
+
+        add(read(notesTrust, "notes.list", "List user notes"))
+        add(write(notesTrust, "notes.create", "Create a note", "title", "content"))
+        add(read(todoTrust, "todo.list", "List user todos"))
+        add(write(todoTrust, "todo.create", "Create a todo item", "title"))
+        add(read(calendarTrust, "calendar.list", "List calendar schedule events"))
+        add(write(calendarTrust, "calendar.create", "Create a calendar schedule event", "title", "slot"))
         if (includeSyntheticTracker) {
-            add(
-                AgentCallableTool(
-                    trustRef = trackerTrust,
-                    aapToolName = "tracker.list",
-                    description = "List tracked habits and metrics",
-                    inputSchema = emptyObjSchema,
-                    outputSchema = emptyObjSchema,
-                    requiredPermissions = listOf("tracker.read"),
-                    sideEffect = SideEffect.READ_ONLY,
-                    idempotencyRequired = false,
-                    outputDataClassification = DataClassification.PRIVATE_CONTENT
-                )
-            )
-            add(
-                AgentCallableTool(
-                    trustRef = trackerTrust,
-                    aapToolName = "tracker.log",
-                    description = "Log a new habit tracker check-in",
-                    inputSchema = simpleStringSchema("habit", "value"),
-                    outputSchema = emptyObjSchema,
-                    requiredPermissions = listOf("tracker.write"),
-                    sideEffect = SideEffect.WRITE,
-                    idempotencyRequired = true,
-                    outputDataClassification = DataClassification.METADATA
-                )
-            )
+            add(read(trackerTrust, "tracker.list", "List tracked habits and metrics"))
+            add(write(trackerTrust, "tracker.log", "Log a new habit tracker check-in", "habit", "value"))
         }
     }
 
@@ -222,26 +129,12 @@ class Phase39AutonomousAgentBenchmarkTest {
 
     private fun approveAllGate(): ApprovalGate = object : ApprovalGate {
         override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt =
-            ApprovalReceipt(
-                approvalId = request.approvalId,
-                decision = ApprovalDecision.APPROVED,
-                approvedRunId = request.runId,
-                approvedTrustScopeKey = request.trustRef.grantScopeKey,
-                approvedToolName = request.aapToolName,
-                approvedCanonicalArgsHash = request.canonicalArgsHash
-            )
+            request.approve().copy(approvedCallerNamespace = "local:agent")
     }
 
     private fun rejectAllGate(): ApprovalGate = object : ApprovalGate {
         override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt =
-            ApprovalReceipt(
-                approvalId = request.approvalId,
-                decision = ApprovalDecision.REJECTED,
-                approvedRunId = request.runId,
-                approvedTrustScopeKey = request.trustRef.grantScopeKey,
-                approvedToolName = request.aapToolName,
-                approvedCanonicalArgsHash = request.canonicalArgsHash
-            )
+            request.reject().copy(approvedCallerNamespace = "local:agent")
     }
 
     private fun allowAllEgressStore(fp: String, tools: List<AgentCallableTool>): InMemoryCloudEgressStore {

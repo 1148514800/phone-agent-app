@@ -9,7 +9,6 @@ import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.DefaultModelRoutingPolicy
 import com.paos.agent.core.InMemoryCloudEgressStore
 import com.paos.agent.core.ModelRoutingMode
-import com.paos.agent.core.RunState
 import com.paos.agent.core.SecureToolExecutor
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
@@ -27,7 +26,6 @@ import com.paos.memory.MemorySourceType
 import com.paos.memory.MemoryStatus
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.phoneagent.Phase382AuthorityAndMigrationSecurityTest.FakeSecretStore
-import com.paos.phoneagent.Phase382AuthorityAndMigrationSecurityTest.FakeSharedPreferences
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.session.AgentSessionController
 import com.paos.phoneagent.session.SessionNoticeCode
@@ -35,7 +33,6 @@ import com.paos.phoneagent.session.SharedUiInteractionCoordinator
 import com.paos.phoneagent.ui.ExecutionAuthorityLevel
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -45,75 +42,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Phase 3.9.1 Real Loopback HTTP Trap & Session Controller Security Closure Tests (R18–R20).
  *
- * Uses REAL loopback ServerSocket HTTP Trap + real `OpenAiCompatibleModelProvider` +
+ * Uses REAL loopback HTTP Trap + real `OpenAiCompatibleModelProvider` +
  * real `AgentSessionController` to assert ZERO unauthorized HTTP requests and honest verification status propagation.
  */
 class Phase391HttpTrapAndRecoveryTest {
-
-    private class HttpTrapServer(
-        private val responder: (Int, String) -> Pair<Int, String>
-    ) : AutoCloseable {
-        private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        val baseUrl: String = "http://127.0.0.1:${server.localPort}/v1"
-        val requestCount = AtomicInteger(0)
-        val capturedBodies = CopyOnWriteArrayList<String>()
-        private val running = AtomicBoolean(true)
-
-        private val thread = Thread {
-            while (running.get()) {
-                val sock = try { server.accept() } catch (_: Exception) { break }
-                try {
-                    sock.soTimeout = 5_000
-                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
-                    var contentLength = 0
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isEmpty()) break
-                        if (line.lowercase().startsWith("content-length:")) {
-                            contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
-                        }
-                    }
-                    val buf = CharArray(contentLength)
-                    var read = 0
-                    while (read < contentLength) {
-                        val r = reader.read(buf, read, contentLength - read)
-                        if (r <= 0) break
-                        read += r
-                    }
-                    val body = String(buf, 0, read)
-                    val n = requestCount.incrementAndGet()
-                    capturedBodies.add(body)
-                    val (code, resp) = responder(n, body)
-                    val respBytes = resp.toByteArray(Charsets.UTF_8)
-                    val header = "HTTP/1.1 $code OK\r\nContent-Type: application/json\r\nContent-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n"
-                    val out = sock.getOutputStream()
-                    out.write(header.toByteArray(Charsets.UTF_8))
-                    out.write(respBytes)
-                    out.flush()
-                } catch (_: Exception) {
-                } finally {
-                    runCatching { sock.close() }
-                }
-            }
-        }.apply { isDaemon = true; start() }
-
-        override fun close() {
-            running.set(false)
-            runCatching { server.close() }
-            runCatching { thread.join(500) }
-        }
-    }
 
     private val notesTrust = AgentAppTrustRef("local-android", "android-binder", "cert-notes-1", "paos.notes", "PAOS Notes")
     private val todoTrust = AgentAppTrustRef("local-android", "android-binder", "cert-todo-1", "paos.todo", "PAOS Todo")
@@ -170,25 +106,11 @@ class Phase391HttpTrapAndRecoveryTest {
         override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult = onExec(request)
     }
 
-    private suspend fun waitForCompletion(controller: AgentSessionController, timeoutMs: Long = 8_000L) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            val st = controller.runStatus.value.state
-            val streaming = controller.messages.value.any { it.isStreaming }
-            if (controller.lastAutonomousResult.value != null && !streaming &&
-                st != RunState.THINKING && st != RunState.EXECUTING_TOOL
-            ) {
-                return
-            }
-            delay(25L)
-        }
-    }
-
     // ---------- R18: Real HTTP Trap — Switching Cloud Provider A -> Provider B Blocks Resume with 0 HTTP Hits ----------
 
     @Test
     fun `R18 real HTTP trap proves Provider B receives zero requests when resuming Provider A checkpoint`() = runBlocking {
-        val trapProviderB = HttpTrapServer { _, _ ->
+        val trapProviderB = LoopbackModelServer { _, _ ->
             200 to """{"id":"leak","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"LEAKED"}}]}"""
         }
         trapProviderB.use { trap ->
@@ -244,7 +166,7 @@ class Phase391HttpTrapAndRecoveryTest {
             controller.resumeRecoverableCheckpoint(checkpointFromProviderA)
             controller.awaitActiveRunForTests()
 
-            assertEquals("Provider B trap server MUST receive ZERO HTTP requests!", 0, trap.requestCount.get())
+            assertEquals("Provider B trap server MUST receive ZERO HTTP requests!", 0, trap.hits.get())
             assertEquals("PROVIDER_MISMATCH_BLOCKS_RESUME", controller.lastAutonomousResult.value?.verification?.unverifiedReasonCode)
             assertEquals(SessionNoticeCode.CHECKPOINT_RESUME_BLOCKED, controller.lastErrorNotice.value?.code)
         }
@@ -257,7 +179,7 @@ class Phase391HttpTrapAndRecoveryTest {
         val egressStore = InMemoryCloudEgressStore()
         var revokeOnToolComplete = false
         var activeFp = ""
-        val trap = HttpTrapServer { _, body ->
+        val trap = LoopbackModelServer { _, body ->
             when {
                 body.contains("Output ONLY a valid JSON object") -> 200 to """
                     {"id":"r19-plan","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"goal\":\"Read notes then verify\",\"steps\":[{\"stepId\":\"s1\",\"stepGoal\":\"Read notes\",\"dependencies\":[],\"suggestedTools\":[\"notes__list\"]}]}"}}]}
@@ -322,7 +244,7 @@ class Phase391HttpTrapAndRecoveryTest {
             assertEquals("POLICY_REVOKED", ver.unverifiedReasonCode)
 
             // Part B: Modified memory revision blocks checkpoint resume with ZERO HTTP requests!
-            val callsBeforeMemResume = server.requestCount.get()
+            val callsBeforeMemResume = server.hits.get()
             val memRepo = InMemoryMemoryRepository()
             val memManager = MemoryLifecycleManager(memRepo)
             val now = System.currentTimeMillis()
@@ -369,7 +291,7 @@ class Phase391HttpTrapAndRecoveryTest {
             memController.resumeRecoverableCheckpoint(memCp)
             memController.awaitActiveRunForTests()
 
-            assertEquals("Modified memory revision MUST block resume with ZERO HTTP calls!", callsBeforeMemResume, server.requestCount.get())
+            assertEquals("Modified memory revision MUST block resume with ZERO HTTP calls!", callsBeforeMemResume, server.hits.get())
             assertEquals("MEMORY_AUTH_REVOKED", memController.lastAutonomousResult.value?.verification?.unverifiedReasonCode)
         }
     }
@@ -378,7 +300,7 @@ class Phase391HttpTrapAndRecoveryTest {
 
     @Test
     fun `R20 Fast Path external write hallucination without real tool write reports UNVERIFIED honestly`() = runBlocking {
-        val trap = HttpTrapServer { _, _ ->
+        val trap = LoopbackModelServer { _, _ ->
             // Model hallucinates "I created your note!" WITHOUT calling notes.create!
             200 to """{"id":"r20-halluc","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done! I created your note successfully."}}]}"""
         }

@@ -1,6 +1,5 @@
 package com.paos.phoneagent
 
-import android.content.SharedPreferences
 import com.paos.agent.core.ApprovalDecision
 import com.paos.agent.core.ApprovalGate
 import com.paos.agent.core.ApprovalReceipt
@@ -62,17 +61,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
-import java.net.InetAddress
-import java.net.ServerSocket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -87,83 +79,12 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class Phase381CredentialFailureAndInstanceRaceTest {
 
-    // =========================================================================
-    // Realistic SharedPreferences double simulating Android's commitToMemory() BEFORE writeToFile() failure!
-    // =========================================================================
-    private class RealisticFailingSharedPreferences : SharedPreferences {
-        private val memoryMap = ConcurrentHashMap<String, Any>()
-        private val diskMap = ConcurrentHashMap<String, Any>()
-        @Volatile var failNextCommit: Boolean = false
-        @Volatile var mutateMemoryEvenOnCommitFailure: Boolean = true
-
-        /** Simulates cold process restart: discards unpersisted memory and reloads ONLY diskMap. */
-        fun simulateProcessRestart(): RealisticFailingSharedPreferences {
-            val restarted = RealisticFailingSharedPreferences()
-            restarted.diskMap.putAll(this.diskMap)
-            restarted.memoryMap.putAll(this.diskMap)
-            return restarted
-        }
-
-        override fun getAll(): MutableMap<String, *> = HashMap(memoryMap)
-        override fun getString(key: String, defValue: String?): String? = memoryMap[key] as? String ?: defValue
-        @Suppress("UNCHECKED_CAST")
-        override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? =
-            (memoryMap[key] as? Set<String>)?.toMutableSet() ?: defValues
-        override fun getInt(key: String, defValue: Int): Int = memoryMap[key] as? Int ?: defValue
-        override fun getLong(key: String, defValue: Long): Long = memoryMap[key] as? Long ?: defValue
-        override fun getFloat(key: String, defValue: Float): Float = memoryMap[key] as? Float ?: defValue
-        override fun getBoolean(key: String, defValue: Boolean): Boolean = memoryMap[key] as? Boolean ?: defValue
-        override fun contains(key: String): Boolean = memoryMap.containsKey(key)
-        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
-        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
-
-        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
-            private val updates = LinkedHashMap<String, Any?>()
-            private var clearAll = false
-
-            override fun putString(key: String, value: String?) = apply { updates[key] = value }
-            override fun putStringSet(key: String, values: MutableSet<String>?) = apply { updates[key] = values?.toSet() }
-            override fun putInt(key: String, value: Int) = apply { updates[key] = value }
-            override fun putLong(key: String, value: Long) = apply { updates[key] = value }
-            override fun putFloat(key: String, value: Float) = apply { updates[key] = value }
-            override fun putBoolean(key: String, value: Boolean) = apply { updates[key] = value }
-            override fun remove(key: String) = apply { updates[key] = null }
-            override fun clear() = apply { clearAll = true }
-
-            private fun applyTo(target: ConcurrentHashMap<String, Any>) {
-                if (clearAll) target.clear()
-                for ((k, v) in updates) {
-                    if (v == null) target.remove(k) else target[k] = v
-                }
-            }
-
-            override fun commit(): Boolean {
-                val shouldFail = failNextCommit
-                if (shouldFail) {
-                    failNextCommit = false
-                    // Realistic Android SharedPreferences behavior: memoryMap IS mutated before disk write fails!
-                    if (mutateMemoryEvenOnCommitFailure) {
-                        applyTo(memoryMap)
-                    }
-                    return false
-                }
-                applyTo(memoryMap)
-                applyTo(diskMap)
-                return true
-            }
-
-            override fun apply() {
-                commit()
-            }
-        }
-    }
-
     /**
-     * Subclass of real KeystoreSecretStore backed by RealisticFailingSharedPreferences (without AndroidKeyStore
+     * Subclass of real KeystoreSecretStore backed by FakeSharedPreferences (without AndroidKeyStore
      * hardware dependency on pure JVM), preserving the EXACT state machine, revision, and commit logic!
      */
     private class RealisticTestSecretStore(
-        private val backingPrefs: RealisticFailingSharedPreferences
+        private val backingPrefs: FakeSharedPreferences
     ) : KeystoreSecretStore(context = null, prefsOverride = backingPrefs) {
         private val lock = Any()
         private val rev = AtomicLong(0L)
@@ -267,64 +188,6 @@ class Phase381CredentialFailureAndInstanceRaceTest {
         }
     }
 
-    private class TrapHttpServer : AutoCloseable {
-        val hits = AtomicInteger(0)
-        val authHeaders = CopyOnWriteArrayList<String>()
-        private val running = AtomicBoolean(true)
-        private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        private val pool = Executors.newCachedThreadPool()
-        val baseUrl: String get() = "http://127.0.0.1:${socket.localPort}/v1"
-
-        init {
-            pool.execute {
-                while (running.get()) {
-                    val c = try { socket.accept() } catch (_: Exception) { break }
-                    pool.execute {
-                        c.use { s ->
-                            runCatching {
-                                val input = BufferedInputStream(s.getInputStream())
-                                val hdr = ByteArrayOutputStream()
-                                var p3 = 0; var p2 = 0; var p1 = 0
-                                while (true) {
-                                    val b = input.read()
-                                    if (b == -1) return@use
-                                    hdr.write(b)
-                                    if (p3 == '\r'.code && p2 == '\n'.code && p1 == '\r'.code && b == '\n'.code) break
-                                    p3 = p2; p2 = p1; p1 = b
-                                }
-                                val hdrStr = hdr.toString(Charsets.UTF_8.name())
-                                val len = Regex("(?im)^Content-Length:\\s*(\\d+)").find(hdrStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                                val buf = ByteArray(len)
-                                var r = 0
-                                while (r < len) {
-                                    val n = input.read(buf, r, len - r)
-                                    if (n <= 0) break
-                                    r += n
-                                }
-                                Regex("(?im)^Authorization:\\s*(.+)$").find(hdrStr)?.groupValues?.get(1)?.trim()
-                                    ?.let { authHeaders.add(it) }
-                                hits.incrementAndGet()
-                                val body = """{"id":"c1","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"""
-                                val bytes = body.toByteArray(Charsets.UTF_8)
-                                s.getOutputStream().write(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray()
-                                )
-                                s.getOutputStream().write(bytes)
-                                s.getOutputStream().flush()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        override fun close() {
-            running.set(false)
-            runCatching { socket.close() }
-            pool.shutdownNow()
-        }
-    }
-
     private fun req(text: String = "hello") =
         ModelRequest(messages = listOf(ModelMessage(ChatRole.USER, text)), tools = emptyList())
 
@@ -343,9 +206,9 @@ class Phase381CredentialFailureAndInstanceRaceTest {
     // =========================================================================
     @Test
     fun p102_allTenCredentialPersistenceFailureAndRecoveryScenariosAgainstRealTrapServer(): Unit = runBlocking {
-        TrapHttpServer().use { server ->
-            val secretPrefs = RealisticFailingSharedPreferences()
-            val configPrefs = RealisticFailingSharedPreferences()
+        LoopbackModelServer().use { server ->
+            val secretPrefs = FakeSharedPreferences()
+            val configPrefs = FakeSharedPreferences()
             val secrets = RealisticTestSecretStore(secretPrefs)
             val policy = DefaultModelRoutingPolicy(initialRoutingMode = ModelRoutingMode.CLOUD)
             val store = ModelConfigStore(null, secrets, policy, prefsOverride = configPrefs)
@@ -359,7 +222,7 @@ class Phase381CredentialFailureAndInstanceRaceTest {
             val oldTask1 = policy.createTaskAuthorization("task-1", ModelRequestOrigin.FOREGROUND_CHAT)
             val oldProv1 = store.buildProvider(ModelRequestOrigin.FOREGROUND_CHAT, taskAuthorization = oldTask1)!!
             secretPrefs.mutateMemoryEvenOnCommitFailure = false
-            secretPrefs.failNextCommit = true
+            secretPrefs.failNextCommit.set(true)
             assertTrue(store.saveConfig(baseCfg, "sk-p381-v2-failed-nomut").isFailure)
             assertEquals(CredentialStoreState.PERSISTENCE_UNCERTAIN, store.state.value.credentialState)
             val res1 = oldProv1.complete(req("case1"))
@@ -374,7 +237,7 @@ class Phase381CredentialFailureAndInstanceRaceTest {
             val oldTaskUnregistered = policy.createTaskAuthorization("task-unreg", ModelRequestOrigin.FOREGROUND_CHAT)
             val oldProvUnregistered = store.buildProvider(ModelRequestOrigin.FOREGROUND_CHAT, taskAuthorization = oldTaskUnregistered)!!
             secretPrefs.mutateMemoryEvenOnCommitFailure = true
-            secretPrefs.failNextCommit = true
+            secretPrefs.failNextCommit.set(true)
             assertTrue(store.saveConfig(baseCfg, "sk-p381-v4-mutated-in-mem").isFailure)
             // Verify the fake prefs REALLY mutated memoryMap to v4 while commit returned false!
             assertEquals("sk-p381-v4-mutated-in-mem", secretPrefs.getString("test_key_val", null))
@@ -423,7 +286,7 @@ class Phase381CredentialFailureAndInstanceRaceTest {
             val taskBeforeClearFail = policy.createTaskAuthorization("task-before-clear-fail", ModelRequestOrigin.FOREGROUND_CHAT)
             val provBeforeClearFail = store.buildProvider(ModelRequestOrigin.FOREGROUND_CHAT, taskAuthorization = taskBeforeClearFail)!!
             secretPrefs.mutateMemoryEvenOnCommitFailure = true
-            secretPrefs.failNextCommit = true
+            secretPrefs.failNextCommit.set(true)
             assertFalse(store.clearApiKey())
             assertEquals(CredentialStoreState.PERSISTENCE_UNCERTAIN, store.state.value.credentialState)
             val clearFailRes = provBeforeClearFail.complete(req("case3-clear-fail"))
@@ -437,7 +300,7 @@ class Phase381CredentialFailureAndInstanceRaceTest {
             val taskBeforeCfgFail = policy.createTaskAuthorization("task-before-cfg-fail", ModelRequestOrigin.FOREGROUND_CHAT)
             val provBeforeCfgFail = store.buildProvider(ModelRequestOrigin.FOREGROUND_CHAT, taskAuthorization = taskBeforeCfgFail)!!
             configPrefs.mutateMemoryEvenOnCommitFailure = true
-            configPrefs.failNextCommit = true
+            configPrefs.failNextCommit.set(true)
             assertTrue(store.saveConfig(cfg(server.baseUrl, modelId = "gpt-new-model"), newApiKey = "sk-p381-v7-cfg-fail").isFailure)
             assertEquals(CredentialStoreState.PERSISTENCE_UNCERTAIN, store.state.value.credentialState)
             assertEquals(CredentialStoreState.PERSISTENCE_UNCERTAIN, secrets.credentialState())
@@ -467,7 +330,7 @@ class Phase381CredentialFailureAndInstanceRaceTest {
             assertTrue("Permit must reach REGISTERED state", registeredLatch.await(5, TimeUnit.SECONDS))
 
             secretPrefs.mutateMemoryEvenOnCommitFailure = true
-            secretPrefs.failNextCommit = true
+            secretPrefs.failNextCommit.set(true)
             assertTrue(store.saveConfig(baseCfg, "sk-p381-v9-inflight-fail").isFailure)
             failureDoneLatch.countDown()
 

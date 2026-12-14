@@ -2,16 +2,14 @@ package com.paos.agent.core.autonomous
 
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
+import com.paos.protocol.sha256Utf8
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -281,51 +279,30 @@ object LogicalIdempotencyKeyGenerator {
             canonicalArgsHash
         )
         val framed = parts.joinToString("|") { "${it.length}:$it" }
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(framed.toByteArray(StandardCharsets.UTF_8))
-        val hex = digest.joinToString("") { "%02x".format(it) }
-        val key = "$KEY_PREFIX${hex.take(40)}"
+        val key = "$KEY_PREFIX${sha256Utf8(framed).take(40)}"
         check(key.length <= MAX_AAP_KEY_LEN)
         return key
     }
 
-    /**
-     * Generically extracts a business object ID and revision from an AAP tool output payload
-     * without hardcoding any specific APP name.
-     */
+    private val idKeys = listOf("id", "eventId", "noteId", "todoId", "itemId", "recordId", "objectId", "taskId", "entityId")
+    private val containers = listOf("item", "record", "entity", "data", "event", "note", "todo")
+
+    // Optional receipt metadata is not the tool contract. A composite id or revision must not
+    // throw after an otherwise successful write, or borrow a revision from a different object.
     fun extractBusinessReceiptMetadata(output: JsonObject?): BusinessReceiptMetadata {
         if (output == null) return BusinessReceiptMetadata()
-        val candidateIdKeys = listOf(
-            "id", "eventId", "noteId", "todoId", "itemId", "recordId", "objectId", "taskId", "entityId"
-        )
-        var foundId: String? = null
-        var foundRev: Int? = output["revision"]?.jsonPrimitive?.intOrNull
-        for (k in candidateIdKeys) {
-            val v = output[k]?.jsonPrimitive?.contentOrNull?.trim()
-            if (!v.isNullOrBlank()) {
-                foundId = v.take(128)
-                break
-            }
+        fun JsonObject.id() = idKeys.firstNotNullOfOrNull { key ->
+            (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.take(128)
         }
-        if (foundId == null || foundRev == null) {
-            val nestedKeys = listOf("item", "record", "entity", "data", "event", "note", "todo")
-            for (nk in nestedKeys) {
-                val nested = runCatching { output[nk]?.jsonObject }.getOrNull() ?: continue
-                if (foundId == null) {
-                    for (k in candidateIdKeys) {
-                        val v = nested[k]?.jsonPrimitive?.contentOrNull?.trim()
-                        if (!v.isNullOrBlank()) {
-                            foundId = v.take(128)
-                            break
-                        }
-                    }
-                }
-                if (foundRev == null) {
-                    foundRev = nested["revision"]?.jsonPrimitive?.intOrNull
-                }
-            }
+        fun JsonObject.revision() = (this["revision"] as? JsonPrimitive)?.intOrNull
+        val id = output.id()
+        val revision = output.revision()
+        if (id == null || revision == null) for (key in containers) {
+            val nested = output[key] as? JsonObject ?: continue
+            val nestedId = nested.id() ?: continue
+            if (id == null || id == nestedId) return BusinessReceiptMetadata(nestedId, revision ?: nested.revision())
         }
-        return BusinessReceiptMetadata(businessObjectId = foundId, businessRevision = foundRev)
+        return BusinessReceiptMetadata(id, revision)
     }
 }
 

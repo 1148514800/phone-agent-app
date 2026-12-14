@@ -9,7 +9,6 @@ import com.paos.agent.core.AgentRuntime
 import com.paos.agent.core.AgentToolCallRequest
 import com.paos.agent.core.AgentToolCallResult
 import com.paos.agent.core.AgentToolExecutor
-import com.paos.agent.core.ApprovalDecision
 import com.paos.agent.core.ApprovalGate
 import com.paos.agent.core.ApprovalReceipt
 import com.paos.agent.core.ApprovalRequest
@@ -33,7 +32,6 @@ import com.paos.agent.core.SecureToolExecutor
 import com.paos.agent.core.ToolCallSpec
 import com.paos.agent.core.ToolCallingSupport
 import com.paos.agent.core.ToolExecutionStatus
-import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -69,7 +67,7 @@ class Phase391ReliabilityAndSecurityClosureTest {
     private val todoTrust = AgentAppTrustRef("local-android", "android-binder", "cert-todo-1", "paos.todo", "PAOS Todo")
     private val calendarTrust = AgentAppTrustRef("local-android", "android-binder", "cert-cal-1", "paos.calendar", "PAOS Calendar")
 
-    private fun objSchema(vararg req: String): JsonObject = buildJsonObject {
+    private val schema: JsonObject = buildJsonObject {
         put("type", "object")
         putJsonObject("properties") {
             putJsonObject("title") { put("type", "string") }
@@ -79,51 +77,11 @@ class Phase391ReliabilityAndSecurityClosureTest {
         }
     }
 
-    private fun defaultTools(): List<AgentCallableTool> = listOf(
-        AgentCallableTool(
-            trustRef = notesTrust,
-            aapToolName = "notes.list",
-            description = "List notes",
-            sideEffect = SideEffect.READ_ONLY,
-            inputSchema = objSchema(),
-            outputSchema = objSchema(),
-            requiredPermissions = listOf("notes.read"),
-            outputDataClassification = DataClassification.PRIVATE_CONTENT,
-            idempotencyRequired = false
-        ),
-        AgentCallableTool(
-            trustRef = notesTrust,
-            aapToolName = "notes.create",
-            description = "Create a note",
-            sideEffect = SideEffect.WRITE,
-            inputSchema = objSchema("title"),
-            outputSchema = objSchema(),
-            requiredPermissions = listOf("notes.write"),
-            outputDataClassification = DataClassification.METADATA,
-            idempotencyRequired = true
-        ),
-        AgentCallableTool(
-            trustRef = todoTrust,
-            aapToolName = "todo.create",
-            description = "Create a todo",
-            sideEffect = SideEffect.WRITE,
-            inputSchema = objSchema("title"),
-            outputSchema = objSchema(),
-            requiredPermissions = listOf("todo.write"),
-            outputDataClassification = DataClassification.METADATA,
-            idempotencyRequired = true
-        ),
-        AgentCallableTool(
-            trustRef = calendarTrust,
-            aapToolName = "calendar.update",
-            description = "Update a calendar event",
-            sideEffect = SideEffect.WRITE,
-            inputSchema = objSchema("eventId"),
-            outputSchema = objSchema(),
-            requiredPermissions = listOf("calendar.write"),
-            outputDataClassification = DataClassification.METADATA,
-            idempotencyRequired = true
-        )
+    private fun defaultTools() = listOf(
+        scenarioTool(notesTrust, "notes.list", "List notes", SideEffect.READ_ONLY, schema, schema),
+        scenarioTool(notesTrust, "notes.create", "Create a note", SideEffect.WRITE, schema, schema),
+        scenarioTool(todoTrust, "todo.create", "Create a todo", SideEffect.WRITE, schema, schema),
+        scenarioTool(calendarTrust, "calendar.update", "Update a calendar event", SideEffect.WRITE, schema, schema)
     )
 
     private class FakeExecutor(
@@ -195,14 +153,7 @@ class Phase391ReliabilityAndSecurityClosureTest {
     private fun autoApproveGate(delayMs: Long = 0L) = object : ApprovalGate {
         override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
             if (delayMs > 0L) delay(delayMs)
-            return ApprovalReceipt(
-                approvalId = request.approvalId,
-                decision = ApprovalDecision.APPROVED,
-                approvedRunId = request.runId,
-                approvedTrustScopeKey = request.trustRef.grantScopeKey,
-                approvedToolName = request.aapToolName,
-                approvedCanonicalArgsHash = request.canonicalArgsHash
-            )
+            return request.approve().copy(approvedCallerNamespace = "local:agent")
         }
     }
 

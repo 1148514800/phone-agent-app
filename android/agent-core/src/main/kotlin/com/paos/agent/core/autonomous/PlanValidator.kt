@@ -65,7 +65,7 @@ object PlanValidator {
             )
         }
 
-        val goal = root["goal"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val goal = root.text("goal").orEmpty()
         if (goal.isBlank()) {
             return PlanValidationResult.Invalid("PLAN_MISSING_GOAL", "Plan must include a non-blank 'goal'.")
         }
@@ -108,30 +108,24 @@ object PlanValidator {
             if (obj.keys.any { it.lowercase() in FORBIDDEN_PRIVILEGE_KEYS }) {
                 return PlanValidationResult.Invalid("PLAN_PRIVILEGE_FIELD_FORBIDDEN", "Step $idx attempted to grant or override permissions.")
             }
-            val stepId = obj["stepId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val stepGoal = obj["stepGoal"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val stepId = obj.text("stepId").orEmpty()
+            val stepGoal = obj.text("stepGoal").orEmpty()
             if (stepId.isBlank()) {
                 return PlanValidationResult.Invalid("PLAN_STEP_MISSING_ID", "Step at index $idx has blank stepId.")
             }
             if (stepGoal.isBlank()) {
                 return PlanValidationResult.Invalid("PLAN_STEP_MISSING_GOAL", "Step '$stepId' has blank stepGoal.")
             }
-            val deps = runCatching {
-                (obj["dependencies"] as? JsonArray)
-                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
-                    ?.filter { it.isNotEmpty() }
-                    .orEmpty()
-            }.getOrElse {
-                return PlanValidationResult.Invalid("PLAN_INVALID_DEPENDENCIES", "Step '$stepId' has invalid dependencies array.")
+            // History is immutable. A completed step's tools may no longer be in the live catalog.
+            val preserved = preservedById[stepId]
+            if (preserved != null) {
+                parsedSteps.add(preserved)
+                continue
             }
-            val expectedOutcome = obj["expectedOutcome"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val stepSuccess = obj["successCriteria"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val suggestedTools = runCatching {
-                (obj["suggestedTools"] as? JsonArray)
-                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
-                    ?.filter { it.isNotEmpty() }
-                    .orEmpty()
-            }.getOrDefault(emptyList())
+            val deps = obj.references("dependencies")
+                ?: return PlanValidationResult.Invalid("PLAN_INVALID_DEPENDENCIES", "Step '$stepId' needs an array of non-blank dependency IDs.")
+            val suggestedTools = obj.references("suggestedTools")
+                ?: return PlanValidationResult.Invalid("PLAN_INVALID_SUGGESTED_TOOLS", "Step '$stepId' needs an array of non-blank tool identifiers.")
 
             // Reject hallucinated / non-existent tools in suggestedTools
             val resolvedAliases = mutableListOf<String>()
@@ -144,23 +138,17 @@ object PlanValidator {
                 resolvedAliases.add(resolved.modelAlias)
             }
 
-            // If this stepId matches an already-completed preserved step, keep its completed state & evidence immutable!
-            val preserved = preservedById[stepId]
-            if (preserved != null) {
-                parsedSteps.add(preserved)
-            } else {
-                parsedSteps.add(
-                    PlanStep(
-                        stepId = stepId,
-                        stepGoal = stepGoal.take(300),
-                        dependencies = deps.distinct(),
-                        expectedOutcome = expectedOutcome.take(300),
-                        successCriteria = stepSuccess.take(300),
-                        suggestedTools = resolvedAliases.distinct(),
-                        status = PlanStepStatus.PENDING
-                    )
+            parsedSteps.add(
+                PlanStep(
+                    stepId = stepId,
+                    stepGoal = stepGoal.take(300),
+                    dependencies = deps.distinct(),
+                    expectedOutcome = obj.text("expectedOutcome").orEmpty().take(300),
+                    successCriteria = obj.text("successCriteria").orEmpty().take(300),
+                    suggestedTools = resolvedAliases.distinct(),
+                    status = PlanStepStatus.PENDING
                 )
-            }
+            )
         }
 
         // Ensure all previously completed steps (especially those with committed writes) are preserved in the revised plan.
@@ -203,23 +191,14 @@ object PlanValidator {
                 )
             }
         }
-        val catalogHasWriteTools = catalog.allTools.any {
-            it.sideEffect == SideEffect.WRITE || it.sideEffect == SideEffect.DESTRUCTIVE
-        }
-        val alreadyHasCommittedWrite = preservedCommittedTools.isNotEmpty()
-        if (requiresWrite && catalogHasWriteTools && !alreadyHasCommittedWrite) {
-            val anyWriteSuggested = candidatePlan.steps.any { st ->
-                st.suggestedTools.any { alias ->
-                    val se = catalog.resolveToolIdentifier(alias)?.tool?.sideEffect
-                    se == SideEffect.WRITE || se == SideEffect.DESTRUCTIVE
-                }
-            }
-            if (!anyWriteSuggested && candidatePlan.steps.all { it.suggestedTools.isEmpty() }) {
-                return PlanValidationResult.Invalid(
-                    "PLAN_MISSING_REQUIRED_TOOLS",
-                    "User goal requires mutating tool action(s), but plan omitted suggestedTools for all steps."
-                )
-            }
+        if (requiresWrite && preservedCommittedTools.isEmpty() &&
+            candidatePlan.steps.all { it.suggestedTools.isEmpty() } &&
+            catalog.allTools.any { it.sideEffect == SideEffect.WRITE || it.sideEffect == SideEffect.DESTRUCTIVE }
+        ) {
+            return PlanValidationResult.Invalid(
+                "PLAN_MISSING_REQUIRED_TOOLS",
+                "User goal requires mutating tool action(s), but plan omitted suggestedTools for all steps."
+            )
         }
         if (existingPlanId != null) {
             // Replan check: ensure no unmet immutable mutation requirement with an available catalog tool was silently dropped
@@ -373,6 +352,19 @@ object PlanValidator {
         return unfenced.substring(start, end + 1)
     }
 
+    private fun JsonObject.text(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+
+    // Omitted references are optional. Never silently drop a malformed edge or tool identifier.
+    private fun JsonObject.references(key: String): List<String>? {
+        val items = this[key] ?: return emptyList()
+        if (items !is JsonArray) return null
+        return items.map {
+            if (it !is JsonPrimitive || !it.isString) return null
+            it.content.trim().ifEmpty { return null }
+        }
+    }
+
     private fun parseIntentSummary(obj: JsonObject): PlanIntentSummary {
         fun strList(key: String): List<String> = runCatching {
             (obj[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
@@ -403,7 +395,7 @@ object PlanValidator {
         }.getOrDefault(false)
 
         return PlanIntentSummary(
-            primaryGoal = obj["primaryGoal"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().take(300),
+            primaryGoal = obj.text("primaryGoal").orEmpty().take(300),
             requiredActions = strList("requiredActions"),
             targetObjects = strList("targetObjects"),
             keyFieldConstraints = keyFields,
@@ -412,7 +404,7 @@ object PlanValidator {
             flexibleAspects = strList("flexibleAspects"),
             missingRequiredInfo = strList("missingRequiredInfo"),
             needsClarification = needsClar,
-            clarificationQuestion = obj["clarificationQuestion"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.take(300),
+            clarificationQuestion = obj.text("clarificationQuestion")?.takeIf { it.isNotBlank() }?.take(300),
             adviceOnly = adviceOnly
         )
     }

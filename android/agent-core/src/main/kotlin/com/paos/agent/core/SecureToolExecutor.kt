@@ -11,6 +11,7 @@ import com.paos.protocol.CanonicalJson
 import com.paos.protocol.DataClassification
 import com.paos.protocol.JsonSchemaValidator
 import com.paos.protocol.SideEffect
+import com.paos.protocol.sha256Utf8
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -30,7 +31,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -1843,12 +1843,12 @@ class SecureToolExecutor(
                     append("|tool=").append(request.aapToolName)
                     append("|op=").append(fullOpId)
                 }
-                "r2-${sha256Prefix(canonicalInput, 48)}"
+                "r2-${sha256Utf8(canonicalInput).take(48)}"
             }
             CallSourceKind.MANUAL_DEBUG -> {
                 val rawOp = request.clientOperationId?.takeIf { it.isNotBlank() }
                     ?: "op-${UUID.randomUUID().toString().take(12)}"
-                val hashPart = sha256Prefix("dbg|${targetTrustRef.grantScopeKey}|${request.aapToolName}|$rawOp", 32)
+                val hashPart = sha256Utf8("dbg|${targetTrustRef.grantScopeKey}|${request.aapToolName}|$rawOp").take(32)
                 "dbg-$hashPart"
             }
             CallSourceKind.LOCAL_AGENT, CallSourceKind.SAFE_RETRY -> {
@@ -1897,11 +1897,6 @@ class SecureToolExecutor(
         outcomeUncertain = outcomeUncertain,
         approvalDurationMs = approvalDurationMs
     )
-
-    private fun sha256Prefix(input: String, hexChars: Int): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }.take(hexChars)
-    }
 
     private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000L
 

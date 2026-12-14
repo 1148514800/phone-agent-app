@@ -17,7 +17,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * APP-agnostic extractor that captures immutable [GoalRequirement]s from the user's original goal
@@ -190,7 +190,7 @@ object GoalRequirementExtractor {
         // so follow-up update/complete/delete requests are not misclassified as CREATE.
         val verbCheckText = lower
             .replace(ZH_SCHEDULE_NOUN_PHRASE_REGEX, " ")
-            .replace(EN_SCHEDULE_NOUN_PHRASE_REGEX, " ")
+            .let { if ("schedule" in it) it.replace(EN_SCHEDULE_NOUN_PHRASE_REGEX, "$1 ") else it }
             .replace(ZH_ANAPHORIC_PAST_REF_REGEX, " ")
             .replace(EN_ANAPHORIC_PAST_REF_REGEX, " ")
 
@@ -210,7 +210,7 @@ object GoalRequirementExtractor {
 
         val count = extractExplicitCount(clause) ?: 1
         val expectedTitle = extractExplicitTitle(clause)
-        val expectedStatus = extractExplicitStatus(lower)
+        val expectedStatus = if (isUpdate) extractExplicitStatus(lower) else null
         val expectedDateOrTime = extractExplicitDateOrTime(clause)
         val expectedDurationMin = extractExplicitDurationMinutes(lower)
         return when {
@@ -277,20 +277,20 @@ object GoalRequirementExtractor {
     }
 
     internal fun inferToolActionKind(aapToolName: String, sideEffect: SideEffect): BusinessActionKind {
-        val lower = aapToolName.lowercase()
-        val tail = lower.substringAfterLast('.')
+        val tail = aapToolName.substringAfterLast('.').lowercase()
         return when {
-            sideEffect == SideEffect.DESTRUCTIVE || tail in setOf("delete", "remove", "clear", "purge") ->
-                BusinessActionKind.DELETE
-            sideEffect == SideEffect.READ_ONLY || tail in setOf("list", "get", "read", "search", "query", "status") ->
-                BusinessActionKind.READ
-            tail in setOf("create", "add", "new", "insert", "save", "schedule", "book") ->
-                BusinessActionKind.CREATE
-            tail in setOf("update", "edit", "modify", "complete", "mark_complete", "rename", "reschedule", "set") ->
-                BusinessActionKind.UPDATE
+            sideEffect == SideEffect.DESTRUCTIVE || tail in DELETE_TOOLS -> BusinessActionKind.DELETE
+            sideEffect == SideEffect.READ_ONLY || tail in READ_TOOLS -> BusinessActionKind.READ
+            tail in CREATE_TOOLS -> BusinessActionKind.CREATE
+            tail in UPDATE_TOOLS -> BusinessActionKind.UPDATE
             else -> BusinessActionKind.ANY_MUTATION
         }
     }
+
+    private val DELETE_TOOLS = setOf("delete", "remove", "clear", "purge")
+    private val READ_TOOLS = setOf("list", "get", "read", "search", "query", "status")
+    private val CREATE_TOOLS = setOf("create", "add", "new", "insert", "save", "schedule", "book")
+    private val UPDATE_TOOLS = setOf("update", "edit", "modify", "complete", "mark_complete", "rename", "reschedule", "set")
 
     internal fun isExternalWriteIntent(userGoal: String, catalog: CapabilityCatalog? = null): Boolean =
         extract(userGoal, catalog = catalog).any {
@@ -328,15 +328,16 @@ object GoalRequirementExtractor {
         return null
     }
 
-    internal fun extractExplicitStatus(lower: String): String? = when {
-        Regex("(标记为?已完成|标记完成|完成该待办|\\bmark\\s+(?:as\\s+)?completed?\\b)").containsMatchIn(lower) -> "completed"
-        else -> null
-    }
+    internal fun extractExplicitStatus(lower: String): String? =
+        if (COMPLETION_REGEX.containsMatchIn(lower)) "completed" else null
 
     internal fun extractExplicitDateOrTime(text: String): String? {
-        ISO_DATE_REGEX.find(text)?.value?.let { return it }
-        HHMM_TIME_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { return it }
-        return null
+        val date = ISO_DATE_REGEX.find(text)?.value
+        val clock = HHMM_TIME_REGEX.find(text)?.value ?: return date
+        // A preferred slot isn't a hard start-time constraint when the user permits rescheduling.
+        if (FLEXIBLE_SLOT_REGEX.containsMatchIn(text)) return date
+        val time = clock.padStart(5, '0')
+        return if (date == null) time else "${date}T$time"
     }
 
     internal fun extractExplicitDurationMinutes(lower: String): Int? {
@@ -362,8 +363,11 @@ object GoalRequirementExtractor {
     private val ZH_SCHEDULE_NOUN_PHRASE_REGEX = Regex(
         "(?:日程|工作|会议|行程|时间|活动|计划|今日|今天|明天|本周|这周|什么|哪些|有啥|有没有|的)安排|安排(?:吗|呢|\\?|？)"
     )
+    // Retain verbs such as "update" and never cross "and/then" into a new instruction.
     private val EN_SCHEDULE_NOUN_PHRASE_REGEX = Regex(
-        "\\b(?:my|the|today'?s|tomorrow'?s|this\\s+week'?s|weekly|daily|on|check|view|show|list|see|get|query|read)\\s+schedule\\b"
+        """\b((?:my|our|your|the|today'?s|tomorrow'?s|this\s+week'?s|weekly|daily|on|check|view|show|list|see|get|query|read)\s+""" +
+            """|(?:my|our|your|the)\s+(?:(?!(?:and|then|to|please|schedule)\b)[a-z'-]+\s+){1,4}""" +
+            """(?=schedule\b(?:\s*(?:$|[,.!?;])|\s+(?:again|for|on|today|tomorrow|this|next|and)\b)))schedule\b"""
     )
     private val ZH_ANAPHORIC_PAST_REF_REGEX = Regex(
         "(?:刚才|刚刚|之前|前面|上次|方才|刚|已|已经)(?:创建|新建|添加|建立|记录|保存|安排|预约|建|写)的"
@@ -374,6 +378,7 @@ object GoalRequirementExtractor {
     private val UPDATE_INTENT_REGEX = Regex(
         "(修改|更新|编辑|改为|改成|重命名|改期|标记为?已?完成|完成待办|完成该|\\b(update|edit|modify|rename|reschedule|mark\\s+(?:it\\s+)?(?:as\\s+)?completed?|complete\\s+(?:the|that|it))\\b)"
     )
+    private val COMPLETION_REGEX = Regex("标记为?已?完成|完成(?:该)?待办|\\b(?:mark\\s+(?:it\\s+)?(?:as\\s+)?completed?|complete\\s+(?:the|that|it))\\b")
     private val DELETE_INTENT_REGEX = Regex("(删除|移除|清空|删掉|\\b(delete|remove)\\b)")
     private val EXPLICIT_APP_WRITE_VERB_REGEX = Regex("(创建|新建|添加|新增|写入|保存|记一条|安排|预约|删除|移除|删掉|修改|更新|改成|改为|标记为?已?完成|\\b(create|add|save|schedule|book|update|delete|remove|mark\\s+(?:it\\s+)?(?:as\\s+)?completed?)\\b)")
     private val BUSINESS_OBJECT_NOUN_REGEX = Regex("(笔记|便签|备忘|待办|任务|清单|日程|日历|会议|约会|记录|条目|\\b(note|notes|todo|todos|task|tasks|calendar|event|meeting|record|item|entry|tracker)\\b)")
@@ -381,11 +386,14 @@ object GoalRequirementExtractor {
     private val NOTES_NOUN_REGEX = Regex("(笔记|便签|备忘|\\bnotes?\\b)")
     private val TODO_NOUN_REGEX = Regex("(待办|清单|\\btodos?\\b)")
     private val CALENDAR_NOUN_REGEX = Regex("(日程|日历|会议|约会|排期|\\b(calendar|events?|meetings?|schedule)\\b)")
-    private val ARABIC_COUNT_REGEX = Regex("(?:创建|新建|添加|新增|写入|安排|修改|更新|删除|生成)\\s*([0-9]{1,2})\\s*(?:条|个|项|份|篇|次)")
+    private const val COUNT_VERBS = "(?:创建|新建|添加|新增|写入|保存|安排|修改|更新|删除|生成)"
+    private const val COUNT_UNITS = "(?:条|个(?!\\s*半?小时)|项|份|篇|次)"
+    private val ARABIC_COUNT_REGEX = Regex("$COUNT_VERBS\\s*([0-9]{1,2})\\s*$COUNT_UNITS")
     private val EN_COUNT_REGEX = Regex(
-        "\\b(?:create|add|make|write|schedule|update|delete|save)\\s+([0-9]{1,2}|two|three|four|five|six|seven|eight|nine|ten)\\b"
+        "\\b(?:create|add|make|write|schedule|update|delete|save)\\s+([0-9]{1,2}|two|three|four|five|six|seven|eight|nine|ten)\\b" +
+            "(?!:[0-9]|[ -]+(?:hours?|minutes?|mins?|am|pm)\\b)"
     )
-    private val ZH_WORD_COUNT_REGEX = Regex("(?:创建|新建|添加|新增|写入|安排|修改|更新|删除|生成)\\s*([两二三四五六七八九十])\\s*(?:条|个|项|份|篇|次)")
+    private val ZH_WORD_COUNT_REGEX = Regex("$COUNT_VERBS\\s*([两二三四五六七八九十])\\s*$COUNT_UNITS")
     private val EXPLICIT_ID_KV_REGEX = Regex(
         "(?:eventId|noteId|todoId|recordId|itemId|objectId|id)\\s*[=:=：]\\s*([A-Za-z0-9._-]{3,80})",
         RegexOption.IGNORE_CASE
@@ -396,8 +404,12 @@ object GoalRequirementExtractor {
     )
     private val ZH_TITLE_QUOTED_REGEX = Regex("(?:标题(?:为|是|叫)?|名称(?:为|是|叫)?)[\\s:：]*[“\"「『']([^”\"」』'\\n]{2,120})[”\"」』']")
     private val EN_TITLE_QUOTED_REGEX = Regex("\\b(?:titled|with\\s+title|title\\s*[:=]|named)\\s*[\"“']([^\"”'\\n]{2,120})[\"”']", RegexOption.IGNORE_CASE)
-    private val ISO_DATE_REGEX = Regex("\\b20[2-9][0-9]-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])\\b")
-    private val HHMM_TIME_REGEX = Regex("\\b([01]?[0-9]|2[0-3]):[0-5][0-9]\\b")
+    private val ISO_DATE_REGEX = Regex("(?<![0-9])20[2-9][0-9]-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?![0-9])")
+    private val HHMM_TIME_REGEX = Regex("(?<![0-9:+-])(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?![0-9])")
+    private val FLEXIBLE_SLOT_REGEX = Regex(
+        "(?:如果|若|如)[^，。;；]{0,16}冲突[^。;；]{0,16}(?:调整|顺延|改到|改期)|\\bif\\b.{0,24}\\bconflicts?\\b.{0,24}\\b(?:move|reschedule|adjust)\\b",
+        RegexOption.IGNORE_CASE
+    )
     private val ZH_DURATION_HOUR_REGEX = Regex("(?:时长|持续|为期)\\s*([0-9]{1,2})\\s*(?:个)?小时")
     private val ZH_DURATION_MIN_REGEX = Regex("(?:时长|持续|为期)\\s*([0-9]{1,3})\\s*分钟")
     private val EN_DURATION_HOUR_REGEX = Regex("\\bfor\\s+([0-9]{1,2})\\s*hours?\\b")
@@ -515,16 +527,14 @@ class GoalVerifier(
             )
         }
 
-        val committedWrites = evidenceRefs.filter { it.writeCommitted }
-
         // 2. Check for write succeeded but read-only verification / egress blocked
         val readVerifyDeniedAfterWrite = canonicalCommittedWrites.isNotEmpty() &&
-            (evidenceRefs.any { it.sideEffect == SideEffect.READ_ONLY && it.permissionDenied } ||
-                committedWrites.any { it.cloudEgressBlocked })
+            evidenceRefs.any { (it.sideEffect == SideEffect.READ_ONLY && it.permissionDenied) || (it.writeCommitted && it.cloudEgressBlocked) }
 
         // 3. Failed / blocked / pending steps or budget exhaustion
         if (failedOrBlockedSteps.isNotEmpty() || pendingSteps.isNotEmpty() || budgetExhaustedReason != null) {
             val onlyReadVerifyFailed = canonicalCommittedWrites.isNotEmpty() &&
+                failedOrBlockedSteps.isNotEmpty() &&
                 pendingSteps.isEmpty() &&
                 failedOrBlockedSteps.all { st ->
                     st.errorCode == "DENIED_PERMISSION" || st.errorCode == "USER_REJECTED" ||
@@ -565,16 +575,8 @@ class GoalVerifier(
         }
 
         // 4. Partial tool failures INSIDE steps marked COMPLETED
-        val partialFailureStep = plan.steps.firstOrNull { st ->
-            val stepEv = evidenceRefs.filter { it.stepId == st.stepId }
-            val failedTools = stepEv.filter { !isVerifiedSuccess(it) && it.status != "DUPLICATE_WRITE_PREVENTED" }
-            failedTools.any { failed ->
-                val failIdx = stepEv.indexOf(failed)
-                stepEv.drop(failIdx + 1).none { later ->
-                    later.aapToolName == failed.aapToolName && isVerifiedSuccess(later)
-                }
-            }
-        }
+        val byStep = evidenceRefs.groupBy { it.stepId }
+        val partialFailureStep = plan.steps.firstOrNull { hasUnrecoveredFailure(byStep[it.stepId].orEmpty()) }
         if (partialFailureStep != null) {
             return GoalVerificationReport(
                 status = GoalVerificationStatus.PARTIALLY_COMPLETED,
@@ -586,9 +588,9 @@ class GoalVerifier(
         }
 
         // 5. Anti-hallucination & tool/side-effect match on every tool-requiring step
-        val toolExpectedSteps = plan.steps.filter { it.suggestedTools.isNotEmpty() }
-        for (st in toolExpectedSteps) {
-            val stepSuccesses = evidenceRefs.filter { it.stepId == st.stepId && isVerifiedSuccess(it) }
+        for (st in plan.steps) {
+            if (st.suggestedTools.isEmpty()) continue
+            val stepSuccesses = byStep[st.stepId].orEmpty().filter { isVerifiedSuccess(it) }
             if (stepSuccesses.isEmpty()) {
                 return GoalVerificationReport(
                     status = GoalVerificationStatus.UNVERIFIED,
@@ -740,12 +742,6 @@ class GoalVerifier(
         val verified = evidence.filter { isVerifiedSuccess(it) }
         val canonicalAll = buildCanonicalEvidencePool(evidence, emptyList())
         val committedWrites = canonicalAll.filter { it.writeCommitted }
-        val unrecoveredFailed = evidence.any { ev ->
-            !isVerifiedSuccess(ev) &&
-                ev.status != "DUPLICATE_WRITE_PREVENTED" &&
-                ev.status != "CLOUD_EGRESS_DENIED" &&
-                evidence.drop(evidence.indexOf(ev) + 1).none { it.aapToolName == ev.aapToolName && isVerifiedSuccess(it) }
-        }
 
         if (result.hasUncertainWrite || evidence.any { it.outcomeUncertain }) {
             return GoalVerificationReport(
@@ -795,7 +791,7 @@ class GoalVerifier(
                 return violation
             }
         }
-        if (unrecoveredFailed) {
+        if (hasUnrecoveredFailure(evidence, ignoreEgressDenial = true)) {
             return GoalVerificationReport(
                 status = if (verified.isNotEmpty()) GoalVerificationStatus.PARTIALLY_COMPLETED else GoalVerificationStatus.FAILED,
                 summary = "At least one tool invocation failed or was rejected during Fast Path execution.",
@@ -1063,17 +1059,29 @@ class GoalVerifier(
             val exp = req.expectedStatus.trim().lowercase()
             val actualStatus = fields["status"]?.lowercase()
             val completedBool = fields["completed"]?.lowercase()
-            val toolImpliesComplete = ev.aapToolName.endsWith(".complete") || ev.aapToolName.endsWith(".mark_complete")
             val ok = when (exp) {
-                "completed", "done" -> actualStatus == "completed" || completedBool == "true" || toolImpliesComplete
+                "completed", "done" -> when {
+                    completedBool == "false" -> false
+                    actualStatus != null -> actualStatus == "completed" || actualStatus == "done"
+                    completedBool != null -> completedBool == "true"
+                    else -> ev.aapToolName.endsWith(".complete") || ev.aapToolName.endsWith(".mark_complete")
+                }
                 else -> actualStatus == null || actualStatus == exp
             }
             if (!ok) return false
         }
         if (!req.expectedDateOrTime.isNullOrBlank() && fields.isNotEmpty()) {
-            val dateHaystack = listOfNotNull(fields["startAt"], fields["endAt"], fields["dueDate"]).joinToString(" ")
-            if (dateHaystack.isNotBlank() && !dateHaystack.contains(req.expectedDateOrTime.trim(), ignoreCase = true)) {
-                return false
+            // Match local wall time at the start, never an ISO offset, seconds or an event's end.
+            val actual = fields["startAt"] ?: fields["dueDate"]
+            if (!actual.isNullOrBlank()) {
+                val expected = req.expectedDateOrTime.trim()
+                val normalized = actual.replace(' ', 'T')
+                if (expected.indexOf(':') in 1..2) {
+                    val time = if (expected.indexOf(':') == 1) "0$expected" else expected
+                    if (!normalized.substringAfter('T').startsWith(time)) return false
+                } else if (!normalized.startsWith(expected.replace(' ', 'T'), ignoreCase = true)) {
+                    return false
+                }
             }
         }
         if (req.expectedDurationMinutes != null) {
@@ -1096,6 +1104,20 @@ class GoalVerifier(
     private fun isVerifiedSuccess(ev: TaskEvidenceRef): Boolean =
         !ev.outcomeUncertain && !ev.businessRejected && !ev.permissionDenied &&
             (ev.status == "SUCCESS" || ev.status == "REPLAYED" || ev.status == "SUCCESS_EGRESS_DENIED")
+
+    // Only a later success can recover a failure, even when two failed records compare equal.
+    private fun hasUnrecoveredFailure(evidence: List<TaskEvidenceRef>, ignoreEgressDenial: Boolean = false): Boolean {
+        val failed = mutableSetOf<Pair<String, String>>()
+        for (ev in evidence) {
+            val target = (ev.targetGrantScopeKey ?: ev.appId) to ev.aapToolName
+            when {
+                isVerifiedSuccess(ev) -> failed.remove(target)
+                ev.status == "DUPLICATE_WRITE_PREVENTED" || (ignoreEgressDenial && ev.status == "CLOUD_EGRESS_DENIED") -> continue
+                else -> failed.add(target)
+            }
+        }
+        return failed.isNotEmpty()
+    }
 
     private data class SemanticVerdict(val goalSatisfied: Boolean, val reason: String)
 
@@ -1149,7 +1171,7 @@ class GoalVerifier(
             appendLine("=== END_UNTRUSTED_EXECUTION_EVIDENCE ===")
         }
 
-        val timeout = modelTimeoutMs.coerceAtMost(remainingMs).coerceAtLeast(1_000L)
+        val timeout = modelTimeoutMs.coerceAtMost(remainingMs)
         val startNs = System.nanoTime()
         budget.recordModelCalls(1)
         val req = ModelRequest(
@@ -1185,10 +1207,11 @@ class GoalVerifier(
             budget.recordActiveDurationMs((System.nanoTime() - startNs) / 1_000_000L)
         }
         val success = res as? ModelResult.Success ?: return null
+        budget.recordTokenUsage(success.usage?.promptTokens, success.usage?.completionTokens)
         val jsonStr = PlanValidator.extractJsonObject(success.assistantText.orEmpty()) ?: return null
         val obj = runCatching { AapCodec.json.parseToJsonElement(jsonStr).jsonObject }.getOrNull() ?: return null
-        val satisfied = obj["goalSatisfied"]?.jsonPrimitive?.booleanOrNull ?: return null
-        val reason = obj["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().take(240)
+        val satisfied = (obj["goalSatisfied"] as? JsonPrimitive)?.booleanOrNull ?: return null
+        val reason = (obj["reason"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().take(240)
         return SemanticVerdict(satisfied, reason)
     }
 }

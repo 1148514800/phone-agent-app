@@ -1,5 +1,9 @@
 package com.paos.agent.core.autonomous
 
+import com.paos.agent.core.AgentRunExecutionPolicy
+import com.paos.agent.core.AgentRunResult
+import com.paos.agent.core.TokenUsage
+
 /**
  * Execution governance & budget configuration for complex autonomous tasks (Phase 3.9 Section 9).
  *
@@ -97,6 +101,28 @@ class ExecutionBudgetTracker(
     fun remainingToolCalls(): Int = (config.maxToolCalls - toolCallsUsed).coerceAtLeast(0)
     fun remainingReplans(): Int = (config.maxReplans - replansUsed).coerceAtLeast(0)
     fun remainingActiveDurationMs(): Long = (config.maxActiveDurationMs - activeElapsedMs).coerceAtLeast(0L)
+
+    /** A runtime turn can consume the planner's already-billed response without calling the model. */
+    internal fun constrain(policy: AgentRunExecutionPolicy, step: Boolean = false): AgentRunExecutionPolicy {
+        val prefetched = if (policy.initialPrefetchedModelResult == null) 0 else 1
+        val turns = remainingModelCalls().coerceAtMost(Int.MAX_VALUE - prefetched) + prefetched
+        return policy.copy(
+            maxModelTurnsOverride = minOf(turns, policy.maxModelTurnsOverride ?: Int.MAX_VALUE, if (step) 6 else Int.MAX_VALUE),
+            maxToolCallsOverride = minOf(remainingToolCalls(), policy.maxToolCallsOverride ?: Int.MAX_VALUE, if (step) 10 else Int.MAX_VALUE),
+            maxRunActiveDurationMsOverride = minOf(remainingActiveDurationMs(), policy.maxRunActiveDurationMsOverride ?: Long.MAX_VALUE)
+        )
+    }
+
+    internal fun recordRun(result: AgentRunResult) {
+        recordModelCalls(result.countedModelTurns)
+        recordToolCalls(result.totalToolCalls)
+        recordActiveDurationMs(result.activeElapsedMs)
+        recordTokenUsage(result.usage?.promptTokens, result.usage?.completionTokens)
+        recordUserConfirmations(result.userConfirmationsCount)
+    }
+
+    internal fun tokenUsage(): TokenUsage? = if (promptTokensUsed == 0 && completionTokensUsed == 0) null
+        else TokenUsage(promptTokensUsed, completionTokensUsed, promptTokensUsed + completionTokensUsed)
 
     fun recordModelCalls(count: Int) {
         if (count > 0) modelCallsUsed += count
@@ -211,7 +237,9 @@ class ExecutionBudgetTracker(
                 message = "Execution budget exhausted: reached maximum replans ($replansUsed/${config.maxReplans})."
             )
         }
-        return canStartModelCall()
+        // Replanning does not reset step failures or progress. Don't spend another model
+        // call on a plan whose first pending step would immediately hit a stop condition.
+        return canStartNextStep()
     }
 
     fun snapshot(): BudgetUsageSnapshot = BudgetUsageSnapshot(

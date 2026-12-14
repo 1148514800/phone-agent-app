@@ -39,7 +39,10 @@ class NotesRepository(private val database: NotesDatabase) {
 
     suspend fun createNoteManual(title: String, content: String): NoteEntity {
         validateTitleAndContent(title, content)
-        val nowMs = System.currentTimeMillis()
+        return insertNote(title, content, System.currentTimeMillis())
+    }
+
+    private suspend fun insertNote(title: String, content: String, nowMs: Long): NoteEntity {
         val nowIso = formatLocalOffsetIso(nowMs)
         val note = NoteEntity(
             noteId = UUID.randomUUID().toString(),
@@ -67,67 +70,29 @@ class NotesRepository(private val database: NotesDatabase) {
     ): IdempotentCreateResult {
         validateTitleAndContent(title, content)
 
-        return database.withTransaction {
-            val existing = idempotencyDao.find(callerId, toolName, idempotencyKey)
-            if (existing != null) {
-                if (existing.requestHash == canonicalArgsHash) {
-                    val savedOutput = AapCodec.json.parseToJsonElement(existing.responseJson).jsonObject
-                    return@withTransaction IdempotentCreateResult(output = savedOutput, replayed = true)
-                } else {
-                    throw AapException(
-                        errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
-                        message = "Idempotency key '$idempotencyKey' was already used with different arguments",
-                        details = buildJsonObject {
-                            put("idempotencyKey", idempotencyKey)
-                        }
-                    )
-                }
-            }
-
+        return writeOnce(callerId, toolName, idempotencyKey, canonicalArgsHash) {
             val nowMs = System.currentTimeMillis()
-            val nowIso = formatLocalOffsetIso(nowMs)
-            val note = NoteEntity(
-                noteId = UUID.randomUUID().toString(),
-                title = title.trim(),
-                content = content,
-                createdAtEpochMs = nowMs,
-                createdAtIso = nowIso,
-                updatedAtIso = nowIso
-            )
+            val note = insertNote(title, content, nowMs)
             val output = buildJsonObject {
                 put("noteId", note.noteId)
                 put("title", note.title)
                 put("createdAt", note.createdAtIso)
             }
-            val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
-
-            noteDao.insert(note)
-            idempotencyDao.insert(
-                IdempotencyRecordEntity(
-                    callerId = callerId,
-                    toolName = toolName,
-                    idempotencyKey = idempotencyKey,
-                    requestHash = canonicalArgsHash,
-                    responseJson = outputJson,
-                    createdAtEpochMs = nowMs
-                )
-            )
-            IdempotentCreateResult(output = output, replayed = false)
+            output to nowMs
         }
     }
 
     suspend fun listNotes(limit: Int = DEFAULT_LIST_LIMIT, offset: Int = 0): NotesPage {
         val boundedLimit = limit.coerceIn(1, MAX_LIST_LIMIT)
         val boundedOffset = offset.coerceIn(0, MAX_LIST_OFFSET)
-        val total = noteDao.countAll()
-        val items = noteDao.listPage(boundedLimit, boundedOffset)
-        val hasMore = boundedOffset + items.size < total
-        return NotesPage(
-            items = items,
-            totalCount = total,
-            hasMore = hasMore,
-            nextOffset = if (hasMore) boundedOffset + items.size else null
-        )
+        return database.withTransaction {
+            val items = noteDao.listPage(boundedLimit, boundedOffset)
+            val end = boundedOffset + items.size
+            // An empty page past the end does not reveal the exact total.
+            val total = if (items.size < boundedLimit && (items.isNotEmpty() || boundedOffset == 0)) end
+                else noteDao.countAll()
+            NotesPage(items, total, hasMore = end < total, nextOffset = end.takeIf { it < total })
+        }
     }
 
     suspend fun getNote(noteId: String): NoteEntity? = noteDao.getById(noteId)
@@ -157,23 +122,7 @@ class NotesRepository(private val database: NotesDatabase) {
                 message = "Field 'noteId' must not be blank"
             )
         }
-        return database.withTransaction {
-            val existing = idempotencyDao.find(callerId, toolName, idempotencyKey)
-            if (existing != null) {
-                if (existing.requestHash == canonicalArgsHash) {
-                    val savedOutput = AapCodec.json.parseToJsonElement(existing.responseJson).jsonObject
-                    return@withTransaction IdempotentCreateResult(output = savedOutput, replayed = true)
-                } else {
-                    throw AapException(
-                        errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
-                        message = "Idempotency key '$idempotencyKey' was already used with different arguments",
-                        details = buildJsonObject {
-                            put("idempotencyKey", idempotencyKey)
-                        }
-                    )
-                }
-            }
-
+        return writeOnce(callerId, toolName, idempotencyKey, canonicalArgsHash) {
             val deletedRows = noteDao.deleteById(cleanId)
             if (deletedRows == 0) {
                 throw AapException(
@@ -194,19 +143,35 @@ class NotesRepository(private val database: NotesDatabase) {
                 put("deleted", true)
                 put("deletedAt", nowIso)
             }
-            val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
-            idempotencyDao.insert(
-                IdempotencyRecordEntity(
-                    callerId = callerId,
-                    toolName = toolName,
-                    idempotencyKey = idempotencyKey,
-                    requestHash = canonicalArgsHash,
-                    responseJson = outputJson,
-                    createdAtEpochMs = nowMs
-                )
-            )
-            IdempotentCreateResult(output = output, replayed = false)
+            output to nowMs
         }
+    }
+
+    // Replay must precede business checks, including conflicts against the original write.
+    // Persist the receipt and the mutation in one transaction so a failed insert rolls back both.
+    private suspend fun writeOnce(
+        callerId: String,
+        toolName: String,
+        idempotencyKey: String,
+        canonicalArgsHash: String,
+        mutate: suspend () -> Pair<JsonObject, Long>
+    ): IdempotentCreateResult = database.withTransaction {
+        val saved = idempotencyDao.find(callerId, toolName, idempotencyKey)
+        if (saved != null) {
+            if (saved.requestHash != canonicalArgsHash) throw AapException(
+                AapErrorType.IDEMPOTENCY_CONFLICT,
+                "Idempotency key '$idempotencyKey' was already used with different arguments",
+                details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
+            )
+            return@withTransaction IdempotentCreateResult(AapCodec.json.parseToJsonElement(saved.responseJson).jsonObject, replayed = true)
+        }
+        val (output, nowMs) = mutate()
+        idempotencyDao.insert(IdempotencyRecordEntity(
+            callerId = callerId, toolName = toolName, idempotencyKey = idempotencyKey,
+            requestHash = canonicalArgsHash, responseJson = AapCodec.json.encodeToString(JsonObject.serializer(), output),
+            createdAtEpochMs = nowMs
+        ))
+        IdempotentCreateResult(output, replayed = false)
     }
 
     private fun formatLocalOffsetIso(epochMs: Long): String =

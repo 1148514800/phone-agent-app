@@ -19,30 +19,12 @@ for arg in "$@"; do
   esac
 done
 
-echo "=== 1. Running Pure-JVM Protocol, Agent Runtime, Network mTLS & Desktop Gateway/CLI Tests ==="
-./gradlew \
-  :android:protocol-core:test \
-  :android:memory-core:test \
-  :android:agent-core:test \
-  :android:model-openai-compatible:test \
-  :network-core:test \
-  :transport-https:test \
-  :desktop-gateway:test \
-  :desktop-cli:test \
-  --console=plain
-
-echo ""
-echo "=== 2. Running Android Module Unit Tests ==="
-./gradlew \
-  :android:agent-sdk:testDebugUnitTest \
-  :android:app-locale:testDebugUnitTest \
-  :android:transport-binder:testDebugUnitTest \
-  :android:phone-gateway:testDebugUnitTest \
-  :android:apps:notes:testDebugUnitTest \
-  :android:apps:todo:testDebugUnitTest \
-  :android:apps:calendar:testDebugUnitTest \
-  :android:phone-agent:testDebugUnitTest \
-  --console=plain
+# A single task graph lets Gradle run independent JVM and Android unit tests concurrently.
+echo "=== JVM and Android module unit tests ==="
+./gradlew --console=plain \
+  :android:{protocol-core,memory-core,agent-core,model-openai-compatible}:test \
+  :{network-core,transport-https,desktop-gateway,desktop-cli}:test \
+  :android:{agent-sdk,app-locale,transport-binder,phone-gateway,apps:notes,apps:todo,apps:calendar,phone-agent}:testDebugUnitTest
 
 if [ "$RUN_ANDROID_TESTS" = "no" ]; then
   echo ""

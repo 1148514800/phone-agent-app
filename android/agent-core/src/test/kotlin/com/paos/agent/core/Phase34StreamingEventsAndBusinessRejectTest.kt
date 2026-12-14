@@ -59,28 +59,12 @@ class Phase34StreamingEventsAndBusinessRejectTest {
 
     private val autoApproveGate = object : ApprovalGate {
         override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt =
-            ApprovalReceipt(
-                approvalId = request.approvalId,
-                decision = ApprovalDecision.APPROVED,
-                approvedRunId = request.runId,
-                approvedTrustScopeKey = request.trustRef.grantScopeKey,
-                approvedToolName = request.aapToolName,
-                approvedCanonicalArgsHash = request.canonicalArgsHash,
-                approvedCallerNamespace = request.callerNamespace
-            )
+            request.approve()
     }
 
     private val autoRejectGate = object : ApprovalGate {
         override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt =
-            ApprovalReceipt(
-                approvalId = request.approvalId,
-                decision = ApprovalDecision.REJECTED,
-                approvedRunId = request.runId,
-                approvedTrustScopeKey = request.trustRef.grantScopeKey,
-                approvedToolName = request.aapToolName,
-                approvedCanonicalArgsHash = request.canonicalArgsHash,
-                approvedCallerNamespace = request.callerNamespace
-            )
+            request.reject()
     }
 
     @Test

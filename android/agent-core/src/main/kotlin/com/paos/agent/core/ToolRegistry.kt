@@ -1,6 +1,6 @@
 package com.paos.agent.core
 
-import java.security.MessageDigest
+import com.paos.protocol.sha256Utf8
 
 data class RegisteredModelTool(
     val modelAlias: String,
@@ -31,7 +31,6 @@ class ToolRegistry private constructor(
     fun resolveByAlias(alias: String): RegisteredModelTool? = byAlias[alias]
 
     companion object {
-        private val NON_ALIAS_CHARS = Regex("[^a-zA-Z0-9_-]")
         private const val MAX_ALIAS_LEN = 64
 
         fun fromAuthorizedTools(tools: List<AgentCallableTool>): ToolRegistry {
@@ -39,46 +38,43 @@ class ToolRegistry private constructor(
                 compareBy<AgentCallableTool> { it.trustRef.grantScopeKey }.thenBy { it.aapToolName }
             )
 
-            // Compute base aliases and detect any collision deterministically
-            val baseAliases = sorted.map { baseAliasFor(it.aapToolName) }
-            val counts = baseAliases.groupingBy { it }.eachCount()
-
-            val entries = mutableListOf<RegisteredModelTool>()
-            val map = LinkedHashMap<String, RegisteredModelTool>()
-
-            sorted.forEachIndexed { idx, tool ->
-                val base = baseAliases[idx]
-                val finalAlias = if ((counts[base] ?: 0) == 1 && base !in map) {
-                    base
-                } else {
-                    disambiguatedAlias(base, tool.trustRef.grantScopeKey, tool.aapToolName)
+            val bases = sorted.map { baseAliasFor(it.aapToolName) }
+            val counts = bases.groupingBy { it }.eachCount()
+            val aliases = LinkedHashMap<String, RegisteredModelTool>(sorted.size)
+            sorted.forEachIndexed { index, tool ->
+                val scope = tool.trustRef.grantScopeKey
+                val name = tool.aapToolName
+                // Duplicate definitions for the same live identity cannot be routed unambiguously.
+                fun sameTarget(other: AgentCallableTool?) =
+                    other?.aapToolName == name && other.trustRef.grantScopeKey == scope
+                if (sameTarget(sorted.getOrNull(index - 1)) || sameTarget(sorted.getOrNull(index + 1))) {
+                    return@forEachIndexed
                 }
-                val reg = RegisteredModelTool(modelAlias = finalAlias, tool = tool)
-                entries.add(reg)
-                map[finalAlias] = reg
+                val base = bases[index]
+                var alias = base
+                if (counts[base] != 1) {
+                    val hash = sha256Utf8("$scope|$name").take(6)
+                    // Reserve all natural aliases. A truncated hash may also collide with another suffix.
+                    var attempt = 0
+                    do {
+                        val suffix = if (attempt == 0) "_$hash" else "_${hash}_$attempt"
+                        alias = base.take(MAX_ALIAS_LEN - suffix.length).trimEnd('_') + suffix
+                        attempt++
+                    } while (alias in counts || alias in aliases)
+                }
+                aliases[alias] = RegisteredModelTool(alias, tool)
             }
-
-            return ToolRegistry(entries.toList(), map)
+            return ToolRegistry(aliases.values.toList(), aliases)
         }
 
-        internal fun baseAliasFor(aapToolName: String): String {
-            val replaced = aapToolName
-                .replace(".", "__")
-                .replace(NON_ALIAS_CHARS, "_")
-                .trim('_')
-                .ifEmpty { "tool" }
-            return replaced.take(MAX_ALIAS_LEN)
-        }
-
-        private fun disambiguatedAlias(base: String, grantScopeKey: String, aapToolName: String): String {
-            val suffix = sha256Prefix("$grantScopeKey|$aapToolName", 6)
-            val prefix = base.take(MAX_ALIAS_LEN - 7).trimEnd('_')
-            return "${prefix}_$suffix"
-        }
-
-        private fun sha256Prefix(input: String, hexChars: Int): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-            return digest.joinToString("") { "%02x".format(it) }.take(hexChars)
-        }
+        internal fun baseAliasFor(aapToolName: String): String = buildString {
+            for (ch in aapToolName) {
+                when (ch) {
+                    in 'a'..'z', in 'A'..'Z', in '0'..'9', '-' -> append(ch)
+                    '.' -> append("__")
+                    else -> append('_')
+                }
+            }
+        }.trim('_').ifEmpty { "tool" }.take(MAX_ALIAS_LEN)
     }
 }

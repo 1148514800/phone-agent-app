@@ -76,6 +76,8 @@ android {
     }
 
     sourceSets {
+        getByName("test").java.srcDir("src/sharedTest/kotlin")
+        getByName("androidTest").java.srcDir("src/sharedTest/kotlin")
         getByName("androidTest").assets.srcDir(rootProject.file("tests/conformance"))
     }
 

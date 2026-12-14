@@ -7,7 +7,8 @@ import com.paos.agent.core.ModelRequest
 import com.paos.agent.core.ModelResult
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -15,8 +16,52 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+
+internal suspend fun withServer(
+    handler: (reqBody: String, exchange: com.sun.net.httpserver.HttpExchange) -> Unit,
+    block: suspend (baseUrl: String) -> Unit
+) {
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/v1/chat/completions") { ex ->
+        val body = ex.requestBody.bufferedReader(Charsets.UTF_8).readText()
+        handler(body, ex)
+    }
+    server.start()
+    try {
+        block("http://127.0.0.1:${server.address.port}/v1")
+    } finally {
+        server.stop(0)
+    }
+}
+
+internal fun providerFor(baseUrl: String, timeoutMs: Long = 5_000L, streamingEnabled: Boolean = true) =
+    OpenAiCompatibleModelProvider(
+        config = ModelProviderConfig(
+            providerName = "MockStream",
+            baseUrl = baseUrl,
+            modelId = "mock-stream-v1",
+            timeoutMs = timeoutMs,
+            allowInsecureHttpForTests = true,
+            streamingEnabled = streamingEnabled
+        ),
+        apiKeyProvider = { "sk-stream-test-key" }
+    )
+
+internal fun simpleRequest() = ModelRequest(
+    messages = listOf(ModelMessage(role = ChatRole.USER, content = "Hello")),
+    tools = emptyList()
+)
+
+internal fun com.sun.net.httpserver.HttpExchange.respond(body: String, type: String = "text/event-stream", status: Int = 200) {
+    val bytes = body.toByteArray()
+    responseHeaders.add("Content-Type", type)
+    sendResponseHeaders(status, bytes.size.toLong())
+    responseBody.use { it.write(bytes) }
+}
 
 /**
  * Pure-JVM tests for OpenAI-compatible SSE streaming (Phase 3.4 Sections 3 & 10):
@@ -30,40 +75,27 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class OpenAiStreamingModelTest {
 
-    private suspend fun withServer(
-        handler: (reqBody: String, exchange: com.sun.net.httpserver.HttpExchange) -> Unit,
-        block: suspend (baseUrl: String) -> Unit
-    ) {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/v1/chat/completions") { ex ->
-            val body = ex.requestBody.bufferedReader(Charsets.UTF_8).readText()
-            handler(body, ex)
-        }
-        server.start()
-        try {
-            block("http://127.0.0.1:${server.address.port}/v1")
-        } finally {
-            server.stop(0)
+    @Test fun revokedWhileReadingJsonFallbackSuppressesText() = runBlocking {
+        val revoked = java.util.concurrent.atomic.AtomicBoolean()
+        for (type in listOf("application/json", "text/plain", "text/event-stream")) {
+            revoked.set(false)
+            withServer({ _, ex ->
+                revoked.set(true)
+                val body = if (type == "text/event-stream") {
+                    """data: {"choices":[{"delta":{"content":"late"},"finish_reason":"stop"}]}""" + "\n\ndata: [DONE]\n"
+                } else """{"choices":[{"message":{"content":"late"},"finish_reason":"stop"}]}"""
+                ex.respond(body, type)
+            }) { url ->
+                val provider = OpenAiCompatibleModelProvider(
+                    providerFor(url).config, { "test" }, { if (revoked.get()) "revoked" else null }
+                )
+                val output = mutableListOf<String>()
+                val result = provider.completeStream(simpleRequest()) { output.add(it) }
+                assertEquals(type, emptyList<String>(), output)
+                assertEquals(type, ModelErrorType.AUTHORIZATION_REVOKED, (result as? ModelResult.Failure)?.error?.type)
+            }
         }
     }
-
-    private fun providerFor(baseUrl: String, timeoutMs: Long = 5_000L, streamingEnabled: Boolean = true) =
-        OpenAiCompatibleModelProvider(
-            config = ModelProviderConfig(
-                providerName = "MockStream",
-                baseUrl = baseUrl,
-                modelId = "mock-stream-v1",
-                timeoutMs = timeoutMs,
-                allowInsecureHttpForTests = true,
-                streamingEnabled = streamingEnabled
-            ),
-            apiKeyProvider = { "sk-stream-test-key" }
-        )
-
-    private fun simpleRequest() = ModelRequest(
-        messages = listOf(ModelMessage(role = ChatRole.USER, content = "Hello")),
-        tools = emptyList()
-    )
 
     @Test
     fun `streams incremental text deltas and suppresses hidden reasoning_content`() = runBlocking {
@@ -78,10 +110,7 @@ class OpenAiStreamingModelTest {
         var capturedReqBody = ""
         withServer({ reqBody, ex ->
             capturedReqBody = reqBody
-            ex.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
-            val bytes = ssePayload.toByteArray(Charsets.UTF_8)
-            ex.sendResponseHeaders(200, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
+            ex.respond(ssePayload)
         }) { baseUrl ->
             val deltas = CopyOnWriteArrayList<String>()
             val result = providerFor(baseUrl).completeStream(simpleRequest()) { deltas.add(it) }
@@ -107,10 +136,7 @@ class OpenAiStreamingModelTest {
         ).joinToString("\n\n") + "\n\n"
 
         withServer({ _, ex ->
-            ex.responseHeaders.add("Content-Type", "text/event-stream")
-            val bytes = ssePayload.toByteArray(Charsets.UTF_8)
-            ex.sendResponseHeaders(200, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
+            ex.respond(ssePayload)
         }) { baseUrl ->
             val deltas = CopyOnWriteArrayList<String>()
             val result = providerFor(baseUrl).completeStream(simpleRequest()) { deltas.add(it) }
@@ -138,10 +164,7 @@ class OpenAiStreamingModelTest {
         ).joinToString("\n\n") + "\n\n"
 
         withServer({ _, ex ->
-            ex.responseHeaders.add("Content-Type", "text/event-stream")
-            val bytes = ssePayload.toByteArray(Charsets.UTF_8)
-            ex.sendResponseHeaders(200, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
+            ex.respond(ssePayload)
         }) { baseUrl ->
             val result = providerFor(baseUrl).completeStream(simpleRequest()) {}
             assertTrue(result is ModelResult.Failure)
@@ -156,10 +179,7 @@ class OpenAiStreamingModelTest {
 
         withServer({ _, ex ->
             reqCount.incrementAndGet()
-            ex.responseHeaders.add("Content-Type", "text/event-stream")
-            val bytes = truncatedSse.toByteArray(Charsets.UTF_8)
-            ex.sendResponseHeaders(200, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
+            ex.respond(truncatedSse)
         }) { baseUrl ->
             val deltas = CopyOnWriteArrayList<String>()
             val result = providerFor(baseUrl).completeStream(simpleRequest()) { deltas.add(it) }
@@ -179,15 +199,9 @@ class OpenAiStreamingModelTest {
             val n = reqCount.incrementAndGet()
             if (n == 1 && reqBody.contains("\"stream\":true")) {
                 val err = """{"error":{"message":"Parameter 'stream' is unsupported by this model"}}"""
-                val bytes = err.toByteArray(Charsets.UTF_8)
-                ex.responseHeaders.add("Content-Type", "application/json")
-                ex.sendResponseHeaders(400, bytes.size.toLong())
-                ex.responseBody.use { it.write(bytes) }
+                ex.respond(err, "application/json", 400)
             } else {
-                val bytes = nonStreamResp.toByteArray(Charsets.UTF_8)
-                ex.responseHeaders.add("Content-Type", "application/json")
-                ex.sendResponseHeaders(200, bytes.size.toLong())
-                ex.responseBody.use { it.write(bytes) }
+                ex.respond(nonStreamResp, "application/json", 200)
             }
         }) { baseUrl ->
             val result = providerFor(baseUrl).completeStream(simpleRequest()) {}
@@ -199,34 +213,34 @@ class OpenAiStreamingModelTest {
 
     @Test
     fun `cancelling streaming request stops reading promptly`() = runBlocking {
+        val first = CompletableDeferred<Unit>()
+        val cancelled = CountDownLatch(1)
         val deltas = CopyOnWriteArrayList<String>()
         withServer({ _, ex ->
             ex.responseHeaders.add("Content-Type", "text/event-stream")
             ex.sendResponseHeaders(200, 0)
-            try {
-                ex.responseBody.use { out ->
-                    out.write("""data: {"id":"s1","choices":[{"index":0,"delta":{"content":"First "},"finish_reason":null}]}""".toByteArray())
-                    out.write("\n\n".toByteArray())
-                    out.flush()
-                    Thread.sleep(4_000L)
-                    out.write("""data: {"id":"s1","choices":[{"index":0,"delta":{"content":"NeverReached"},"finish_reason":"stop"}]}""".toByteArray())
-                    out.write("\n\ndata: [DONE]\n\n".toByteArray())
-                    out.flush()
-                }
-            } catch (_: Exception) {
-                // Expected when client disconnects on cancel
+            ex.responseBody.bufferedWriter().use { out ->
+                out.write("data: {\"choices\":[{\"delta\":{\"content\":\"First \"}}]}\n\n")
+                out.flush()
+                cancelled.await(2, TimeUnit.SECONDS)
+                out.write("data: {\"choices\":[{\"delta\":{\"content\":\"NeverReached\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
             }
-        }) { baseUrl ->
+        }) { url ->
             val job = launch {
-                providerFor(baseUrl, timeoutMs = 10_000L).completeStream(simpleRequest()) { deltas.add(it) }
+                providerFor(url, timeoutMs = 10_000L).completeStream(simpleRequest()) {
+                    deltas.add(it)
+                    first.complete(Unit)
+                }
             }
-            val start = System.currentTimeMillis()
-            while (deltas.isEmpty() && System.currentTimeMillis() - start < 3_000L) {
-                delay(20L)
+            try {
+                withTimeout(3_000L) { first.await() }
+                val start = System.nanoTime()
+                job.cancelAndJoin()
+                assertTrue("Cancellation waited for the next chunk", System.nanoTime() - start < 1_000_000_000L)
+            } finally {
+                cancelled.countDown()
             }
-            assertEquals(listOf("First "), deltas.toList())
-            job.cancelAndJoin()
-            assertFalse("Cancelled stream must not receive subsequent chunks", deltas.contains("NeverReached"))
         }
+        assertEquals(listOf("First "), deltas.toList())
     }
 }

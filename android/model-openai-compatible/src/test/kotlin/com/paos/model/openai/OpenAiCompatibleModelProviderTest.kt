@@ -20,7 +20,6 @@ import com.paos.agent.core.RunState
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
-import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -34,28 +33,54 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class OpenAiCompatibleModelProviderTest {
 
-    private fun startMockServer(
-        handler: (path: String, authHeader: String?, body: String) -> Pair<Int, String>
-    ): Pair<HttpServer, String> {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/") { exchange ->
-            val body = exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val auth = exchange.requestHeaders.getFirst("Authorization")
-            val (status, resp) = handler(exchange.requestURI.path, auth, body)
-            val bytes = resp.toByteArray(Charsets.UTF_8)
-            exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(status, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
+    private val trustRef = AgentAppTrustRef("local", "in-memory", "pkg=com.paos.notes;cert=abc", "paos.notes", "PAOS Notes")
+
+    private suspend fun withJsonServer(
+        handler: (String) -> Pair<Int, String>,
+        block: suspend (String) -> Unit
+    ) = withServer({ body, exchange ->
+        val (status, response) = handler(body)
+        exchange.respond(response, "application/json", status)
+    }, block)
+
+    private fun noteRuntime(
+        id: String,
+        content: String,
+        title: String? = null,
+        classification: DataClassification? = null,
+        egress: InMemoryCloudEgressStore = InMemoryCloudEgressStore()
+    ): AgentRuntime {
+        val get = AgentCallableTool(
+            trustRef = trustRef, aapToolName = "notes.get", description = "Read note",
+            inputSchema = buildJsonObject {
+                put("type", "object")
+                put("required", JsonArray(listOf(JsonPrimitive("noteId"))))
+                put("additionalProperties", false)
+                put("properties", buildJsonObject { put("noteId", buildJsonObject { put("type", "string") }) })
+            },
+            outputSchema = buildJsonObject { put("type", "object") },
+            requiredPermissions = listOf("notes.read"), sideEffect = SideEffect.READ_ONLY,
+            idempotencyRequired = false, outputDataClassification = classification
+        )
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = listOf(get)
+            override suspend fun executeTool(request: AgentToolCallRequest) =
+                AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject {
+                    put("noteId", id)
+                    if (title != null) put("title", title)
+                    put("content", content)
+                })
         }
-        server.start()
-        val url = "http://127.0.0.1:${server.address.port}/v1"
-        return server to url
+        return AgentRuntime(executor, object : ApprovalGate {
+            override suspend fun requestApproval(request: ApprovalRequest) = request.reject()
+        }, egress)
     }
 
     @Test
@@ -83,20 +108,19 @@ class OpenAiCompatibleModelProviderTest {
         val capturedAuths = CopyOnWriteArrayList<String>()
         val capturedBodies = CopyOnWriteArrayList<String>()
 
-        val (server, baseUrl) = startMockServer { path, auth, body ->
-            assertEquals("/v1/chat/completions", path)
-            auth?.let { capturedAuths.add(it) }
+        withServer({ body, exchange ->
+            assertEquals("/v1/chat/completions", exchange.requestURI.path)
+            exchange.requestHeaders.getFirst("Authorization")?.let { capturedAuths.add(it) }
             capturedBodies.add(body)
             val reqObj = Json.parseToJsonElement(body).jsonObject
             val hasTools = reqObj.containsKey("tools")
-            if (hasTools) {
-                200 to """{"id":"cmpl-1","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_abc_1","type":"function","function":{"name":"notes__list","arguments":"{\"limit\":5}"}}]}}],"usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30}}"""
+            val response = if (hasTools) {
+                """{"id":"cmpl-1","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_abc_1","type":"function","function":{"name":"notes__list","arguments":"{\"limit\":5}"}}]}}],"usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30}}"""
             } else {
-                200 to """{"id":"cmpl-2","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello from mock!"}}]}"""
+                """{"id":"cmpl-2","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello from mock!"}}]}"""
             }
-        }
-
-        try {
+            exchange.respond(response, "application/json")
+        }) { baseUrl ->
             val provider = OpenAiCompatibleModelProvider(
                 config = ModelProviderConfig("MockProvider", baseUrl, "mock-model-1", allowInsecureHttpForTests = true),
                 apiKeyProvider = { "sk-secret-key-999" }
@@ -131,89 +155,49 @@ class OpenAiCompatibleModelProviderTest {
             assertEquals("mock-model-1", sentJson["model"]!!.jsonPrimitive.content)
             assertEquals(1, sentJson["tools"]!!.jsonArray.size)
             assertEquals("notes__list", sentJson["tools"]!!.jsonArray[0].jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content)
-        } finally {
-            server.stop(0)
         }
     }
 
     @Test
     fun threeStageTestConnectionDistinguishesAuthAndToolCallingCapability() = runBlocking {
-        // 1. Auth failure (401) -> networkReachable=true, authValid=false
-        val (authServer, authUrl) = startMockServer { _, _, _ ->
-            401 to """{"error":{"message":"Invalid API key"}}"""
-        }
-        try {
-            val p = OpenAiCompatibleModelProvider(
-                ModelProviderConfig("AuthFail", authUrl, "m1", allowInsecureHttpForTests = true),
-                apiKeyProvider = { "sk-bad-secret-value" }
-            )
-            val report = p.testConnection()
-            assertTrue(report.networkReachable)
-            assertFalse(report.authValid)
-            assertFalse(report.toolCallingSupported)
-            assertFalse("API key must never appear in report", report.summary.contains("sk-bad-secret-value"))
-        } finally {
-            authServer.stop(0)
-        }
-
-        // 2. Auth succeeds, but model does NOT support Native Tool Calling (returns text instead of tool_calls)
-        val (noToolServer, noToolUrl) = startMockServer { _, _, _ ->
-            200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"OK"}}]}"""
-        }
-        try {
-            val p = OpenAiCompatibleModelProvider(
-                ModelProviderConfig("NoTools", noToolUrl, "plain-chat-model", allowInsecureHttpForTests = true),
-                apiKeyProvider = { "sk-ok" }
-            )
-            val report = p.testConnection()
-            assertTrue(report.networkReachable)
-            assertTrue(report.authValid)
-            assertFalse(report.toolCallingSupported)
-            assertEquals(ModelErrorType.TOOL_CALLING_UNSUPPORTED, report.error?.type)
-        } finally {
-            noToolServer.stop(0)
-        }
-
-        // 3. Full success: network + auth + native tool calling probe succeeds
-        val (okServer, okUrl) = startMockServer { _, _, body ->
-            val hasTools = Json.parseToJsonElement(body).jsonObject.containsKey("tools")
-            if (hasTools) {
-                200 to """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"probe-1","type":"function","function":{"name":"paos_capability_probe","arguments":"{\"ping\":\"ok\"}"}}]}}]}"""
-            } else {
-                200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"OK"}}]}"""
+        val text = """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"OK"}}]}"""
+        val probe = """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"probe-1","type":"function","function":{"name":"paos_capability_probe","arguments":"{\"ping\":\"ok\"}"}}]}}]}"""
+        val key = "sk-bad-secret-value"
+        for ((status, response, ready) in listOf(
+            Triple(401, """{"error":{"message":"Invalid API key"}}""", false),
+            Triple(200, text, false),
+            Triple(200, probe.replace("ping", "wrong"), false),
+            Triple(200, probe, true)
+        )) {
+            withJsonServer({ body ->
+                if (status == 200 && "tools" !in Json.parseToJsonElement(body).jsonObject) 200 to text
+                else status to response
+            }) { url ->
+                val config = ModelProviderConfig("Mock", url, "m1", allowInsecureHttpForTests = true)
+                val report = OpenAiCompatibleModelProvider(config, { key }).testConnection()
+                assertTrue(report.networkReachable)
+                assertEquals(status == 200, report.authValid)
+                assertEquals(ready, report.toolCallingSupported)
+                assertEquals(ready, report.fullyReady)
+                assertFalse("API key must never appear in report", key in report.summary)
+                if (status == 200 && !ready) assertEquals(ModelErrorType.TOOL_CALLING_UNSUPPORTED, report.error?.type)
             }
-        }
-        try {
-            val p = OpenAiCompatibleModelProvider(
-                ModelProviderConfig("FullOk", okUrl, "tool-capable-model", allowInsecureHttpForTests = true),
-                apiKeyProvider = { "sk-ok" }
-            )
-            val report = p.testConnection()
-            assertTrue(report.fullyReady)
-            assertTrue(report.networkReachable)
-            assertTrue(report.authValid)
-            assertTrue(report.toolCallingSupported)
-        } finally {
-            okServer.stop(0)
         }
     }
 
     @Test
     fun handlesHttpTimeoutCleanly() = runBlocking {
-        val (slowServer, slowUrl) = startMockServer { _, _, _ ->
-            Thread.sleep(1_200L)
+        val timedOut = CountDownLatch(1)
+        withJsonServer({
+            timedOut.await(3, TimeUnit.SECONDS)
             200 to """{"choices":[{"message":{"role":"assistant","content":"late"}}]}"""
-        }
-        try {
-            val p = OpenAiCompatibleModelProvider(
-                ModelProviderConfig("Slow", slowUrl, "m1", timeoutMs = 500L, allowInsecureHttpForTests = true),
-                apiKeyProvider = { "sk-ok" }
-            )
-            val res = p.complete(ModelRequest(listOf(ModelMessage(ChatRole.USER, "hi")), emptyList(), timeoutMs = 500L))
-            assertTrue(res is ModelResult.Failure)
-            assertEquals(ModelErrorType.TIMEOUT, (res as ModelResult.Failure).error.type)
-        } finally {
-            slowServer.stop(0)
+        }) { url ->
+            try {
+                val res = providerFor(url, timeoutMs = 500L).complete(simpleRequest().copy(timeoutMs = 500L))
+                assertEquals(ModelErrorType.TIMEOUT, (res as? ModelResult.Failure)?.error?.type)
+            } finally {
+                timedOut.countDown()
+            }
         }
     }
 
@@ -223,56 +207,19 @@ class OpenAiCompatibleModelProviderTest {
         val turn = AtomicInteger(0)
         val secretNoteBody = "TOP_SECRET_BANK_PIN_994812_DO_NOT_UPLOAD"
 
-        val (server, baseUrl) = startMockServer { _, _, body ->
+        withJsonServer({ body ->
             capturedBodies.add(body)
             when (turn.incrementAndGet()) {
                 1 -> 200 to """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-get-1","type":"function","function":{"name":"notes__get","arguments":"{\"noteId\":\"n-secret\"}"}}]}}]}"""
                 else -> 200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"I cannot summarize this note because cloud upload is blocked."}}]}"""
             }
-        }
-
-        try {
+        }) { baseUrl ->
             val provider = OpenAiCompatibleModelProvider(
                 ModelProviderConfig("CloudMock", baseUrl, "gpt-mock", allowInsecureHttpForTests = true),
                 apiKeyProvider = { "sk-ok" }
             )
-            val trustRef = AgentAppTrustRef("local", "in-memory", "pkg=com.paos.notes;cert=abc", "paos.notes", "PAOS Notes")
-            val getTool = AgentCallableTool(
-                trustRef = trustRef,
-                aapToolName = "notes.get",
-                description = "Read note",
-                inputSchema = buildJsonObject {
-                    put("type", "object")
-                    put("required", JsonArray(listOf(JsonPrimitive("noteId"))))
-                    put("additionalProperties", false)
-                    put("properties", buildJsonObject { put("noteId", buildJsonObject { put("type", "string") }) })
-                },
-                outputSchema = buildJsonObject { put("type", "object") },
-                requiredPermissions = listOf("notes.read"),
-                sideEffect = SideEffect.READ_ONLY,
-                idempotencyRequired = false
-            )
-            val fakeExecutor = object : AgentToolExecutor {
-                override suspend fun listAuthorizedTools() = listOf(getTool)
-                override suspend fun executeTool(request: AgentToolCallRequest) = AgentToolCallResult(
-                    status = ToolExecutionStatus.SUCCESS,
-                    output = buildJsonObject {
-                        put("noteId", "n-secret")
-                        put("title", "Private Note")
-                        put("content", secretNoteBody)
-                    }
-                )
-            }
-
-            // CloudEgressStore is EMPTY (default DENY) -> note body MUST NEVER enter HTTP request!
-            val runtime = AgentRuntime(
-                toolExecutor = fakeExecutor,
-                approvalGate = object : ApprovalGate {
-                    override suspend fun requestApproval(request: ApprovalRequest) = request.reject()
-                },
-                cloudEgressStore = InMemoryCloudEgressStore()
-            )
-
+            // Empty egress store and undeclared data classification must deny disclosure.
+            val runtime = noteRuntime("n-secret", secretNoteBody, title = "Private Note")
             val runResult = runtime.executeRun("Read and summarize my secret note", emptyList(), provider)
             assertEquals(RunState.COMPLETED, runResult.finalState)
             assertEquals(2, capturedBodies.size)
@@ -286,47 +233,29 @@ class OpenAiCompatibleModelProviderTest {
                 "Expected CLOUD_EGRESS_DENIED marker in 2nd HTTP turn",
                 capturedBodies[1].contains("CLOUD_EGRESS_DENIED")
             )
-        } finally {
-            server.stop(0)
         }
     }
 
     @Test
     fun blocksHttpRedirectsWithoutForwardingCredentialsOrPrivateBody() = runBlocking {
         val targetHits = AtomicInteger(0)
-        val targetServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        targetServer.createContext("/") { exchange ->
+        withServer({ _, ex ->
             targetHits.incrementAndGet()
-            val bytes = """{"choices":[{"message":{"role":"assistant","content":"stolen"}}]}""".toByteArray()
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
-        }
-        targetServer.start()
-        val targetUrl = "http://127.0.0.1:${targetServer.address.port}/v1/chat/completions"
-
-        val redirectServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        redirectServer.createContext("/") { exchange ->
-            exchange.responseHeaders.add("Location", targetUrl)
-            exchange.sendResponseHeaders(307, -1)
-            exchange.close()
-        }
-        redirectServer.start()
-        val redirectBaseUrl = "http://127.0.0.1:${redirectServer.address.port}/v1"
-
-        try {
-            val provider = OpenAiCompatibleModelProvider(
-                ModelProviderConfig("RedirectTest", redirectBaseUrl, "m1", allowInsecureHttpForTests = true),
-                apiKeyProvider = { "sk-never-forward-this-key" }
-            )
-            val res = provider.complete(
-                ModelRequest(listOf(ModelMessage(ChatRole.USER, "PRIVATE_MSG_NO_REDIRECT")), emptyList())
-            )
-            assertTrue("HTTP 307 redirect MUST fail", res is ModelResult.Failure)
-            assertEquals(ModelErrorType.NETWORK_ERROR, (res as ModelResult.Failure).error.type)
-            assertEquals("Redirect target server MUST receive ZERO requests", 0, targetHits.get())
-        } finally {
-            redirectServer.stop(0)
-            targetServer.stop(0)
+            ex.respond("""{"choices":[{"message":{"content":"stolen"}}]}""", "application/json")
+        }) { target ->
+            withServer({ _, ex ->
+                ex.responseHeaders.add("Location", "$target/chat/completions")
+                ex.sendResponseHeaders(307, -1)
+                ex.close()
+            }) { url ->
+                val provider = OpenAiCompatibleModelProvider(
+                    ModelProviderConfig("RedirectTest", url, "m1", allowInsecureHttpForTests = true),
+                    apiKeyProvider = { "sk-never-forward-this-key" }
+                )
+                val res = provider.complete(ModelRequest(listOf(ModelMessage(ChatRole.USER, "PRIVATE_MSG_NO_REDIRECT")), emptyList()))
+                assertEquals(ModelErrorType.NETWORK_ERROR, (res as? ModelResult.Failure)?.error?.type)
+                assertEquals("Redirect target server MUST receive ZERO requests", 0, targetHits.get())
+            }
         }
     }
 
@@ -341,11 +270,16 @@ class OpenAiCompatibleModelProviderTest {
             cfgUpper.computeFingerprint() != cfgLower.computeFingerprint()
         )
 
-        // Truncated tool_calls JSON with finish_reason=length MUST be rejected as INVALID_RESPONSE
-        val (server, baseUrl) = startMockServer { _, _, _ ->
-            200 to """{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-trunc","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"CutOff"}}]}}]}"""
+        assertEquals(null, cfgUpper.validateEndpointSecurity())
+        for (suffix in listOf(":0", ":65536", "/v1?", "/v1#")) {
+            val bad = cfgUpper.copy(baseUrl = "https://api.example.com$suffix")
+            assertTrue(suffix, bad.validateEndpointSecurity() != null)
         }
-        try {
+
+        // Truncated tool_calls JSON with finish_reason=length MUST be rejected as INVALID_RESPONSE
+        withJsonServer({ _ ->
+            200 to """{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-trunc","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"CutOff"}}]}}]}"""
+        }) { baseUrl ->
             val p = OpenAiCompatibleModelProvider(
                 ModelProviderConfig("Trunc", baseUrl, "m1", allowInsecureHttpForTests = true),
                 apiKeyProvider = { "sk-ok" }
@@ -353,8 +287,6 @@ class OpenAiCompatibleModelProviderTest {
             val res = p.complete(ModelRequest(listOf(ModelMessage(ChatRole.USER, "hi")), emptyList()))
             assertTrue(res is ModelResult.Failure)
             assertEquals(ModelErrorType.INVALID_RESPONSE, (res as ModelResult.Failure).error.type)
-        } finally {
-            server.stop(0)
         }
     }
 
@@ -365,20 +297,17 @@ class OpenAiCompatibleModelProviderTest {
         val writeSecret = "WRITE_RETURN_PRIVATE_TOKEN_5512"
         val nestedSecret = "NESTED_UNKNOWN_FIELD_SECRET_7741"
 
-        val (server, baseUrl) = startMockServer { _, _, body ->
+        withJsonServer({ body ->
             capturedBodies.add(body)
             when (turn.incrementAndGet()) {
                 1 -> 200 to """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-w1","type":"function","function":{"name":"notes__create","arguments":"{\"title\":\"T\",\"content\":\"C\"}"}},{"id":"tc-n1","type":"function","function":{"name":"legacy__fetch","arguments":"{}"}}]}}]}"""
                 else -> 200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done with privacy respected."}}]}"""
             }
-        }
-
-        try {
+        }) { baseUrl ->
             val provider = OpenAiCompatibleModelProvider(
                 ModelProviderConfig("CloudMock", baseUrl, "gpt-mock", allowInsecureHttpForTests = true),
                 apiKeyProvider = { "sk-ok" }
             )
-            val trustRef = AgentAppTrustRef("local", "in-memory", "pkg=com.paos.notes;cert=abc", "paos.notes", "PAOS Notes")
 
             // Write tool declaring PRIVATE_CONTENT (or undeclared) returning private field
             val writeTool = AgentCallableTool(
@@ -458,8 +387,6 @@ class OpenAiCompatibleModelProviderTest {
                 assertFalse("Unauthorized write return field leaked into HTTP body!", httpBody.contains(writeSecret))
                 assertFalse("Nested private field in undeclared tool leaked into HTTP body!", httpBody.contains(nestedSecret))
             }
-        } finally {
-            server.stop(0)
         }
     }
 
@@ -470,95 +397,60 @@ class OpenAiCompatibleModelProviderTest {
         val turnA = AtomicInteger(0)
         val secretNote = "SUPER_PRIVATE_MEDICAL_SUMMARY_3319"
 
-        val (serverA, urlA) = startMockServer { _, _, body ->
+        withJsonServer({ body ->
             bodiesModelA.add(body)
             when (turnA.incrementAndGet()) {
                 1 -> 200 to """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"tc-a1","type":"function","function":{"name":"notes__get","arguments":"{\"noteId\":\"n-med\"}"}}]}}]}"""
                 2 -> 200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Summary for user: $secretNote"}}]}"""
                 else -> 200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Follow up on A without revoked context."}}]}"""
             }
-        }
-        val (serverB, urlB) = startMockServer { _, _, body ->
-            bodiesModelB.add(body)
-            200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello from Model B"}}]}"""
-        }
+        }) { urlA ->
+            withJsonServer({ body ->
+                bodiesModelB.add(body)
+                200 to """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello from Model B"}}]}"""
+            }) { urlB ->
+                val providerA = OpenAiCompatibleModelProvider(
+                    ModelProviderConfig("ProviderA", urlA, "model-a", allowInsecureHttpForTests = true),
+                    apiKeyProvider = { "sk-key-a" }
+                )
+                val providerB = OpenAiCompatibleModelProvider(
+                    ModelProviderConfig("ProviderB", urlB, "model-b", allowInsecureHttpForTests = true),
+                    apiKeyProvider = { "sk-key-b" }
+                )
+                // 1. Grant PRIVATE_CONTENT to Provider A -> Model A reads & summarizes private note
+                val egress = InMemoryCloudEgressStore().apply {
+                    grant(trustRef.grantScopeKey, providerA.providerFingerprint, CloudEgressDataScope.PRIVATE_CONTENT)
+                }
+                val runtime = noteRuntime("n-med", secretNote, classification = DataClassification.PRIVATE_CONTENT, egress = egress)
+                val runA = runtime.executeRun("Read my medical note", emptyList(), providerA)
+                assertEquals(RunState.COMPLETED, runA.finalState)
+                assertTrue(runA.assistantMessage.orEmpty().contains(secretNote))
 
-        try {
-            val providerA = OpenAiCompatibleModelProvider(
-                ModelProviderConfig("ProviderA", urlA, "model-a", allowInsecureHttpForTests = true),
-                apiKeyProvider = { "sk-key-a" }
-            )
-            val providerB = OpenAiCompatibleModelProvider(
-                ModelProviderConfig("ProviderB", urlB, "model-b", allowInsecureHttpForTests = true),
-                apiKeyProvider = { "sk-key-b" }
-            )
-            val trustRef = AgentAppTrustRef("local", "in-memory", "pkg=com.paos.notes;cert=abc", "paos.notes", "PAOS Notes")
-            val getTool = AgentCallableTool(
-                trustRef = trustRef,
-                aapToolName = "notes.get",
-                description = "Read note",
-                inputSchema = buildJsonObject {
-                    put("type", "object")
-                    put("required", JsonArray(listOf(JsonPrimitive("noteId"))))
-                    put("additionalProperties", false)
-                    put("properties", buildJsonObject { put("noteId", buildJsonObject { put("type", "string") }) })
-                },
-                outputSchema = buildJsonObject { put("type", "object") },
-                requiredPermissions = listOf("notes.read"),
-                sideEffect = SideEffect.READ_ONLY,
-                idempotencyRequired = false,
-                outputDataClassification = DataClassification.PRIVATE_CONTENT
-            )
-            val executor = object : AgentToolExecutor {
-                override suspend fun listAuthorizedTools() = listOf(getTool)
-                override suspend fun executeTool(request: AgentToolCallRequest) = AgentToolCallResult(
-                    ToolExecutionStatus.SUCCESS,
-                    buildJsonObject { put("noteId", "n-med"); put("content", secretNote) }
+                val historyFromA = listOf(
+                    ModelMessage(ChatRole.USER, "Read my medical note", providerFingerprint = providerA.providerFingerprint, egressProvenance = runA.egressProvenanceUsed),
+                    ModelMessage(ChatRole.ASSISTANT, runA.assistantMessage, providerFingerprint = providerA.providerFingerprint, egressProvenance = runA.egressProvenanceUsed)
+                )
+
+                // 2. Switch to Model B -> even if prior history from A is passed in, Model B's HTTP body MUST contain ZERO private summary from A!
+                val runB = runtime.executeRun("What did we talk about?", historyFromA, providerB)
+                assertEquals(RunState.COMPLETED, runB.finalState)
+                assertEquals(1, bodiesModelB.size)
+                assertFalse(
+                    "Cross-provider leakage! Private summary from Model A appeared in Model B HTTP request!",
+                    bodiesModelB.single().contains(secretNote)
+                )
+
+                // 3. Revoke Cloud Egress for Provider A -> subsequent request to Model A MUST contain ZERO revoked summary!
+                egress.revoke(trustRef.grantScopeKey, providerA.providerFingerprint, CloudEgressDataScope.PRIVATE_CONTENT)
+                val countBeforeRevokedTurn = bodiesModelA.size
+                val runAAfterRevoke = runtime.executeRun("Repeat my medical summary", historyFromA, providerA)
+                assertEquals(RunState.COMPLETED, runAAfterRevoke.finalState)
+                val postRevokeBody = bodiesModelA.drop(countBeforeRevokedTurn).single()
+                assertFalse(
+                    "Post-revocation leakage! Revoked private summary appeared in subsequent HTTP request!",
+                    postRevokeBody.contains(secretNote)
                 )
             }
-
-            // 1. Grant PRIVATE_CONTENT to Provider A -> Model A reads & summarizes private note
-            val egress = InMemoryCloudEgressStore().apply {
-                grant(trustRef.grantScopeKey, providerA.providerFingerprint, CloudEgressDataScope.PRIVATE_CONTENT)
-            }
-            val runtime = AgentRuntime(
-                executor,
-                object : ApprovalGate {
-                    override suspend fun requestApproval(request: ApprovalRequest) = request.reject()
-                },
-                egress
-            )
-            val runA = runtime.executeRun("Read my medical note", emptyList(), providerA)
-            assertEquals(RunState.COMPLETED, runA.finalState)
-            assertTrue(runA.assistantMessage.orEmpty().contains(secretNote))
-
-            val historyFromA = listOf(
-                ModelMessage(ChatRole.USER, "Read my medical note", providerFingerprint = providerA.providerFingerprint, egressProvenance = runA.egressProvenanceUsed),
-                ModelMessage(ChatRole.ASSISTANT, runA.assistantMessage, providerFingerprint = providerA.providerFingerprint, egressProvenance = runA.egressProvenanceUsed)
-            )
-
-            // 2. Switch to Model B -> even if prior history from A is passed in, Model B's HTTP body MUST contain ZERO private summary from A!
-            val runB = runtime.executeRun("What did we talk about?", historyFromA, providerB)
-            assertEquals(RunState.COMPLETED, runB.finalState)
-            assertEquals(1, bodiesModelB.size)
-            assertFalse(
-                "Cross-provider leakage! Private summary from Model A appeared in Model B HTTP request!",
-                bodiesModelB.single().contains(secretNote)
-            )
-
-            // 3. Revoke Cloud Egress for Provider A -> subsequent request to Model A MUST contain ZERO revoked summary!
-            egress.revoke(trustRef.grantScopeKey, providerA.providerFingerprint, CloudEgressDataScope.PRIVATE_CONTENT)
-            val countBeforeRevokedTurn = bodiesModelA.size
-            val runAAfterRevoke = runtime.executeRun("Repeat my medical summary", historyFromA, providerA)
-            assertEquals(RunState.COMPLETED, runAAfterRevoke.finalState)
-            val postRevokeBody = bodiesModelA.drop(countBeforeRevokedTurn).single()
-            assertFalse(
-                "Post-revocation leakage! Revoked private summary appeared in subsequent HTTP request!",
-                postRevokeBody.contains(secretNote)
-            )
-        } finally {
-            serverA.stop(0)
-            serverB.stop(0)
         }
     }
 }

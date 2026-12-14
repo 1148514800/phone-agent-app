@@ -12,7 +12,6 @@ import com.paos.agent.core.ModelProviderKind
 import com.paos.agent.core.ModelRoutingMode
 import com.paos.agent.core.PendingWriteRetry
 import com.paos.agent.core.RunState
-import com.paos.agent.core.TokenUsage
 import com.paos.agent.core.ToolExecutionRecord
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
@@ -125,7 +124,7 @@ class AutonomousTaskOrchestrator(
                 userMessage = userGoal,
                 priorMessages = priorMessages,
                 modelProvider = modelProvider,
-                executionPolicy = executionPolicy.copy(
+                executionPolicy = budget.constrain(executionPolicy.copy(
                     runIdOverride = logicalRunId,
                     emitOuterLifecycleEvents = false,
                     extraSystemDirective = combinedFastDirective,
@@ -142,14 +141,9 @@ class AutonomousTaskOrchestrator(
                         onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
                     ),
                     midRunEscalationCheck = midRunProbe
-                )
+                ))
             )
-            // P2-03 & Phase 3.10 Section 9: Record active execution duration, billed turns, tokens & confirmations!
-            budget.recordModelCalls(fastResult.countedModelTurns)
-            budget.recordToolCalls(fastResult.totalToolCalls)
-            budget.recordActiveDurationMs(fastResult.activeElapsedMs)
-            budget.recordTokenUsage(fastResult.usage?.promptTokens, fastResult.usage?.completionTokens)
-            budget.recordUserConfirmations(fastResult.userConfirmationsCount)
+            budget.recordRun(fastResult)
 
             val escalation = when {
                 forcePath == TaskExecutionPath.FAST -> FastToSlowEscalationDecision(false, "FORCED_FAST_PATH")
@@ -180,18 +174,7 @@ class AutonomousTaskOrchestrator(
                 }
                 val observedGens = mutableMapOf<String, String>()
                 val liveCatalogForFast = discoverLiveCatalog(executionPolicy, modelProvider)
-                val preservedEvidence = fastResult.toolRecords.map { rec ->
-                    val matchedTool = liveCatalogForFast.registry.registeredTools.firstOrNull {
-                        (rec.targetGrantScopeKey != null && it.tool.trustRef.grantScopeKey == rec.targetGrantScopeKey) ||
-                            (it.tool.trustRef.appId == rec.appId && it.tool.aapToolName == rec.aapToolName)
-                    }?.tool
-                    val gen = matchedTool?.let { t ->
-                        observedGens[t.trustRef.grantScopeKey]
-                            ?: runCatching { runtime.secureExecutor.queryAppInstanceGeneration(t.trustRef) }.getOrNull()
-                                ?.also { observedGens[t.trustRef.grantScopeKey] = it }
-                    }
-                    TaskEvidenceRef.fromToolRecord("fast-prior", rec, appInstanceGeneration = gen, targetGrantScopeKey = matchedTool?.trustRef?.grantScopeKey ?: rec.targetGrantScopeKey)
-                }
+                val preservedEvidence = collectEvidence("fast-prior", fastResult.toolRecords, liveCatalogForFast, observedGens)
                 val fastArtifacts = StepArtifactManager.buildArtifactsForStep(
                     stepId = "fast-prior",
                     toolRecords = fastResult.toolRecords,
@@ -372,6 +355,11 @@ class AutonomousTaskOrchestrator(
             initialReplans = checkpoint.budgetUsage.replansUsed.coerceAtMost(effectiveBudgetConfig.maxReplans),
             initialActiveElapsedMs = checkpoint.budgetUsage.activeElapsedMs.coerceAtMost(effectiveBudgetConfig.maxActiveDurationMs)
         )
+        with(checkpoint.budgetUsage) {
+            budget.recordPlanningDurationMs(planningDurationMs)
+            budget.recordTokenUsage(promptTokensUsed, completionTokensUsed)
+            budget.recordUserConfirmations(userConfirmationsCount)
+        }
 
         runtime.publishEvent { ts, seq -> AgentRunEvent.RunStarted(logicalRunId, ts, seq) }
 
@@ -604,9 +592,6 @@ class AutonomousTaskOrchestrator(
         var anyOneTimeEgress = priorUsedOneTimeEgress
         var anyOneTimeMemory = priorUsedOneTimeMemory
         var originalRequirements = initialOriginalRequirements.toMutableList()
-        var promptTokensSum = 0
-        var completionTokensSum = 0
-        var hasUsage = false
         var hasUncertainWrite = runtime.hasUnresolvedWrite()
         var pendingWriteRetry: PendingWriteRetry? = runtime.unresolvedWrite.value
         var hadSideEffects = priorEvidenceRefs.any { it.writeCommitted }
@@ -754,11 +739,12 @@ class AutonomousTaskOrchestrator(
                             userMessage = userGoal,
                             priorMessages = priorMessages,
                             modelProvider = modelProvider,
-                            executionPolicy = executionPolicy.copy(
+                            executionPolicy = budget.constrain(executionPolicy.copy(
                                 runIdOverride = logicalRunId,
                                 emitOuterLifecycleEvents = false,
                                 preExistingEgressGrants = accumulatedEgressGrants.toSet(),
-                                initialPrefetchedModelResult = planOutcome.firstTurnResult,
+                                // PlanningEngine already charged this result's tokens and call.
+                                initialPrefetchedModelResult = planOutcome.firstTurnResult.copy(usage = null),
                                 autonomousStepBinding = AutonomousStepExecutionBinding(
                                     taskId = taskId,
                                     stepId = "direct",
@@ -768,14 +754,9 @@ class AutonomousTaskOrchestrator(
                                     operationQuotas = GoalRequirementExtractor.buildOperationQuotas(userGoal, liveCatalog),
                                     onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
                                 )
-                            )
+                            ))
                         )
-                        // P2-03: countedModelTurns excludes Turn 1 already billed by PlanningEngine!
-                        budget.recordModelCalls(degradedResult.countedModelTurns)
-                        budget.recordToolCalls(degradedResult.totalToolCalls)
-                        budget.recordActiveDurationMs(degradedResult.activeElapsedMs)
-                        budget.recordTokenUsage(degradedResult.usage?.promptTokens, degradedResult.usage?.completionTokens)
-                        budget.recordUserConfirmations(degradedResult.userConfirmationsCount)
+                        budget.recordRun(degradedResult)
 
                         val combinedTools = allToolRecords + degradedResult.toolRecords
                         val degradedEvidence = degradedResult.toolRecords.map { TaskEvidenceRef.fromToolRecord("direct", it) }
@@ -785,6 +766,8 @@ class AutonomousTaskOrchestrator(
                         }
                         val mergedRun = degradedResult.copy(
                             toolRecords = combinedTools,
+                            usage = budget.tokenUsage(),
+                            userConfirmationsCount = budget.userConfirmationsCount,
                             totalModelTurns = budget.modelCallsUsed,
                             totalToolCalls = budget.toolCallsUsed,
                             egressProvenanceUsed = accumulatedEgressGrants + degradedResult.egressProvenanceUsed,
@@ -1076,8 +1059,9 @@ class AutonomousTaskOrchestrator(
                 currentCoroutineContext().ensureActive()
 
                 val plan = currentPlan ?: break
-                val nextStepId = executionOrder.firstOrNull { id ->
-                    plan.steps.firstOrNull { it.stepId == id }?.status == PlanStepStatus.PENDING
+                val positions = plan.steps.indices.associateBy { plan.steps[it].stepId }
+                val stepIndex = executionOrder.firstNotNullOfOrNull { id ->
+                    positions[id]?.takeIf { plan.steps[it].status == PlanStepStatus.PENDING }
                 } ?: break
 
                 // Unified live policy + egress + memory recheck before EVERY step!
@@ -1112,13 +1096,11 @@ class AutonomousTaskOrchestrator(
                     break@loop
                 }
 
-                val stepIndex = plan.steps.indexOfFirst { it.stepId == nextStepId }
                 val step = plan.steps[stepIndex]
 
                 // Check dependencies
                 val unmetDep = step.dependencies.firstOrNull { depId ->
-                    val depStep = plan.steps.firstOrNull { it.stepId == depId }
-                    depStep == null || !depStep.isTerminalSuccess
+                    positions[depId]?.let { plan.steps[it].isTerminalSuccess } != true
                 }
                 if (unmetDep != null) {
                     currentPlan = updateStepInPlan(plan, step.stepId) {
@@ -1307,9 +1289,6 @@ class AutonomousTaskOrchestrator(
                     preExistingEgressGrants = accumulatedEgressGrants.toSet(),
                     suppressStreamingDeltas = true,
                     livePolicyRecheck = unifiedCloudSendRecheck,
-                    maxModelTurnsOverride = budget.remainingModelCalls().coerceAtMost(6).coerceAtLeast(1),
-                    maxToolCallsOverride = budget.remainingToolCalls().coerceAtMost(10),
-                    maxRunActiveDurationMsOverride = budget.remainingActiveDurationMs().coerceAtLeast(1_000L),
                     autonomousStepBinding = AutonomousStepExecutionBinding(
                         taskId = taskId,
                         stepId = step.stepId,
@@ -1328,17 +1307,13 @@ class AutonomousTaskOrchestrator(
                     userMessage = "Execute step ${step.stepId}: ${step.stepGoal}",
                     priorMessages = if (stepIndex == 0) priorMessages else emptyList(),
                     modelProvider = modelProvider,
-                    executionPolicy = stepPolicy
+                    executionPolicy = budget.constrain(stepPolicy, step = true)
                 )
                 // P2-03: Use exact active execution duration from AgentRuntime (excludes human approval & egress wait!)
                 val stepActiveDurationMs = stepResult.activeElapsedMs
 
                 // Update unified governance counters
-                budget.recordModelCalls(stepResult.countedModelTurns)
-                budget.recordToolCalls(stepResult.totalToolCalls)
-                budget.recordActiveDurationMs(stepActiveDurationMs)
-                budget.recordTokenUsage(stepResult.usage?.promptTokens, stepResult.usage?.completionTokens)
-                budget.recordUserConfirmations(stepResult.userConfirmationsCount)
+                budget.recordRun(stepResult)
                 allToolRecords.addAll(stepResult.toolRecords)
                 accumulatedEgressGrants.addAll(stepResult.egressProvenanceUsed)
                 stepResult.egressProvenanceUsed.forEach { accumulatedEgressGrantKeys.add(it.storageKey) }
@@ -1346,31 +1321,9 @@ class AutonomousTaskOrchestrator(
                 accumulatedMemoryTokens.addAll(stepResult.memoryProvenanceUsed)
                 anyOneTimeMemory = anyOneTimeMemory || stepResult.usedOneTimeMemory
                 if (stepResult.hadSideEffects) hadSideEffects = true
-                stepResult.usage?.let { u ->
-                    hasUsage = true
-                    promptTokensSum += (u.promptTokens ?: 0)
-                    completionTokensSum += (u.completionTokens ?: 0)
-                }
 
                 // Capture live instance generation & full targetGrantScopeKey for any app touched by tool execution
-                val stepEvidence = stepResult.toolRecords.map { rec ->
-                    val matchedTool = liveCatalog.registry.registeredTools.firstOrNull {
-                        (rec.targetGrantScopeKey != null && it.tool.trustRef.grantScopeKey == rec.targetGrantScopeKey) ||
-                            (it.tool.trustRef.appId == rec.appId && it.tool.aapToolName == rec.aapToolName)
-                    }?.tool
-                    val scopeKey = matchedTool?.trustRef?.grantScopeKey ?: rec.targetGrantScopeKey
-                    val gen = matchedTool?.let { t ->
-                        observedAppGenerations[t.trustRef.grantScopeKey]
-                            ?: runCatching { runtime.secureExecutor.queryAppInstanceGeneration(t.trustRef) }.getOrNull()
-                                ?.also { observedAppGenerations[t.trustRef.grantScopeKey] = it }
-                    }
-                    TaskEvidenceRef.fromToolRecord(
-                        stepId = step.stepId,
-                        record = rec,
-                        appInstanceGeneration = gen,
-                        targetGrantScopeKey = scopeKey
-                    )
-                }
+                val stepEvidence = collectEvidence(step.stepId, stepResult.toolRecords, liveCatalog, observedAppGenerations)
                 allEvidenceRefs.addAll(stepEvidence)
 
                 // P2-02: Build structured privacy-safe StepArtifacts for this step
@@ -1618,7 +1571,7 @@ class AutonomousTaskOrchestrator(
                     pendingWriteRetry = pendingWriteRetry,
                     totalModelTurns = budget.modelCallsUsed,
                     totalToolCalls = budget.toolCallsUsed,
-                    usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                    usage = budget.tokenUsage(),
                     egressProvenanceUsed = accumulatedEgressGrants.toSet(),
                     usedOneTimeEgress = anyOneTimeEgress,
                     memoryProvenanceUsed = accumulatedMemoryTokens.toSet(),
@@ -1660,7 +1613,7 @@ class AutonomousTaskOrchestrator(
                     pendingWriteRetry = pendingWriteRetry,
                     totalModelTurns = budget.modelCallsUsed,
                     totalToolCalls = budget.toolCallsUsed,
-                    usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                    usage = budget.tokenUsage(),
                     egressProvenanceUsed = accumulatedEgressGrants.toSet(),
                     usedOneTimeEgress = anyOneTimeEgress,
                     memoryProvenanceUsed = accumulatedMemoryTokens.toSet(),
@@ -1776,7 +1729,7 @@ class AutonomousTaskOrchestrator(
                 pendingWriteRetry = pendingWriteRetry ?: runtime.unresolvedWrite.value,
                 totalModelTurns = budget.modelCallsUsed,
                 totalToolCalls = budget.toolCallsUsed,
-                usage = if (hasUsage) TokenUsage(promptTokensSum, completionTokensSum, promptTokensSum + completionTokensSum) else null,
+                usage = budget.tokenUsage(),
                 egressProvenanceUsed = accumulatedEgressGrants.toSet(),
                 usedOneTimeEgress = anyOneTimeEgress,
                 memoryProvenanceUsed = accumulatedMemoryTokens.toSet(),
@@ -1983,6 +1936,25 @@ class AutonomousTaskOrchestrator(
                 }
             }
         }
+    }
+
+    private suspend fun collectEvidence(
+        stepId: String,
+        records: List<ToolExecutionRecord>,
+        catalog: CapabilityCatalog,
+        generations: MutableMap<String, String>
+    ) = records.map { record ->
+        val ref = catalog.resolveEvidenceTarget(record)
+        val generation = ref?.let {
+            generations[it.grantScopeKey] ?: try {
+                runtime.secureExecutor.queryAppInstanceGeneration(it)?.also { gen -> generations[it.grantScopeKey] = gen }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+        TaskEvidenceRef.fromToolRecord(stepId, record, generation, record.targetGrantScopeKey ?: ref?.grantScopeKey)
     }
 
     private suspend fun discoverLiveCatalog(

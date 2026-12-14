@@ -31,8 +31,6 @@ import com.paos.memory.MemoryLifecycleManager
 import com.paos.memory.MemoryRepository
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.phoneagent.Phase382AuthorityAndMigrationSecurityTest.FakeSecretStore
-import com.paos.phoneagent.Phase382AuthorityAndMigrationSecurityTest.FakeSharedPreferences
-import com.paos.phoneagent.Phase382AuthorityAndMigrationSecurityTest.ScriptedLoopbackOpenAiServer
 import com.paos.phoneagent.security.AutonomousGrantLedger
 import com.paos.phoneagent.security.GrantOrigin
 import com.paos.phoneagent.security.LedgerHealth
@@ -84,7 +82,7 @@ class Phase383AuthorityHttpTrapTest {
             ]},"finish_reason":"tool_calls"}]}
         """.trimIndent()
 
-        fun config(server: ScriptedLoopbackOpenAiServer, streaming: Boolean = false) = ModelProviderConfig(
+        fun config(server: LoopbackModelServer, streaming: Boolean = false) = ModelProviderConfig(
             providerName = "Trap", baseUrl = server.baseUrl, modelId = "test-383",
             allowInsecureHttpForTests = true, streamingEnabled = streaming
         )
@@ -163,9 +161,7 @@ class Phase383AuthorityHttpTrapTest {
     }
 
     private suspend fun AgentSessionController.finishTurn(shouldComplete: Boolean = true) {
-        withTimeout(8_000) { awaitActiveRunForTests() }
-        assertNull(activeCoordinatedRun.value)
-        assertFalse(messages.value.any { it.isStreaming })
+        awaitTurnIdle()
         if (shouldComplete) {
             assertNull(lastError.value)
             assertEquals(RunState.COMPLETED, runStatus.value.state)
@@ -175,7 +171,7 @@ class Phase383AuthorityHttpTrapTest {
     private suspend fun AgentSessionController.decideMemory(
         entry: MemoryEntry, fp: String, decision: MemoryCloudEgressDecision
     ) {
-        val prompt = withTimeout(5_000) { pendingMemoryEgress.filterNotNull().first() }
+        val prompt = pendingMemoryEgress.awaitPrompt(5_000)
         assertEquals(fp, prompt.providerFingerprint)
         assertEquals(entry.memoryId, prompt.memories.single().memoryId)
         assertEquals(entry.revision, prompt.memories.single().revision)
@@ -184,7 +180,7 @@ class Phase383AuthorityHttpTrapTest {
 
     @Test
     fun revokedButStillEnabledGrants_blockContentAndDerivedHistory_evenInFullAutonomous(): Unit = runBlocking {
-        ScriptedLoopbackOpenAiServer(listOf(call("allowed"), reply(DERIVED), call("revoked"), reply())).use { trap ->
+        LoopbackModelServer(listOf(call("allowed"), reply(DERIVED), call("revoked"), reply())).use { trap ->
             val f = Fixture()
             f.migrate()
             val cfg = config(trap)
@@ -223,8 +219,8 @@ class Phase383AuthorityHttpTrapTest {
 
     @Test
     fun legacyForegroundGrants_requireFreshConsentPerProviderAndRevision_backgroundGrantSurvives(): Unit = runBlocking {
-        ScriptedLoopbackOpenAiServer(listOf(reply())).use { a ->
-            ScriptedLoopbackOpenAiServer(listOf(reply())).use { b ->
+        LoopbackModelServer(listOf(reply())).use { a ->
+            LoopbackModelServer(listOf(reply())).use { b ->
                 val f = Fixture()
                 val cfgA = config(a)
                 val cfgB = config(b)
@@ -299,7 +295,7 @@ class Phase383AuthorityHttpTrapTest {
 
     @Test
     fun earlierLedgerConsent_doesNotCoverNewRevisionEvenWithMatchingRawGrant(): Unit = runBlocking {
-        ScriptedLoopbackOpenAiServer(listOf(reply())).use { trap ->
+        LoopbackModelServer(listOf(reply())).use { trap ->
             val f = Fixture()
             f.migrate()
             val cfg = config(trap)
@@ -338,7 +334,7 @@ class Phase383AuthorityHttpTrapTest {
                 return snapshot
             }
         }
-        ScriptedLoopbackOpenAiServer(listOf(reply(DERIVED), reply())).use { trap ->
+        LoopbackModelServer(listOf(reply(DERIVED), reply())).use { trap ->
             val f = Fixture(repo)
             f.migrate()
             val mem = f.memory()
@@ -371,7 +367,7 @@ class Phase383AuthorityHttpTrapTest {
 
     @Test
     fun newRunDuringCloudRevocation_rejectedWhileRawGrantIsStillReadable(): Unit = runBlocking {
-        ScriptedLoopbackOpenAiServer(listOf(reply())).use { trap ->
+        LoopbackModelServer(listOf(reply())).use { trap ->
             val gate = Gate()
             val f = Fixture(stopRun = gate::pause)
             f.migrate()
@@ -396,7 +392,7 @@ class Phase383AuthorityHttpTrapTest {
 
     @Test
     fun cloudRevocationAfterPermit_cannotWritePreparedToolOutputToSocket(): Unit = runBlocking {
-        ScriptedLoopbackOpenAiServer(listOf(call("race"), reply())).use { trap ->
+        LoopbackModelServer(listOf(call("race"), reply())).use { trap ->
             val f = Fixture()
             f.migrate()
             val cfg = config(trap)
@@ -425,7 +421,7 @@ class Phase383AuthorityHttpTrapTest {
 
     @Test
     fun revokingMemoryAfterStreamPermit_blocksFirstByteAndAnyFallback(): Unit = runBlocking {
-        ScriptedLoopbackOpenAiServer(listOf(reply())).use { trap ->
+        LoopbackModelServer(listOf(reply())).use { trap ->
             val f = Fixture()
             f.migrate()
             val mem = f.memory()
@@ -449,7 +445,7 @@ class Phase383AuthorityHttpTrapTest {
 
     @Test
     fun disablingFullAutonomousWhileBackgroundRequestWaits_forbidsDispatch(): Unit = runBlocking {
-        ScriptedLoopbackOpenAiServer(listOf(reply())).use { trap ->
+        LoopbackModelServer(listOf(reply())).use { trap ->
             val f = Fixture()
             f.migrate()
             f.coordinator.changeAuthority(FULL_AUTONOMOUS, emptyList()).getOrThrow()
@@ -490,14 +486,14 @@ class Phase383AuthorityHttpTrapTest {
 
     @Test
     fun tenPersistenceFailures_stopPreparedRequestAndRejectNewRunBeforeToolDiscovery(): Unit = runBlocking {
-        ScriptedLoopbackOpenAiServer(listOf(reply())).use { trap ->
+        LoopbackModelServer(listOf(reply())).use { trap ->
             for (fault in Fault.entries) {
                 exerciseFault(fault, trap)
             }
         }
     }
 
-    private suspend fun exerciseFault(fault: Fault, trap: ScriptedLoopbackOpenAiServer) {
+    private suspend fun exerciseFault(fault: Fault, trap: LoopbackModelServer) {
         val cfg = config(trap)
         val fp = cfg.computeFingerprint()
         val identity = TrustedAppIdentity(notes.deviceId, notes.transportKind, notes.principalId, notes.appId)

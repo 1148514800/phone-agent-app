@@ -187,16 +187,15 @@ object LocalStructuredToolCallParser {
         val trimmed = rawOutput.trim()
         if (trimmed.isEmpty()) return ParsedLocalModelOutput.PlainText("")
 
-        // Unwrap a single markdown fenced block if the entire output is a code fence
-        val candidateJson = unwrapSingleFenceIfPresent(trimmed)
-        if (!candidateJson.startsWith("{")) {
-            val fencedBlock = extractSingleToolCallJsonBlock(trimmed)
-                ?: return ParsedLocalModelOutput.PlainText(trimmed)
-            return parseToolCallJson(fencedBlock, allowedTools)
-        }
-
-        // Only treat as tool-call JSON if it actually contains the "tool_call" key (ordinary JSON answers stay text)
-        if (!candidateJson.contains("\"tool_call\"")) {
+        // Examples embedded in prose and multiple code blocks are answers, never commands.
+        val candidateJson = if (trimmed.startsWith("```")) {
+            val header = trimmed.substringBefore('\n').trimEnd()
+            if (header != "```" && !header.equals("```json", ignoreCase = true) ||
+                !trimmed.endsWith("\n```") || trimmed.indexOf("```", 3) != trimmed.length - 3
+            ) return ParsedLocalModelOutput.PlainText(trimmed)
+            trimmed.substringAfter('\n').dropLast(3).trim()
+        } else trimmed
+        if (!candidateJson.startsWith("{") || !candidateJson.contains("\"tool_call\"")) {
             return ParsedLocalModelOutput.PlainText(trimmed)
         }
         return parseToolCallJson(candidateJson, allowedTools)
@@ -235,8 +234,7 @@ object LocalStructuredToolCallParser {
             safeMessage = "On-device tool call 'arguments' must be an explicit JSON object."
         )
 
-        val allowedNames = allowedTools.map { it.name }.toSet()
-        if (name !in allowedNames) {
+        if (allowedTools.none { it.name == name }) {
             return ParsedLocalModelOutput.InvalidToolCall(
                 reasonCode = "LOCAL_TOOL_NOT_ALLOWED",
                 safeMessage = "On-device model requested unregistered or disallowed tool '$name'."
@@ -251,19 +249,5 @@ object LocalStructuredToolCallParser {
                 argumentsJson = argsStr
             )
         )
-    }
-
-    private fun unwrapSingleFenceIfPresent(text: String): String {
-        if (!text.startsWith("```")) return text
-        val lines = text.lines()
-        if (lines.size < 3 || !lines.last().trim().startsWith("```")) return text
-        return lines.subList(1, lines.size - 1).joinToString("\n").trim()
-    }
-
-    private fun extractSingleToolCallJsonBlock(text: String): String? {
-        val fenceRegex = Regex("""```(?:json)?\s*(\{[\s\S]*?"tool_call"[\s\S]*?\})\s*```""", RegexOption.IGNORE_CASE)
-        val matches = fenceRegex.findAll(text).toList()
-        if (matches.size == 1) return matches.first().groupValues[1].trim()
-        return null
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import com.paos.protocol.lowerHex
 import java.security.MessageDigest
 
 data class VerifiedPackageIdentity(
@@ -137,7 +138,7 @@ object PackageIdentityVerifier {
 
         return signatures.map { sig ->
             val digest = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
-            digest.joinToString("") { "%02x".format(it) }
+            digest.lowerHex()
         }.toSet()
     }
 }

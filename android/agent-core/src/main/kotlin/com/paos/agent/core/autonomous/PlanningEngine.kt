@@ -260,7 +260,7 @@ class PlanningEngine(
             }
 
             val remainingMs = budget.remainingActiveDurationMs()
-            val turnTimeout = modelTimeoutMs.coerceAtMost(remainingMs).coerceAtLeast(1_000L)
+            val turnTimeout = modelTimeoutMs.coerceAtMost(remainingMs)
             val startNs = System.nanoTime()
             budget.recordModelCalls(1)
             val request = ModelRequest(

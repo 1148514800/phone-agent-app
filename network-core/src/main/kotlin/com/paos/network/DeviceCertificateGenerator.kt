@@ -1,6 +1,7 @@
 package com.paos.network
 
 import com.paos.protocol.AapCodec
+import com.paos.protocol.lowerHex
 import kotlinx.serialization.Serializable
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -136,7 +137,7 @@ object DeviceCertificateGenerator {
 
     fun sha256Fingerprint(cert: X509Certificate): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-        return digest.joinToString("") { "%02x".format(it) }
+        return digest.lowerHex()
     }
 
     fun normalizeFingerprint(raw: String): String =

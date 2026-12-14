@@ -58,7 +58,6 @@ import java.io.File
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
-import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -106,7 +105,7 @@ class Phase35ProactiveAndPreFixesE2eTest {
 
     @Test
     fun test1HistoryProvenanceRevocationCleanupAndDeletedConversationTombstone() {
-        val suffix = System.currentTimeMillis().toString().takeLast(5)
+        val suffix = System.currentTimeMillis().toString()
         val notesApp = app.gateway.apps.value.first { it.appId == "paos.notes" }
         val fp = "fp-p35-rev-$suffix"
         val notesPrivateGrant = CloudEgressGrantKey(
@@ -222,9 +221,19 @@ class Phase35ProactiveAndPreFixesE2eTest {
         }
     }
 
+    // Leave this run's tasks for the force-stop test, but release the previous run's slots.
+    private fun clearPreviousTasks(vararg prefixes: String) = runBlocking {
+        for (task in app.scheduleRepository.listTasks()) {
+            if (task.taskId.substringBeforeLast('-') in prefixes &&
+                task.taskId.substringAfterLast('-').toLongOrNull() != null
+            ) app.proactiveTaskEngine.deleteTask(task.taskId)
+        }
+    }
+
     @Test
     fun test2RealWorkManagerAutoTriggerLocalRuleZeroModelAndEncryptedSqliteAudit() {
-        val suffix = System.currentTimeMillis().toString().takeLast(5)
+        val suffix = System.currentTimeMillis().toString()
+        clearPreviousTasks("p35-wm-rule")
         val secretTodoTitle = "PROACTIVE_RULE_URGENT_TODO_$suffix"
         val taskTitle = "P35_AutoRule_Reminder_$suffix"
         val taskInstruction = "PROACTIVE_SECRET_INSTRUCTION_LOCAL_RULE_$suffix"
@@ -394,13 +403,12 @@ class Phase35ProactiveAndPreFixesE2eTest {
 
     @Test
     fun test3ProactiveAiMorningBriefingWeeklyPlanSecurityBlockingAndRevocationE2e() {
-        val suffix = System.currentTimeMillis().toString().takeLast(5)
+        val suffix = System.currentTimeMillis().toString()
         val zone = ZoneId.systemDefault()
         val today = java.time.LocalDate.now(zone)
-        val evStart = ZonedDateTime.of(today.year, today.monthValue, today.dayOfMonth, 10, 0, 0, 0, zone)
-            .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-        val evEnd = ZonedDateTime.of(today.year, today.monthValue, today.dayOfMonth, 11, 0, 0, 0, zone)
-            .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        clearPreviousTasks("p35-morning", "p35-weekly", "p35-sec-block")
+        val evStart = today.atTime(10, 0).atZone(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        val evEnd = today.atTime(11, 0).atZone(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
 
         // Seed real Calendar event + Note + Todo for Scenarios A, C, D
         runBlocking {

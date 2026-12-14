@@ -17,7 +17,6 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.paos.agent.core.CloudEgressDataScope
 import com.paos.agent.core.ModelRoutingMode
 import com.paos.agent.core.RunState
 import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
@@ -46,7 +45,6 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.FixMethodOrder
 import org.junit.Rule
@@ -56,7 +54,6 @@ import org.junit.runners.MethodSorters
 import java.io.File
 import java.io.FileOutputStream
 import java.time.ZoneId
-import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 /**
@@ -86,7 +83,7 @@ class Phase39AutonomousAgentE2eTest {
         Log.i("PAOS_PHASE39_E2E", "Saved screenshot: ${target.absolutePath} (${target.length()} bytes)")
     }
 
-    private fun grantTriAppPermissionsAndEgress(fp: String) {
+    private fun configureCloudAndEgress(fp: String) {
         val a = app()
         runBlocking {
             a.onboardingStore.markCompleted()
@@ -95,23 +92,7 @@ class Phase39AutonomousAgentE2eTest {
             a.localModelSettingsStore.saveConfig(a.localModelSettingsStore.loadConfig().copy(routingMode = ModelRoutingMode.CLOUD))
             a.modelRoutingPolicy.update(routingMode = ModelRoutingMode.CLOUD)
 
-            var apps = a.gateway.rescanApps()
-            if (apps.size < 3) {
-                kotlinx.coroutines.delay(800L)
-                apps = a.gateway.rescanApps()
-            }
-            val notes = apps.first { it.appId == "paos.notes" }
-            val todo = apps.first { it.appId == "paos.todo" }
-            val cal = apps.first { it.appId == "paos.calendar" }
-            listOf(
-                notes to listOf("notes.read", "notes.write"),
-                todo to listOf("todo.read", "todo.write"),
-                cal to listOf("calendar.read", "calendar.write")
-            ).forEach { (d, perms) ->
-                perms.forEach { p -> a.userSetLocalAppPermission(d.identity, p, true).getOrThrow() }
-                a.userSetCloudEgress(d.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
-                a.userSetCloudEgress(d.identity.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY, true).getOrThrow()
-            }
+            a.grantFirstPartyEgressForTest(fp)
         }
     }
 
@@ -121,9 +102,12 @@ class Phase39AutonomousAgentE2eTest {
         assertEquals("0.5.0", BuildConfig.VERSION_NAME)
         assertEquals(22, BuildConfig.VERSION_CODE)
 
-        val suffix = System.currentTimeMillis().toString().takeLast(5)
+        val suffix = System.currentTimeMillis().toString()
         val zone = ZoneId.systemDefault()
-        val targetDate = ZonedDateTime.now(zone).plusDays(5).toLocalDate()
+        val targetDate = runBlocking {
+            a.grantFirstPartyReadWriteForTest()
+            a.emptyCalendarDay(zone, 5)
+        }
         val dayStart = targetDate.atStartOfDay(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
         val dayEnd = targetDate.plusDays(1).atStartOfDay(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
         val conflictStart = targetDate.atTime(10, 0).atZone(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
@@ -176,7 +160,7 @@ class Phase39AutonomousAgentE2eTest {
             )
             a.modelConfigStore.saveConfig(cfg, "sk-p39-e2e-secret-$suffix").getOrThrow()
             val fp = cfg.computeFingerprint()
-            grantTriAppPermissionsAndEgress(fp)
+            configureCloudAndEgress(fp)
 
             // Seed blocking Calendar event at 10:00–11:00 via real Binder IPC
             runBlocking {
@@ -256,13 +240,7 @@ class Phase39AutonomousAgentE2eTest {
 
             // Verify REAL Notes, Todo, Calendar databases via Binder: ZERO duplicate Todo, 1 free-slot Calendar, 1 Note!
             runBlocking {
-                val todos = a.gateway.callTool("paos.todo", "todo.list", buildJsonObject { put("status", "all") })
-                    .envelope.result!!["output"]!!.jsonObject["items"]!!.jsonArray
-                assertEquals(
-                    "Exactly 1 todo must exist (ZERO duplicate across replan!)",
-                    1,
-                    todos.count { it.jsonObject["title"]!!.jsonPrimitive.content == plannedTodoTitle }
-                )
+                assertEquals("Exactly 1 todo must exist (ZERO duplicate across replan!)", 1, a.countTodosWithTitle(plannedTodoTitle))
 
                 val events = a.gateway.callTool(
                     "paos.calendar",
@@ -294,7 +272,7 @@ class Phase39AutonomousAgentE2eTest {
     @Test
     fun test2_encryptedCheckpointPersistenceMigrationAndSafeRecovery() {
         val a = app()
-        val suffix = System.currentTimeMillis().toString().takeLast(5)
+        val suffix = System.currentTimeMillis().toString()
         val secretGoalMarker = "P39_SECRET_CHECKPOINT_GOAL_$suffix"
         val resumedNoteTitle = "P39_ResumedNote_$suffix"
 
@@ -394,9 +372,10 @@ class Phase39AutonomousAgentE2eTest {
             )
             a.modelConfigStore.saveConfig(cfg, "sk-p39-resume-e2e-$suffix").getOrThrow()
             val fp = cfg.computeFingerprint()
-            grantTriAppPermissionsAndEgress(fp)
+            runBlocking { a.grantFirstPartyReadWriteForTest() }
+            configureCloudAndEgress(fp)
 
-            val apps = runBlocking { a.gateway.rescanApps() }
+            val apps = a.gateway.apps.value
             val todo = apps.first { it.appId == "paos.todo" }
             val todoTrustRef = runBlocking {
                 a.secureToolExecutor.listAuthorizedTools().first { it.trustRef.appId == "paos.todo" }.trustRef
@@ -470,13 +449,14 @@ class Phase39AutonomousAgentE2eTest {
             )
 
             runBlocking {
-                a.sessionRepository.saveAutonomousCheckpoint(interruptedCp)
+                assertTrue(a.sessionRepository.saveAutonomousCheckpoint(interruptedCp))
             }
             a.sessionController.startNewChat()
             a.sessionController.refreshRecoverableCheckpoint()
 
             composeRule.waitUntil(5_000L) {
-                composeRule.onAllNodesWithTag("card_recoverable_checkpoint").fetchSemanticsNodes().isNotEmpty()
+                a.sessionController.recoverableCheckpoint.value?.taskId == interruptedCp.taskId &&
+                    composeRule.onAllNodesWithTag("card_recoverable_checkpoint").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("card_recoverable_checkpoint").assertIsDisplayed()
             saveScreenshot("04_recoverable_checkpoint_card")
@@ -497,7 +477,10 @@ class Phase39AutonomousAgentE2eTest {
             val resumed = a.sessionController.lastAutonomousResult.value!!
             assertEquals(GoalVerificationStatus.COMPLETED, resumed.verification.status)
             assertEquals("Only pending step s2 (notes.create) must have executed on resume", listOf("notes.create"), resumed.toolRecords.map { it.aapToolName })
-            assertNull("Completed checkpoint should no longer appear as resumable", a.sessionController.recoverableCheckpoint.value)
+            assertFalse("Completed task still appears on the recovery card",
+                a.sessionController.recoverableCheckpoint.value?.taskId == interruptedCp.taskId)
+            val saved = runBlocking { a.sessionRepository.loadCheckpoint(interruptedCp.taskId) }
+            assertFalse("Completed task is still resumable in storage", saved?.isResumable == true)
             Log.i("PAOS_PHASE39_E2E", "test2 PASSED: v3->v4 migration + AES-GCM encryption + explicit safe checkpoint recovery verified")
         } finally {
             mockServer.close()

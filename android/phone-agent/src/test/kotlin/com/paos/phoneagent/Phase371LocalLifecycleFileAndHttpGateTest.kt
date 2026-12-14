@@ -554,6 +554,15 @@ class Phase371LocalLifecycleFileAndHttpGateTest {
             assertEquals("paos_todo__todo_list", (ok as ModelResult.Success).toolCalls.first().name)
             assertNull("Honest usage must stay null when engine has no actual token count", ok.usage)
 
+            // A globally authorized tool omitted from this turn's prompt is not a candidate.
+            engine.nextGenerateOutputs.addLast("""{"tool_call":{"name":"notes__list","arguments":{}}}""")
+            val unrelated = provider.complete(ModelRequest(
+                messages = listOf(ModelMessage(ChatRole.USER, "列出我的待办")),
+                tools = listOf(todoTool, todoTool.copy(name = "notes__list"), todoTool.copy(name = "calendar__list")),
+                maxOutputTokens = 128
+            ))
+            assertTrue((unrelated as ModelResult.Failure).error.message.contains("LOCAL_TOOL_NOT_ALLOWED"))
+
             // Oversized prompt returns explicit CONTEXT_LIMIT_EXCEEDED without calling engine
             val overflow = provider.completeStream(
                 ModelRequest(

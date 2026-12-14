@@ -318,6 +318,20 @@ class Phase371PolicyRouterContextAndToolsTest {
         assertFalse(f.isValidationCorrectionTurn)
         assertTrue("Estimated prompt + reserved output must fit maxContext", f.estimatedPromptTokens + f.reservedOutputTokens <= 1024)
 
+        val longResult = toolResult.copy(content = toolResult.content!!.replace("重要任务A", "重要任务A".repeat(2000)))
+        fun fit(call: ModelMessage) = LocalContextBudgetManager.buildBudgetedPrompt(
+            ModelRequest(listOf(currentUser, call, longResult), emptyList(), maxOutputTokens = 256), 1024, 512
+        )
+        val bounded = fit(assistantCall) as LocalContextBudgetResult.Fitted
+        assertTrue(bounded.truncatedToolOutputs)
+        assertTrue(bounded.userPrompt.contains("重要任务A"))
+        assertTrue(bounded.userPrompt.contains("[/UNTRUSTED_APP_DATA]"))
+        assertTrue(bounded.estimatedPromptTokens + bounded.reservedOutputTokens <= 1024)
+        val oversizedCall = assistantCall.copy(toolCalls = listOf(
+            ToolCallSpec("tc-1", "todo__list", """{"query":"${"测试".repeat(1000)}"}""")
+        ))
+        assertTrue(fit(oversizedCall) is LocalContextBudgetResult.Exceeded)
+
         // Validation error turn keeps tool schema for bounded correction (attempts 1..2), stops on attempt 3!
         val todoToolDef = ModelToolDefinition(
             name = "todo__list",

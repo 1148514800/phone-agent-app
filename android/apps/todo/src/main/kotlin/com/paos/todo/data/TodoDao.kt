@@ -6,6 +6,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+data class TodoCounts(val total: Int, val pending: Int, val completed: Int)
+
 @Dao
 interface TodoDao {
     /**
@@ -56,23 +58,15 @@ interface TodoDao {
 
     @Query(
         """
-        SELECT COUNT(*) FROM todos
-        WHERE (:statusFilter = 'all' OR status = :statusFilter)
-          AND (:priorityFilter IS NULL OR priority = :priorityFilter)
-          AND (:dueDateFilter IS NULL OR dueDate = :dueDateFilter)
+        SELECT COUNT(CASE WHEN (:statusFilter = 'all' OR status = :statusFilter)
+                          AND (:priorityFilter IS NULL OR priority = :priorityFilter)
+                          AND (:dueDateFilter IS NULL OR dueDate = :dueDateFilter) THEN 1 END) AS total,
+               COUNT(CASE WHEN status = 'pending' THEN 1 END) AS pending,
+               COUNT(CASE WHEN status = 'completed' THEN 1 END) AS completed
+        FROM todos
         """
     )
-    suspend fun countFiltered(
-        statusFilter: String,
-        priorityFilter: String?,
-        dueDateFilter: String?
-    ): Int
-
-    @Query("SELECT COUNT(*) FROM todos WHERE status = 'pending'")
-    suspend fun countPending(): Int
-
-    @Query("SELECT COUNT(*) FROM todos WHERE status = 'completed'")
-    suspend fun countCompleted(): Int
+    suspend fun counts(statusFilter: String, priorityFilter: String?, dueDateFilter: String?): TodoCounts
 
     @Query("SELECT * FROM todos WHERE todoId = :todoId LIMIT 1")
     suspend fun getById(todoId: String): TodoEntity?

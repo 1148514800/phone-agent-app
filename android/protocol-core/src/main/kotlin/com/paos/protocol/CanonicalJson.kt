@@ -30,9 +30,11 @@ object CanonicalJson {
     fun canonicalString(element: JsonElement): String =
         compactJson.encodeToString(JsonElement.serializer(), canonicalize(element))
 
-    fun sha256Hex(element: JsonElement): String {
-        val bytes = canonicalString(element).toByteArray(Charsets.UTF_8)
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        return digest.joinToString("") { "%02x".format(it) }
-    }
+    fun sha256Hex(element: JsonElement): String = sha256Utf8(canonicalString(element))
 }
+
+/** Hash the exact UTF-8 bytes, without JSON quoting or locale-dependent formatting. */
+fun sha256Utf8(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).lowerHex()
+
+@OptIn(ExperimentalStdlibApi::class)
+fun ByteArray.lowerHex(): String = toHexString()

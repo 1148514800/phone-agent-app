@@ -38,6 +38,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -47,11 +48,6 @@ import org.junit.FixMethodOrder
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.MethodSorters
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -71,60 +67,17 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     private fun app(): PhoneAgentApplication =
         ApplicationProvider.getApplicationContext<Context>() as PhoneAgentApplication
 
-    private class LoopbackHttpServer(
-        private val responder: (Int, String) -> Pair<Int, String>
-    ) : AutoCloseable {
-        private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        val baseUrl: String = "http://127.0.0.1:${server.localPort}/v1"
-        val hits = AtomicInteger(0)
-        private val running = AtomicBoolean(true)
+    private var changedAuthority = false
 
-        private val thread = Thread {
-            while (running.get()) {
-                val sock = try { server.accept() } catch (_: Exception) { break }
-                try {
-                    sock.soTimeout = 5_000
-                    val inp = sock.getInputStream()
-                    val headerBuf = java.io.ByteArrayOutputStream()
-                    var prev3 = 0; var prev2 = 0; var prev1 = 0
-                    while (true) {
-                        val b = inp.read()
-                        if (b == -1) break
-                        headerBuf.write(b)
-                        if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) break
-                        prev3 = prev2; prev2 = prev1; prev1 = b
-                    }
-                    val headerText = headerBuf.toString(Charsets.UTF_8.name())
-                    val contentLength = headerText.lines()
-                        .firstOrNull { it.lowercase().startsWith("content-length:") }
-                        ?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
-                    val bodyBytes = ByteArray(contentLength)
-                    var read = 0
-                    while (read < contentLength) {
-                        val r = inp.read(bodyBytes, read, contentLength - read)
-                        if (r <= 0) break
-                        read += r
-                    }
-                    val body = String(bodyBytes, 0, read, Charsets.UTF_8)
-                    val n = hits.incrementAndGet()
-                    val (code, resp) = responder(n, body)
-                    val bytes = resp.toByteArray(Charsets.UTF_8)
-                    val hdr = "HTTP/1.1 $code OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
-                    val out = sock.getOutputStream()
-                    out.write(hdr.toByteArray(Charsets.UTF_8))
-                    out.write(bytes)
-                    out.flush()
-                } catch (_: Exception) {
-                } finally {
-                    runCatching { sock.close() }
-                }
-            }
-        }.apply { isDaemon = true; start() }
+    private fun autoApproveWrites() {
+        runBlocking { app().changeExecutionAuthorityLevel(ExecutionAuthorityLevel.AUTO_APPROVE_WRITES).getOrThrow() }
+        changedAuthority = true
+    }
 
-        override fun close() {
-            running.set(false)
-            runCatching { server.close() }
-            runCatching { thread.join(500) }
+    @After
+    fun restoreApproval() {
+        if (changedAuthority) runBlocking {
+            app().changeExecutionAuthorityLevel(ExecutionAuthorityLevel.STANDARD).getOrThrow()
         }
     }
 
@@ -277,7 +230,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     fun test2_realCrossProviderTrapAndInstanceGenerationBlockOnAndroid() {
         val a = app()
         val suffix = System.currentTimeMillis().toString().takeLast(5)
-        val trapB = LoopbackHttpServer { _, _ ->
+        val trapB = LoopbackModelServer { _, _ ->
             200 to """{"id":"leak","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"SHOULD_NOT_HAPPEN"}}]}"""
         }
         trapB.use { server ->
@@ -489,7 +442,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
         assertNotNull(noteTitle)
         assertNotNull(todoTitle)
 
-        val mockServer = LoopbackHttpServer { _, body ->
+        val mockServer = LoopbackModelServer { _, body ->
             when {
                 body.contains("strict goal verifier") -> 200 to """
                     {"id":"crash-ver","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"goalSatisfied\":true,\"reason\":\"Recovered cleanly without duplicate write\"}"}}]}
@@ -517,7 +470,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
             grantNotesAndTodo(fp)
 
             // Auto-approve write dialogs during automated recovery test
-            runBlocking { a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.AUTO_APPROVE_WRITES).getOrThrow() }
+            autoApproveWrites()
 
             val loadedCp = runBlocking { a.sessionRepository.loadCheckpoint(taskId!!) }
             assertNotNull("Checkpoint must survive am force-stop in encrypted Room DB!", loadedCp)
@@ -545,18 +498,10 @@ class Phase391CrashRecoveryAndClosureE2eTest {
             }
             assertEquals("REAL PAOS Notes DB must have EXACTLY 1 note (0 duplicates after force-stop recovery!)", 1, matchingNotes)
 
-            val todosList = runBlocking { a.gateway.callTool("paos.todo", "todo.list", buildJsonObject { put("status", "all") }) }
-            assertTrue(todosList.envelope.isSuccess)
-            val todosOut = todosList.envelope.result?.jsonObject?.get("output")?.jsonObject ?: todosList.envelope.result?.jsonObject
-            val matchingTodos = (todosOut?.get("items") as? JsonArray).orEmpty().count {
-                it.jsonObject["title"]?.jsonPrimitive?.contentOrNull == todoTitle
-            }
+            val matchingTodos = runBlocking { a.countTodosWithTitle(todoTitle!!) }
             assertEquals("REAL PAOS Todo DB must have EXACTLY 1 newly resumed todo!", 1, matchingTodos)
 
-            runBlocking {
-                a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.STANDARD).getOrThrow()
-                a.sessionRepository.deleteCheckpoint(taskId!!)
-            }
+            runBlocking { a.sessionRepository.deleteCheckpoint(taskId!!) }
         }
     }
 
@@ -641,7 +586,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
         assertNotNull("Migrated v4 checkpoint should remain decryptable for audit/display", loadedLegacy)
         assertEquals(1, loadedLegacy!!.checkpointSchemaVersion)
 
-        val trap = LoopbackHttpServer { _, _ ->
+        val trap = LoopbackModelServer { _, _ ->
             200 to """{"id":"trap","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"SHOULD NEVER BE CALLED"}}]}"""
         }
         trap.use { server ->
@@ -728,7 +673,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
         assertTrue("Corrupted single lookup MUST return Failure, NEVER null! got=$findRes", findRes is LedgerReadResult.Failure)
 
         // Verify checkpoint resume fails closed (OPERATION_LEDGER_UNAVAILABLE) with ZERO HTTP hits!
-        val trapServer = LoopbackHttpServer { _, _ ->
+        val trapServer = LoopbackModelServer { _, _ ->
             200 to """{"id":"trap","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"NEVER"}}]}"""
         }
         trapServer.use { srv ->
@@ -778,7 +723,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
         // 2. Real PAOS Notes Room DB test for T06: 2 distinct steps creating 2 completely IDENTICAL notes -> count == 2!
         val identicalTitle = "P392_Identical_Note_$suffix"
         val identicalBody = "ExactSameContent_$suffix"
-        val dupServer = LoopbackHttpServer { _, body ->
+        val dupServer = LoopbackModelServer { _, body ->
             when {
                 body.contains("strict goal verifier") -> 200 to """{"id":"v","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"goalSatisfied\":true,\"reason\":\"2 identical notes created\"}"}}]}"""
                 body.contains("Output ONLY a valid JSON object") -> 200 to """{"id":"p","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"goal\":\"创建2条完全相同的笔记\",\"steps\":[{\"stepId\":\"s1\",\"stepGoal\":\"Create first identical note\",\"dependencies\":[],\"suggestedTools\":[\"notes__create\"]},{\"stepId\":\"s2\",\"stepGoal\":\"Create second identical note\",\"dependencies\":[\"s1\"],\"suggestedTools\":[\"notes__create\"]}]}"}}]}"""
@@ -793,7 +738,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
             a.modelConfigStore.saveConfig(cfg, "sk-p392-identical").getOrThrow()
             val fp = cfg.computeFingerprint()
             grantNotesAndTodo(fp)
-            runBlocking { a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.AUTO_APPROVE_WRITES).getOrThrow() }
+            autoApproveWrites()
 
             a.sessionController.startNewChat()
             a.sessionController.sendMessage("1. 创建2条完全相同的笔记：$identicalTitle\n2. 确认完成")
@@ -809,8 +754,6 @@ class Phase391CrashRecoveryAndClosureE2eTest {
                 it.jsonObject["title"]?.jsonPrimitive?.contentOrNull == identicalTitle
             }
             assertEquals("REAL PAOS Notes Room DB MUST contain EXACTLY 2 identical notes!", 2, exactMatches)
-
-            runBlocking { a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.STANDARD).getOrThrow() }
         }
     }
 
@@ -835,7 +778,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
         val observedContextTodoId = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val excessWarningsRejected = java.util.concurrent.atomic.AtomicInteger(0)
 
-        val server = LoopbackHttpServer { _, body ->
+        val server = LoopbackModelServer { _, body ->
             when {
                 body.contains(singleTitle) && !body.contains("\"role\":\"tool\"") ->
                     200 to """{"id":"dup3","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
@@ -870,7 +813,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
             a.modelConfigStore.saveConfig(cfg, "sk-p310-e2e-key").getOrThrow()
             val fp = cfg.computeFingerprint()
             grantNotesAndTodo(fp)
-            runBlocking { a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.AUTO_APPROVE_WRITES).getOrThrow() }
+            autoApproveWrites()
 
             // 1. Excess same-step duplicate note writes under AUTO_APPROVE_WRITES:
             // Auto-watcher rejects any duplicate-warning modal (proving AUTO_APPROVE_WRITES did NOT auto-approve them!).
@@ -920,17 +863,14 @@ class Phase391CrashRecoveryAndClosureE2eTest {
             assertNotNull("Turn 2 MUST receive verified objectId from Turn 1 in UNTRUSTED_RECENT_BUSINESS_OBJECTS_REFERENCE_ONLY!", resolvedTodoId)
             assertEquals(GoalVerificationStatus.COMPLETED, a.sessionController.lastAutonomousResult.value?.verification?.status)
 
-            val todosList = runBlocking { a.gateway.callTool("paos.todo", "todo.list", buildJsonObject {}) }
-            assertTrue(todosList.envelope.isSuccess)
-            val todosOut = todosList.envelope.result?.jsonObject?.get("output")?.jsonObject ?: todosList.envelope.result?.jsonObject
-            val completedTarget = (todosOut?.get("items") as? JsonArray).orEmpty().firstOrNull {
-                it.jsonObject["todoId"]?.jsonPrimitive?.contentOrNull == resolvedTodoId
+            val target = runBlocking {
+                a.gateway.callTool("paos.todo", "todo.get", buildJsonObject { put("todoId", resolvedTodoId) }).envelope
             }
-            assertNotNull("Target todo $resolvedTodoId must exist in PAOS Todo Room DB", completedTarget)
-            val statusStr = completedTarget!!.jsonObject["status"]?.jsonPrimitive?.contentOrNull
-            assertEquals("Target todo MUST be marked completed via multi-turn context!", "completed", statusStr)
-
-            runBlocking { a.changeExecutionAuthorityLevel(ExecutionAuthorityLevel.STANDARD).getOrThrow() }
+            assertTrue("Target todo $resolvedTodoId must exist in PAOS Todo Room DB", target.isSuccess)
+            val saved = target.result!!["output"]!!.jsonObject
+            assertEquals(resolvedTodoId, saved["todoId"]?.jsonPrimitive?.content)
+            assertEquals(followUpTodoTitle, saved["title"]?.jsonPrimitive?.content)
+            assertEquals("Target todo MUST be marked completed via multi-turn context!", "completed", saved["status"]?.jsonPrimitive?.content)
         }
     }
 

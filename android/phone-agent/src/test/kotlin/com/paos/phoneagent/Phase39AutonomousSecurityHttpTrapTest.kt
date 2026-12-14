@@ -26,7 +26,6 @@ import com.paos.agent.core.autonomous.TaskExecutionPath
 import com.paos.agent.core.autonomous.TaskPlan
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.phoneagent.Phase382AuthorityAndMigrationSecurityTest.FakeSecretStore
-import com.paos.phoneagent.Phase382AuthorityAndMigrationSecurityTest.FakeSharedPreferences
 import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.session.AgentSessionController
 import com.paos.phoneagent.session.SharedUiInteractionCoordinator
@@ -41,16 +40,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.InetAddress
-import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Phase 3.9 phone-agent security integration tests using a REAL loopback ServerSocket HTTP Trap Server.
+ * Phase 3.9 phone-agent security integration tests using a REAL loopback HTTP Trap Server.
  *
  * Verifies:
  * 1. Live ModelRoutingPolicy switch to LOCAL during Slow Path step 1 blocks all subsequent HTTP calls (0 unauthorized hits).
@@ -59,66 +54,6 @@ import java.util.concurrent.atomic.AtomicInteger
  *    and NEVER auto-restores Full Autonomous authority.
  */
 class Phase39AutonomousSecurityHttpTrapTest {
-
-    private class LoopbackTrapServer(
-        private val responder: (Int, String) -> Pair<Int, String>
-    ) : AutoCloseable {
-        private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        val baseUrl: String = "http://127.0.0.1:${server.localPort}"
-        val hits = AtomicInteger(0)
-        val bodies = CopyOnWriteArrayList<String>()
-        private val running = AtomicBoolean(true)
-
-        private val thread = Thread {
-            while (running.get()) {
-                val sock = try { server.accept() } catch (_: Exception) { break }
-                try {
-                    sock.soTimeout = 5_000
-                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
-                    var contentLength = 0
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isEmpty()) break
-                        if (line.lowercase().startsWith("content-length:")) {
-                            contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
-                        }
-                    }
-                    val buf = CharArray(contentLength)
-                    var read = 0
-                    while (read < contentLength) {
-                        val r = reader.read(buf, read, contentLength - read)
-                        if (r <= 0) break
-                        read += r
-                    }
-                    val body = String(buf, 0, read)
-                    val n = hits.incrementAndGet()
-                    bodies.add(body)
-                    val (code, respBody) = responder(n, body)
-                    val bytes = respBody.toByteArray(Charsets.UTF_8)
-                    val out = sock.getOutputStream()
-                    out.write(
-                        (
-                            "HTTP/1.1 $code OK\r\n" +
-                                "Content-Type: application/json\r\n" +
-                                "Content-Length: ${bytes.size}\r\n" +
-                                "Connection: close\r\n\r\n"
-                            ).toByteArray(Charsets.UTF_8)
-                    )
-                    out.write(bytes)
-                    out.flush()
-                } catch (_: Exception) {
-                } finally {
-                    runCatching { sock.close() }
-                }
-            }
-        }.apply { isDaemon = true; start() }
-
-        override fun close() {
-            running.set(false)
-            runCatching { server.close() }
-            runCatching { thread.join(1_000) }
-        }
-    }
 
     private val notesTrust = AgentAppTrustRef("local-android", "android-binder", "cert-1", "paos.notes", "PAOS Notes")
     private val todoTrust = AgentAppTrustRef("local-android", "android-binder", "cert-1", "paos.todo", "PAOS Todo")
@@ -162,7 +97,7 @@ class Phase39AutonomousSecurityHttpTrapTest {
         val secure = SecureToolExecutor(executor, coordinator, InMemoryPendingWriteJournal())
 
         val hitsAfterLocalSwitch = AtomicInteger(0)
-        LoopbackTrapServer { turn, body ->
+        LoopbackModelServer { turn, body ->
             if (policy.currentSnapshot().routingMode == ModelRoutingMode.LOCAL) {
                 hitsAfterLocalSwitch.incrementAndGet()
             }
@@ -219,7 +154,7 @@ class Phase39AutonomousSecurityHttpTrapTest {
         val coordinator = SharedUiInteractionCoordinator { ExecutionAuthorityLevel.STANDARD }
         val secure = SecureToolExecutor(executor, coordinator, InMemoryPendingWriteJournal())
 
-        LoopbackTrapServer { _, _ ->
+        LoopbackModelServer { _, _ ->
             error("Trap Server MUST NEVER be contacted in strict LOCAL mode!")
         }.use { trap ->
             val cfg = ModelProviderConfig("TrapCloudLocal", trap.baseUrl, "trap-model", allowInsecureHttpForTests = true)
@@ -278,7 +213,7 @@ class Phase39AutonomousSecurityHttpTrapTest {
         val coordinator = SharedUiInteractionCoordinator { ExecutionAuthorityLevel.STANDARD }
         val secure = SecureToolExecutor(executor, gate, InMemoryPendingWriteJournal())
 
-        LoopbackTrapServer { _, body ->
+        LoopbackModelServer { _, body ->
             when {
                 body.contains("strict goal verifier") -> 200 to """
                     {"id":"v1","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"goalSatisfied\":true,\"reason\":\"Resumed step verified\"}"}}]}

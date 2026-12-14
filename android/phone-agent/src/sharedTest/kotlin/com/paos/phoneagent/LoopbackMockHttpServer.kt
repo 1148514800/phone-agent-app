@@ -1,6 +1,7 @@
 package com.paos.phoneagent
 
 import java.io.BufferedInputStream
+import java.util.concurrent.atomic.AtomicInteger
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
@@ -14,7 +15,7 @@ data class CapturedHttpRequest(
 )
 
 /**
- * Lightweight, zero-dependency loopback HTTP/1.1 mock server for Android instrumentation tests.
+ * Lightweight, zero-dependency loopback HTTP/1.1 mock server for JVM and Android tests.
  * Binds strictly to 127.0.0.1 on an ephemeral port so real OpenAiCompatibleModelProvider HTTP
  * requests can be tested end-to-end on the Android emulator without external network dependencies.
  */
@@ -39,6 +40,7 @@ class LoopbackMockHttpServer(
                 executor.execute {
                     client.use { socket ->
                         try {
+                            socket.soTimeout = 5_000
                             val input = BufferedInputStream(socket.getInputStream())
                             val headerBytes = readUntilCrlfCrlf(input) ?: return@use
                             val headerText = String(headerBytes, Charsets.UTF_8)
@@ -54,16 +56,11 @@ class LoopbackMockHttpServer(
                             }
                             val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
                             val bodyBuf = ByteArray(contentLength)
-                            var offset = 0
-                            while (offset < contentLength) {
-                                val n = input.read(bodyBuf, offset, contentLength - offset)
-                                if (n <= 0) break
-                                offset += n
-                            }
+                            java.io.DataInputStream(input).readFully(bodyBuf)
                             val req = CapturedHttpRequest(
                                 requestLine = requestLine,
                                 headers = headers,
-                                body = String(bodyBuf, 0, offset, Charsets.UTF_8)
+                                body = String(bodyBuf, Charsets.UTF_8)
                             )
                             capturedRequests.add(req)
                             val (status, respBody) = handler(req)
@@ -117,4 +114,22 @@ class LoopbackMockHttpServer(
         runCatching { serverSocket.close() }
         executor.shutdownNow()
     }
+}
+
+/** Real HTTP, with UTF-8 decoding after HTTP framing. Responses are numbered from one. */
+internal class LoopbackModelServer(
+    respond: (Int, String) -> Pair<Int, String> = { _, _ ->
+        200 to """{"id":"c1","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"""
+    }
+) : AutoCloseable {
+    constructor(responses: List<String>) : this({ turn, _ -> 200 to responses.getOrElse(turn - 1) { responses.last() } })
+
+    val hits = AtomicInteger()
+    private val server = LoopbackMockHttpServer { respond(hits.incrementAndGet(), it.body) }
+    val capturedBodies get() = server.capturedRequests.map { it.body }
+    val authHeaders get() = server.capturedRequests.mapNotNull { it.headers["authorization"] }
+    val baseUrl get() = server.baseUrl
+
+    fun containsMarkerAnywhere(marker: String) = capturedBodies.any { marker in it }
+    override fun close() = server.close()
 }

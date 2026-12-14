@@ -68,15 +68,14 @@ class CalendarRepository(private val database: CalendarDatabase) {
         val startMs = startInstant.toEpochMilli()
         val endMs = endInstant.toEpochMilli()
 
-        val total = eventDao.countInRange(startMs, endMs)
-        val items = eventDao.listInRangePage(startMs, endMs, boundedLimit, boundedOffset)
-        val hasMore = boundedOffset + items.size < total
-        return CalendarEventPage(
-            items = items,
-            totalCount = total,
-            hasMore = hasMore,
-            nextOffset = if (hasMore) boundedOffset + items.size else null
-        )
+        return database.withTransaction {
+            val items = eventDao.listInRangePage(startMs, endMs, boundedLimit, boundedOffset)
+            val end = boundedOffset + items.size
+            // An empty page past the end does not reveal the exact total.
+            val total = if (items.size < boundedLimit && (items.isNotEmpty() || boundedOffset == 0)) end
+                else eventDao.countInRange(startMs, endMs)
+            CalendarEventPage(items, total, hasMore = end < total, nextOffset = end.takeIf { it < total })
+        }
     }
 
     /**
@@ -239,90 +238,60 @@ class CalendarRepository(private val database: CalendarDatabase) {
         val normalizedStartIso = CalendarTimeUtils.formatIsoWithOffset(normStart, zoneId)
         val normalizedEndIso = CalendarTimeUtils.formatIsoWithOffset(normEnd, zoneId)
 
-        return writeMutex.withLock {
-            database.withTransaction {
-                // 1. Idempotency lookup MUST run BEFORE conflict checks so same-key retries
-                //    return the originally committed receipt even if later events now overlap.
-                val existingIdem = idempotencyDao.find(callerId, toolName, idempotencyKey)
-                if (existingIdem != null) {
-                    if (existingIdem.requestHash == canonicalArgsHash) {
-                        val savedOutput = AapCodec.json.parseToJsonElement(existingIdem.responseJson).jsonObject
-                        return@withTransaction IdempotentWriteResult(output = savedOutput, replayed = true)
-                    } else {
-                        throw AapException(
-                            errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
-                            message = "Idempotency key '$idempotencyKey' was already used with different arguments",
-                            details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
-                        )
+        return writeOnce(callerId, toolName, idempotencyKey, canonicalArgsHash) {
+            // Transactional overlap detection (half-open interval [start, end))
+            val conflicts = eventDao.findOverlapping(startMs, endMs, excludeEventId = null)
+            val conflictsJson = buildConflictsMetadataArray(conflicts)
+
+            if (conflicts.isNotEmpty() && !allowOverlap) {
+                // Phase 3.4 Section 2: Express time conflict as explicit BUSINESS_REJECTED
+                // (confirmed zero DB write) with privacy-safe METADATA conflict details only.
+                throw AapException(
+                    errorType = AapErrorType.BUSINESS_REJECTED,
+                    message = "Time conflict detected with ${conflicts.size} existing event(s); calendar event was NOT created.",
+                    details = buildJsonObject {
+                        put("reason", "TIME_CONFLICT")
+                        put("writeCommitted", false)
+                        put("conflict", true)
+                        put("startAt", normalizedStartIso)
+                        put("endAt", normalizedEndIso)
+                        put("timeZone", zoneId.id)
+                        put("conflicts", conflictsJson)
                     }
-                }
-
-                // 2. Transactional overlap detection (half-open interval [start, end))
-                val conflicts = eventDao.findOverlapping(startMs, endMs, excludeEventId = null)
-                val conflictsJson = buildConflictsMetadataArray(conflicts)
-
-                if (conflicts.isNotEmpty() && !allowOverlap) {
-                    // Phase 3.4 Section 2: Express time conflict as explicit BUSINESS_REJECTED
-                    // (confirmed zero DB write) with privacy-safe METADATA conflict details only.
-                    throw AapException(
-                        errorType = AapErrorType.BUSINESS_REJECTED,
-                        message = "Time conflict detected with ${conflicts.size} existing event(s); calendar event was NOT created.",
-                        details = buildJsonObject {
-                            put("reason", "TIME_CONFLICT")
-                            put("writeCommitted", false)
-                            put("conflict", true)
-                            put("startAt", normalizedStartIso)
-                            put("endAt", normalizedEndIso)
-                            put("timeZone", zoneId.id)
-                            put("conflicts", conflictsJson)
-                        }
-                    )
-                }
-
-                // 3. Atomic insert of event + idempotency receipt
-                val nowMs = System.currentTimeMillis()
-                val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), zoneId)
-                val entity = CalendarEventEntity(
-                    eventId = UUID.randomUUID().toString(),
-                    title = cleanTitle,
-                    description = cleanDesc,
-                    startEpochMs = startMs,
-                    endEpochMs = endMs,
-                    startAtIso = normalizedStartIso,
-                    endAtIso = normalizedEndIso,
-                    timeZone = zoneId.id,
-                    createdAtEpochMs = nowMs,
-                    createdAtIso = nowIso,
-                    updatedAtEpochMs = nowMs,
-                    updatedAtIso = nowIso,
-                    revision = 1L
                 )
-
-                val output = buildJsonObject {
-                    put("created", true)
-                    put("eventId", entity.eventId)
-                    put("revision", entity.revision)
-                    put("startAt", entity.startAtIso)
-                    put("endAt", entity.endAtIso)
-                    put("timeZone", entity.timeZone)
-                    put("conflict", conflicts.isNotEmpty())
-                    put("conflicts", conflictsJson)
-                }
-                val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
-
-                eventDao.insert(entity)
-                idempotencyDao.insert(
-                    CalendarIdempotencyRecordEntity(
-                        callerId = callerId,
-                        toolName = toolName,
-                        idempotencyKey = idempotencyKey,
-                        requestHash = canonicalArgsHash,
-                        responseJson = outputJson,
-                        createdAtEpochMs = nowMs
-                    )
-                )
-                IdempotentWriteResult(output = output, replayed = false)
             }
+
+            // Atomic insert of event + idempotency receipt
+            val nowMs = System.currentTimeMillis()
+            val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), zoneId)
+            val entity = CalendarEventEntity(
+                eventId = UUID.randomUUID().toString(),
+                title = cleanTitle,
+                description = cleanDesc,
+                startEpochMs = startMs,
+                endEpochMs = endMs,
+                startAtIso = normalizedStartIso,
+                endAtIso = normalizedEndIso,
+                timeZone = zoneId.id,
+                createdAtEpochMs = nowMs,
+                createdAtIso = nowIso,
+                updatedAtEpochMs = nowMs,
+                updatedAtIso = nowIso,
+                revision = 1L
+            )
+
+            val output = buildJsonObject {
+                put("created", true)
+                put("eventId", entity.eventId)
+                put("revision", entity.revision)
+                put("startAt", entity.startAtIso)
+                put("endAt", entity.endAtIso)
+                put("timeZone", entity.timeZone)
+                put("conflict", conflicts.isNotEmpty())
+                put("conflicts", conflictsJson)
+            }
+            eventDao.insert(entity)
+            output to nowMs
         }
     }
 
@@ -358,148 +327,117 @@ class CalendarRepository(private val database: CalendarDatabase) {
         val validatedDesc = description?.let { validateDescription(it) }
         val validatedZoneOverride = timeZoneRaw?.let { CalendarTimeUtils.parseIanaTimeZone(it, "timeZone") }
 
-        return writeMutex.withLock {
-            database.withTransaction {
-                // 1. Idempotency lookup MUST run BEFORE revision & conflict checks so replaying
-                //    an already-committed update returns the saved receipt even though revision incremented!
-                val existingIdem = idempotencyDao.find(callerId, toolName, idempotencyKey)
-                if (existingIdem != null) {
-                    if (existingIdem.requestHash == canonicalArgsHash) {
-                        val savedOutput = AapCodec.json.parseToJsonElement(existingIdem.responseJson).jsonObject
-                        return@withTransaction IdempotentWriteResult(output = savedOutput, replayed = true)
-                    } else {
-                        throw AapException(
-                            errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
-                            message = "Idempotency key '$idempotencyKey' was already used with different arguments",
-                            details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
-                        )
+        return writeOnce(callerId, toolName, idempotencyKey, canonicalArgsHash) {
+            val existing = eventDao.getById(cleanId)
+                ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Calendar event not found for eventId='$cleanId'")
+
+            if (existing.revision != expectedRevision) {
+                throw AapException(
+                    errorType = AapErrorType.BUSINESS_REJECTED,
+                    message = "Revision mismatch (expected $expectedRevision, current ${existing.revision}); calendar event was NOT updated.",
+                    details = buildJsonObject {
+                        put("reason", "REVISION_MISMATCH")
+                        put("writeCommitted", false)
+                        put("eventId", existing.eventId)
+                        put("expectedRevision", expectedRevision)
+                        put("currentRevision", existing.revision)
                     }
-                }
-
-                // 2. Load event & enforce optimistic concurrency revision check
-                val existing = eventDao.getById(cleanId)
-                    ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Calendar event not found for eventId='$cleanId'")
-
-                if (existing.revision != expectedRevision) {
-                    throw AapException(
-                        errorType = AapErrorType.BUSINESS_REJECTED,
-                        message = "Revision mismatch (expected $expectedRevision, current ${existing.revision}); calendar event was NOT updated.",
-                        details = buildJsonObject {
-                            put("reason", "REVISION_MISMATCH")
-                            put("writeCommitted", false)
-                            put("eventId", existing.eventId)
-                            put("expectedRevision", expectedRevision)
-                            put("currentRevision", existing.revision)
-                        }
-                    )
-                }
-
-                // 3. Resolve patched interval & validate (preserving exact existing timestamps when unchanged!)
-                val targetZone = validatedZoneOverride ?: CalendarTimeUtils.parseIanaTimeZone(existing.timeZone, "timeZone")
-                val targetStartInstant = if (startAtIso != null) {
-                    CalendarTimeUtils.normalizeToSecondPrecision(
-                        CalendarTimeUtils.parseEventInstantForZone(startAtIso, targetZone, "startAt")
-                    )
-                } else {
-                    Instant.ofEpochMilli(existing.startEpochMs)
-                }
-                val targetEndInstant = if (endAtIso != null) {
-                    CalendarTimeUtils.normalizeToSecondPrecision(
-                        CalendarTimeUtils.parseEventInstantForZone(endAtIso, targetZone, "endAt")
-                    )
-                } else {
-                    Instant.ofEpochMilli(existing.endEpochMs)
-                }
-                CalendarTimeUtils.validateEventInterval(targetStartInstant, targetEndInstant)
-
-                val targetStartMs = targetStartInstant.toEpochMilli()
-                val targetEndMs = targetEndInstant.toEpochMilli()
-                val normalizedStartIso = CalendarTimeUtils.formatIsoWithOffset(targetStartInstant, targetZone)
-                val normalizedEndIso = CalendarTimeUtils.formatIsoWithOffset(targetEndInstant, targetZone)
-                val targetTitle = validatedTitle ?: existing.title
-                val targetDesc = validatedDesc ?: existing.description
-
-                // 4. Transactional overlap detection excluding self
-                val conflicts = eventDao.findOverlapping(targetStartMs, targetEndMs, excludeEventId = existing.eventId)
-                val conflictsJson = buildConflictsMetadataArray(conflicts)
-
-                if (conflicts.isNotEmpty() && !allowOverlap) {
-                    throw AapException(
-                        errorType = AapErrorType.BUSINESS_REJECTED,
-                        message = "Time conflict detected with ${conflicts.size} existing event(s); calendar event was NOT updated.",
-                        details = buildJsonObject {
-                            put("reason", "TIME_CONFLICT")
-                            put("writeCommitted", false)
-                            put("conflict", true)
-                            put("eventId", existing.eventId)
-                            put("currentRevision", existing.revision)
-                            put("startAt", normalizedStartIso)
-                            put("endAt", normalizedEndIso)
-                            put("timeZone", targetZone.id)
-                            put("conflicts", conflictsJson)
-                        }
-                    )
-                }
-
-                // 5. Conditional revision update + atomic idempotency record
-                val nowMs = System.currentTimeMillis()
-                val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), targetZone)
-                val newRevision = existing.revision + 1L
-
-                val rows = eventDao.updateWithExpectedRevision(
-                    eventId = existing.eventId,
-                    expectedRevision = expectedRevision,
-                    newRevision = newRevision,
-                    title = targetTitle,
-                    description = targetDesc,
-                    startEpochMs = targetStartMs,
-                    endEpochMs = targetEndMs,
-                    startAtIso = normalizedStartIso,
-                    endAtIso = normalizedEndIso,
-                    timeZone = targetZone.id,
-                    updatedAtEpochMs = nowMs,
-                    updatedAtIso = nowIso
                 )
-                if (rows != 1) {
-                    val latest = eventDao.getById(existing.eventId)
-                    throw AapException(
-                        errorType = AapErrorType.BUSINESS_REJECTED,
-                        message = "Concurrent revision mismatch; calendar event was NOT updated.",
-                        details = buildJsonObject {
-                            put("reason", "REVISION_MISMATCH")
-                            put("writeCommitted", false)
-                            put("eventId", existing.eventId)
-                            put("expectedRevision", expectedRevision)
-                            put("currentRevision", latest?.revision ?: existing.revision)
-                        }
-                    )
-                }
-
-                val output = buildJsonObject {
-                    put("updated", true)
-                    put("eventId", existing.eventId)
-                    put("revision", newRevision)
-                    put("revisionMismatch", false)
-                    put("startAt", normalizedStartIso)
-                    put("endAt", normalizedEndIso)
-                    put("timeZone", targetZone.id)
-                    put("conflict", conflicts.isNotEmpty())
-                    put("conflicts", conflictsJson)
-                }
-                val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
-
-                idempotencyDao.insert(
-                    CalendarIdempotencyRecordEntity(
-                        callerId = callerId,
-                        toolName = toolName,
-                        idempotencyKey = idempotencyKey,
-                        requestHash = canonicalArgsHash,
-                        responseJson = outputJson,
-                        createdAtEpochMs = nowMs
-                    )
-                )
-                IdempotentWriteResult(output = output, replayed = false)
             }
+
+            // Resolve patched interval & validate (preserving exact existing timestamps when unchanged!)
+            val targetZone = validatedZoneOverride ?: CalendarTimeUtils.parseIanaTimeZone(existing.timeZone, "timeZone")
+            val targetStartInstant = if (startAtIso != null) {
+                CalendarTimeUtils.normalizeToSecondPrecision(
+                    CalendarTimeUtils.parseEventInstantForZone(startAtIso, targetZone, "startAt")
+                )
+            } else {
+                Instant.ofEpochMilli(existing.startEpochMs)
+            }
+            val targetEndInstant = if (endAtIso != null) {
+                CalendarTimeUtils.normalizeToSecondPrecision(
+                    CalendarTimeUtils.parseEventInstantForZone(endAtIso, targetZone, "endAt")
+                )
+            } else {
+                Instant.ofEpochMilli(existing.endEpochMs)
+            }
+            CalendarTimeUtils.validateEventInterval(targetStartInstant, targetEndInstant)
+
+            val targetStartMs = targetStartInstant.toEpochMilli()
+            val targetEndMs = targetEndInstant.toEpochMilli()
+            val normalizedStartIso = CalendarTimeUtils.formatIsoWithOffset(targetStartInstant, targetZone)
+            val normalizedEndIso = CalendarTimeUtils.formatIsoWithOffset(targetEndInstant, targetZone)
+            val targetTitle = validatedTitle ?: existing.title
+            val targetDesc = validatedDesc ?: existing.description
+
+            // Transactional overlap detection excluding self
+            val conflicts = eventDao.findOverlapping(targetStartMs, targetEndMs, excludeEventId = existing.eventId)
+            val conflictsJson = buildConflictsMetadataArray(conflicts)
+
+            if (conflicts.isNotEmpty() && !allowOverlap) {
+                throw AapException(
+                    errorType = AapErrorType.BUSINESS_REJECTED,
+                    message = "Time conflict detected with ${conflicts.size} existing event(s); calendar event was NOT updated.",
+                    details = buildJsonObject {
+                        put("reason", "TIME_CONFLICT")
+                        put("writeCommitted", false)
+                        put("conflict", true)
+                        put("eventId", existing.eventId)
+                        put("currentRevision", existing.revision)
+                        put("startAt", normalizedStartIso)
+                        put("endAt", normalizedEndIso)
+                        put("timeZone", targetZone.id)
+                        put("conflicts", conflictsJson)
+                    }
+                )
+            }
+
+            // Conditional revision update + atomic idempotency record
+            val nowMs = System.currentTimeMillis()
+            val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), targetZone)
+            val newRevision = existing.revision + 1L
+
+            val rows = eventDao.updateWithExpectedRevision(
+                eventId = existing.eventId,
+                expectedRevision = expectedRevision,
+                newRevision = newRevision,
+                title = targetTitle,
+                description = targetDesc,
+                startEpochMs = targetStartMs,
+                endEpochMs = targetEndMs,
+                startAtIso = normalizedStartIso,
+                endAtIso = normalizedEndIso,
+                timeZone = targetZone.id,
+                updatedAtEpochMs = nowMs,
+                updatedAtIso = nowIso
+            )
+            if (rows != 1) {
+                val latest = eventDao.getById(existing.eventId)
+                throw AapException(
+                    errorType = AapErrorType.BUSINESS_REJECTED,
+                    message = "Concurrent revision mismatch; calendar event was NOT updated.",
+                    details = buildJsonObject {
+                        put("reason", "REVISION_MISMATCH")
+                        put("writeCommitted", false)
+                        put("eventId", existing.eventId)
+                        put("expectedRevision", expectedRevision)
+                        put("currentRevision", latest?.revision ?: existing.revision)
+                    }
+                )
+            }
+
+            val output = buildJsonObject {
+                put("updated", true)
+                put("eventId", existing.eventId)
+                put("revision", newRevision)
+                put("revisionMismatch", false)
+                put("startAt", normalizedStartIso)
+                put("endAt", normalizedEndIso)
+                put("timeZone", targetZone.id)
+                put("conflict", conflicts.isNotEmpty())
+                put("conflicts", conflictsJson)
+            }
+            output to nowMs
         }
     }
 
@@ -525,55 +463,57 @@ class CalendarRepository(private val database: CalendarDatabase) {
         eventId: String
     ): IdempotentWriteResult {
         val cleanId = validateEventId(eventId)
-        return writeMutex.withLock {
-            database.withTransaction {
-                val existingIdem = idempotencyDao.find(callerId, toolName, idempotencyKey)
-                if (existingIdem != null) {
-                    if (existingIdem.requestHash == canonicalArgsHash) {
-                        val savedOutput = AapCodec.json.parseToJsonElement(existingIdem.responseJson).jsonObject
-                        return@withTransaction IdempotentWriteResult(output = savedOutput, replayed = true)
-                    } else {
-                        throw AapException(
-                            errorType = AapErrorType.IDEMPOTENCY_CONFLICT,
-                            message = "Idempotency key '$idempotencyKey' was already used with different arguments",
-                            details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
-                        )
+        return writeOnce(callerId, toolName, idempotencyKey, canonicalArgsHash) {
+            val deletedRows = eventDao.deleteById(cleanId)
+            if (deletedRows == 0) {
+                throw AapException(
+                    errorType = AapErrorType.BUSINESS_REJECTED,
+                    message = "Calendar event not found for eventId='$cleanId'",
+                    details = buildJsonObject {
+                        put("reason", "NOT_FOUND")
+                        put("eventId", cleanId)
+                        put("writeCommitted", false)
                     }
-                }
-
-                val deletedRows = eventDao.deleteById(cleanId)
-                if (deletedRows == 0) {
-                    throw AapException(
-                        errorType = AapErrorType.BUSINESS_REJECTED,
-                        message = "Calendar event not found for eventId='$cleanId'",
-                        details = buildJsonObject {
-                            put("reason", "NOT_FOUND")
-                            put("eventId", cleanId)
-                            put("writeCommitted", false)
-                        }
-                    )
-                }
-
-                val nowMs = System.currentTimeMillis()
-                val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), ZoneId.systemDefault())
-                val output = buildJsonObject {
-                    put("eventId", cleanId)
-                    put("deleted", true)
-                    put("deletedAt", nowIso)
-                }
-                val outputJson = AapCodec.json.encodeToString(JsonObject.serializer(), output)
-                idempotencyDao.insert(
-                    CalendarIdempotencyRecordEntity(
-                        callerId = callerId,
-                        toolName = toolName,
-                        idempotencyKey = idempotencyKey,
-                        requestHash = canonicalArgsHash,
-                        responseJson = outputJson,
-                        createdAtEpochMs = nowMs
-                    )
                 )
-                IdempotentWriteResult(output = output, replayed = false)
             }
+
+            val nowMs = System.currentTimeMillis()
+            val nowIso = CalendarTimeUtils.formatIsoWithOffset(Instant.ofEpochMilli(nowMs), ZoneId.systemDefault())
+            val output = buildJsonObject {
+                put("eventId", cleanId)
+                put("deleted", true)
+                put("deletedAt", nowIso)
+            }
+            output to nowMs
+        }
+    }
+
+    // Replay must precede business checks, including conflicts against the original write.
+    // Persist the receipt and the mutation in one transaction so a failed insert rolls back both.
+    private suspend fun writeOnce(
+        callerId: String,
+        toolName: String,
+        idempotencyKey: String,
+        canonicalArgsHash: String,
+        mutate: suspend () -> Pair<JsonObject, Long>
+    ): IdempotentWriteResult = writeMutex.withLock {
+        database.withTransaction {
+            val saved = idempotencyDao.find(callerId, toolName, idempotencyKey)
+            if (saved != null) {
+                if (saved.requestHash != canonicalArgsHash) throw AapException(
+                    AapErrorType.IDEMPOTENCY_CONFLICT,
+                    "Idempotency key '$idempotencyKey' was already used with different arguments",
+                    details = buildJsonObject { put("idempotencyKey", idempotencyKey) }
+                )
+                return@withTransaction IdempotentWriteResult(AapCodec.json.parseToJsonElement(saved.responseJson).jsonObject, replayed = true)
+            }
+            val (output, nowMs) = mutate()
+            idempotencyDao.insert(CalendarIdempotencyRecordEntity(
+                callerId = callerId, toolName = toolName, idempotencyKey = idempotencyKey,
+                requestHash = canonicalArgsHash, responseJson = AapCodec.json.encodeToString(JsonObject.serializer(), output),
+                createdAtEpochMs = nowMs
+            ))
+            IdempotentWriteResult(output, replayed = false)
         }
     }
 

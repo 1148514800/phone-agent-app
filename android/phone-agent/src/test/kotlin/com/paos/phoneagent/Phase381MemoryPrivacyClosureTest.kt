@@ -49,9 +49,7 @@ import com.paos.phoneagent.session.MemoryCloudEgressDecision
 import com.paos.phoneagent.session.SharedUiInteractionCoordinator
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -60,17 +58,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
-import java.io.Closeable
 import java.io.File
-import java.net.InetAddress
-import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -91,69 +81,6 @@ class Phase381MemoryPrivacyClosureTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
-
-    private class CapturingCloudTrapServer(
-        private val responseScript: (Int, String) -> String
-    ) : Closeable {
-        val hits = AtomicInteger(0)
-        val capturedBodies = CopyOnWriteArrayList<String>()
-        private val running = AtomicBoolean(true)
-        private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        private val pool = Executors.newCachedThreadPool()
-        val baseUrl: String get() = "http://127.0.0.1:${socket.localPort}/v1"
-
-        init {
-            pool.execute {
-                while (running.get()) {
-                    val client = try { socket.accept() } catch (_: Exception) { break }
-                    pool.execute {
-                        client.use { s ->
-                            runCatching {
-                                val input = BufferedInputStream(s.getInputStream())
-                                val hdr = ByteArrayOutputStream()
-                                var p3 = 0; var p2 = 0; var p1 = 0
-                                while (true) {
-                                    val b = input.read()
-                                    if (b == -1) return@use
-                                    hdr.write(b)
-                                    if (p3 == '\r'.code && p2 == '\n'.code && p1 == '\r'.code && b == '\n'.code) break
-                                    p3 = p2; p2 = p1; p1 = b
-                                }
-                                val hdrStr = hdr.toString(StandardCharsets.UTF_8.name())
-                                val len = Regex("(?im)^Content-Length:\\s*(\\d+)").find(hdrStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                                val buf = ByteArray(len)
-                                var r = 0
-                                while (r < len) {
-                                    val n = input.read(buf, r, len - r)
-                                    if (n <= 0) break
-                                    r += n
-                                }
-                                val body = String(buf, 0, r, StandardCharsets.UTF_8)
-                                val idx = hits.incrementAndGet()
-                                capturedBodies.add(body)
-                                val resp = responseScript(idx, body).toByteArray(StandardCharsets.UTF_8)
-                                s.getOutputStream().write(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${resp.size}\r\nConnection: close\r\n\r\n"
-                                        .toByteArray(StandardCharsets.UTF_8)
-                                )
-                                s.getOutputStream().write(resp)
-                                s.getOutputStream().flush()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        fun containsMarkerAnywhere(marker: String): Boolean =
-            capturedBodies.any { it.contains(marker) }
-
-        override fun close() {
-            running.set(false)
-            runCatching { socket.close() }
-            pool.shutdownNow()
-        }
-    }
 
     private class InMemorySecretStore : KeystoreSecretStore(context = null) {
         private val lock = Any()
@@ -238,16 +165,6 @@ class Phase381MemoryPrivacyClosureTest {
 
     private fun toolCallChatJson(toolAlias: String, callId: String): String =
         """{"id":"c-tool","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"$callId","type":"function","function":{"name":"$toolAlias","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"""
-
-    private suspend fun waitUntilIdle(controller: AgentSessionController, timeoutMs: Long = 8_000L) {
-        withTimeout(timeoutMs) {
-            // Let coroutine start
-            delay(60L)
-            while (controller.messages.value.any { it.isStreaming } || controller.runCoordinator.activeRun.value != null) {
-                delay(30L)
-            }
-        }
-    }
 
     private fun createReadyLocalModelManager(policy: DefaultModelRoutingPolicy, mode: ModelRoutingMode): LocalModelManager {
         val modelsDir = tempFolder.newFolder("models-${System.nanoTime()}")
@@ -380,8 +297,8 @@ class Phase381MemoryPrivacyClosureTest {
         })
 
         var triggerToolCallOnNextHit = false
-        CapturingCloudTrapServer { _, body ->
-            if (triggerToolCallOnNextHit) {
+        LoopbackModelServer { _, body ->
+            200 to if (triggerToolCallOnNextHit) {
                 triggerToolCallOnNextHit = false
                 val alias = Regex("\"name\"\\s*:\\s*\"([^\"]*notes[^\"]*)\"").find(body)?.groupValues?.get(1)
                     ?: "paos_notes__notes_list"
@@ -424,7 +341,7 @@ class Phase381MemoryPrivacyClosureTest {
 
             // 1. LOCAL turn reads M1 (no cloud grant!) and replies referencing localSecretMarker
             controller.sendMessage("Tell me about my morning running routine")
-            waitUntilIdle(controller)
+            controller.awaitTurnIdle()
             assertTrue(
                 "Local model should have seen local memory M1",
                 localProv.seenSystemPrompts.any { it.contains(localSecretMarker) }
@@ -433,13 +350,10 @@ class Phase381MemoryPrivacyClosureTest {
 
             // 2. Switch to CLOUD mode and send follow-up turn; deny cloud memory prompt!
             localMgr.updateRoutingMode(ModelRoutingMode.CLOUD)
-            delay(50L)
             controller.sendMessage("Continue discussing my running routine")
-            withTimeout(4_000L) {
-                while (controller.pendingMemoryEgress.value == null) delay(20L)
-            }
+            controller.pendingMemoryEgress.awaitPrompt(4_000L)
             controller.resolveMemoryEgress(MemoryCloudEgressDecision.DENY)
-            waitUntilIdle(controller)
+            controller.awaitTurnIdle()
             assertTrue("Cloud server should receive the cloud turn", cloudServer.hits.get() >= 1)
             assertFalse(
                 "Local-only memory M1 (and local derived reply) MUST NEVER leak to Cloud HTTP body!",
@@ -452,7 +366,7 @@ class Phase381MemoryPrivacyClosureTest {
 
             // Turn 1 on Cloud: retrieves M2 -> assistant reply quotes multiTurnMarker -> saved in sessionHistory with memoryProvenance
             controller.sendMessage("Summarize my Apollo architecture")
-            waitUntilIdle(controller)
+            controller.awaitTurnIdle()
             assertTrue("Authorized Turn 1 should send M2 to Cloud A", cloudServer.containsMarkerAnywhere(multiTurnMarker))
             val hitsBeforeTurn2 = cloudServer.hits.get()
 
@@ -462,7 +376,7 @@ class Phase381MemoryPrivacyClosureTest {
             triggerToolCallOnNextHit = true
             revokeM2OnToolCall = true
             controller.sendMessage("Check my notes list now")
-            waitUntilIdle(controller)
+            controller.awaitTurnIdle()
             assertFalse("Tool handler must have executed and disabled M2 mid-run", revokeM2OnToolCall)
             assertEquals(
                 "Turn 2 MUST abort before 2nd model HTTP request after M2 disabled mid-run!",
@@ -478,7 +392,7 @@ class Phase381MemoryPrivacyClosureTest {
             // Turn 3 on Cloud: after M2 disabled, prior derived history referencing M2 MUST NOT be sent to Cloud!
             val hitsBeforeTurn3 = cloudServer.hits.get()
             controller.sendMessage("Say hello briefly")
-            waitUntilIdle(controller)
+            controller.awaitTurnIdle()
             assertEquals(hitsBeforeTurn3 + 1, cloudServer.hits.get())
             val turn3Body = cloudServer.capturedBodies.last()
             assertFalse(
@@ -559,15 +473,15 @@ class Phase381MemoryPrivacyClosureTest {
             tags = listOf("piano", "music")
         ).getOrThrow()
 
-        CapturingCloudTrapServer { _, body ->
-            if (body.contains(deleteMeMarker)) {
+        LoopbackModelServer { _, body ->
+            200 to if (body.contains(deleteMeMarker)) {
                 simpleChatJson("Noted your piano plan ($deleteMeMarker).")
             } else {
                 simpleChatJson("Clean cloud response.")
             }
         }.use { serverA ->
-            CapturingCloudTrapServer { _, _ ->
-                simpleChatJson("Provider B clean response.")
+            LoopbackModelServer { _, _ ->
+                200 to simpleChatJson("Provider B clean response.")
             }.use { serverB ->
                 val secrets = InMemorySecretStore()
                 val policy = DefaultModelRoutingPolicy(initialRoutingMode = ModelRoutingMode.CLOUD)
@@ -606,9 +520,7 @@ class Phase381MemoryPrivacyClosureTest {
 
                 // 6.2-A1: Edit memory AFTER confirmation dialog opens and BEFORE send -> ALLOW_ONCE
                 controller.sendMessage("What is my coffee preference?")
-                withTimeout(4_000L) {
-                    while (controller.pendingMemoryEgress.value == null) delay(20L)
-                }
+                controller.pendingMemoryEgress.awaitPrompt(4_000L)
                 // User edits mEdit from rev 1 -> rev 2 while dialog is still showing rev 1!
                 val mEditRev2 = memMgr.updateMemory(
                     memoryId = mEdit.memoryId,
@@ -620,15 +532,13 @@ class Phase381MemoryPrivacyClosureTest {
                 ).getOrThrow()
                 assertEquals(2, mEditRev2.revision)
                 controller.resolveMemoryEgress(MemoryCloudEgressDecision.ALLOW_ONCE)
-                waitUntilIdle(controller)
+                controller.awaitTurnIdle()
                 assertFalse("Edited rev1 marker must NOT be sent after mid-prompt edit", serverA.containsMarkerAnywhere(editV1Marker))
                 assertFalse("Unseen rev2 marker must NOT be sent after mid-prompt edit (ALLOW_ONCE)", serverA.containsMarkerAnywhere(editV2Marker))
 
                 // 6.2-A2: Edit memory AFTER confirmation dialog opens -> ALLOW_PERSISTENT MUST NOT grant unseen rev 3!
                 controller.sendMessage("Remind me of my coffee drink preference")
-                withTimeout(4_000L) {
-                    while (controller.pendingMemoryEgress.value == null) delay(20L)
-                }
+                controller.pendingMemoryEgress.awaitPrompt(4_000L)
                 val editV3Marker = "MARKER_EDIT_V3_UNSEEN_PERSIST"
                 memMgr.updateMemory(
                     memoryId = mEdit.memoryId,
@@ -639,7 +549,7 @@ class Phase381MemoryPrivacyClosureTest {
                     tags = listOf("coffee", "drink")
                 ).getOrThrow()
                 controller.resolveMemoryEgress(MemoryCloudEgressDecision.ALLOW_PERSISTENT)
-                waitUntilIdle(controller)
+                controller.awaitTurnIdle()
                 assertFalse("Unseen rev3 marker must NOT be sent on ALLOW_PERSISTENT", serverA.containsMarkerAnywhere(editV3Marker))
                 val grantsAfter = memMgr.repository.listAllGrants().filter { it.memoryId == mEdit.memoryId && it.enabled }
                 assertTrue("ALLOW_PERSISTENT MUST NOT create a grant for unseen rev 3!", grantsAfter.isEmpty())
@@ -647,18 +557,15 @@ class Phase381MemoryPrivacyClosureTest {
                 // 6.2-B: Provider switch (Provider A -> Provider B)
                 memMgr.grantForegroundCloudAccess(mProvA.memoryId, cfgA.computeFingerprint(), oneTimeOnly = false).getOrThrow()
                 controller.sendMessage("Review my marathon training target")
-                waitUntilIdle(controller)
+                controller.awaitTurnIdle()
                 assertTrue("Provider A is authorized for mProvA", serverA.containsMarkerAnywhere(providerAMarker))
 
                 // Switch to Provider B -> deny prompt -> Provider B MUST receive ZERO providerAMarker!
                 assertTrue(modelStore.saveConfig(cfgB, "sk-b-1").isSuccess)
-                delay(50L)
                 controller.sendMessage("Review my marathon training target again")
-                withTimeout(4_000L) {
-                    while (controller.pendingMemoryEgress.value == null) delay(20L)
-                }
+                controller.pendingMemoryEgress.awaitPrompt(4_000L)
                 controller.resolveMemoryEgress(MemoryCloudEgressDecision.DENY)
-                waitUntilIdle(controller)
+                controller.awaitTurnIdle()
                 assertTrue("Provider B received the turn", serverB.hits.get() >= 1)
                 assertFalse(
                     "Provider B MUST NOT receive Provider-A-only memory marker!",
@@ -702,21 +609,19 @@ class Phase381MemoryPrivacyClosureTest {
 
                 // 6.3: Deletion isolation — deleting memory blocks future retrieval & cloud egress while preserving user messages & unrelated turns!
                 assertTrue(modelStore.saveConfig(cfgA, "sk-a-2").isSuccess)
-                delay(50L)
                 memMgr.grantForegroundCloudAccess(mDelete.memoryId, cfgA.computeFingerprint(), oneTimeOnly = false).getOrThrow()
 
                 controller.sendMessage("Tell me my piano practice schedule")
-                waitUntilIdle(controller)
+                controller.awaitTurnIdle()
                 assertTrue("Before delete, authorized Provider A sees mDelete", serverA.containsMarkerAnywhere(deleteMeMarker))
 
                 // Send an unrelated user message in the same conversation
                 val unrelatedUserPrompt = "What is 2 + 2?"
                 controller.sendMessage(unrelatedUserPrompt)
-                waitUntilIdle(controller)
+                controller.awaitTurnIdle()
 
                 // Now DELETE mDelete!
                 assertTrue(memMgr.deleteMemory(mDelete.memoryId))
-                delay(100L) // let mutation collector process
 
                 // User's original prompts & unrelated messages remain preserved in UI messages list (deleting memory != wiping chat history!)
                 assertTrue(
@@ -727,7 +632,7 @@ class Phase381MemoryPrivacyClosureTest {
                 // Subsequent cloud turn MUST NOT retrieve mDelete or send deleteMeMarker in HTTP body!
                 val hitsBeforePostDelete = serverA.hits.get()
                 controller.sendMessage("Check my piano practice schedule again")
-                waitUntilIdle(controller)
+                controller.awaitTurnIdle()
                 assertEquals(hitsBeforePostDelete + 1, serverA.hits.get())
                 val postDeleteBody = serverA.capturedBodies.last()
                 assertFalse(

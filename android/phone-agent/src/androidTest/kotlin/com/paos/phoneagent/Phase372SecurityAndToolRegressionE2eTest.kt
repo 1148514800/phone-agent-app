@@ -2,7 +2,6 @@ package com.paos.phoneagent
 
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import com.paos.agent.core.ConnectionTestReport
 import com.paos.agent.core.ExecutionRouteTarget
 import com.paos.agent.core.ModelCapabilities
@@ -13,24 +12,18 @@ import com.paos.agent.core.ModelProviderKind
 import com.paos.agent.core.ModelRequest
 import com.paos.agent.core.ModelResult
 import com.paos.agent.core.ModelRoutingMode
-import com.paos.agent.core.RunState
 import com.paos.agent.core.ToolCallingSupport
 import com.paos.model.openai.ModelProviderConfig
-import com.paos.phoneagent.localmodel.LocalModelState
 import com.paos.phoneagent.session.AgentSessionController
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.FixMethodOrder
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.MethodSorters
-import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -51,61 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
-class Phase372SecurityAndToolRegressionE2eTest {
-
-    private lateinit var app: PhoneAgentApplication
-
-    @Before
-    fun setUp() {
-        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        app = ctx.applicationContext as PhoneAgentApplication
-        app.networkConnectivityChecker.testNetworkAvailableOverride = null
-        app.testNotificationPermissionOverride = true
-        runBlocking {
-            app.grantFirstPartyReadWriteForTest()
-        }
-    }
-
-    @After
-    fun tearDown() {
-        app.networkConnectivityChecker.testNetworkAvailableOverride = null
-        app.memorySettingsStore.setMemoryEnabled(true)
-        app.localModelManager.updateConfig {
-            it.copy(routingMode = ModelRoutingMode.CLOUD, allowCloudFallbackInLocalFirst = false)
-        }
-        app.sessionController.startNewChat()
-    }
-
-    private suspend fun ensureRealModelImportedAndLoaded() {
-        val staged = File(Phase37OnDeviceLlmAndHybridE2eTest.STAGED_MODEL_PATH)
-        assertTrue(
-            "Real LiteRT-LM model missing at ${staged.absolutePath}",
-            staged.exists() && staged.length() > 100_000_000L
-        )
-        if (!app.localModelManager.status.value.isInstalled) {
-            val imp = app.localModelManager.importFromLocalFile(staged)
-            assertTrue("Import failed: ${imp.message}", imp.success)
-        }
-        if (app.localModelManager.status.value.state != LocalModelState.READY) {
-            val load = app.localModelManager.loadModel()
-            assertTrue("Load failed: ${load.message}", load.success)
-        }
-    }
-
-    private suspend fun waitForChatIdle(controller: AgentSessionController = app.sessionController, timeoutMs: Long = 120_000L) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        delay(200)
-        while (System.currentTimeMillis() < deadline) {
-            val st = controller.runStatus.value.state
-            val streaming = controller.messages.value.any { it.isStreaming }
-            val activeRun = controller.runCoordinator.activeRun.value
-            if (st != RunState.THINKING && st != RunState.EXECUTING_TOOL && st != RunState.WAITING_APPROVAL && !streaming && activeRun == null) {
-                return
-            }
-            delay(200)
-        }
-        throw AssertionError("Timed out waiting for chat run to finish (state=${controller.runStatus.value.state})")
-    }
+class Phase372SecurityAndToolRegressionE2eTest : LocalModelFixture() {
 
     private fun buildControllableFailingLocalController(
         onLocalStarted: CountDownLatch,

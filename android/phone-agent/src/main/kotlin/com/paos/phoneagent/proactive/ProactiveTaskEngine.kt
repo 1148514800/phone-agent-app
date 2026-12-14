@@ -744,20 +744,16 @@ class ProactiveTaskEngine(
                                     usedMemoryEntries = taskMemPayload.usedMemories
                                     usedMemoryProvenance = taskMemPayload.provenanceTokens
 
+                                    fun routingDenial(): String? {
+                                        if (bgTaskAuth == null) return null
+                                        return bgTaskAuth.evaluateAgainst(
+                                            liveSnapshot = modelRoutingPolicy.currentSnapshot(),
+                                            requestOrigin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI
+                                        ).takeIf { !it.allowed }?.reasonCode
+                                    }
+
                                     val combinedLiveRecheck: () -> String? = {
-                                        val routingDenial = if (bgTaskAuth != null && modelRoutingPolicy != null) {
-                                            bgTaskAuth.evaluateAgainst(
-                                                liveSnapshot = modelRoutingPolicy.currentSnapshot(),
-                                                requestOrigin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI
-                                            ).takeIf { !it.allowed }?.reasonCode
-                                        } else {
-                                            modelRoutingPolicy?.evaluateCloudRequest(
-                                                origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI,
-                                                expectedProviderFingerprint = provider.providerFingerprint,
-                                                expectedRevision = capturedPolicyRev
-                                            )?.takeIf { !it.allowed }?.reasonCode
-                                        }
-                                        val denial = routingDenial ?: liveRecheck() ?: if (usedMemoryEntries.isEmpty()) {
+                                        val denial = routingDenial() ?: liveRecheck() ?: if (usedMemoryEntries.isEmpty()) {
                                             null
                                         } else {
                                             checkLiveBackgroundMemoryValiditySync(
@@ -825,18 +821,7 @@ class ProactiveTaskEngine(
                                             }
                                         }
                                         RunState.CANCELLED -> {
-                                            val postPolicyRevoked = if (bgTaskAuth != null && modelRoutingPolicy != null) {
-                                                bgTaskAuth.evaluateAgainst(
-                                                    liveSnapshot = modelRoutingPolicy.currentSnapshot(),
-                                                    requestOrigin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI
-                                                ).takeIf { !it.allowed }?.reasonCode
-                                            } else {
-                                                modelRoutingPolicy?.evaluateCloudRequest(
-                                                    origin = ModelRequestOrigin.BACKGROUND_PROACTIVE_AI,
-                                                    expectedProviderFingerprint = provider.providerFingerprint,
-                                                    expectedRevision = capturedPolicyRev
-                                                )?.takeIf { !it.allowed }?.reasonCode
-                                            }
+                                            val postPolicyRevoked = routingDenial()
                                             if (postPolicyRevoked != null) {
                                                 finalStatus = TaskRunStatus.CANCELLED
                                                 finalError = "CLOUD_AUTH_REVOKED:$postPolicyRevoked"

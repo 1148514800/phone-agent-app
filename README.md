@@ -90,7 +90,7 @@ See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for the complete installation, se
 ### 3. Run Automated Tests
 
 ```bash
-# JVM and Android unit tests, including real loopback HTTP, mTLS, crash and commit-failure tests
+# Fast local check across all 16 modules, including loopback HTTP, mTLS and failure cases
 ./scripts/test.sh --jvm-only
 
 # Dedicated project AVD ONLY. Reinstalls test apps and clears test Notes data.
@@ -98,8 +98,11 @@ See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for the complete installation, se
 # require the pinned LiteRT-LM weights; screenshots and logs go under .dev-env/logs.
 ./scripts/e2e-verify.sh
 
-# Separate cross-version in-place upgrade verification (v0.4.9.2 -> v0.5.0)
+# Separate upgrade check. This resets the test apps on the dedicated AVD before seeding data.
+# v0492 upgrades v0.4.9.2 to the working tree. v0472, v049 and v0491 replay historical pairs.
+./scripts/emulator.sh start --headless
 ./scripts/verify-upgrade-v0492.sh
+./scripts/emulator.sh stop
 
 # 20-scenario Real Cloud LLM Benchmark (exits 2 / BLOCKED if PAOS_BENCH_* env vars are unset)
 ./scripts/run-real-llm-benchmark.sh

@@ -24,8 +24,8 @@ data class AgentAppTrustRef(
     val appName: String,
     val deviceName: String = if (deviceId == "local-android") "Android" else deviceId
 ) {
-    val grantScopeKey: String
-        get() = "$deviceId|$transportKind|$principalId|$appId"
+    @kotlinx.serialization.Transient
+    val grantScopeKey: String = "$deviceId|$transportKind|$principalId|$appId"
 
     val isLocalBinderTransport: Boolean
         get() = (deviceId == "local" || deviceId == "local-android") &&

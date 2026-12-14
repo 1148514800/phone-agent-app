@@ -60,25 +60,18 @@ class Phase392FinalReliabilityClosureTest {
         sideEffect: SideEffect,
         classification: DataClassification = DataClassification.METADATA,
         idempotencyRequired: Boolean = sideEffect != SideEffect.READ_ONLY
-    ) = AgentCallableTool(
-        trustRef = trust,
-        aapToolName = name,
-        description = "Tool $name",
-        sideEffect = sideEffect,
-        inputSchema = buildJsonObject {
-            put("type", "object")
-            putJsonObject("properties") {
-                putJsonObject("title") { put("type", "string") }
-                putJsonObject("content") { put("type", "string") }
-                putJsonObject("noteId") { put("type", "string") }
-                putJsonObject("todoId") { put("type", "string") }
-            }
-        },
-        outputSchema = buildJsonObject { put("type", "object") },
-        requiredPermissions = listOf("${name.substringBefore('.')}.${if (sideEffect == SideEffect.READ_ONLY) "read" else "write"}"),
-        outputDataClassification = classification,
-        idempotencyRequired = idempotencyRequired
-    )
+    ) = scenarioTool(trust, name, "Tool $name", sideEffect, inputSchema, outputSchema, classification, idempotencyRequired)
+
+    private val inputSchema = buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("title") { put("type", "string") }
+            putJsonObject("content") { put("type", "string") }
+            putJsonObject("noteId") { put("type", "string") }
+            putJsonObject("todoId") { put("type", "string") }
+        }
+    }
+    private val outputSchema = buildJsonObject { put("type", "object") }
 
     private fun defaultTools() = listOf(
         makeTool(notesTrust, "notes.list", SideEffect.READ_ONLY, DataClassification.PRIVATE_CONTENT, false),

@@ -151,7 +151,7 @@ class LiteRtLocalModelProvider(
                     isPostToolSummaryTurn = fitted.isPostToolSummaryTurn,
                     requestMessages = request.messages,
                     latestUserText = latestUserText,
-                    allAuthorizedTools = request.tools,
+                    offeredTools = candidateTools,
                     generationId = genId,
                     onTextDelta = onTextDelta
                 )
@@ -203,7 +203,7 @@ class LiteRtLocalModelProvider(
         isPostToolSummaryTurn: Boolean,
         requestMessages: List<com.paos.agent.core.ModelMessage>,
         latestUserText: String,
-        allAuthorizedTools: List<com.paos.agent.core.ModelToolDefinition>,
+        offeredTools: List<com.paos.agent.core.ModelToolDefinition>,
         generationId: Long,
         onTextDelta: (String) -> Unit
     ): ModelResult {
@@ -288,7 +288,7 @@ class LiteRtLocalModelProvider(
                 )
             }
 
-            when (val parsed = LocalStructuredToolCallParser.parse(fullText, allAuthorizedTools)) {
+            when (val parsed = LocalStructuredToolCallParser.parse(fullText, offeredTools)) {
                 is ParsedLocalModelOutput.ToolCall -> {
                     return ModelResult.Success(
                         assistantText = null,

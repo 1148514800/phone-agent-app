@@ -8,14 +8,12 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import com.paos.agent.core.ChatRole
 import com.paos.agent.core.ExecutionRouteTarget
 import com.paos.agent.core.ModelMessage
 import com.paos.agent.core.ModelRequest
 import com.paos.agent.core.ModelResult
 import com.paos.agent.core.ModelRoutingMode
-import com.paos.agent.core.RunState
 import com.paos.memory.MemoryCategory
 import com.paos.memory.MemorySourceType
 import com.paos.model.openai.ModelProviderConfig
@@ -32,16 +30,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.FixMethodOrder
 import org.junit.Rule
 import org.junit.Test
@@ -71,67 +68,10 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
-class Phase37OnDeviceLlmAndHybridE2eTest {
+class Phase37OnDeviceLlmAndHybridE2eTest : LocalModelFixture() {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
-
-    private lateinit var app: PhoneAgentApplication
-    private val json = Json { ignoreUnknownKeys = true }
-
-    @Before
-    fun setUp() {
-        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        app = ctx.applicationContext as PhoneAgentApplication
-        app.networkConnectivityChecker.testNetworkAvailableOverride = null
-        app.testNotificationPermissionOverride = true
-        runBlocking {
-            app.grantFirstPartyReadWriteForTest()
-        }
-    }
-
-    @After
-    fun tearDown() {
-        app.networkConnectivityChecker.testNetworkAvailableOverride = null
-        app.memorySettingsStore.setMemoryEnabled(true)
-        app.sessionController.startNewChat()
-    }
-
-    private fun requireStagedRealModelFile(): File {
-        val file = File(STAGED_MODEL_PATH)
-        assertTrue(
-            "Real LiteRT-LM model file missing at $STAGED_MODEL_PATH. Push .dev-env/models/*.litertlm before running Phase 3.7 E2E!",
-            file.exists() && file.length() > 100_000_000L
-        )
-        return file
-    }
-
-    private suspend fun ensureRealModelImportedAndLoaded() {
-        val snap = app.localModelManager.status.value
-        if (!snap.isInstalled) {
-            val importRes = app.localModelManager.importFromLocalFile(requireStagedRealModelFile())
-            assertTrue("Model import failed: ${importRes.message}", importRes.success)
-        }
-        if (app.localModelManager.status.value.state != LocalModelState.READY) {
-            val loadRes = app.localModelManager.loadModel()
-            assertTrue("Model load failed: ${loadRes.message}", loadRes.success)
-        }
-    }
-
-    private suspend fun waitForChatIdle(timeoutMs: Long = 120_000L) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        delay(200)
-        while (System.currentTimeMillis() < deadline) {
-            val st = app.sessionController.runStatus.value.state
-            val streaming = app.sessionController.messages.value.any { it.isStreaming }
-            val activeRun = app.runCoordinator.activeRun.value
-            if (st != RunState.THINKING && st != RunState.EXECUTING_TOOL && st != RunState.WAITING_APPROVAL && !streaming && activeRun == null) {
-                return
-            }
-            delay(250)
-        }
-        throw AssertionError("Timed out waiting for AgentSessionController run to complete (state=${app.sessionController.runStatus.value.state})")
-    }
 
     @Test
     fun test1_corruptModelResilienceAndRealOnDeviceImportLoadStreamCancelUnload(): Unit = runBlocking {
@@ -325,7 +265,7 @@ class Phase37OnDeviceLlmAndHybridE2eTest {
             // 4. Deterministic Local Rule memory listing (zero cloud, zero LLM)
             app.sessionController.startNewChat()
             app.sessionController.sendMessage("查看我的长期记忆")
-            delay(600)
+            withTimeout(5_000L) { app.sessionController.messages.first { it.lastOrNull()?.modelSourceTarget == ExecutionRouteTarget.LOCAL_RULE } }
             val msg4 = app.sessionController.messages.value.last()
             assertEquals(ExecutionRouteTarget.LOCAL_RULE, msg4.modelSourceTarget)
             assertTrue("Expected local memory subject in rule reply", msg4.text.contains("跑步习惯"))

@@ -5,7 +5,6 @@ import com.paos.agent.core.ChatRole
 import com.paos.agent.core.CloudDispatchTestHooks
 import com.paos.agent.core.CloudRequestPermit
 import com.paos.agent.core.CloudRequestPermitResult
-import com.paos.agent.core.CloudRequestPermitState
 import com.paos.agent.core.ConnectionTestReport
 import com.paos.agent.core.ModelAvailabilityState
 import com.paos.agent.core.ModelCapabilities
@@ -22,13 +21,16 @@ import com.paos.agent.core.TaskAuthorizationHandle
 import com.paos.agent.core.TokenUsage
 import com.paos.agent.core.ToolCallSpec
 import com.paos.agent.core.ToolCallingSupport
+import com.paos.protocol.sha256Utf8
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -41,8 +43,8 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
-import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
@@ -84,33 +86,37 @@ data class ModelProviderConfig(
     val allowInsecureHttpForTests: Boolean = false,
     val streamingEnabled: Boolean = true
 ) {
-    /** Canonical Base URL preserving path case sensitivity. */
-    fun normalizedBaseUrl(): String = EndpointUrlNormalizer.normalize(baseUrl)
+    // Both values depend solely on immutable constructor fields. A copy, including a provider
+    // switch, gets its own cache. Delegates are not serialized into the persisted config.
+    private val canonicalUrl by lazy { EndpointUrlNormalizer.normalize(baseUrl) }
+    private val fingerprint by lazy { sha256Utf8("${providerName.trim()}|$canonicalUrl|${modelId.trim()}").take(24) }
+
+    fun normalizedBaseUrl(): String = canonicalUrl
 
     /**
      * Stable provider fingerprint binding providerName + canonical baseUrl (case-preserving path) + modelId.
      * Changing any of these produces a distinct fingerprint, isolating sessions and cloud egress grants.
      */
-    fun computeFingerprint(): String {
-        val raw = "${providerName.trim()}|${normalizedBaseUrl()}|${modelId.trim()}"
-        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }.take(24)
-    }
+    fun computeFingerprint(): String = fingerprint
 
     fun hostLabel(): String = runCatching {
-        URI(normalizedBaseUrl()).host ?: normalizedBaseUrl()
-    }.getOrDefault(normalizedBaseUrl())
+        URI(canonicalUrl).host ?: canonicalUrl
+    }.getOrDefault(canonicalUrl)
 
-    fun validateEndpointSecurity(): String? {
+    private val endpointError by lazy { checkEndpoint() }
+    fun validateEndpointSecurity(): String? = endpointError
+
+    private fun checkEndpoint(): String? {
         val rawTrimmed = baseUrl.trim()
         if (rawTrimmed.isBlank()) return "API Base URL must not be blank."
         val uri = runCatching { URI(rawTrimmed) }.getOrNull() ?: return "API Base URL is not a valid URI."
-        if (!uri.rawUserInfo.isNullOrEmpty()) return "API Base URL must not contain embedded user credentials."
-        if (!uri.rawFragment.isNullOrEmpty()) return "API Base URL must not contain a URI fragment."
-        if (!uri.rawQuery.isNullOrEmpty()) return "API Base URL must not contain query parameters."
+        if (uri.rawUserInfo != null) return "API Base URL must not contain embedded user credentials."
+        if (uri.rawFragment != null) return "API Base URL must not contain a URI fragment."
+        if (uri.rawQuery != null) return "API Base URL must not contain query parameters."
         val scheme = uri.scheme?.lowercase() ?: return "API Base URL missing scheme (https:// required)."
         val host = uri.host?.lowercase() ?: return "API Base URL missing host."
 
+        if (uri.port == 0 || uri.port > 65535) return "API Base URL port must be between 1 and 65535."
         return when (scheme) {
             "https" -> null
             "http" -> {
@@ -154,7 +160,7 @@ class OpenAiCompatibleModelProvider(
         val testHooks: CloudDispatchTestHooks?
     )
 
-    private val activeConnections = CopyOnWriteArrayList<HttpURLConnection>()
+    private val activeRequests = CopyOnWriteArrayList<() -> Unit>()
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -186,10 +192,7 @@ class OpenAiCompatibleModelProvider(
     }
 
     override fun cancelActiveRequest() {
-        val snapshot = activeConnections.toList()
-        for (conn in snapshot) {
-            runCatching { conn.disconnect() }
-        }
+        for (cancel in activeRequests) cancel()
     }
 
     override suspend fun complete(request: ModelRequest): ModelResult {
@@ -211,7 +214,8 @@ class OpenAiCompatibleModelProvider(
 
     private suspend fun completeInternal(
         request: ModelRequest,
-        permitSpec: PermitRequestSpec?
+        permitSpec: PermitRequestSpec?,
+        onTextDelta: ((String) -> Unit)? = null
     ): ModelResult {
         val secError = config.validateEndpointSecurity()
         if (secError != null) {
@@ -246,26 +250,10 @@ class OpenAiCompatibleModelProvider(
             )
         }
 
-        val payloadJson = buildChatCompletionsPayload(request, stream = false)
-        val effectiveTimeoutMs = request.timeoutMs.coerceAtMost(config.timeoutMs).coerceAtLeast(500L)
-
-        val httpOutcome = executeHttpPost(
-            url = buildCompletionsUrl(),
-            apiKey = apiKey,
-            bodyJson = payloadJson,
-            timeoutMs = effectiveTimeoutMs,
-            cloudSendRecheck = request.cloudSendRecheck,
-            permitSpec = permitSpec
-        )
-
-        return when (httpOutcome) {
-            is HttpOutcome.TransportError -> ModelResult.Failure(httpOutcome.error)
-            is HttpOutcome.HttpResponse -> parseCompletionResponse(
-                statusCode = httpOutcome.statusCode,
-                responseBody = httpOutcome.body,
-                toolsWereRequested = request.tools.isNotEmpty()
-            )
-        }
+        val stream = onTextDelta?.takeIf { config.streamingEnabled }
+        // Only explicit rejection of stream=true before any output allows a single fallback.
+        // Re-enter the entire authorization path to acquire a fresh permit and credentials.
+        return executeHttpPost(request, apiKey, permitSpec, stream) ?: completeInternal(request, permitSpec)
     }
 
     /**
@@ -280,7 +268,7 @@ class OpenAiCompatibleModelProvider(
         request: ModelRequest,
         onTextDelta: (String) -> Unit
     ): ModelResult {
-        return completeStreamInternal(request = request, permitSpec = null, onTextDelta = onTextDelta)
+        return completeInternal(request = request, permitSpec = null, onTextDelta = onTextDelta)
     }
 
     override suspend fun completeStreamWithPermit(
@@ -291,75 +279,11 @@ class OpenAiCompatibleModelProvider(
         policy: ModelRoutingPolicy?,
         testHooks: CloudDispatchTestHooks?
     ): ModelResult {
-        return completeStreamInternal(
+        return completeInternal(
             request = request,
             permitSpec = PermitRequestSpec(taskAuth, requestOrigin, policy ?: routingPolicy, testHooks ?: dispatchTestHooks),
             onTextDelta = onTextDelta
         )
-    }
-
-    private suspend fun completeStreamInternal(
-        request: ModelRequest,
-        permitSpec: PermitRequestSpec?,
-        onTextDelta: (String) -> Unit
-    ): ModelResult {
-        if (!config.streamingEnabled) {
-            return completeInternal(request, permitSpec)
-        }
-        val secError = config.validateEndpointSecurity()
-        if (secError != null) {
-            return ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, secError))
-        }
-        val effectivePolicy = permitSpec?.policy ?: routingPolicy
-        if (permitSpec != null && effectivePolicy != null) {
-            val preCheck = permitSpec.taskAuth.evaluateAgainst(
-                liveSnapshot = effectivePolicy.currentSnapshot(),
-                requestOrigin = permitSpec.requestOrigin,
-                expectedProviderFingerprint = providerFingerprint
-            )
-            if (!preCheck.allowed) {
-                return ModelResult.Failure(
-                    ModelError(
-                        type = if (preCheck.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
-                        message = "Cloud model request blocked by policy: ${preCheck.reasonCode}",
-                        retryable = false
-                    )
-                )
-            }
-        }
-        val resolvedKey = resolveAuthorizedApiKey(permitSpec)
-        val apiKey = when (resolvedKey) {
-            is ApiKeyResolution.Error -> return ModelResult.Failure(resolvedKey.error)
-            is ApiKeyResolution.Ok -> resolvedKey.apiKey
-        }
-        if (modelId.isBlank()) {
-            return ModelResult.Failure(
-                ModelError(ModelErrorType.INVALID_RESPONSE, "Model ID is not configured.")
-            )
-        }
-
-        val payloadJson = buildChatCompletionsPayload(request, stream = true)
-        val effectiveTimeoutMs = request.timeoutMs.coerceAtMost(config.timeoutMs).coerceAtLeast(500L)
-
-        val streamOutcome = executeStreamingHttpPost(
-            url = buildCompletionsUrl(),
-            apiKey = apiKey,
-            bodyJson = payloadJson,
-            timeoutMs = effectiveTimeoutMs,
-            toolsWereRequested = request.tools.isNotEmpty(),
-            cloudSendRecheck = request.cloudSendRecheck,
-            permitSpec = permitSpec,
-            onTextDelta = onTextDelta
-        )
-
-        return when (streamOutcome) {
-            is StreamHttpOutcome.Completed -> streamOutcome.result
-            is StreamHttpOutcome.FallbackToNonStreaming -> {
-                // Safe fallback ONLY allowed when zero output & zero tool chunks were emitted;
-                // MUST acquire a brand-new CloudRequestPermit via completeInternal!
-                completeInternal(request, permitSpec)
-            }
-        }
     }
 
     /**
@@ -393,47 +317,6 @@ class OpenAiCompatibleModelProvider(
     }
 
     private suspend fun testConnectionInternal(permitSpec: PermitRequestSpec?): ConnectionTestReport {
-        val secError = config.validateEndpointSecurity()
-        if (secError != null) {
-            return ConnectionTestReport(
-                networkReachable = false,
-                authValid = false,
-                toolCallingSupported = false,
-                summary = secError,
-                error = ModelError(ModelErrorType.NETWORK_ERROR, secError)
-            )
-        }
-        val effectivePolicy = permitSpec?.policy ?: routingPolicy
-        if (permitSpec != null && effectivePolicy != null) {
-            val preCheck = permitSpec.taskAuth.evaluateAgainst(
-                liveSnapshot = effectivePolicy.currentSnapshot(),
-                requestOrigin = ModelRequestOrigin.CONNECTION_TEST,
-                expectedProviderFingerprint = providerFingerprint
-            )
-            if (!preCheck.allowed) {
-                return ConnectionTestReport(
-                    networkReachable = false,
-                    authValid = false,
-                    toolCallingSupported = false,
-                    summary = "Blocked by model routing policy (${preCheck.reasonCode}).",
-                    error = ModelError(
-                        type = if (preCheck.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
-                        message = "Cloud connection test blocked: ${preCheck.reasonCode}"
-                    )
-                )
-            }
-        }
-        val resolvedKey = resolveAuthorizedApiKey(permitSpec)
-        if (resolvedKey is ApiKeyResolution.Error) {
-            return ConnectionTestReport(
-                networkReachable = false,
-                authValid = false,
-                toolCallingSupported = false,
-                summary = resolvedKey.error.message,
-                error = resolvedKey.error
-            )
-        }
-
         // Stage 1 & 2: Basic chat completion without tools (acquires fresh Permit #1)
         val basicReq = ModelRequest(
             messages = listOf(
@@ -505,9 +388,9 @@ class OpenAiCompatibleModelProvider(
                 )
             }
             is ModelResult.Success -> {
-                val validToolCall = probeRes.toolCalls.firstOrNull { tc ->
+                val validToolCall = probeRes.toolCalls.singleOrNull { tc ->
                     tc.id.isNotBlank() && tc.name == "paos_capability_probe" &&
-                        runCatching { json.parseToJsonElement(tc.argumentsJson) is JsonObject }.getOrDefault(false)
+                        json.parseToJsonElement(tc.argumentsJson) == buildJsonObject { put("ping", "ok") }
                 }
                 if (validToolCall != null) {
                     ConnectionTestReport(
@@ -647,702 +530,333 @@ class OpenAiCompatibleModelProvider(
         }
     }
 
-    private sealed class HttpOutcome {
-        data class HttpResponse(val statusCode: Int, val body: String) : HttpOutcome()
-        data class TransportError(val error: ModelError) : HttpOutcome()
+    private class StreamingToolCallAccumulator {
+        var id = ""
+        val nameBuilder = StringBuilder()
+        val argsBuilder = StringBuilder()
     }
 
-    private sealed class StreamHttpOutcome {
-        data class Completed(val result: ModelResult) : StreamHttpOutcome()
-        data object FallbackToNonStreaming : StreamHttpOutcome()
+    /** A null result requests one fresh, non-streaming dispatch after a pre-output rejection. */
+    private suspend fun executeHttpPost(
+        request: ModelRequest,
+        apiKey: String,
+        permitSpec: PermitRequestSpec?,
+        onTextDelta: ((String) -> Unit)?
+    ): ModelResult? = withContext(Dispatchers.IO) {
+        val streaming = onTextDelta != null
+        val payload = buildChatCompletionsPayload(request, stream = streaming).toByteArray()
+        val timeout = minOf(request.timeoutMs, config.timeoutMs).coerceIn(500L, Int.MAX_VALUE.toLong()).toInt()
+        liveDenial()?.let { return@withContext it }
+
+        val hooks = permitSpec?.testHooks ?: dispatchTestHooks
+        val policy = permitSpec?.policy ?: routingPolicy
+        val permit = if (permitSpec != null && policy != null) {
+            hooks?.onAfterInitialCheckBeforeRegister?.invoke()
+            when (val res = policy.acquireRequestPermit(permitSpec.taskAuth, permitSpec.requestOrigin, providerFingerprint)) {
+                is CloudRequestPermitResult.Denied -> return@withContext ModelResult.Failure(
+                    ModelError(
+                        if (res.decision.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
+                        "Cloud model request blocked before registration: ${res.decision.reasonCode}"
+                    )
+                )
+                is CloudRequestPermitResult.Granted -> res.permit
+            }
+        } else null
+
+        try {
+            val url = URL(buildCompletionsUrl())
+            val conn = url.openConnection() as HttpURLConnection
+            if (url.protocol == "https" && conn !is HttpsURLConnection) {
+                return@withContext ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, "Expected HTTPS connection."))
+            }
+            awaitHttp(conn, permit) { active ->
+                val response = ResponseReader(permit, active, onTextDelta, request.tools.isNotEmpty())
+                try {
+                    conn.instanceFollowRedirects = false
+                    conn.requestMethod = "POST"
+                    conn.connectTimeout = timeout
+                    conn.readTimeout = timeout
+                    conn.doOutput = true
+                    conn.useCaches = false
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    conn.setRequestProperty("Accept", if (streaming) "text/event-stream, application/json" else "application/json")
+                    conn.setRequestProperty("Authorization", "Bearer $apiKey")
+                    sendRequest(conn, payload, permit, hooks, request.cloudSendRecheck, response)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    response.denial() ?: ModelResult.Failure(when (e) {
+                        is SocketTimeoutException -> ModelError(ModelErrorType.TIMEOUT,
+                            "HTTP request timed out after ${timeout}ms.", retryable = !response.emitted)
+                        is SSLException -> ModelError(ModelErrorType.NETWORK_ERROR, "TLS handshake or certificate verification failed.")
+                        is IOException -> ModelError(ModelErrorType.NETWORK_ERROR,
+                            "Network I/O error: ${sanitizeErrorMessage(e.message)}", retryable = !response.emitted)
+                        else -> ModelError(ModelErrorType.PROVIDER_ERROR, "Unexpected HTTP client failure: ${e.javaClass.simpleName}")
+                    })
+                }
+            }
+        } catch (e: IOException) {
+            ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, "Failed to prepare HTTP connection: ${e.javaClass.simpleName}"))
+        } finally {
+            permit?.completeOrRelease()
+        }
     }
 
-    private data class StreamingToolCallAccumulator(
-        var id: String = "",
-        val nameBuilder: StringBuilder = StringBuilder(),
-        val argsBuilder: StringBuilder = StringBuilder(),
-        var sawArgumentsField: Boolean = false
+    // Some HttpURLConnection implementations block disconnect() behind an in-progress read.
+    // End delivery immediately. Neither the cancelling thread nor the caller waits for socket cleanup.
+    private suspend fun awaitHttp(
+        conn: HttpURLConnection,
+        permit: CloudRequestPermit?,
+        exchange: (active: () -> Boolean) -> ModelResult?
+    ): ModelResult? {
+        val finished = AtomicBoolean()
+        val io = Dispatchers.IO.asExecutor()
+        lateinit var abort: () -> Unit
+        try {
+            return suspendCancellableCoroutine { cont ->
+                abort = {
+                    if (finished.compareAndSet(false, true)) {
+                        io.execute { runCatching { conn.disconnect() } }
+                        cont.resume(revoked(permit?.denialOrCancelReason ?: "REQUEST_CANCELLED"))
+                    }
+                }
+                activeRequests.add(abort)
+                permit?.attachCancelAction(abort)
+                cont.invokeOnCancellation {
+                    permit?.cancel("COROUTINE_CANCELLED")
+                    abort()
+                }
+                io.execute {
+                    if (finished.get()) return@execute
+                    val result = runCatching { exchange { cont.isActive && !finished.get() } }
+                    if (finished.compareAndSet(false, true)) {
+                        runCatching { conn.disconnect() }
+                        cont.resumeWith(result)
+                    }
+                }
+            }
+        } finally {
+            activeRequests.remove(abort)
+        }
+    }
+
+    private fun revoked(reason: String) = ModelResult.Failure(
+        ModelError(ModelErrorType.AUTHORIZATION_REVOKED, "Cloud request blocked by live policy: $reason")
     )
 
-    // Routing permits and permission to disclose the payload are independent. Recheck the latter
-    // after permit hooks (including on retries), before even opening the connection's output stream.
-    private fun sendDenial(permit: CloudRequestPermit?, recheck: (() -> String?)?): ModelError? {
-        val allowed = runCatching {
-            recheck?.invoke() == null && permit?.isStillValid() != false
-        }.getOrDefault(false)
-        return if (allowed) null else ModelError(
-            ModelErrorType.AUTHORIZATION_REVOKED, "Cloud data authorization revoked before send.", retryable = false
+    private fun liveDenial() = runCatching { preRequestAuthorizationGate?.invoke() }
+        .getOrElse { "CLOUD_POLICY_CHECK_FAILED" }?.let(::revoked)
+
+    private fun sendRequest(
+        conn: HttpURLConnection,
+        body: ByteArray,
+        permit: CloudRequestPermit?,
+        hooks: CloudDispatchTestHooks?,
+        recheck: (() -> String?)?,
+        response: ResponseReader
+    ): ModelResult? {
+        if (permit != null) {
+            hooks?.onAfterPermitRegisteredBeforeSend?.invoke(permit)
+            hooks?.onBeforeEnterNetworkSend?.invoke(permit)
+            if (!permit.tryEnterNetworkSend()) return revoked(permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_OR_CHANGED")
+            hooks?.onAfterEnterNetworkSend?.invoke(permit)
+        }
+        // Payload disclosure and routing are independently revocable, including during DNS/TLS setup.
+        fun sendDenial(): ModelResult.Failure? {
+            if (!response.active()) return revoked("COROUTINE_CANCELLED")
+            if (!runCatching { recheck?.invoke() == null }.getOrDefault(false)) {
+                return revoked("Cloud data authorization revoked before send.")
+            }
+            return response.denial()
+        }
+
+        sendDenial()?.let { return it }
+        conn.outputStream.use { out ->
+            sendDenial()?.let {
+                runCatching { conn.disconnect() }
+                return it
+            }
+            out.write(body)
+        }
+        return response.read(conn)
+    }
+
+    /** Per-dispatch state. Check again after blocking reads before delivering text or a tool result. */
+    private inner class ResponseReader(
+        val permit: CloudRequestPermit?,
+        val active: () -> Boolean,
+        val onTextDelta: ((String) -> Unit)?,
+        val toolsRequested: Boolean
+    ) {
+        var emitted = false
+
+        fun denial(): ModelResult.Failure? {
+            if (!active()) return revoked("COROUTINE_CANCELLED")
+            liveDenial()?.let { return it }
+            if (permit?.isStillValid() == false) return revoked(permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED")
+            return if (active()) null else revoked("COROUTINE_CANCELLED")
+        }
+
+        fun read(conn: HttpURLConnection): ModelResult? {
+            val status = conn.responseCode
+            denial()?.let { return it }
+            if (status in 300..399) return parseCompletionResponse(status, "", toolsRequested)
+            if (status !in 200..299) {
+                val body = conn.errorStream?.boundedReader()?.use { it.readText() }.orEmpty()
+                denial()?.let { return it }
+                if (onTextDelta != null && status in listOf(400, 404, 422) && isStreamUnsupportedError(body)) return null
+                return parseCompletionResponse(status, body, toolsRequested)
+            }
+            val type = conn.contentType.orEmpty().lowercase()
+            val result = conn.inputStream.boundedReader().use { reader ->
+                if (onTextDelta == null || ("application/json" in type && "text/event-stream" !in type)) {
+                    readJson(reader.readText())
+                } else readStream(reader, onTextDelta)
+            }
+            return denial() ?: result
+        }
+
+        private fun readJson(body: String): ModelResult {
+            val result = parseCompletionResponse(200, body, toolsRequested)
+            denial()?.let { return it }
+            if (onTextDelta != null && result is ModelResult.Success && result.toolCalls.isEmpty()) {
+                result.assistantText?.takeIf { it.isNotEmpty() }?.let {
+                    emitted = true
+                    onTextDelta(it)
+                }
+            }
+            return result
+        }
+
+        private fun readStream(reader: java.io.BufferedReader, publish: (String) -> Unit): ModelResult {
+            val text = StringBuilder()
+            val calls = sortedMapOf<Int, StreamingToolCallAccumulator>()
+            var finish: String? = null
+            var usage: TokenUsage? = null
+            var done = false
+            var sawChunk = false
+
+            while (true) {
+                denial()?.let { return it }
+                val line = reader.readLine()?.trim() ?: break
+                denial()?.let { return it }
+                if (!sawChunk && line.startsWith("{")) return readJson(line + "\n" + reader.readText())
+                if (!line.startsWith("data:")) continue
+                val data = line.substring(5).trim()
+                if (data.isEmpty()) continue
+                if (data == "[DONE]") {
+                    done = true
+                    break
+                }
+                sawChunk = true
+                val chunk = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull()
+                    ?: return invalid("Malformed JSON chunk in SSE stream.")
+                chunk.providerFailure()?.let { return it }
+                usage = chunk.tokenUsage() ?: usage
+                val choices = chunk["choices"].nonNull() ?: continue
+                if (choices !is JsonArray) return invalid("Invalid streaming choices.")
+                if (choices.isEmpty()) continue // Final usage-only event.
+                val choice = choices.onlyChoice() ?: return invalid("Expected a single choice at index 0.")
+                val reason = choice["finish_reason"].nonNull()
+                val delta = choice["delta"].nonNull()
+                if (finish != null && (reason != null || (delta != null && (delta !is JsonObject || delta.isNotEmpty())))) {
+                    return invalid("Unexpected choice after finish_reason.")
+                }
+                if (reason != null) finish = reason.stringValue() ?: return invalid("Invalid finish_reason.")
+                if (delta == null) continue
+                if (delta !is JsonObject) return invalid("Invalid streaming delta.")
+                // Never expose hidden reasoning fields.
+                delta["content"].stringValue()?.takeIf { it.isNotEmpty() }?.let {
+                    denial()?.let { failure -> return failure }
+                    emitted = true
+                    text.append(it)
+                    publish(it)
+                }
+                val parts = delta["tool_calls"].nonNull() ?: continue
+                if (parts !is JsonArray) return invalid("Streamed tool_calls must be an array.")
+                for (part in parts) {
+                    emitted = true
+                    if (part !is JsonObject) return invalid("Invalid tool_call delta.")
+                    val index = (part["index"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+                    if (index == null || index !in 0..MAX_TOOL_CALL_INDEX) return invalid("Invalid tool_call index.")
+                    if (!calls.getOrPut(index) { StreamingToolCallAccumulator() }.append(part)) {
+                        return invalid("Malformed or conflicting tool_call delta at index $index.")
+                    }
+                }
+            }
+            if (!sawChunk && done) return invalid("Empty SSE stream.")
+            if (!done && finish == null) return ModelResult.Failure(ModelError(
+                ModelErrorType.NETWORK_ERROR, "SSE stream ended unexpectedly before completion.", retryable = !emitted
+            ))
+            val ids = mutableSetOf<String>()
+            val tools = calls.map { (index, call) ->
+                val name = call.nameBuilder.toString().trim()
+                if (call.id.isBlank() || !ids.add(call.id) || name.isEmpty() || call.argsBuilder.isBlank()) {
+                    return invalid("Incomplete or duplicate streamed tool_call at index $index.")
+                }
+                ToolCallSpec(call.id, name, call.argsBuilder.toString())
+            }
+            validateToolCallCompletionState(finish, tools)?.let { return ModelResult.Failure(it) }
+            return ModelResult.Success(text.toString().ifEmpty { null }, tools, usage, finish)
+        }
+    }
+
+    private fun StreamingToolCallAccumulator.append(part: JsonObject): Boolean {
+        part["type"].nonNull()?.let { if (it.stringValue() != "function") return false }
+        part["id"].nonNull()?.let {
+            val next = it.stringValue()?.trim() ?: return false
+            if (next.isNotEmpty()) {
+                if (id.isNotEmpty() && id != next) return false
+                id = next
+            }
+        }
+        val function = part["function"].nonNull() ?: return true
+        if (function !is JsonObject) return false
+        function["name"].nonNull()?.let {
+            val name = it.stringValue() ?: return false
+            if (name.isNotEmpty() && argsBuilder.isNotEmpty()) return false
+            nameBuilder.append(name)
+        }
+        function["arguments"].nonNull()?.let { argsBuilder.append(it.stringValue() ?: return false) }
+        return true
+    }
+
+    private fun JsonElement?.nonNull() = this?.takeUnless { it is JsonNull }
+    private fun JsonElement?.stringValue() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
+    private fun invalid(message: String) = ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, message))
+
+    // Requests never ask for multiple alternatives. Never merge or arbitrarily select tool calls.
+    private fun JsonArray.onlyChoice(): JsonObject? {
+        val choice = singleOrNull() as? JsonObject ?: return null
+        val index = choice["index"].nonNull()
+        return choice.takeIf { index == null || index == JsonPrimitive(0) }
+    }
+
+    private fun JsonObject.providerFailure(): ModelResult.Failure? {
+        val error = this["error"].nonNull() ?: return null
+        if (error !is JsonObject) return invalid("Malformed provider error.")
+        val message = sanitizeErrorMessage(error["message"].stringValue())
+        return ModelResult.Failure(ModelError(ModelErrorType.PROVIDER_ERROR, "Provider error: $message"))
+    }
+
+    private fun JsonObject.tokenUsage() = (get("usage") as? JsonObject)?.let {
+        TokenUsage(
+            promptTokens = (it["prompt_tokens"] as? JsonPrimitive)?.intOrNull,
+            completionTokens = (it["completion_tokens"] as? JsonPrimitive)?.intOrNull,
+            totalTokens = (it["total_tokens"] as? JsonPrimitive)?.intOrNull
         )
     }
 
-    private suspend fun executeStreamingHttpPost(
-        url: String,
-        apiKey: String,
-        bodyJson: String,
-        timeoutMs: Long,
-        toolsWereRequested: Boolean,
-        cloudSendRecheck: (() -> String?)?,
-        permitSpec: PermitRequestSpec? = null,
-        onTextDelta: (String) -> Unit
-    ): StreamHttpOutcome = withContext(Dispatchers.IO) {
-        preRequestAuthorizationGate?.invoke()?.let { denialReason ->
-            return@withContext StreamHttpOutcome.Completed(
-                ModelResult.Failure(
-                    ModelError(
-                        type = ModelErrorType.AUTHORIZATION_REVOKED,
-                        message = "Cloud model request blocked by live policy: $denialReason",
-                        retryable = false
-                    )
-                )
-            )
+    // Bound the reader itself so even one unterminated SSE line cannot grow without limit.
+    private fun java.io.InputStream.boundedReader() = object : java.io.FilterReader(reader(Charsets.UTF_8)) {
+        private var remaining = MAX_HTTP_RESPONSE_CHARS
+        override fun read(buffer: CharArray, offset: Int, length: Int): Int {
+            val count = super.read(buffer, offset, minOf(length, remaining + 1))
+            if (count > remaining) throw IOException("HTTP response exceeded maximum allowed size ($MAX_HTTP_RESPONSE_CHARS chars)")
+            if (count > 0) remaining -= count
+            return count
         }
-
-        var permit: CloudRequestPermit? = null
-        val effectivePolicy = permitSpec?.policy ?: routingPolicy
-        val effectiveHooks = permitSpec?.testHooks ?: dispatchTestHooks
-        if (permitSpec != null && effectivePolicy != null) {
-            effectiveHooks?.onAfterInitialCheckBeforeRegister?.invoke()
-            when (
-                val res = effectivePolicy.acquireRequestPermit(
-                    taskAuth = permitSpec.taskAuth,
-                    requestOrigin = permitSpec.requestOrigin,
-                    expectedProviderFingerprint = providerFingerprint
-                )
-            ) {
-                is CloudRequestPermitResult.Denied -> {
-                    return@withContext StreamHttpOutcome.Completed(
-                        ModelResult.Failure(
-                            ModelError(
-                                type = if (res.decision.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
-                                message = "Cloud model request blocked before registration: ${res.decision.reasonCode}",
-                                retryable = false
-                            )
-                        )
-                    )
-                }
-                is CloudRequestPermitResult.Granted -> {
-                    permit = res.permit
-                }
-            }
-        }
-
-        val conn = try {
-            (URL(url).openConnection() as HttpURLConnection)
-        } catch (t: Throwable) {
-            permit?.completeOrRelease()
-            return@withContext StreamHttpOutcome.Completed(
-                ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, "Failed to prepare HTTP connection: ${t.javaClass.simpleName}"))
-            )
-        }
-        if (url.startsWith("https://") && conn !is HttpsURLConnection) {
-            permit?.completeOrRelease()
-            return@withContext StreamHttpOutcome.Completed(
-                ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, "Expected HttpsURLConnection for HTTPS endpoint."))
-            )
-        }
-        activeConnections.add(conn)
-        permit?.attachCancelAction { runCatching { conn.disconnect() } }
-
-        suspendCancellableCoroutine<StreamHttpOutcome> { cont ->
-            cont.invokeOnCancellation {
-                permit?.cancel("COROUTINE_CANCELLED")
-                runCatching { conn.disconnect() }
-            }
-
-            var emittedAnyOutput = false
-            try {
-                // Configure HTTP properties in memory BEFORE linearized network send!
-                conn.instanceFollowRedirects = false
-                conn.requestMethod = "POST"
-                conn.connectTimeout = timeoutMs.toInt()
-                conn.readTimeout = timeoutMs.toInt()
-                conn.doOutput = true
-                conn.useCaches = false
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                conn.setRequestProperty("Accept", "text/event-stream, application/json")
-                conn.setRequestProperty("Authorization", "Bearer $apiKey")
-
-                if (permit != null) {
-                    effectiveHooks?.onAfterPermitRegisteredBeforeSend?.invoke(permit)
-                    effectiveHooks?.onBeforeEnterNetworkSend?.invoke(permit)
-                    if (!permit.tryEnterNetworkSend()) {
-                        val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_OR_CHANGED"
-                        if (cont.isActive) {
-                            cont.resume(
-                                StreamHttpOutcome.Completed(
-                                    ModelResult.Failure(
-                                        ModelError(
-                                            type = ModelErrorType.AUTHORIZATION_REVOKED,
-                                            message = "Streaming cloud request blocked before send: $reason",
-                                            retryable = false
-                                        )
-                                    )
-                                )
-                            )
-                        }
-                        return@suspendCancellableCoroutine
-                    }
-                    effectiveHooks?.onAfterEnterNetworkSend?.invoke(permit)
-                } else {
-                    preRequestAuthorizationGate?.invoke()?.let { denialReason ->
-                        if (cont.isActive) {
-                            cont.resume(
-                                StreamHttpOutcome.Completed(
-                                    ModelResult.Failure(
-                                        ModelError(
-                                            type = ModelErrorType.AUTHORIZATION_REVOKED,
-                                            message = "Cloud model request blocked by live policy: $denialReason",
-                                            retryable = false
-                                        )
-                                    )
-                                )
-                            )
-                        }
-                        return@suspendCancellableCoroutine
-                    }
-                }
-
-                val body = bodyJson.toByteArray(Charsets.UTF_8)
-                sendDenial(permit, cloudSendRecheck)?.let { error ->
-                    if (cont.isActive) cont.resume(StreamHttpOutcome.Completed(ModelResult.Failure(error)))
-                    return@suspendCancellableCoroutine
-                }
-                if (!cont.isActive) return@suspendCancellableCoroutine
-                conn.outputStream.use { out ->
-                    // DNS, TLS and connection setup may have blocked since the first check.
-                    val denial = sendDenial(permit, cloudSendRecheck)
-                    if (denial != null || !cont.isActive) {
-                        runCatching { conn.disconnect() }
-                        if (denial != null && cont.isActive) cont.resume(StreamHttpOutcome.Completed(ModelResult.Failure(denial)))
-                        return@suspendCancellableCoroutine
-                    }
-                    out.write(body)
-                }
-
-                val status = conn.responseCode
-                if (status in 300..399) {
-                    if (cont.isActive) {
-                        cont.resume(
-                            StreamHttpOutcome.Completed(
-                                ModelResult.Failure(
-                                    ModelError(
-                                        type = ModelErrorType.NETWORK_ERROR,
-                                        message = "HTTP redirect (HTTP $status) rejected to prevent forwarding credentials or private requests to an unverified endpoint.",
-                                        httpStatus = status,
-                                        retryable = false
-                                    )
-                                )
-                            )
-                        )
-                    }
-                    return@suspendCancellableCoroutine
-                }
-
-                if (status !in 200..299) {
-                    val errBody = readBoundedBody(conn.errorStream)
-                    if (status in listOf(400, 404, 422) && !emittedAnyOutput && isStreamUnsupportedError(errBody)) {
-                        if (cont.isActive) {
-                            cont.resume(StreamHttpOutcome.FallbackToNonStreaming)
-                        }
-                        return@suspendCancellableCoroutine
-                    }
-                    val parsedErr = parseCompletionResponse(status, errBody, toolsWereRequested)
-                    if (cont.isActive) {
-                        cont.resume(StreamHttpOutcome.Completed(parsedErr))
-                    }
-                    return@suspendCancellableCoroutine
-                }
-
-                val contentType = conn.contentType?.lowercase().orEmpty()
-                if (contentType.contains("application/json") && !contentType.contains("text/event-stream")) {
-                    // Provider returned standard JSON completion instead of SSE
-                    val body = readBoundedBody(conn.inputStream)
-                    if (!cont.isActive) return@suspendCancellableCoroutine
-                    val parsed = parseCompletionResponse(status, body, toolsWereRequested)
-                    if (parsed is ModelResult.Success && parsed.toolCalls.isEmpty()) {
-                        parsed.assistantText?.takeIf { it.isNotEmpty() }?.let { onTextDelta(it) }
-                    }
-                    if (cont.isActive) {
-                        cont.resume(StreamHttpOutcome.Completed(parsed))
-                    }
-                    return@suspendCancellableCoroutine
-                }
-
-                // Parse SSE stream line-by-line
-                val textBuilder = StringBuilder()
-                val toolAccumulators = sortedMapOf<Int, StreamingToolCallAccumulator>()
-                var finishReason: String? = null
-                var usage: TokenUsage? = null
-                var receivedDone = false
-                var totalChars = 0
-
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                    while (true) {
-                        if (!cont.isActive) {
-                            return@suspendCancellableCoroutine
-                        }
-                        if (permit != null && !permit.isStillValid()) {
-                            val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_MID_STREAM"
-                            if (cont.isActive) {
-                                cont.resume(
-                                    StreamHttpOutcome.Completed(
-                                        ModelResult.Failure(
-                                            ModelError(
-                                                type = ModelErrorType.AUTHORIZATION_REVOKED,
-                                                message = "Streaming cloud request aborted by live policy: $reason",
-                                                retryable = false
-                                            )
-                                        )
-                                    )
-                                )
-                            }
-                            return@suspendCancellableCoroutine
-                        }
-                        preRequestAuthorizationGate?.invoke()?.let { denialReason ->
-                            if (cont.isActive) {
-                                cont.resume(
-                                    StreamHttpOutcome.Completed(
-                                        ModelResult.Failure(
-                                            ModelError(
-                                                type = ModelErrorType.AUTHORIZATION_REVOKED,
-                                                message = "Streaming cloud request aborted by live policy: $denialReason",
-                                                retryable = false
-                                            )
-                                        )
-                                    )
-                                )
-                            }
-                            return@suspendCancellableCoroutine
-                        }
-                        val line = reader.readLine() ?: break
-                        // disconnect() can wait behind a blocking read. Cancellation during that
-                        // read must not publish the just-returned chunk, even without a permit.
-                        if (!cont.isActive) return@suspendCancellableCoroutine
-                        if (permit?.isStillValid() == false) {
-                            cont.resume(StreamHttpOutcome.Completed(ModelResult.Failure(
-                                ModelError(ModelErrorType.AUTHORIZATION_REVOKED, "Authorization revoked during stream.")
-                            )))
-                            return@suspendCancellableCoroutine
-                        }
-                        totalChars += line.length + 1
-                        if (totalChars > MAX_HTTP_RESPONSE_CHARS) {
-                            throw IOException("SSE stream exceeded maximum allowed size ($MAX_HTTP_RESPONSE_CHARS chars)")
-                        }
-
-                        val trimmed = line.trim()
-                        if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
-
-                        // Handle rare provider returning raw JSON without SSE prefix despite ambiguous content-type
-                        if (!trimmed.startsWith("data:") && !emittedAnyOutput && trimmed.startsWith("{")) {
-                            val rest = buildString {
-                                append(trimmed)
-                                while (true) {
-                                    val next = reader.readLine() ?: break
-                                    if (!cont.isActive) return@suspendCancellableCoroutine
-                                    totalChars += next.length + 1
-                                    if (totalChars > MAX_HTTP_RESPONSE_CHARS) {
-                                        throw IOException("HTTP response exceeded maximum allowed size")
-                                    }
-                                    append('\n').append(next)
-                                }
-                            }
-                            if (!cont.isActive) return@suspendCancellableCoroutine
-                            val parsed = parseCompletionResponse(status, rest, toolsWereRequested)
-                            if (parsed is ModelResult.Success && parsed.toolCalls.isEmpty()) {
-                                parsed.assistantText?.takeIf { it.isNotEmpty() }?.let { onTextDelta(it) }
-                            }
-                            if (cont.isActive) {
-                                cont.resume(StreamHttpOutcome.Completed(parsed))
-                            }
-                            return@suspendCancellableCoroutine
-                        }
-
-                        if (!trimmed.startsWith("data:")) continue
-                        val dataPayload = trimmed.removePrefix("data:").trim()
-                        if (dataPayload.isEmpty()) continue
-                        if (dataPayload == "[DONE]") {
-                            receivedDone = true
-                            break
-                        }
-
-                        val chunkObj = try {
-                            json.parseToJsonElement(dataPayload).jsonObject
-                        } catch (_: Exception) {
-                            if (cont.isActive) {
-                                cont.resume(
-                                    StreamHttpOutcome.Completed(
-                                        ModelResult.Failure(
-                                            ModelError(ModelErrorType.INVALID_RESPONSE, "Malformed JSON chunk in SSE stream.")
-                                        )
-                                    )
-                                )
-                            }
-                            return@suspendCancellableCoroutine
-                        }
-
-                        // Inline SSE error object from provider
-                        val inlineError = chunkObj["error"] as? JsonObject
-                        if (inlineError != null) {
-                            val errMsg = sanitizeErrorMessage((inlineError["message"] as? JsonPrimitive)?.content)
-                            if (cont.isActive) {
-                                cont.resume(
-                                    StreamHttpOutcome.Completed(
-                                        ModelResult.Failure(
-                                            ModelError(ModelErrorType.PROVIDER_ERROR, "Streaming provider error: $errMsg")
-                                        )
-                                    )
-                                )
-                            }
-                            return@suspendCancellableCoroutine
-                        }
-
-                        (chunkObj["usage"] as? JsonObject)?.let { u ->
-                            usage = TokenUsage(
-                                promptTokens = (u["prompt_tokens"] as? JsonPrimitive)?.intOrNull,
-                                completionTokens = (u["completion_tokens"] as? JsonPrimitive)?.intOrNull,
-                                totalTokens = (u["total_tokens"] as? JsonPrimitive)?.intOrNull
-                            )
-                        }
-
-                        val choices = chunkObj["choices"] as? JsonArray ?: continue
-                        val firstChoice = choices.firstOrNull() as? JsonObject ?: continue
-
-                        val chunkFinish = (firstChoice["finish_reason"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                        if (!chunkFinish.isNullOrBlank()) {
-                            finishReason = chunkFinish
-                        }
-
-                        val delta = firstChoice["delta"] as? JsonObject ?: continue
-
-                        // Explicitly ignore hidden reasoning/thinking fields (e.g. reasoning_content, reasoning)
-                        val deltaContent = (delta["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                        if (!deltaContent.isNullOrEmpty()) {
-                            if (!cont.isActive) return@suspendCancellableCoroutine
-                            emittedAnyOutput = true
-                            textBuilder.append(deltaContent)
-                            onTextDelta(deltaContent)
-                        }
-
-                        val deltaToolCalls = delta["tool_calls"] as? JsonArray
-                        if (deltaToolCalls != null) {
-                            for (tcElem in deltaToolCalls) {
-                                val tcObj = tcElem as? JsonObject
-                                if (tcObj == null) {
-                                    if (cont.isActive) {
-                                        cont.resume(
-                                            StreamHttpOutcome.Completed(
-                                                ModelResult.Failure(
-                                                    ModelError(ModelErrorType.INVALID_RESPONSE, "Malformed non-object tool_call delta in SSE stream.")
-                                                )
-                                            )
-                                        )
-                                    }
-                                    return@suspendCancellableCoroutine
-                                }
-                                val idx = (tcObj["index"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
-                                if (idx == null || idx < 0 || idx > MAX_TOOL_CALL_INDEX) {
-                                    if (cont.isActive) {
-                                        cont.resume(
-                                            StreamHttpOutcome.Completed(
-                                                ModelResult.Failure(
-                                                    ModelError(ModelErrorType.INVALID_RESPONSE, "Missing or invalid tool_call index '$idx' in SSE stream.")
-                                                )
-                                            )
-                                        )
-                                    }
-                                    return@suspendCancellableCoroutine
-                                }
-                                val typeElem = tcObj["type"]
-                                if (typeElem != null && typeElem !is JsonNull) {
-                                    val typeVal = (typeElem as? JsonPrimitive)?.takeIf { it.isString }?.content
-                                    if (typeVal != "function") {
-                                        if (cont.isActive) {
-                                            cont.resume(
-                                                StreamHttpOutcome.Completed(
-                                                    ModelResult.Failure(
-                                                        ModelError(ModelErrorType.INVALID_RESPONSE, "Unsupported tool_call type '$typeVal' at index $idx.")
-                                                    )
-                                                )
-                                            )
-                                        }
-                                        return@suspendCancellableCoroutine
-                                    }
-                                }
-                                val acc = toolAccumulators.getOrPut(idx) { StreamingToolCallAccumulator() }
-                                val idPart = (tcObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-                                if (!idPart.isNullOrEmpty()) {
-                                    if (acc.id.isNotBlank() && acc.id != idPart) {
-                                        if (cont.isActive) {
-                                            cont.resume(
-                                                StreamHttpOutcome.Completed(
-                                                    ModelResult.Failure(
-                                                        ModelError(ModelErrorType.INVALID_RESPONSE, "Conflicting tool_call id for index $idx in SSE stream.")
-                                                    )
-                                                )
-                                            )
-                                        }
-                                        return@suspendCancellableCoroutine
-                                    }
-                                    acc.id = idPart
-                                    emittedAnyOutput = true
-                                }
-                                val fnElem = tcObj["function"]
-                                if (fnElem != null && fnElem !is JsonNull) {
-                                    val fnObj = fnElem as? JsonObject
-                                    if (fnObj == null) {
-                                        if (cont.isActive) {
-                                            cont.resume(
-                                                StreamHttpOutcome.Completed(
-                                                    ModelResult.Failure(
-                                                        ModelError(ModelErrorType.INVALID_RESPONSE, "Invalid non-object function delta at index $idx.")
-                                                    )
-                                                )
-                                            )
-                                        }
-                                        return@suspendCancellableCoroutine
-                                    }
-                                    val namePart = (fnObj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                                    if (!namePart.isNullOrEmpty()) {
-                                        if (acc.argsBuilder.isNotEmpty()) {
-                                            if (cont.isActive) {
-                                                cont.resume(
-                                                    StreamHttpOutcome.Completed(
-                                                        ModelResult.Failure(
-                                                            ModelError(ModelErrorType.INVALID_RESPONSE, "Conflicting late function name delta after arguments at index $idx.")
-                                                        )
-                                                    )
-                                                )
-                                            }
-                                            return@suspendCancellableCoroutine
-                                        }
-                                        acc.nameBuilder.append(namePart)
-                                        emittedAnyOutput = true
-                                    }
-                                    if (fnObj.containsKey("arguments") && fnObj["arguments"] !is JsonNull) {
-                                        val argsElem = fnObj["arguments"]
-                                        val argsPart = (argsElem as? JsonPrimitive)?.takeIf { it.isString }?.content
-                                        if (argsPart == null) {
-                                            if (cont.isActive) {
-                                                cont.resume(
-                                                    StreamHttpOutcome.Completed(
-                                                        ModelResult.Failure(
-                                                            ModelError(ModelErrorType.INVALID_RESPONSE, "Streamed tool_call arguments delta must be a string at index $idx.")
-                                                        )
-                                                    )
-                                                )
-                                            }
-                                            return@suspendCancellableCoroutine
-                                        }
-                                        acc.sawArgumentsField = true
-                                        if (argsPart.isNotEmpty()) {
-                                            acc.argsBuilder.append(argsPart)
-                                            emittedAnyOutput = true
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (!cont.isActive) return@suspendCancellableCoroutine
-
-                // Detect truncated / dropped SSE stream (EOF without [DONE] AND without finish_reason)
-                if (!receivedDone && finishReason == null) {
-                    cont.resume(
-                        StreamHttpOutcome.Completed(
-                            ModelResult.Failure(
-                                ModelError(
-                                    type = ModelErrorType.NETWORK_ERROR,
-                                    message = "SSE stream ended unexpectedly before completion.",
-                                    retryable = !emittedAnyOutput
-                                )
-                            )
-                        )
-                    )
-                    return@suspendCancellableCoroutine
-                }
-
-                // Assemble and strictly validate complete tool calls only AFTER stream finished (Phase 3.5 Section 2.1)!
-                val assembledToolCalls = mutableListOf<ToolCallSpec>()
-                val seenIds = mutableSetOf<String>()
-                for ((idx, acc) in toolAccumulators) {
-                    val tcId = acc.id.trim()
-                    val tcName = acc.nameBuilder.toString().trim()
-                    val tcArgs = acc.argsBuilder.toString()
-                    if (tcId.isBlank() || !seenIds.add(tcId)) {
-                        cont.resume(
-                            StreamHttpOutcome.Completed(
-                                ModelResult.Failure(
-                                    ModelError(
-                                        ModelErrorType.INVALID_RESPONSE,
-                                        "Incomplete or duplicate streamed tool_call id at index $idx."
-                                    )
-                                )
-                            )
-                        )
-                        return@suspendCancellableCoroutine
-                    }
-                    if (tcName.isBlank()) {
-                        cont.resume(
-                            StreamHttpOutcome.Completed(
-                                ModelResult.Failure(
-                                    ModelError(
-                                        ModelErrorType.INVALID_RESPONSE,
-                                        "Incomplete streamed tool_call missing function name at index $idx."
-                                    )
-                                )
-                            )
-                        )
-                        return@suspendCancellableCoroutine
-                    }
-                    if (!acc.sawArgumentsField || tcArgs.isBlank()) {
-                        cont.resume(
-                            StreamHttpOutcome.Completed(
-                                ModelResult.Failure(
-                                    ModelError(
-                                        ModelErrorType.INVALID_RESPONSE,
-                                        "Streamed tool_call '$tcName' is missing required JSON arguments at index $idx."
-                                    )
-                                )
-                            )
-                        )
-                        return@suspendCancellableCoroutine
-                    }
-                    assembledToolCalls.add(ToolCallSpec(id = tcId, name = tcName, argumentsJson = tcArgs))
-                }
-
-                val completionValidationError = validateToolCallCompletionState(
-                    finishReason = finishReason,
-                    toolCalls = assembledToolCalls
-                )
-                if (completionValidationError != null) {
-                    cont.resume(StreamHttpOutcome.Completed(ModelResult.Failure(completionValidationError)))
-                    return@suspendCancellableCoroutine
-                }
-
-                cont.resume(
-                    StreamHttpOutcome.Completed(
-                        ModelResult.Success(
-                            assistantText = textBuilder.toString().ifEmpty { null },
-                            toolCalls = assembledToolCalls,
-                            usage = usage,
-                            finishReason = finishReason
-                        )
-                    )
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: SocketTimeoutException) {
-                if (cont.isActive) {
-                    cont.resume(
-                        StreamHttpOutcome.Completed(
-                            ModelResult.Failure(
-                                ModelError(
-                                    ModelErrorType.TIMEOUT,
-                                    "Streaming HTTP request timed out after ${timeoutMs}ms.",
-                                    retryable = !emittedAnyOutput
-                                )
-                            )
-                        )
-                    )
-                }
-            } catch (_: SSLException) {
-                if (cont.isActive) {
-                    cont.resume(
-                        StreamHttpOutcome.Completed(
-                            ModelResult.Failure(
-                                ModelError(ModelErrorType.NETWORK_ERROR, "TLS handshake or certificate verification failed.")
-                            )
-                        )
-                    )
-                }
-            } catch (e: IOException) {
-                if (cont.isActive) {
-                    val revokedReason = if (permit?.state == CloudRequestPermitState.CANCELLED) {
-                        permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_DURING_STREAM"
-                    } else {
-                        null
-                    }
-                    if (revokedReason != null) {
-                        cont.resume(
-                            StreamHttpOutcome.Completed(
-                                ModelResult.Failure(
-                                    ModelError(
-                                        ModelErrorType.AUTHORIZATION_REVOKED,
-                                        "Streaming cloud request cancelled due to authorization revocation: $revokedReason",
-                                        retryable = false
-                                    )
-                                )
-                            )
-                        )
-                    } else {
-                        cont.resume(
-                            StreamHttpOutcome.Completed(
-                                ModelResult.Failure(
-                                    ModelError(
-                                        ModelErrorType.NETWORK_ERROR,
-                                        "Streaming network I/O error: ${sanitizeErrorMessage(e.message)}",
-                                        retryable = !emittedAnyOutput
-                                    )
-                                )
-                            )
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                if (cont.isActive) {
-                    val revokedReason = if (permit?.state == CloudRequestPermitState.CANCELLED || permit?.isStillValid() == false) {
-                        permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_DURING_STREAM"
-                    } else {
-                        null
-                    }
-                    if (revokedReason != null) {
-                        cont.resume(
-                            StreamHttpOutcome.Completed(
-                                ModelResult.Failure(
-                                    ModelError(
-                                        ModelErrorType.AUTHORIZATION_REVOKED,
-                                        "Streaming cloud request cancelled due to authorization revocation: $revokedReason",
-                                        retryable = false
-                                    )
-                                )
-                            )
-                        )
-                    } else {
-                        cont.resume(
-                            StreamHttpOutcome.Completed(
-                                ModelResult.Failure(
-                                    ModelError(ModelErrorType.PROVIDER_ERROR, "Unexpected streaming client failure: ${e::class.simpleName}")
-                                )
-                            )
-                        )
-                    }
-                }
-            } finally {
-                permit?.completeOrRelease()
-                activeConnections.remove(conn)
-                runCatching { conn.disconnect() }
-            }
-        }
-    }
-
-    private fun readBoundedBody(stream: java.io.InputStream?): String =
-        stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
-            val buf = CharArray(8192)
-            val sb = StringBuilder()
-            var total = 0
-            while (true) {
-                val read = reader.read(buf)
-                if (read <= 0) break
-                total += read
-                if (total > MAX_HTTP_RESPONSE_CHARS) {
-                    throw IOException("HTTP response exceeded maximum allowed size ($MAX_HTTP_RESPONSE_CHARS chars)")
-                }
-                sb.append(buf, 0, read)
-            }
-            sb.toString()
-        }.orEmpty()
+    }.buffered()
 
     private fun isStreamUnsupportedError(responseBody: String): Boolean {
         val lower = extractProviderErrorMessage(responseBody).lowercase()
@@ -1353,253 +867,6 @@ class OpenAiCompatibleModelProvider(
                 lower.contains("disabled") ||
                 lower.contains("invalid")
             )
-    }
-
-    private suspend fun executeHttpPost(
-        url: String,
-        apiKey: String,
-        bodyJson: String,
-        timeoutMs: Long,
-        cloudSendRecheck: (() -> String?)?,
-        permitSpec: PermitRequestSpec? = null
-    ): HttpOutcome = withContext(Dispatchers.IO) {
-        preRequestAuthorizationGate?.invoke()?.let { denialReason ->
-            return@withContext HttpOutcome.TransportError(
-                ModelError(
-                    type = ModelErrorType.AUTHORIZATION_REVOKED,
-                    message = "Cloud model request blocked by live policy: $denialReason",
-                    retryable = false
-                )
-            )
-        }
-
-        var permit: CloudRequestPermit? = null
-        val effectivePolicy = permitSpec?.policy ?: routingPolicy
-        val effectiveHooks = permitSpec?.testHooks ?: dispatchTestHooks
-        if (permitSpec != null && effectivePolicy != null) {
-            effectiveHooks?.onAfterInitialCheckBeforeRegister?.invoke()
-            when (
-                val res = effectivePolicy.acquireRequestPermit(
-                    taskAuth = permitSpec.taskAuth,
-                    requestOrigin = permitSpec.requestOrigin,
-                    expectedProviderFingerprint = providerFingerprint
-                )
-            ) {
-                is CloudRequestPermitResult.Denied -> {
-                    return@withContext HttpOutcome.TransportError(
-                        ModelError(
-                            type = if (res.decision.revoked) ModelErrorType.AUTHORIZATION_REVOKED else ModelErrorType.POLICY_BLOCKED,
-                            message = "Cloud model request blocked before registration: ${res.decision.reasonCode}",
-                            retryable = false
-                        )
-                    )
-                }
-                is CloudRequestPermitResult.Granted -> {
-                    permit = res.permit
-                }
-            }
-        }
-
-        val conn = try {
-            (URL(url).openConnection() as HttpURLConnection)
-        } catch (t: Throwable) {
-            permit?.completeOrRelease()
-            return@withContext HttpOutcome.TransportError(
-                ModelError(ModelErrorType.NETWORK_ERROR, "Failed to prepare HTTP connection: ${t.javaClass.simpleName}")
-            )
-        }
-        if (url.startsWith("https://") && conn !is HttpsURLConnection) {
-            permit?.completeOrRelease()
-            return@withContext HttpOutcome.TransportError(
-                ModelError(ModelErrorType.NETWORK_ERROR, "Expected HttpsURLConnection for HTTPS endpoint.")
-            )
-        }
-        activeConnections.add(conn)
-        permit?.attachCancelAction { runCatching { conn.disconnect() } }
-
-        suspendCancellableCoroutine<HttpOutcome> { cont ->
-            cont.invokeOnCancellation {
-                permit?.cancel("COROUTINE_CANCELLED")
-                runCatching { conn.disconnect() }
-            }
-
-            try {
-                // CRITICAL SECURITY SETTING: Never auto-follow HTTP redirects!
-                // Configure HTTP properties in memory BEFORE linearized network send!
-                conn.instanceFollowRedirects = false
-                conn.requestMethod = "POST"
-                conn.connectTimeout = timeoutMs.toInt()
-                conn.readTimeout = timeoutMs.toInt()
-                conn.doOutput = true
-                conn.useCaches = false
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                conn.setRequestProperty("Accept", "application/json")
-                conn.setRequestProperty("Authorization", "Bearer $apiKey")
-
-                if (permit != null) {
-                    effectiveHooks?.onAfterPermitRegisteredBeforeSend?.invoke(permit)
-                    effectiveHooks?.onBeforeEnterNetworkSend?.invoke(permit)
-                    if (!permit.tryEnterNetworkSend()) {
-                        val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_OR_CHANGED"
-                        if (cont.isActive) {
-                            cont.resume(
-                                HttpOutcome.TransportError(
-                                    ModelError(
-                                        type = ModelErrorType.AUTHORIZATION_REVOKED,
-                                        message = "Cloud model request blocked before send: $reason",
-                                        retryable = false
-                                    )
-                                )
-                            )
-                        }
-                        return@suspendCancellableCoroutine
-                    }
-                    effectiveHooks?.onAfterEnterNetworkSend?.invoke(permit)
-                } else {
-                    preRequestAuthorizationGate?.invoke()?.let { denialReason ->
-                        if (cont.isActive) {
-                            cont.resume(
-                                HttpOutcome.TransportError(
-                                    ModelError(
-                                        type = ModelErrorType.AUTHORIZATION_REVOKED,
-                                        message = "Cloud model request blocked by live policy: $denialReason",
-                                        retryable = false
-                                    )
-                                )
-                            )
-                        }
-                        return@suspendCancellableCoroutine
-                    }
-                }
-
-                val body = bodyJson.toByteArray(Charsets.UTF_8)
-                sendDenial(permit, cloudSendRecheck)?.let { error ->
-                    if (cont.isActive) cont.resume(HttpOutcome.TransportError(error))
-                    return@suspendCancellableCoroutine
-                }
-                if (!cont.isActive) return@suspendCancellableCoroutine
-                conn.outputStream.use { out ->
-                    val denial = sendDenial(permit, cloudSendRecheck)
-                    if (denial != null || !cont.isActive) {
-                        runCatching { conn.disconnect() }
-                        if (denial != null && cont.isActive) cont.resume(HttpOutcome.TransportError(denial))
-                        return@suspendCancellableCoroutine
-                    }
-                    out.write(body)
-                }
-
-                val status = conn.responseCode
-                if (status in 300..399) {
-                    if (cont.isActive) {
-                        cont.resume(
-                            HttpOutcome.TransportError(
-                                ModelError(
-                                    type = ModelErrorType.NETWORK_ERROR,
-                                    message = "HTTP redirect (HTTP $status) rejected to prevent forwarding credentials or private requests to an unverified endpoint.",
-                                    httpStatus = status,
-                                    retryable = false
-                                )
-                            )
-                        )
-                    }
-                    return@suspendCancellableCoroutine
-                }
-
-                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                val respBody = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
-                    val buf = CharArray(8192)
-                    val sb = StringBuilder()
-                    var total = 0
-                    while (true) {
-                        val read = reader.read(buf)
-                        if (read <= 0) break
-                        total += read
-                        if (total > MAX_HTTP_RESPONSE_CHARS) {
-                            throw IOException("HTTP response exceeded maximum allowed size ($MAX_HTTP_RESPONSE_CHARS chars)")
-                        }
-                        sb.append(buf, 0, read)
-                    }
-                    sb.toString()
-                }.orEmpty()
-
-                if (cont.isActive) {
-                    if (permit != null && (permit.state == CloudRequestPermitState.CANCELLED || !permit.isStillValid())) {
-                        val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_DURING_REQUEST"
-                        cont.resume(
-                            HttpOutcome.TransportError(
-                                ModelError(
-                                    type = ModelErrorType.AUTHORIZATION_REVOKED,
-                                    message = "Cloud HTTP request aborted due to authorization change: $reason",
-                                    retryable = false
-                                )
-                            )
-                        )
-                    } else {
-                        cont.resume(HttpOutcome.HttpResponse(status, respBody))
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: SocketTimeoutException) {
-                if (cont.isActive) {
-                    cont.resume(
-                        HttpOutcome.TransportError(
-                            ModelError(ModelErrorType.TIMEOUT, "HTTP request timed out after ${timeoutMs}ms.", retryable = true)
-                        )
-                    )
-                }
-            } catch (_: SSLException) {
-                if (cont.isActive) {
-                    cont.resume(
-                        HttpOutcome.TransportError(
-                            ModelError(ModelErrorType.NETWORK_ERROR, "TLS handshake or certificate verification failed.")
-                        )
-                    )
-                }
-            } catch (e: IOException) {
-                if (cont.isActive) {
-                    if (permit?.state == CloudRequestPermitState.CANCELLED) {
-                        val reason = permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_DURING_REQUEST"
-                        cont.resume(
-                            HttpOutcome.TransportError(
-                                ModelError(ModelErrorType.AUTHORIZATION_REVOKED, "Cloud HTTP request cancelled: $reason", retryable = false)
-                            )
-                        )
-                    } else {
-                        cont.resume(
-                            HttpOutcome.TransportError(
-                                ModelError(ModelErrorType.NETWORK_ERROR, "Network I/O error: ${sanitizeErrorMessage(e.message)}", retryable = true)
-                            )
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                if (cont.isActive) {
-                    val revokedReason = if (permit?.state == CloudRequestPermitState.CANCELLED || permit?.isStillValid() == false) {
-                        permit.denialOrCancelReason ?: "CLOUD_AUTH_REVOKED_DURING_REQUEST"
-                    } else {
-                        null
-                    }
-                    if (revokedReason != null) {
-                        cont.resume(
-                            HttpOutcome.TransportError(
-                                ModelError(ModelErrorType.AUTHORIZATION_REVOKED, "Cloud HTTP request cancelled: $revokedReason", retryable = false)
-                            )
-                        )
-                    } else {
-                        cont.resume(
-                            HttpOutcome.TransportError(
-                                ModelError(ModelErrorType.PROVIDER_ERROR, "Unexpected HTTP client failure: ${e::class.simpleName}")
-                            )
-                        )
-                    }
-                }
-            } finally {
-                permit?.completeOrRelease()
-                activeConnections.remove(conn)
-                runCatching { conn.disconnect() }
-            }
-        }
     }
 
     private fun parseCompletionResponse(
@@ -1657,104 +924,35 @@ class OpenAiCompatibleModelProvider(
             )
         }
 
-        val root = try {
-            json.parseToJsonElement(responseBody).jsonObject
-        } catch (_: Exception) {
-            return ModelResult.Failure(
-                ModelError(ModelErrorType.INVALID_RESPONSE, "Provider returned malformed JSON.")
-            )
+        val root = runCatching { json.parseToJsonElement(responseBody) as? JsonObject }.getOrNull()
+            ?: return invalid("Provider returned malformed JSON.")
+        root.providerFailure()?.let { return it }
+        val choice = (root["choices"] as? JsonArray)?.onlyChoice()
+            ?: return invalid("Expected a single choice at index 0.")
+        val message = choice["message"] as? JsonObject ?: return invalid("Missing assistant message.")
+        val finish = choice["finish_reason"].nonNull()?.let {
+            it.stringValue() ?: return invalid("Invalid finish_reason.")
         }
-
-        val choices = root["choices"] as? JsonArray
-        val firstChoice = choices?.firstOrNull() as? JsonObject
-            ?: return ModelResult.Failure(
-                ModelError(ModelErrorType.INVALID_RESPONSE, "Provider response missing 'choices[0]'.")
-            )
-        val messageObj = firstChoice["message"] as? JsonObject
-            ?: return ModelResult.Failure(
-                ModelError(ModelErrorType.INVALID_RESPONSE, "Provider response missing 'choices[0].message'.")
-            )
-
-        val finishReason = (firstChoice["finish_reason"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        val contentElem = messageObj["content"]
-        val assistantText = (contentElem as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-        val toolCalls = mutableListOf<ToolCallSpec>()
-        val seenIdsInTurn = mutableSetOf<String>()
-        val rawToolCalls = messageObj["tool_calls"]
-        if (rawToolCalls != null && rawToolCalls !is JsonNull) {
-            val arr = rawToolCalls as? JsonArray
-                ?: return ModelResult.Failure(
-                    ModelError(ModelErrorType.INVALID_RESPONSE, "Field 'tool_calls' must be a JSON array.")
-                )
-            for (item in arr) {
-                val tcObj = item as? JsonObject ?: return ModelResult.Failure(
-                    ModelError(ModelErrorType.INVALID_RESPONSE, "Invalid tool_call object in response.")
-                )
-                val typeElem = tcObj["type"]
-                if (typeElem != null && typeElem !is JsonNull) {
-                    val typeVal = (typeElem as? JsonPrimitive)?.takeIf { it.isString }?.content
-                    if (typeVal != "function") {
-                        return ModelResult.Failure(
-                            ModelError(ModelErrorType.INVALID_RESPONSE, "Unsupported tool_call type '$typeVal' in response.")
-                        )
-                    }
-                }
-                val id = (tcObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-                    ?: return ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call missing string 'id'."))
-                if (id.isBlank() || !seenIdsInTurn.add(id)) {
-                    return ModelResult.Failure(
-                        ModelError(ModelErrorType.INVALID_RESPONSE, "Duplicate or blank tool_call id '$id' in provider response.")
-                    )
-                }
-                val fnObj = tcObj["function"] as? JsonObject
-                    ?: return ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call missing object 'function'."))
-                val name = (fnObj["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-                    ?: return ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call missing string 'function.name'."))
-                if (name.isBlank()) {
-                    return ModelResult.Failure(ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call has blank 'function.name'."))
-                }
-                val argsElem = fnObj["arguments"]
-                val argsJson = when (argsElem) {
-                    is JsonPrimitive -> if (argsElem.isString && argsElem.content.isNotBlank()) {
-                        argsElem.content
-                    } else {
-                        return ModelResult.Failure(
-                            ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call 'function.arguments' must be a non-empty JSON object string.")
-                        )
-                    }
-                    is JsonObject -> json.encodeToString(JsonObject.serializer(), argsElem)
-                    else -> return ModelResult.Failure(
-                        ModelError(ModelErrorType.INVALID_RESPONSE, "tool_call '$name' is missing required 'function.arguments'.")
-                    )
-                }
-                toolCalls.add(ToolCallSpec(id = id, name = name, argumentsJson = argsJson))
+        val calls = mutableListOf<ToolCallSpec>()
+        val ids = mutableSetOf<String>()
+        message["tool_calls"].nonNull()?.let { raw ->
+            if (raw !is JsonArray) return invalid("Field 'tool_calls' must be an array.")
+            for (call in raw) {
+                if (call !is JsonObject) return invalid("Invalid tool_call object.")
+                call["type"].nonNull()?.let { if (it.stringValue() != "function") return invalid("Unsupported tool_call type.") }
+                val id = call["id"].stringValue()?.trim().orEmpty()
+                if (id.isEmpty() || !ids.add(id)) return invalid("Duplicate or blank tool_call id.")
+                val fn = call["function"] as? JsonObject ?: return invalid("Missing tool_call function.")
+                val name = fn["name"].stringValue()?.trim().orEmpty()
+                if (name.isEmpty()) return invalid("Missing tool_call function name.")
+                val args = fn["arguments"]
+                val arguments = if (args is JsonObject) args.toString() else args.stringValue()
+                    ?: return invalid("Missing or invalid function.arguments.")
+                calls.add(ToolCallSpec(id, name, arguments))
             }
         }
-
-        val completionValidationError = validateToolCallCompletionState(
-            finishReason = finishReason,
-            toolCalls = toolCalls
-        )
-        if (completionValidationError != null) {
-            return ModelResult.Failure(completionValidationError)
-        }
-
-        val usageObj = root["usage"] as? JsonObject
-        val usage = usageObj?.let {
-            TokenUsage(
-                promptTokens = (it["prompt_tokens"] as? JsonPrimitive)?.intOrNull,
-                completionTokens = (it["completion_tokens"] as? JsonPrimitive)?.intOrNull,
-                totalTokens = (it["total_tokens"] as? JsonPrimitive)?.intOrNull
-            )
-        }
-
-        return ModelResult.Success(
-            assistantText = assistantText,
-            toolCalls = toolCalls,
-            usage = usage,
-            finishReason = finishReason
-        )
+        validateToolCallCompletionState(finish, calls)?.let { return ModelResult.Failure(it) }
+        return ModelResult.Success(message["content"].stringValue(), calls, root.tokenUsage(), finish)
     }
 
     private fun extractProviderErrorMessage(body: String): String {

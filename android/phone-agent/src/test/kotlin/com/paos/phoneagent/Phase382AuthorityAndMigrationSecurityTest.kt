@@ -1,6 +1,5 @@
 package com.paos.phoneagent
 
-import android.content.SharedPreferences
 import com.paos.agent.core.AgentAppTrustRef
 import com.paos.agent.core.AgentCallableTool
 import com.paos.agent.core.AgentToolCallRequest
@@ -46,9 +45,7 @@ import com.paos.protocol.SideEffect
 import com.paos.protocol.ToolDescriptor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -58,15 +55,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Phase 3.8.2 — Execution Authority & Privacy Migration Closure Test Suite.
@@ -86,94 +75,6 @@ class Phase382AuthorityAndMigrationSecurityTest {
     // =========================================================================
     // Test Doubles
     // =========================================================================
-
-    internal class FakeSharedPreferences : SharedPreferences {
-        private val memoryMap = ConcurrentHashMap<String, Any>()
-        private val diskMap = ConcurrentHashMap<String, Any>()
-        val failNextCommit = AtomicBoolean(false)
-        val failAllCommits = AtomicBoolean(false)
-
-        fun simulateProcessRestart(): FakeSharedPreferences {
-            val fresh = FakeSharedPreferences()
-            fresh.memoryMap.putAll(diskMap)
-            fresh.diskMap.putAll(diskMap)
-            return fresh
-        }
-
-        fun rawDiskMap(): Map<String, Any> = diskMap.toMap()
-
-        override fun getAll(): MutableMap<String, *> = memoryMap.toMutableMap()
-        override fun getString(key: String?, defValue: String?): String? = (memoryMap[key] as? String) ?: defValue
-        @Suppress("UNCHECKED_CAST")
-        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
-            (memoryMap[key] as? Set<String>)?.toMutableSet() ?: defValues
-        override fun getInt(key: String?, defValue: Int): Int = (memoryMap[key] as? Int) ?: defValue
-        override fun getLong(key: String?, defValue: Long): Long = (memoryMap[key] as? Long) ?: defValue
-        override fun getFloat(key: String?, defValue: Float): Float = (memoryMap[key] as? Float) ?: defValue
-        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (memoryMap[key] as? Boolean) ?: defValue
-        override fun contains(key: String?): Boolean = key != null && memoryMap.containsKey(key)
-        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
-        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
-
-        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
-            private val pending = LinkedHashMap<String, Any?>()
-            private var clearAll = false
-
-            override fun putString(key: String?, value: String?): SharedPreferences.Editor {
-                if (key != null) pending[key] = value
-                return this
-            }
-            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor {
-                if (key != null) pending[key] = values?.toSet()
-                return this
-            }
-            override fun putInt(key: String?, value: Int): SharedPreferences.Editor {
-                if (key != null) pending[key] = value
-                return this
-            }
-            override fun putLong(key: String?, value: Long): SharedPreferences.Editor {
-                if (key != null) pending[key] = value
-                return this
-            }
-            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor {
-                if (key != null) pending[key] = value
-                return this
-            }
-            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
-                if (key != null) pending[key] = value
-                return this
-            }
-            override fun remove(key: String?): SharedPreferences.Editor {
-                if (key != null) pending[key] = null
-                return this
-            }
-            override fun clear(): SharedPreferences.Editor {
-                clearAll = true
-                return this
-            }
-
-            private fun applyTo(target: ConcurrentHashMap<String, Any>) {
-                if (clearAll) target.clear()
-                for ((k, v) in pending) {
-                    if (v == null) target.remove(k) else target[k] = v
-                }
-            }
-
-            override fun commit(): Boolean {
-                // Realistic Android behavior: in-memory map updates before disk commit fails
-                applyTo(memoryMap)
-                if (failAllCommits.get() || failNextCommit.compareAndSet(true, false)) {
-                    return false
-                }
-                applyTo(diskMap)
-                return true
-            }
-
-            override fun apply() {
-                commit()
-            }
-        }
-    }
 
     internal class FakeSecretStore(private var key: String = "sk-test-382") : KeystoreSecretStore(context = null) {
         private var rev = 1L
@@ -204,80 +105,6 @@ class Phase382AuthorityAndMigrationSecurityTest {
             boundUrl = null
             rev++
             return true
-        }
-    }
-
-    internal class ScriptedLoopbackOpenAiServer(
-        private val responses: List<String>
-    ) : AutoCloseable {
-        private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        private val executor = Executors.newCachedThreadPool()
-        private val running = AtomicBoolean(true)
-        private val idx = AtomicInteger(0)
-        val capturedBodies = CopyOnWriteArrayList<String>()
-
-        val baseUrl: String get() = "http://127.0.0.1:${server.localPort}/v1"
-
-        init {
-            executor.submit {
-                while (running.get()) {
-                    val sock = try {
-                        server.accept()
-                    } catch (_: Exception) {
-                        break
-                    }
-                    executor.submit {
-                        sock.use { s ->
-                            val input = BufferedInputStream(s.getInputStream())
-                            val headerBuf = ByteArrayOutputStream()
-                            var prev = -1
-                            var matched = 0
-                            while (true) {
-                                val b = input.read()
-                                if (b == -1) break
-                                headerBuf.write(b)
-                                matched = when {
-                                    matched == 0 && b == '\r'.code -> 1
-                                    matched == 1 && b == '\n'.code -> 2
-                                    matched == 2 && b == '\r'.code -> 3
-                                    matched == 3 && b == '\n'.code -> 4
-                                    b == '\r'.code -> 1
-                                    else -> 0
-                                }
-                                prev = b
-                                if (matched == 4) break
-                            }
-                            val headers = headerBuf.toString(Charsets.UTF_8)
-                            val contentLen = headers.lines()
-                                .firstOrNull { it.lowercase().startsWith("content-length:") }
-                                ?.substringAfter(":")?.trim()?.toIntOrNull() ?: 0
-                            val bodyBytes = ByteArray(contentLen)
-                            var read = 0
-                            while (read < contentLen) {
-                                val n = input.read(bodyBytes, read, contentLen - read)
-                                if (n <= 0) break
-                                read += n
-                            }
-                            capturedBodies.add(String(bodyBytes, Charsets.UTF_8))
-
-                            val i = idx.getAndIncrement()
-                            val payload = responses.getOrElse(i) { responses.last() }
-                            val respBytes = payload.toByteArray(Charsets.UTF_8)
-                            val out = s.getOutputStream()
-                            val httpResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n"
-                            out.write(httpResp.toByteArray(Charsets.UTF_8))
-                            out.write(respBytes)
-                            out.flush()
-                        }
-                    }
-                }
-            }
-        }
-
-        override fun close() {
-            running.set(false)
-            runCatching { server.close() }
-            executor.shutdownNow()
         }
     }
 
@@ -672,7 +499,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
             tags = listOf("tea", "revoked")
         ).getOrThrow()
 
-        ScriptedLoopbackOpenAiServer(
+        LoopbackModelServer(
             listOf(
                 // Turn 1: PRIVATE_CONTENT tool + normal memory under Full Autonomous (zero permanent grants!)
                 chatResponseWithToolCall("tc-priv-1", "notes__list", "{}"),
@@ -712,24 +539,9 @@ class Phase382AuthorityAndMigrationSecurityTest {
                 autonomousGrantLedger = ledger
             )
 
-            suspend fun waitForTurnIdle(expectedMinMessages: Int) {
-                withTimeout(5_000L) {
-                    while (controller.messages.value.size < expectedMinMessages ||
-                        controller.activeCoordinatedRun.value != null ||
-                        controller.messages.value.any { it.isStreaming } ||
-                        controller.runStatus.value.state == RunState.THINKING ||
-                        controller.runStatus.value.state == RunState.EXECUTING_TOOL ||
-                        controller.runStatus.value.state == RunState.WAITING_APPROVAL
-                    ) {
-                        delay(20L)
-                    }
-                }
-                delay(30L)
-            }
-
             // --- Turn 1: PRIVATE_CONTENT + normal memory ---
             controller.sendMessage("Check my tea notes")
-            waitForTurnIdle(expectedMinMessages = 2)
+            controller.awaitTurnIdle(expectedMinMessages = 2)
             assertEquals(RunState.COMPLETED, controller.runStatus.value.state)
             assertTrue("PRIVATE_CONTENT should be uploaded for current run", server.capturedBodies.any { it.contains("PRIVATE_NOTE_123") })
             assertTrue("Non-revoked memory should be included for current run", server.capturedBodies.any { it.contains("MEM_NORMAL_382") })
@@ -741,12 +553,10 @@ class Phase382AuthorityAndMigrationSecurityTest {
             val bodyCountBeforeSensitive = server.capturedBodies.size
             val msgsBefore2 = controller.messages.value.size
             controller.sendMessage("Read secret")
-            withTimeout(5_000L) {
-                while (controller.pendingEgress.value == null) delay(20L)
-            }
+            controller.pendingEgress.awaitPrompt(5_000L)
             assertEquals(CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY, controller.pendingEgress.value!!.request.dataScope)
             controller.resolveCloudEgress(false)
-            waitForTurnIdle(expectedMinMessages = msgsBefore2 + 2)
+            controller.awaitTurnIdle(expectedMinMessages = msgsBefore2 + 2)
             val sensBodies = server.capturedBodies.drop(bodyCountBeforeSensitive)
             assertFalse("Denied SENSITIVE payload must NEVER reach cloud", sensBodies.any { it.contains("TOP_SECRET_999") })
 
@@ -756,12 +566,10 @@ class Phase382AuthorityAndMigrationSecurityTest {
             val bodyCountBeforeRevoked = server.capturedBodies.size
             val msgsBefore3 = controller.messages.value.size
             controller.sendMessage("List notes again after revoke")
-            withTimeout(5_000L) {
-                while (controller.pendingEgress.value == null) delay(20L)
-            }
+            controller.pendingEgress.awaitPrompt(5_000L)
             assertEquals(CloudEgressDataScope.PRIVATE_CONTENT, controller.pendingEgress.value!!.request.dataScope)
             controller.resolveCloudEgress(false)
-            waitForTurnIdle(expectedMinMessages = msgsBefore3 + 2)
+            controller.awaitTurnIdle(expectedMinMessages = msgsBefore3 + 2)
             val revBodies = server.capturedBodies.drop(bodyCountBeforeRevoked)
             assertFalse("Revoked cloud egress must NOT be bypassed by Full Autonomous", revBodies.any { it.contains("PRIVATE_NOTE_123") })
         }
@@ -895,7 +703,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
         val stdWriteDeferred = async(Dispatchers.Default) {
             coord.requestApproval(makeApprovalRequest(localAgentNs, SideEffect.WRITE))
         }
-        withTimeout(2_000L) { while (coord.pendingApproval.value == null) delay(10L) }
+        coord.pendingApproval.awaitPrompt(2_000L)
         coord.resolveApproval(false)
         assertEquals(ApprovalDecision.REJECTED, stdWriteDeferred.await().decision)
 
@@ -908,7 +716,7 @@ class Phase382AuthorityAndMigrationSecurityTest {
         val autoDestrDeferred = async(Dispatchers.Default) {
             coord.requestApproval(makeApprovalRequest(localAgentNs, SideEffect.DESTRUCTIVE, "notes.delete"))
         }
-        withTimeout(2_000L) { while (coord.pendingApproval.value == null) delay(10L) }
+        coord.pendingApproval.awaitPrompt(2_000L)
         coord.resolveApproval(false)
         assertEquals(ApprovalDecision.REJECTED, autoDestrDeferred.await().decision)
 
@@ -926,14 +734,14 @@ class Phase382AuthorityAndMigrationSecurityTest {
         val remoteDeferred = async(Dispatchers.Default) {
             coord.requestApproval(makeApprovalRequest(remoteNs, SideEffect.WRITE))
         }
-        withTimeout(2_000L) { while (coord.pendingApproval.value == null) delay(10L) }
+        coord.pendingApproval.awaitPrompt(2_000L)
         coord.resolveApproval(false)
         assertEquals("Remote device call MUST still require explicit approval", ApprovalDecision.REJECTED, remoteDeferred.await().decision)
 
         val debugDeferred = async(Dispatchers.Default) {
             coord.requestApproval(makeApprovalRequest(manualDebugNs, SideEffect.WRITE))
         }
-        withTimeout(2_000L) { while (coord.pendingApproval.value == null) delay(10L) }
+        coord.pendingApproval.awaitPrompt(2_000L)
         coord.resolveApproval(false)
         assertEquals("Manual debug call MUST still require explicit approval", ApprovalDecision.REJECTED, debugDeferred.await().decision)
     }

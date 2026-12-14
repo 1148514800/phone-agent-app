@@ -60,7 +60,7 @@ class TaskRouter {
 
         val lower = text.lowercase()
         val matchedAppIds = matchRelevantAppsDynamically(lower, catalog)
-        val clauseCount = countDistinctActionClauses(text)
+        val clauseCount = countDistinctActionClauses(lower)
         val hasSequencing = SEQUENCING_REGEX.containsMatchIn(lower)
         val hasConditionalFallback = CONDITIONAL_REGEX.containsMatchIn(lower)
         val hasPlanningOrVerification = PLANNING_VERIFY_REGEX.containsMatchIn(lower)
@@ -208,60 +208,44 @@ class TaskRouter {
     internal fun matchRelevantAppsDynamically(lowerGoal: String, catalog: CapabilityCatalog): Set<String> {
         val matched = linkedSetOf<String>()
         for (group in catalog.appGroups) {
-            val tokens = extractDynamicAppTokens(group)
-            if (tokens.any { token -> token.length >= 2 && lowerGoal.contains(token) }) {
-                matched.add(group.appId)
-            }
+            if (group.appId !in matched && matchesGroup(group, lowerGoal)) matched.add(group.appId)
         }
         return matched
     }
 
-    private fun extractDynamicAppTokens(group: AppCapabilityGroup): Set<String> {
-        val tokens = linkedSetOf<String>()
-        // App ID segments (e.g. "paos.notes" -> "notes", "paos.synthetic.tracker" -> "synthetic", "tracker")
-        group.appId.lowercase().split('.', '-', '_', ' ')
-            .filter { it.length >= 3 && it !in STOP_TOKENS }
-            .forEach { tokens.add(it) }
-        // App display name words (supports both English and Chinese app names like "PAOS 笔记" -> "笔记")
-        group.appName.lowercase().split(Regex("[\\s/()（）\\-_:]+"))
-            .filter { it.length >= 2 && it !in STOP_TOKENS }
-            .forEach { tokens.add(it) }
-        // Tool namespaces & meaningful words from live descriptions
+    private fun matchesGroup(group: AppCapabilityGroup, goal: String): Boolean {
+        fun matches(token: String, minLength: Int) =
+            token.length >= minLength && token !in STOP_TOKENS && token in goal
+
+        if (group.appId.lowercase().split('.', '-', '_', ' ').any { matches(it, 3) }) return true
+        if (group.appName.lowercase().split(APP_NAME_SPLIT_REGEX).any { matches(it, 2) }) return true
+        // Bilingual synonyms are enabled only by the corresponding live tool namespace.
+        val namespaces = mutableSetOf<String>()
         for (tool in group.tools) {
-            tool.aapToolName.lowercase().split('.', '_', '-')
-                .filter { it.length >= 3 && it !in STOP_TOKENS && it !in GENERIC_VERB_TOKENS }
-                .forEach { tokens.add(it) }
-            // Extract concise domain nouns from tool descriptions (English >=4 chars or CJK 2-4 char chunks)
-            CJK_CHUNK_REGEX.findAll(tool.description).forEach { m ->
-                val chunk = m.value
-                if (chunk.length in 2..4 && chunk !in CJK_STOP_WORDS) {
-                    tokens.add(chunk)
-                }
-            }
-            // Add bilingual synonyms ONLY when dynamically signaled by the registered tool's own domain token
-            val domainHead = tool.aapToolName.substringBefore('.').lowercase()
-            DYNAMIC_BILINGUAL_STEMS[domainHead]?.let { tokens.addAll(it) }
+            val name = tool.aapToolName.lowercase()
+            val namespace = name.substringBefore('.')
+            if (namespaces.add(namespace) && DYNAMIC_BILINGUAL_STEMS[namespace]?.any { it in goal } == true) return true
+            if (name.split('.', '_', '-').any { it !in GENERIC_VERB_TOKENS && matches(it, 3) }) return true
+            if (CJK_CHUNK_REGEX.findAll(tool.description).any { it.value !in CJK_STOP_WORDS && it.value in goal }) return true
         }
-        return tokens
+        return false
     }
 
-    private fun countDistinctActionClauses(text: String): Int {
-        val parts = text.split(CLAUSE_SPLIT_REGEX)
-            .map { it.trim() }
-            .filter { it.length >= 4 }
-        return parts.size.coerceAtLeast(1)
-    }
+    private fun countDistinctActionClauses(text: String): Int =
+        CLAUSE_SPLIT_REGEX.splitToSequence(text).count { it.trim().length >= 4 }.coerceAtLeast(1)
 
     companion object {
         private val STOP_TOKENS = setOf("paos", "app", "com", "org", "android", "local", "tool", "tools", "the", "and", "for")
         private val GENERIC_VERB_TOKENS = setOf("list", "get", "create", "update", "delete", "read", "write", "search", "query", "add", "set", "run", "check")
         private val CJK_STOP_WORDS = setOf("用于", "可以", "支持", "执行", "查看", "获取", "创建", "更新", "删除", "查询", "列表", "详情", "信息", "内容", "一个", "所有", "指定")
         private val CJK_CHUNK_REGEX = Regex("[\\u4e00-\\u9fff]{2,4}")
+        private val APP_NAME_SPLIT_REGEX = Regex("[\\s/()（）\\-_:]+")
         private val CLAUSE_SPLIT_REGEX = Regex("[。；;！!\\n]|，然后|，再|，并|，同时|,\\s*then\\b|,\\s*and then\\b|\\band then\\b|\\bafter that\\b|\\bfinally\\b")
         private val SEQUENCING_REGEX = Regex("(先.{1,40}(再|然后|接着|最后)|然后.{1,30}(并|再|最后)|依次|分步|步骤|first\\b.{1,50}\\bthen\\b|\\bafter that\\b|\\bfollowed by\\b|\\bstep by step\\b)")
         private val CONDITIONAL_REGEX = Regex("(如果.{1,30}(冲突|失败|不行|满了|占用|没有|已存在).{0,20}(就|则|改|调整|换)|否则|若.{1,25}则|\\bif\\b.{1,40}\\b(conflict|fail|busy|unavailable|already)\\b|\\botherwise\\b|\\bfallback\\b)")
         private val PLANNING_VERIFY_REGEX = Regex("(规划|计划|安排.{1,25}(并|同时|然后)|整理.{1,25}(并|生成|创建|写入)|汇总.{1,25}(并|写入|创建|记录)|对比.{1,25}(并|生成)|核对|确认完成|验证结果|\\bplan\\b|\\bcoordinate\\b|\\borganize and\\b|\\bsummarize and (create|save|schedule)\\b|\\bverify\\b)")
-        private val NUMBERED_LIST_REGEX = Regex("(?ms)(^|\\s)[1１][.、)）].{2,100}[2２][.、)）]")
+        // A decimal or version such as "1.0 vs 2.0" is not an explicit list of actions.
+        private val NUMBERED_LIST_REGEX = Regex("(?ms)(^|\\s)[1１](?:\\.(?![0-9０-９])|[、)）]).{2,100}[2２](?:\\.(?![0-9０-９])|[、)）])")
 
         // Lightweight bilingual stem lookup triggered ONLY if the live catalog actually contains that tool namespace.
         // Never hardcodes multi-app workflows; new APPs with arbitrary namespaces (e.g. "tracker") work automatically via appId/appName/description!

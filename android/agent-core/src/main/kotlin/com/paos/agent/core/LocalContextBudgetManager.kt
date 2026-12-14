@@ -92,7 +92,7 @@ object LocalContextBudgetManager {
             .filter { it.role == ChatRole.SYSTEM && !it.content.isNullOrBlank() }
             .map { it.content!!.trim() }
         val combinedRawSystem = rawSystemTexts.joinToString("\n\n")
-        val dateTimeLine = combinedRawSystem.lines()
+        val dateTimeLine = combinedRawSystem.lineSequence()
             .firstOrNull { it.contains("Current local date/time", ignoreCase = true) }
             ?.trim()
         val memoryBlock = extractTagBlock(combinedRawSystem, MEMORY_OPEN, MEMORY_CLOSE)
@@ -169,61 +169,53 @@ object LocalContextBudgetManager {
 
         // Priority 3: Active tool-call & tool-result atomic pairs (latest pairs first if multiple)
         var truncatedToolOutputs = false
-        val formattedToolGroups = mutableListOf<String>()
-        val toolGroups = groupAtomicToolExchanges(activeToolExchange)
-        // Always prioritize the MOST RECENT tool exchange(s)
-        for (group in toolGroups.asReversed()) {
-            val fullRendered = renderToolGroup(group, maxToolResultChars = Int.MAX_VALUE)
-            val fullCost = ConservativeTokenEstimator.estimateTokens(fullRendered) + 4
-            if (fullCost <= remainingTokens) {
-                formattedToolGroups.add(0, fullRendered)
-                remainingTokens -= fullCost
-            } else if (remainingTokens >= 80) {
-                val maxChars = ((remainingTokens - 32) * 2).coerceAtLeast(180)
-                val boundedRendered = renderToolGroup(group, maxToolResultChars = maxChars)
-                val boundedCost = ConservativeTokenEstimator.estimateTokens(boundedRendered) + 4
-                if (boundedCost <= remainingTokens) {
-                    formattedToolGroups.add(0, boundedRendered)
-                    remainingTokens -= boundedCost
-                    truncatedToolOutputs = true
+        val formattedToolGroups = ArrayDeque<String>()
+        for (group in groupAtomicToolExchanges(activeToolExchange).asReversed()) {
+            // A fixed characters-per-token guess can discard the entire latest Chinese result.
+            // Shrink only the result bodies. Tool arguments and result boundaries stay atomic.
+            var limit = Int.MAX_VALUE
+            var rendered = renderToolGroup(group, limit)
+            var cost = ConservativeTokenEstimator.estimateTokens(rendered) + 4
+            while (cost > remainingTokens && limit > 128) {
+                limit = if (limit == Int.MAX_VALUE) remainingTokens * 2 else limit / 2
+                limit = limit.coerceAtLeast(128)
+                rendered = renderToolGroup(group, limit)
+                cost = ConservativeTokenEstimator.estimateTokens(rendered) + 4
+            }
+            if (cost > remainingTokens) {
+                if (formattedToolGroups.isEmpty()) {
+                    return LocalContextBudgetResult.Exceeded(p1p2BaseTokens + cost, availablePromptTokens, safeMaxContext, reservedOut)
                 }
-            } else {
+                truncatedToolOutputs = true
                 break
             }
+            formattedToolGroups.addFirst(rendered)
+            remainingTokens -= cost
+            if (limit != Int.MAX_VALUE) truncatedToolOutputs = true
         }
 
-        // Priority 4: Authorized personal memory block (keep intact or cleanly bounded preserving tags)
-        var truncatedMemory = false
-        val fittedMemoryBlock: String = if (!memoryBlock.isNullOrBlank() && remainingTokens >= 48) {
-            val memCost = ConservativeTokenEstimator.estimateTokens(memoryBlock) + 4
-            if (memCost <= remainingTokens) {
-                remainingTokens -= memCost
-                memoryBlock
-            } else {
-                val maxMemChars = ((remainingTokens - 24) * 2).coerceAtLeast(120)
-                val bounded = truncatePreservingTag(memoryBlock, MEMORY_CLOSE, maxMemChars, "[MEMORY_TRUNCATED_FOR_LOCAL_BUDGET]")
-                val boundedCost = ConservativeTokenEstimator.estimateTokens(bounded) + 4
-                if (boundedCost <= remainingTokens) {
-                    remainingTokens -= boundedCost
-                    truncatedMemory = true
-                    bounded
-                } else {
-                    ""
-                }
-            }
-        } else {
-            ""
+        // Priority 4: Keep the memory block framed, or omit it if even the markers do not fit.
+        var fittedMemoryBlock = memoryBlock.orEmpty()
+        var memoryCost = ConservativeTokenEstimator.estimateTokens(fittedMemoryBlock) + 4
+        val truncatedMemory = fittedMemoryBlock.isNotEmpty() && memoryCost > remainingTokens
+        if (truncatedMemory) {
+            fittedMemoryBlock = truncatePreservingTag(
+                fittedMemoryBlock, MEMORY_CLOSE, (remainingTokens / 1.15).toInt(), "[MEMORY_TRUNCATED_FOR_LOCAL_BUDGET]"
+            )
+            memoryCost = ConservativeTokenEstimator.estimateTokens(fittedMemoryBlock) + 4
+            if (memoryCost > remainingTokens) fittedMemoryBlock = ""
         }
+        if (fittedMemoryBlock.isNotEmpty()) remainingTokens -= memoryCost
 
         // Priority 5 & 6: Recent conversation history turns (most recent kept first, older dropped first)
         val historyPairs = groupHistoryTurns(earlierHistory)
-        val keptHistoryBlocks = mutableListOf<String>()
+        val keptHistoryBlocks = ArrayDeque<String>()
         var droppedHistoryCount = 0
         for (pair in historyPairs.asReversed()) {
             val rendered = pair.joinToString("\n\n") { renderHistoryMessage(it) }
             val cost = ConservativeTokenEstimator.estimateTokens(rendered) + 4
             if (cost <= remainingTokens) {
-                keptHistoryBlocks.add(0, rendered)
+                keptHistoryBlocks.addFirst(rendered)
                 remainingTokens -= cost
             } else {
                 droppedHistoryCount += pair.size
@@ -395,7 +387,8 @@ object LocalContextBudgetManager {
         if (raw.length <= maxChars) return raw
         val hasClose = raw.contains(closeTag)
         val suffix = if (hasClose) "\n$truncationMarker\n$closeTag" else "\n$truncationMarker"
-        val headBudget = (maxChars - suffix.length).coerceAtLeast(64)
-        return raw.take(headBudget).trimEnd() + suffix
+        val headerEnd = raw.indexOf(']').let { if (it < 0) 0 else it + 1 }
+        val headBudget = maxOf(headerEnd, maxChars - suffix.length, 64)
+        return raw.take(headBudget).trimEnd().dropLastWhile { it.isHighSurrogate() } + suffix
     }
 }

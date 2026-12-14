@@ -36,19 +36,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.InetAddress
-import java.net.ServerSocket
 import java.nio.file.Files
 import java.security.MessageDigest
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -58,64 +50,6 @@ import java.util.concurrent.atomic.AtomicLong
  * - Section 11: HybridModelRouter read-query fix ("我今天下午有什么安排吗？") while preserving all write/delete guards.
  */
 class Phase38CredentialConcurrencyBackupAndRouterTest {
-
-    private class TrapServer : AutoCloseable {
-        val hits = AtomicInteger(0)
-        val authHeaders = CopyOnWriteArrayList<String>()
-        private val running = AtomicBoolean(true)
-        private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        private val pool = Executors.newCachedThreadPool()
-        val baseUrl: String get() = "http://127.0.0.1:${socket.localPort}/v1"
-
-        init {
-            pool.execute {
-                while (running.get()) {
-                    val c = try { socket.accept() } catch (_: Exception) { break }
-                    pool.execute {
-                        c.use { s ->
-                            runCatching {
-                                val input = BufferedInputStream(s.getInputStream())
-                                val hdr = ByteArrayOutputStream()
-                                var p3 = 0; var p2 = 0; var p1 = 0
-                                while (true) {
-                                    val b = input.read()
-                                    if (b == -1) return@use
-                                    hdr.write(b)
-                                    if (p3 == '\r'.code && p2 == '\n'.code && p1 == '\r'.code && b == '\n'.code) break
-                                    p3 = p2; p2 = p1; p1 = b
-                                }
-                                val hdrStr = hdr.toString(Charsets.UTF_8.name())
-                                val len = Regex("(?im)^Content-Length:\\s*(\\d+)").find(hdrStr)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                                val buf = ByteArray(len)
-                                var r = 0
-                                while (r < len) {
-                                    val n = input.read(buf, r, len - r)
-                                    if (n <= 0) break
-                                    r += n
-                                }
-                                Regex("(?im)^Authorization:\\s*(.+)$").find(hdrStr)?.groupValues?.get(1)?.trim()
-                                    ?.let { authHeaders.add(it) }
-                                hits.incrementAndGet()
-                                val body = """{"id":"c1","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"""
-                                val bytes = body.toByteArray(Charsets.UTF_8)
-                                s.getOutputStream().write(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray()
-                                )
-                                s.getOutputStream().write(bytes)
-                                s.getOutputStream().flush()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        override fun close() {
-            running.set(false)
-            runCatching { socket.close() }
-            pool.shutdownNow()
-        }
-    }
 
     private class ControllableSecretStore : KeystoreSecretStore(context = null) {
         private val lock = Any()
@@ -174,7 +108,7 @@ class Phase38CredentialConcurrencyBackupAndRouterTest {
     // =========================================================================
     @Test
     fun section31_allSixApiKeyCredentialConcurrencyScenariosAgainstRealHttpTrapServer(): Unit = runBlocking {
-        TrapServer().use { server ->
+        LoopbackModelServer().use { server ->
             val secrets = ControllableSecretStore()
             val policy = DefaultModelRoutingPolicy(initialRoutingMode = ModelRoutingMode.CLOUD)
             val store = ModelConfigStore(context = null, secretStore = secrets, routingPolicy = policy)
