@@ -7,9 +7,9 @@
 - **Target Flagship Device**: Xiaomi 15 Pro (HyperOS 4.0.5.0)
 - **Overall Gate Status**:
   - **Static Code & Build Verification**: **PASS**
-  - **JVM Unit Tests (Camera + Full PAOS Regression)**: **PASS**
-  - **Emulator Instrumented Tests (Fake Camera Provider + Real MediaStore)**: **PASS**
-  - **Xiaomi 15 Pro Real-Device Hardware Validation**: **`PENDING`** *(Not yet executed on physical Xiaomi 15 Pro hardware; zero hardware capabilities are claimed or fabricated.)*
+  - **JVM Unit Tests (Camera + Full PAOS Regression)**: **PASS** (`11/11` Camera JVM; `288/288` total PAOS JVM)
+  - **Emulator Instrumented Tests (Fake Camera Provider + Real MediaStore)**: **PASS** (`6/6` on `emulator-5560`)
+  - **Xiaomi 15 Pro Real-Device Hardware Probe**: **CAPABILITY PROBE VERIFIED** (`2410DPN6CC`, `OS4.0.5.0.XOBCNXM`, Android 17 / SDK 37 — real JSON exported & recorded in [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md)); user visual confirmation of preview/capture and Phase 0.2 runtime manual-control verification remain pending.
 
 ---
 
@@ -145,22 +145,21 @@ uses-permission: name='com.paos.camera.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
 
 ## 10. Real-Device Status (Xiaomi 15 Pro / HyperOS 4.0.5.0)
 
-- **Xiaomi 15 Pro Real-Device Hardware Test Completed?**: **NO — `PENDING`**.
-- Per Section 13, no automated commands were executed against the user's Xiaomi 15 Pro. Manual installation and validation steps are documented in [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md).
+- **Xiaomi 15 Pro Real-Device Install & Capability Probe**: **COMPLETED & VERIFIED** (`2026-12-14`, `2410DPN6CC` / `haotian`, `OS4.0.5.0.XOBCNXM`, Android 17 / SDK 37).
+  - Real JSON report exported from device (`paos-camera-capabilities-2410DPN6CC-20261214-154002.json`, zero PII) confirmed **2 top-level Camera IDs**: Logical Rear **`0`** (`LEVEL_3`, wrapping physical **`2`** Main `6.68mm f/1.44`, **`3`** Ultra-Wide `2.16mm f/2.2`, **`4`** Telephoto `19.4mm f/2.5`) and Front **`1`** (`LEVEL_3`, `2.84mm f/2.0`, fixed-focus).
+  - Full capability matrix recorded in [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md).
 
 ---
 
-## 11. Unverified Hardware Capabilities (Awaiting Real Xiaomi 15 Pro JSON Report)
+## 11. Still Unverified Hardware Behaviors (For User Check & Phase 0.2)
 
-Until the user installs `camera-debug.apk` on Xiaomi 15 Pro and exports the real JSON capability report, the following remain **UNVERIFIED**:
-- Actual top-level Camera IDs exposed by HyperOS 4.0.5.0 to third-party Camera2 apps (e.g., whether ultra-wide / telephoto are exposed as top-level IDs or only as physical sub-cameras behind a logical rear camera).
-- Actual `HARDWARE_LEVEL`, `MANUAL_SENSOR`, `MANUAL_POST_PROCESSING`, exposure time ranges, ISO ranges, `LENS_INFO_MINIMUM_FOCUS_DISTANCE`, and `COLOR_CORRECTION_*` request key support on **each** Xiaomi 15 Pro lens (main, ultra-wide, telephoto, front).
-- Real-device viewfinder rotation/aspect-ratio behavior, capture latency, actual `CaptureResult` fields, and `JPEG_ORIENTATION` on Xiaomi 15 Pro.
+- **Visual confirmation on Xiaomi 15 Pro**: Awaiting user confirmation on preview smoothness/rotation and captured JPEG orientation in `Pictures/PAOS AI Camera`.
+- **Runtime manual-parameter effectiveness (Phase 0.2 scope)**: Although `CameraCharacteristics` declares `MANUAL_SENSOR`, `MANUAL_POST_PROCESSING`, and all request/result keys on Rear `0` (`phys 2/3/4`), whether HyperOS 4.0.5.0 HAL actually honors requested `SENSOR_EXPOSURE_TIME`, `SENSOR_SENSITIVITY`, `LENS_FOCUS_DISTANCE`, and `COLOR_CORRECTION_GAINS` without silently clamping/overriding them can only be verified in Phase 0.2 runtime `CaptureResult` round-trip tests.
 
 ---
 
-## 12. Phase 0.2 Recommendations (After Receiving Xiaomi 15 Pro Report)
+## 12. Phase 0.2 Recommendations (Grounded in Real Xiaomi 15 Pro Report)
 
-1. **Wait for Real Xiaomi 15 Pro JSON Report First**: Base Phase 0.2 manual control eligibility strictly on verified per-lens capabilities from the exported report (do not assume ultra-wide or telephoto matches main sensor manual support).
-2. **Scoped Manual Control Layer (`CameraControlEngine`)**: Only enable shutter/ISO controls (`AE_MODE_OFF`) on lenses confirming `supportsManualShutter && supportsManualIso`, focus distance (`AF_MODE_OFF`) on lenses confirming `supportsManualFocus`, and WB color gains (`AWB_MODE_OFF` + `COLOR_CORRECTION_MODE_TRANSFORM_MATRIX`) on lenses confirming `supportsManualWhiteBalanceParameters`, with graceful read-only fallback otherwise.
-3. **Lens Switching via Logical `CONTROL_ZOOM_RATIO` vs. Physical Streams**: Decide after inspecting Xiaomi 15 Pro's logical/physical Camera ID table whether telephoto/ultra-wide switching in Phase 0.2 should use separate openable IDs or physical camera / zoom-ratio control on the logical rear camera.
+1. **Logical Multi-Camera Zoom & Physical-Lens Switching**: Because Xiaomi 15 Pro exposes rear Main (`2`), Ultra-Wide (`3`), and Telephoto (`4`) exclusively behind **Logical Camera `0`**, Phase 0.2 should implement lens switching via `CONTROL_ZOOM_RATIO` (e.g., `0.6x` / `1x` / `5x`) and/or `OutputConfiguration.setPhysicalCameraId(...)` on Camera `0`, observing `LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID` in `CaptureResult`.
+2. **Per-Active-Lens Dynamic Parameter Clamping**: Strictly clamp shutter to `<= 1.0s` (rear) / `<= 0.41s` (front), ISO to active physical lens ceiling (`Main <= 3188`, `Ultra-Wide <= 3200`, **`Telephoto <= 1119`**, `Front <= 800`), focus distance to `[0.0, minFocusDistance]` (disabling manual focus on fixed-focus Front `ID 1`), and verify actual applied values against `TotalCaptureResult`.
+3. **Keep Auto 3A Safe Fallback**: Always allow instant return to Auto 3A and verify real `CaptureResult` convergence before enabling AI-driven parameter suggestions in Phase 0.3+.

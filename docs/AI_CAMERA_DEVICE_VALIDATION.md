@@ -1,8 +1,8 @@
 # PAOS AI Camera 0.1 — Device Capability Validation Guide
 
 - **App Package**: `com.paos.camera` (`PAOS AI Camera`, `v0.1.0`, `versionCode = 1`)
-- **Target Flagship Validation Device**: **Xiaomi 15 Pro (HyperOS 4.0.5.0)**
-- **Xiaomi 15 Pro Real-Device Hardware Validation Status**: **`PENDING`** *(Awaiting user manual installation, on-device scan, live preview/capture verification, and exported JSON capability report. Zero hardware results have been fabricated.)*
+- **Target Flagship Validation Device**: **Xiaomi 15 Pro (`2410DPN6CC` / `haotian`, HyperOS `OS4.0.5.0.XOBCNXM`, Android 17 / SDK 37)**
+- **Xiaomi 15 Pro Real-Device Hardware Probe Status**: **CAPABILITY PROBE VERIFIED** (`paos-camera-capabilities-2410DPN6CC-20261214-154002.json`, captured `2026-12-14T15:40:01Z`); interactive preview/rotation/JPEG gallery checks awaiting user visual confirmation.
 
 ---
 
@@ -75,14 +75,40 @@ Provide the exported JSON capability report back to the team so Phase 0.2 manual
 
 ---
 
-## 3. Xiaomi 15 Pro Validation Result Record
+## 3. Xiaomi 15 Pro Real-Device Probe Results (`2026-12-14`)
+
+Source report: `paos-camera-capabilities-2410DPN6CC-20261214-154002.json` (`schemaVersion = "1.0"`, `appVersion = "0.1.0"`, `generatedAtIso = "2026-12-14T15:40:01.014284Z"`).
+
+### 3.1 Verified Device Build Info
+- **Manufacturer / Brand / Model**: `Xiaomi` / `Xiaomi` / `2410DPN6CC` (`device = haotian`, `product = haotian`)
+- **OS**: Android `17` (`SDK 37`), `buildDisplay = CP2A.260605.016`, `buildIncremental = OS4.0.5.0.XOBCNXM`
+- **Accessible Top-Level Camera IDs**: `2` (`defaultCameraId = "0"`, `scanErrors = []`)
+
+### 3.2 Real Hardware Capability Matrix (Xiaomi 15 Pro)
+
+| Camera / Physical ID | Role & Facing | HW Level | Focal / Aperture | Sensor / Max Std JPEG | Shutter Range | ISO Range | Min Focus (D) | Manual [S / I / F / WB] |
+|---|---|---|---|---|---|---|---|---|
+| **ID `0`** *(Logical Multi-Camera)* | `LOGICAL_REAR` (`BACK`, phys `[2, 3, 4]`, OIS) | `LEVEL_3` | `6.68mm` / `f/1.44` | `4096×3072` / `4096×3072` (Preview `1920×1440`) | `48.8µs – 1.0s` | `50 – 3188` | `8.333` (~12cm) | **Y / Y / Y / Y** |
+| └─ **Phys `2`** *(Nested)* | Rear Main (`BACK`) | `LEVEL_3` | `6.68mm` / `f/1.44` | `4096×3072` / `4096×3072` | `24.0µs – 1.0s` | `50 – 3188` | `8.333` (~12cm) | **Y / Y / Y / Y** |
+| └─ **Phys `3`** *(Nested)* | Rear Ultra-Wide (`BACK`) | `LEVEL_3` | `2.16mm` / `f/2.2` | `4080×3072` / `4080×3072` | `48.8µs – 1.0s` | `50 – 3200` | `20.0` (~5cm macro) | **Y / Y / Y / Y** |
+| └─ **Phys `4`** *(Nested)* | Rear Telephoto (`BACK`) | `LEVEL_3` | `19.4mm` / `f/2.5` | `4096×3072` / `4096×3072` | `34.2µs – 1.0s` | **`50 – 1119`** | `3.333` (~30cm) | **Y / Y / Y / Y** |
+| **ID `1`** *(Standalone)* | `FRONT` (`FRONT`, no OIS) | `LEVEL_3` | `2.84mm` / `f/2.0` | `3264×2448` / `3264×2448` (Preview `1920×1440`) | `25.0µs – 0.41s` | `50 – 800` | **`0.0` (Fixed)** | **Y / Y / N / Y** |
+
+### 3.3 Key Engineering Findings for Phase 0.2
+1. **Rear ultra-wide (`3`) and telephoto (`4`) are NOT exposed as top-level `cameraIdList` entries** — third-party apps access all three rear lenses strictly through **Logical Camera `0`** (via `CONTROL_ZOOM_RATIO` and/or `OutputConfiguration.setPhysicalCameraId(...)`).
+2. **All three rear physical lenses (`2`, `3`, `4`) and Logical Camera `0` expose `LEVEL_3`, `MANUAL_SENSOR`, `MANUAL_POST_PROCESSING`, `RAW`, `DYNAMIC_RANGE_TEN_BIT`, and 100% of tracked request/result keys** (`missingTrackedKeys = []`, `136` request keys, `70` result keys on ID `0`).
+3. **Hard per-lens parameter ceilings differ significantly and MUST be clamped dynamically**:
+   - Exposure ceiling on all rear lenses is **`1.0s`** (`1,000,000,000 ns`), NOT `30s`; Front camera caps at `0.41s`.
+   - Telephoto (`phys 4`) ISO ceiling is **`1119`** (vs. Main `3188`, Ultra-Wide `3200`, Front `800`).
+   - Front camera (`ID 1`) is **fixed-focus (`minimumFocusDistance = 0.0`)** and only supports `AF_MODE_OFF` (`supportsManualFocus = false`).
+   - `highResolutionJpegSizes` is empty (`[]`) on all lenses; standard max JPEG is `4096×3072` (Main/Tele), `4080×3072` (Ultra-Wide), `3264×2448` (Front).
+
+### 3.4 Validation Checklist Status
 
 | Validation Item | Status | Notes |
 |---|---|---|
-| APK install on Xiaomi 15 Pro (HyperOS 4.0.5.0) | **`PENDING`** | Awaiting user manual install |
-| Camera2 live preview & rotation | **`PENDING`** | Awaiting user test |
-| Lens switching & front/rear flip | **`PENDING`** | Awaiting user test |
-| JPEG capture & `Pictures/PAOS AI Camera` gallery save | **`PENDING`** | Awaiting user test |
-| Observed `CaptureResult` telemetry check | **`PENDING`** | Awaiting user test |
-| Exported Xiaomi 15 Pro JSON Capability Report | **`PENDING`** | Awaiting user export |
-| Per-lens Manual Exposure / ISO / Focus / WB hardware verification | **`PENDING`** | Must NOT be assumed until JSON report is inspected |
+| APK install & cold launch on Xiaomi 15 Pro (`OS4.0.5.0.XOBCNXM`) | **PASS** | `adb install -r` Success, `PID=15632`, cold launch `561ms` |
+| Exported Xiaomi 15 Pro JSON Capability Report | **PASS** | Verified real JSON (`2410DPN6CC`, IDs `0` [phys `2,3,4`] & `1`, zero PII) |
+| Per-lens Camera2 capability declarations (`MANUAL_SENSOR`, `MANUAL_POST_PROCESSING`, ranges, keys) | **PASS (Probed)** | Declared capabilities verified via real `CameraCharacteristics`; runtime manual parameter effectiveness (`AE_OFF` / `AF_OFF` / `AWB_OFF` actual `CaptureResult` match) to be tested in Phase 0.2 |
+| Camera2 live preview & rotation visual check | **`PENDING USER CONFIRMATION`** | Awaiting user visual confirmation |
+| JPEG capture & `Pictures/PAOS AI Camera` gallery visual check | **`PENDING USER CONFIRMATION`** | Awaiting user visual confirmation |
