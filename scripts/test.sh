@@ -24,7 +24,7 @@ echo "=== JVM and Android module unit tests ==="
 ./gradlew --console=plain \
   :android:{protocol-core,memory-core,agent-core,model-openai-compatible}:test \
   :{network-core,transport-https,desktop-gateway,desktop-cli}:test \
-  :android:{agent-sdk,app-locale,transport-binder,phone-gateway,apps:notes,apps:todo,apps:calendar,phone-agent}:testDebugUnitTest
+  :android:{agent-sdk,app-locale,transport-binder,phone-gateway,apps:notes,apps:todo,apps:calendar,apps:camera,phone-agent}:testDebugUnitTest
 
 if [ "$RUN_ANDROID_TESTS" = "no" ]; then
   echo ""
@@ -54,5 +54,6 @@ ANDROID_SERIAL="$PAOS_SERIAL" ./gradlew \
   :android:apps:notes:connectedDebugAndroidTest \
   :android:apps:todo:connectedDebugAndroidTest \
   :android:apps:calendar:connectedDebugAndroidTest \
+  :android:apps:camera:connectedDebugAndroidTest \
   :android:phone-agent:connectedDebugAndroidTest \
   --console=plain

@@ -1,0 +1,680 @@
+package com.paos.camera.ui
+
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.paos.camera.R
+import com.paos.camera.capture.CameraPreviewState
+import com.paos.camera.capture.CameraUiState
+import com.paos.camera.model.CameraUnitReport
+import com.paos.camera.model.CapturedPhotoInfo
+import com.paos.camera.model.InferredLensRole
+import com.paos.camera.scanner.CameraCapabilityEvaluator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+@Composable
+fun CameraScreen(
+    uiState: CameraUiState,
+    displayRotation: Int,
+    onRequestPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onSurfaceAvailable: (android.graphics.SurfaceTexture) -> Unit,
+    onSurfaceDestroyed: () -> Unit,
+    onSelectCamera: (String) -> Unit,
+    onFlipCamera: () -> Unit,
+    onCapture: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onOpenLanguagePicker: () -> Unit,
+    onClearBanner: () -> Unit
+) {
+    var showCaptureDetail by remember { mutableStateOf(false) }
+
+    // Auto-clear transient capture toast banners after 3.5s
+    LaunchedEffect(uiState.lastStatusBanner) {
+        if (uiState.lastStatusBanner != null) {
+            delay(3_500L)
+            onClearBanner()
+        }
+    }
+
+    val selectedCamera = uiState.selectedCamera
+    val hasFrontAndRear = remember(uiState.availableCameras) {
+        val facings = uiState.availableCameras.map { it.lensFacing }.toSet()
+        "BACK" in facings && "FRONT" in facings
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .testTag("screen_camera")
+    ) {
+        // 1. Live viewfinder surface (only mounted when camera permission is granted & cameras exist)
+        if (uiState.hasCameraPermission && uiState.previewState != CameraPreviewState.NO_CAMERA) {
+            CameraPreviewTextureView(
+                previewSize = uiState.activePreviewSize,
+                displayRotation = displayRotation,
+                onSurfaceAvailable = onSurfaceAvailable,
+                onSurfaceDestroyed = onSurfaceDestroyed,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("camera_preview_surface")
+            )
+        }
+
+        // 2. Center status overlays (Permission / Scanning / Opening / No Camera / Error)
+        when (uiState.previewState) {
+            CameraPreviewState.PERMISSION_REQUIRED -> {
+                PermissionOverlayCard(
+                    deniedOnce = uiState.permissionDeniedOnce,
+                    onRequestPermission = onRequestPermission,
+                    onOpenSettings = onOpenAppSettings,
+                    onOpenDiagnostics = onOpenDiagnostics
+                )
+            }
+            CameraPreviewState.SCANNING -> {
+                LoadingOverlay(text = stringResource(R.string.status_scanning_cameras))
+            }
+            CameraPreviewState.OPENING -> {
+                LoadingOverlay(text = stringResource(R.string.status_opening_camera))
+            }
+            CameraPreviewState.NO_CAMERA -> {
+                ErrorOverlayCard(
+                    title = stringResource(R.string.status_no_camera_title),
+                    body = uiState.errorMessage ?: stringResource(R.string.status_no_camera_body),
+                    onRetry = onRetry,
+                    onOpenDiagnostics = onOpenDiagnostics
+                )
+            }
+            CameraPreviewState.ERROR -> {
+                ErrorOverlayCard(
+                    title = stringResource(R.string.status_camera_error_title),
+                    body = uiState.errorMessage ?: stringResource(R.string.status_camera_error_title),
+                    onRetry = onRetry,
+                    onOpenDiagnostics = onOpenDiagnostics
+                )
+            }
+            else -> Unit
+        }
+
+        // 3. Top photography HUD bar (Camera name & resolution, Auto 3A badge, Diagnostics, Language)
+        Surface(
+            color = Color.Black.copy(alpha = 0.58f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    val headerText = if (selectedCamera != null) {
+                        val roleLabel = lensRoleLabel(selectedCamera.lens?.inferredRole)
+                        val resLabel = uiState.activeJpegSize?.label()
+                            ?: selectedCamera.outputs?.recommendedStandardJpegSize?.label()
+                            ?: "--"
+                        stringResource(R.string.camera_header_summary, roleLabel, selectedCamera.cameraId, resLabel)
+                    } else {
+                        stringResource(R.string.app_name)
+                    }
+                    Text(
+                        text = headerText,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("text_camera_header")
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.auto_3a_badge),
+                            color = Color(0xFFB3E5FC),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        uiState.latestTelemetry?.let { meta ->
+                            val liveSummary = buildList {
+                                meta.sensorExposureTimeNs?.let { add(CameraCapabilityEvaluator.formatExposureDuration(it).substringBefore(" ")) }
+                                meta.sensorSensitivityIso?.let { add("ISO $it") }
+                            }.joinToString(" • ")
+                            if (liveSummary.isNotBlank()) {
+                                Text(
+                                    text = liveSummary,
+                                    color = Color(0xFFCFD8DC),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onOpenDiagnostics,
+                    modifier = Modifier.testTag("btn_open_diagnostics")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = stringResource(R.string.action_open_diagnostics),
+                        tint = Color.White
+                    )
+                }
+
+                IconButton(
+                    onClick = onOpenLanguagePicker,
+                    modifier = Modifier.testTag("btn_camera_language")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Language,
+                        contentDescription = stringResource(R.string.action_language),
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+
+        // 4. Transient status toast banner (photo saved / save failed)
+        uiState.lastStatusBanner?.let { rawBanner ->
+            val bannerText = when {
+                rawBanner.startsWith("SAVED:") ->
+                    stringResource(R.string.status_photo_saved, rawBanner.removePrefix("SAVED:"))
+                rawBanner.startsWith("SAVE_FAILED:") ->
+                    stringResource(R.string.status_photo_save_failed, rawBanner.removePrefix("SAVE_FAILED:"))
+                else -> rawBanner
+            }
+            val isError = rawBanner.startsWith("SAVE_FAILED:")
+            Surface(
+                color = if (isError) Color(0xCC9A1C1C) else Color(0xCC1B5E20),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 74.dp, start = 16.dp, end = 16.dp)
+                    .testTag("banner_capture_status")
+            ) {
+                Text(
+                    text = bannerText,
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        // 5. Bottom camera controls: lens selector chips + thumbnail / shutter / flip bar
+        Surface(
+            color = Color.Black.copy(alpha = 0.68f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Available lens selector strip (strictly populated from real scanned Camera IDs)
+                if (uiState.availableCameras.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 12.dp)
+                            .testTag("row_lens_selector"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                    ) {
+                        uiState.availableCameras.forEach { cam ->
+                            val selected = cam.cameraId == uiState.selectedCameraId
+                            val label = "${lensRoleLabel(cam.lens?.inferredRole)} (${cam.cameraId})"
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectCamera(cam.cameraId) },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = Color.White.copy(alpha = 0.12f),
+                                    labelColor = Color.White,
+                                    selectedContainerColor = Color.White,
+                                    selectedLabelColor = Color.Black
+                                ),
+                                modifier = Modifier.testTag("chip_camera_${cam.cameraId}")
+                            )
+                        }
+                    }
+                }
+
+                // Shutter dock (Thumbnail | Shutter | Flip)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Recent photo thumbnail (tap to inspect real CaptureResult metadata)
+                    RecentPhotoThumbnail(
+                        photo = uiState.lastCapturedPhoto,
+                        onClick = { if (uiState.lastCapturedPhoto != null) showCaptureDetail = true }
+                    )
+
+                    // Primary shutter button
+                    val canCapture = uiState.hasCameraPermission &&
+                        uiState.previewState == CameraPreviewState.PREVIEWING &&
+                        !uiState.isCapturing
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clip(CircleShape)
+                            .border(
+                                width = 4.dp,
+                                color = if (canCapture) Color.White else Color.Gray,
+                                shape = CircleShape
+                            )
+                            .clickable(enabled = canCapture, onClick = onCapture)
+                            .testTag("btn_shutter")
+                    ) {
+                        if (uiState.isCapturing) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(CircleShape)
+                                    .background(if (canCapture) Color.White else Color.DarkGray)
+                            )
+                        }
+                    }
+
+                    // Front / Rear flip button
+                    Box(
+                        modifier = Modifier.size(54.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (hasFrontAndRear) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                IconButton(
+                                    onClick = onFlipCamera,
+                                    modifier = Modifier.testTag("btn_flip_camera")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Cameraswitch,
+                                        contentDescription = stringResource(R.string.action_flip_camera),
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCaptureDetail && uiState.lastCapturedPhoto != null) {
+        CaptureMetadataDialog(
+            photo = uiState.lastCapturedPhoto,
+            onDismiss = { showCaptureDetail = false }
+        )
+    }
+}
+
+@Composable
+private fun RecentPhotoThumbnail(
+    photo: CapturedPhotoInfo?,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    var bitmap by remember(photo?.uriString) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(photo?.uriString) {
+        bitmap = if (photo == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val uri = Uri.parse(photo.uriString)
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color.White.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .size(54.dp)
+            .clickable(enabled = photo != null, onClick = onClick)
+            .testTag("btn_recent_thumbnail")
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            val bmp = bitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = photo?.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Photo,
+                    contentDescription = null,
+                    tint = if (photo != null) Color.White else Color.Gray,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionOverlayCard(
+    deniedOnce: Boolean,
+    onRequestPermission: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenDiagnostics: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = Color(0xFF1A1C1E),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_camera_permission")
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CameraAlt,
+                    contentDescription = null,
+                    tint = Color(0xFF90CAF9),
+                    modifier = Modifier.size(40.dp)
+                )
+                Text(
+                    text = stringResource(R.string.perm_camera_title),
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (deniedOnce) {
+                        stringResource(R.string.perm_camera_denied_hint)
+                    } else {
+                        stringResource(R.string.perm_camera_rationale)
+                    },
+                    color = Color(0xFFCFD8DC),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = onRequestPermission,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("btn_grant_camera_permission")
+                ) {
+                    Text(stringResource(R.string.perm_camera_grant_btn))
+                }
+                if (deniedOnce) {
+                    OutlinedButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.perm_open_settings), color = Color.White)
+                    }
+                }
+                TextButton(onClick = onOpenDiagnostics) {
+                    Text(stringResource(R.string.action_open_diagnostics))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadingOverlay(text: String) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            CircularProgressIndicator(color = Color.White)
+            Text(text = text, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun ErrorOverlayCard(
+    title: String,
+    body: String,
+    onRetry: () -> Unit,
+    onOpenDiagnostics: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = Color(0xFF221A1A),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_camera_error")
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = Color(0xFFEF9A9A),
+                    modifier = Modifier.size(40.dp)
+                )
+                Text(
+                    text = title,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = body,
+                    color = Color(0xFFE0E0E0),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = onRetry, modifier = Modifier.testTag("btn_camera_retry")) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_retry))
+                    }
+                    OutlinedButton(onClick = onOpenDiagnostics) {
+                        Text(stringResource(R.string.action_open_diagnostics), color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptureMetadataDialog(
+    photo: CapturedPhotoInfo,
+    onDismiss: () -> Unit
+) {
+    val notReported = stringResource(R.string.value_not_reported)
+    val meta = photo.captureMetadata
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.capture_detail_title), fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.capture_detail_file, photo.displayName), style = MaterialTheme.typography.bodySmall)
+                Text(
+                    stringResource(R.string.capture_detail_resolution, photo.width, photo.height, photo.jpegOrientation),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(stringResource(R.string.capture_detail_camera, photo.cameraId), style = MaterialTheme.typography.bodySmall)
+                Text(
+                    stringResource(
+                        R.string.capture_detail_exposure,
+                        meta?.sensorExposureTimeNs?.let { CameraCapabilityEvaluator.formatExposureDuration(it) } ?: notReported
+                    ),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    stringResource(
+                        R.string.capture_detail_iso,
+                        meta?.sensorSensitivityIso?.toString() ?: notReported
+                    ),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    stringResource(
+                        R.string.capture_detail_focus,
+                        meta?.lensFocusDistanceDiopters?.let { String.format(java.util.Locale.US, "%.3f diopters", it) } ?: notReported
+                    ),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    stringResource(
+                        R.string.capture_detail_3a_states,
+                        meta?.aeState ?: notReported,
+                        meta?.afState ?: notReported,
+                        meta?.awbState ?: notReported
+                    ),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                meta?.colorCorrectionGainsRgbg?.let { g ->
+                    Text(
+                        stringResource(
+                            R.string.capture_detail_gains,
+                            g.joinToString(", ") { String.format(java.util.Locale.US, "%.2f", it) }
+                        ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
+            }
+        }
+    )
+}
+
+@Composable
+internal fun lensRoleLabel(role: InferredLensRole?): String = when (role) {
+    InferredLensRole.LOGICAL_REAR -> stringResource(R.string.lens_logical_rear)
+    InferredLensRole.MAIN -> stringResource(R.string.lens_main)
+    InferredLensRole.ULTRA_WIDE -> stringResource(R.string.lens_ultra_wide)
+    InferredLensRole.TELEPHOTO -> stringResource(R.string.lens_telephoto)
+    InferredLensRole.FRONT -> stringResource(R.string.lens_front)
+    InferredLensRole.EXTERNAL -> stringResource(R.string.lens_external)
+    InferredLensRole.AUXILIARY -> stringResource(R.string.lens_auxiliary)
+    InferredLensRole.UNKNOWN, null -> stringResource(R.string.lens_unknown)
+}

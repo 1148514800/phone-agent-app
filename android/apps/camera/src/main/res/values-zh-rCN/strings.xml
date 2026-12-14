@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PAOS AI 相机</string>
+
+    <!-- 顶部栏与导航 -->
+    <string name="camera_diagnostics_title">相机能力诊断</string>
+    <string name="action_open_diagnostics">相机能力诊断</string>
+    <string name="action_language">语言</string>
+    <string name="action_back">返回</string>
+    <string name="action_rescan">重新扫描</string>
+    <string name="action_retry">重试</string>
+    <string name="action_flip_camera">切换前后镜头</string>
+    <string name="action_shutter">拍照</string>
+    <string name="action_close">关闭</string>
+
+    <!-- 权限与状态 -->
+    <string name="perm_camera_title">需要相机权限</string>
+    <string name="perm_camera_rationale">PAOS AI 相机仅在设备本地使用 Android Camera2 实现实时取景、JPEG 拍照与硬件能力诊断，不会上传任何照片。</string>
+    <string name="perm_camera_grant_btn">授予相机权限</string>
+    <string name="perm_camera_denied_hint">相机权限已被拒绝。请前往系统设置开启权限，或点击下方按钮重试。</string>
+    <string name="perm_open_settings">前往应用设置</string>
+    <string name="perm_storage_legacy_needed">Android 8–9 需要存储权限才能将照片保存至系统相册。</string>
+
+    <string name="status_opening_camera">正在开启相机…</string>
+    <string name="status_scanning_cameras">正在探测 Camera2 硬件能力…</string>
+    <string name="status_no_camera_title">未发现可用相机</string>
+    <string name="status_no_camera_body">当前设备未暴露可用的 Camera2 设备，可进入“相机能力诊断”查看扫描详情。</string>
+    <string name="status_camera_error_title">相机不可用</string>
+    <string name="status_capturing">正在拍摄…</string>
+    <string name="status_photo_saved">已保存至 Pictures/PAOS AI Camera（%1$s）</string>
+    <string name="status_photo_save_failed">照片保存失败：%1$s</string>
+
+    <!-- 镜头名称 -->
+    <string name="lens_logical_rear">后置多摄</string>
+    <string name="lens_main">主摄</string>
+    <string name="lens_ultra_wide">超广角</string>
+    <string name="lens_telephoto">长焦</string>
+    <string name="lens_front">前置</string>
+    <string name="lens_external">外接</string>
+    <string name="lens_auxiliary">副摄</string>
+    <string name="lens_unknown">镜头</string>
+    <string name="camera_id_badge">ID %1$s</string>
+    <string name="camera_header_summary">%1$s（ID %2$s）• %3$s</string>
+    <string name="auto_3a_badge">自动 3A（v0.1）</string>
+
+    <!-- 拍摄元数据弹窗 -->
+    <string name="capture_detail_title">最近拍摄照片</string>
+    <string name="capture_detail_file">文件：%1$s</string>
+    <string name="capture_detail_resolution">分辨率：%1$d × %2$d（方向 %3$d°）</string>
+    <string name="capture_detail_camera">相机 ID：%1$s</string>
+    <string name="capture_detail_exposure">实际快门：%1$s</string>
+    <string name="capture_detail_iso">实际 ISO：%1$s</string>
+    <string name="capture_detail_focus">实际对焦距离：%1$s</string>
+    <string name="capture_detail_3a_states">AE：%1$s • AF：%2$s • AWB：%3$s</string>
+    <string name="capture_detail_gains">色彩增益（R,G,G,B）：%1$s</string>
+    <string name="value_not_reported">设备未上报</string>
+
+    <!-- 诊断页面 -->
+    <string name="diag_device_section">设备信息</string>
+    <string name="diag_device_model">机型：%1$s（%2$s / %3$s）</string>
+    <string name="diag_device_product">代号 / 产品：%1$s / %2$s</string>
+    <string name="diag_device_os">Android %1$s（SDK %2$d）</string>
+    <string name="diag_device_build">系统版本：%1$s（%2$s）</string>
+    <string name="diag_privacy_notice">仅本地离线探测：不读取 IMEI、序列号或 Android ID，不包含也不上传任何照片。</string>
+
+    <string name="diag_summary_section">扫描摘要</string>
+    <string name="diag_accessible_cameras">可访问 Camera ID：%1$d 个（默认：%2$s）</string>
+    <string name="diag_copy_json">复制 JSON</string>
+    <string name="diag_share_json">导出 / 分享 JSON</string>
+    <string name="diag_copied_toast">能力报告 JSON 已复制到剪贴板。</string>
+    <string name="diag_export_failed">导出 JSON 报告失败：%1$s</string>
+    <string name="diag_share_chooser_title">分享相机硬件能力报告（JSON）</string>
+
+    <string name="diag_camera_card_title">Camera ID %1$s • %2$s</string>
+    <string name="diag_hardware_level">硬件级别：%1$s</string>
+    <string name="diag_facing_orientation">朝向：%1$s • 传感器：%2$d° • 闪光灯：%3$s</string>
+    <string name="diag_sensor_array">像素阵列：%1$s • 有效阵列：%2$s</string>
+    <string name="diag_logical_camera">逻辑多摄：关联物理镜头 ID [%1$s]</string>
+    <string name="diag_single_camera">单镜头（非逻辑多摄）</string>
+
+    <string name="diag_cap_manual_shutter">手动快门</string>
+    <string name="diag_cap_manual_iso">手动 ISO</string>
+    <string name="diag_cap_manual_focus">手动对焦</string>
+    <string name="diag_cap_manual_wb">手动白平衡参数</string>
+    <string name="diag_supported">支持</string>
+    <string name="diag_unsupported">不支持</string>
+    <string name="diag_yes">是</string>
+    <string name="diag_no">否</string>
+
+    <string name="diag_exposure_section">曝光与 ISO</string>
+    <string name="diag_shutter_range">快门范围：%1$s</string>
+    <string name="diag_iso_range">ISO 范围：%1$s</string>
+    <string name="diag_ae_modes">AE 模式：%1$s（曝光补偿 %2$s）</string>
+
+    <string name="diag_focus_section">对焦能力</string>
+    <string name="diag_focus_modes">AF 模式：%1$s</string>
+    <string name="diag_focus_distance">最近对焦：%1$s • 超焦距：%2$s • 可变焦距：%3$s</string>
+
+    <string name="diag_wb_section">白平衡与色彩</string>
+    <string name="diag_wb_modes">AWB 模式：%1$s • AWB OFF：%2$s • 手动后处理：%3$s</string>
+
+    <string name="diag_lens_section">镜头光学参数</string>
+    <string name="diag_lens_optics">焦距：%1$s • 光圈：%2$s • 光学防抖：%3$s</string>
+
+    <string name="diag_outputs_section">图片输出能力</string>
+    <string name="diag_jpeg_summary">标准 JPEG（%1$d 档，最大 %2$s，默认选用 %3$s）</string>
+    <string name="diag_yuv_summary">YUV_420_888（%1$d 档，最大 %2$s）</string>
+    <string name="diag_highres_summary">高分辨率 JPEG（%1$d 档，最大 %2$s）</string>
+    <string name="diag_preview_summary">推荐预览：%1$s（预览/JPEG 兼容：%2$s）</string>
+    <string name="diag_keys_summary">可用键 — Request：%1$d • Result：%2$d • Characteristics：%3$d</string>
+
+    <string name="diag_physical_section">物理子镜头（%1$d 个）</string>
+    <string name="diag_physical_line">物理 ID %1$s • 焦距 %2$s • 光圈 %3$s • 手动[快门:%4$s ISO:%5$s 对焦:%6$s 白平衡:%7$s]</string>
+    <string name="diag_limitations_section">异常与限制说明</string>
+    <string name="diag_query_error">查询异常：%1$s</string>
+    <string name="diag_no_cameras_in_report">扫描期间未检测到任何 Camera2 设备。</string>
+</resources>

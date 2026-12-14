@@ -269,6 +269,22 @@ Goal: Shift R&D focus from autonomous-agent infrastructure scaffolding to measur
 
 ---
 
+## PAOS AI Camera 0.1 (`com.paos.camera`, `v0.1.0`, code 1) — Camera2 Foundation & Hardware Capability Probe — EMULATOR & STATIC PASS / XIAOMI 15 PRO REAL-DEVICE `PENDING`
+
+Goal: Establish a standalone offline Android Camera2 application (`android/apps/camera/`) with hardware capability probing, live viewfinder, standard JPEG gallery capture, and JSON diagnostics export — laying a verified hardware foundation before Phase 0.2 manual controls or future multimodal AI integration.
+
+- **Standalone Offline Module (`android/apps/camera`, `com.paos.camera`, `v0.1.0`, `versionCode = 1`)**:
+  - Uses Jetpack Compose Material 3 + `:android:app-locale` (`Follow System / 简体中文 / English`) and PAOS dev signing under `PAOS_ENV_ROOT`; **zero `INTERNET`, `RECORD_AUDIO`, `READ_MEDIA_*`, `LOCATION`, `QUERY_ALL_PACKAGES`, or Accessibility permissions** (only `CAMERA` + API <= 28 `WRITE_EXTERNAL_STORAGE`), `allowBackup = false`, zero AI / AAP dependencies.
+  - **`CameraCapabilityScanner` & `CameraCapabilityEvaluator`**: Scans all accessible `CameraManager.cameraIdList` without hardcoded Camera IDs, isolates per-lens query errors, separates logical multi-cameras from nested `physicalCameraIds`, strictly evaluates `MANUAL_SENSOR` (shutter/ISO), focus (`minimumFocusDistance > 0`), and `MANUAL_POST_PROCESSING` (white balance color-correction keys), collects non-PII `DeviceBuildInfo`, and exports pure JSON via clipboard or `FileProvider` Share Intent.
+  - **`Camera2Controller` & `RealCamera2Backend`**: Dedicated `HandlerThread`, generation-guarded `CameraDevice`/`CameraCaptureSession`/`ImageReader` lifecycle, aspect-ratio-correct Compose `TextureView`, automatic 3A (`CONTROL_MODE_AUTO`, never `AE_OFF`), real `CaptureResult` telemetry observation, standard JPEG still capture with `JPEG_ORIENTATION`, and `MediaStore` `Pictures/PAOS AI Camera` saving with `IS_PENDING` and automatic cleanup on failure.
+- **Verification Status**:
+  - **Static & Build**: PASS (`camera-debug.apk` built cleanly; `aapt2 dump permissions` audit verified).
+  - **JVM Tests**: `11/11` AI Camera JVM tests PASS; `288/288` total executed PAOS JVM tests across 17 modules PASS (`0` regressions).
+  - **Dedicated PAOS Emulator Instrumented Tests (Fake Camera Provider + Real MediaStore)**: `6/6` PASS (`8.165s`, Xiaomi 15 Pro untouched).
+  - **Xiaomi 15 Pro (HyperOS 4.0.5.0) Real-Device Validation**: **`PENDING`** — awaiting user manual installation and exported JSON capability report (see [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md) and [`docs/AI_CAMERA_0_1_REPORT.md`](AI_CAMERA_0_1_REPORT.md)).
+
+---
+
 ## Phase 4 (Planned) — Ecosystem Tooling, MCP Adapter & Advanced Capabilities
 
 Entry Criteria:

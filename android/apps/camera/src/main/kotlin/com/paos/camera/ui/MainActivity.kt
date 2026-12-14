@@ -1,0 +1,225 @@
+package com.paos.camera.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.OrientationEventListener
+import android.view.Surface
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.paos.camera.CameraApplication
+import com.paos.camera.R
+import com.paos.locale.AppLocaleManager
+import com.paos.locale.LanguagePickerDialog
+
+class MainActivity : AppCompatActivity() {
+
+    private var orientationListener: OrientationEventListener? = null
+    private val deviceRotationDegrees = mutableIntStateOf(0)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        orientationListener = object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val snapped = when {
+                    orientation >= 315 || orientation < 45 -> 0
+                    orientation in 45..134 -> 90
+                    orientation in 135..224 -> 180
+                    else -> 270
+                }
+                deviceRotationDegrees.intValue = snapped
+            }
+        }
+
+        val app = application as CameraApplication
+
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                val controller = app.cameraController
+                val uiState by controller.uiState.collectAsState()
+                val lifecycleOwner = LocalLifecycleOwner.current
+
+                var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+                var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+                var selectedLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
+                var pendingCaptureAfterLegacyStorage by remember { mutableStateOf(false) }
+
+                val cameraPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    controller.onPermissionChanged(granted = granted, deniedExplicitly = !granted)
+                }
+
+                val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted && pendingCaptureAfterLegacyStorage) {
+                        pendingCaptureAfterLegacyStorage = false
+                        controller.capturePhoto(deviceRotationDegrees.intValue)
+                    } else {
+                        pendingCaptureAfterLegacyStorage = false
+                        if (!granted) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                getString(R.string.perm_storage_legacy_needed),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+
+                // Sync permission state on initial launch & request CAMERA permission automatically if not granted
+                LaunchedEffect(Unit) {
+                    val granted = hasCameraPermission()
+                    controller.onPermissionChanged(granted = granted, deniedExplicitly = false)
+                    if (!granted && app.autoRequestCameraPermissionOnLaunch) {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                }
+
+                // Lifecycle hook: strictly release Camera2 resources in ON_STOP and restore in ON_START
+                DisposableEffect(lifecycleOwner, controller) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_START -> {
+                                orientationListener?.enable()
+                                val granted = hasCameraPermission()
+                                controller.onPermissionChanged(granted = granted, deniedExplicitly = false)
+                                controller.onForegroundStarted()
+                            }
+                            Lifecycle.Event.ON_STOP -> {
+                                orientationListener?.disable()
+                                controller.onForegroundStopped()
+                            }
+                            else -> Unit
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                        orientationListener?.disable()
+                    }
+                }
+
+                val displayRotation = remember(resources.configuration.orientation) {
+                    currentDisplayRotation()
+                }
+
+                if (showDiagnostics) {
+                    CameraDiagnosticsScreen(
+                        report = uiState.deviceReport,
+                        onBack = { showDiagnostics = false },
+                        onRescan = { controller.scanCapabilities(autoOpenIfReady = false) },
+                        onOpenLanguagePicker = {
+                            selectedLanguage = AppLocaleManager.currentOption()
+                            showLanguageDialog = true
+                        }
+                    )
+                } else {
+                    CameraScreen(
+                        uiState = uiState,
+                        displayRotation = displayRotation,
+                        onRequestPermission = {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        },
+                        onOpenAppSettings = {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", packageName, null)
+                            }
+                            startActivity(intent)
+                        },
+                        onSurfaceAvailable = { surfaceTexture ->
+                            controller.onSurfaceAvailable(surfaceTexture)
+                        },
+                        onSurfaceDestroyed = {
+                            controller.onSurfaceDestroyed()
+                        },
+                        onSelectCamera = { cameraId ->
+                            controller.selectCamera(cameraId)
+                        },
+                        onFlipCamera = {
+                            controller.flipFrontBack()
+                        },
+                        onCapture = {
+                            if (needsLegacyStoragePermission()) {
+                                pendingCaptureAfterLegacyStorage = true
+                                legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            } else {
+                                controller.capturePhoto(deviceRotationDegrees.intValue)
+                            }
+                        },
+                        onRetry = {
+                            controller.retryOpen()
+                        },
+                        onOpenDiagnostics = {
+                            if (uiState.deviceReport == null) {
+                                controller.scanCapabilities(autoOpenIfReady = false)
+                            }
+                            showDiagnostics = true
+                        },
+                        onOpenLanguagePicker = {
+                            selectedLanguage = AppLocaleManager.currentOption()
+                            showLanguageDialog = true
+                        },
+                        onClearBanner = {
+                            controller.clearStatusBanner()
+                        }
+                    )
+                }
+
+                if (showLanguageDialog) {
+                    LanguagePickerDialog(
+                        selected = selectedLanguage,
+                        onSelect = { option ->
+                            selectedLanguage = option
+                            AppLocaleManager.applyOption(option)
+                        },
+                        onDismiss = { showLanguageDialog = false }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun hasCameraPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun needsLegacyStoragePermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return false
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) != PackageManager.PERMISSION_GRANTED
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentDisplayRotation(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        display?.rotation ?: Surface.ROTATION_0
+    } else {
+        windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
+    }
+}

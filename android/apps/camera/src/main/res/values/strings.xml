@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PAOS AI Camera</string>
+
+    <!-- Top bar & navigation -->
+    <string name="camera_diagnostics_title">Camera Diagnostics</string>
+    <string name="action_open_diagnostics">Camera Diagnostics</string>
+    <string name="action_language">Language</string>
+    <string name="action_back">Back</string>
+    <string name="action_rescan">Rescan</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_flip_camera">Switch front/rear camera</string>
+    <string name="action_shutter">Capture photo</string>
+    <string name="action_close">Close</string>
+
+    <!-- Permission & status states -->
+    <string name="perm_camera_title">Camera Access Required</string>
+    <string name="perm_camera_rationale">PAOS AI Camera uses Android Camera2 strictly on-device for live preview, JPEG capture, and hardware capability diagnostics. No images are uploaded.</string>
+    <string name="perm_camera_grant_btn">Grant Camera Permission</string>
+    <string name="perm_camera_denied_hint">Camera permission was denied. Grant permission in system settings or tap below to retry.</string>
+    <string name="perm_open_settings">Open App Settings</string>
+    <string name="perm_storage_legacy_needed">Storage permission is required on Android 8–9 to save photos to the gallery.</string>
+
+    <string name="status_opening_camera">Opening camera…</string>
+    <string name="status_scanning_cameras">Scanning Camera2 capabilities…</string>
+    <string name="status_no_camera_title">No Accessible Camera Found</string>
+    <string name="status_no_camera_body">This device did not expose any usable Camera2 devices. Open Camera Diagnostics to inspect scan details.</string>
+    <string name="status_camera_error_title">Camera Unavailable</string>
+    <string name="status_capturing">Capturing…</string>
+    <string name="status_photo_saved">Saved to Pictures/PAOS AI Camera (%1$s)</string>
+    <string name="status_photo_save_failed">Failed to save photo: %1$s</string>
+
+    <!-- Lens / camera labels -->
+    <string name="lens_logical_rear">Rear Multi</string>
+    <string name="lens_main">Main</string>
+    <string name="lens_ultra_wide">Ultra-Wide</string>
+    <string name="lens_telephoto">Telephoto</string>
+    <string name="lens_front">Front</string>
+    <string name="lens_external">External</string>
+    <string name="lens_auxiliary">Auxiliary</string>
+    <string name="lens_unknown">Camera</string>
+    <string name="camera_id_badge">ID %1$s</string>
+    <string name="camera_header_summary">%1$s (ID %2$s) • %3$s</string>
+    <string name="auto_3a_badge">Auto 3A (v0.1)</string>
+
+    <!-- Capture metadata dialog -->
+    <string name="capture_detail_title">Last Captured Photo</string>
+    <string name="capture_detail_file">File: %1$s</string>
+    <string name="capture_detail_resolution">Resolution: %1$d × %2$d (orientation %3$d°)</string>
+    <string name="capture_detail_camera">Camera ID: %1$s</string>
+    <string name="capture_detail_exposure">Observed Shutter: %1$s</string>
+    <string name="capture_detail_iso">Observed ISO: %1$s</string>
+    <string name="capture_detail_focus">Observed Focus Distance: %1$s</string>
+    <string name="capture_detail_3a_states">AE: %1$s • AF: %2$s • AWB: %3$s</string>
+    <string name="capture_detail_gains">Color Gains (R,G,G,B): %1$s</string>
+    <string name="value_not_reported">Not reported</string>
+
+    <!-- Diagnostics screen -->
+    <string name="diag_device_section">Device Information</string>
+    <string name="diag_device_model">Model: %1$s (%2$s / %3$s)</string>
+    <string name="diag_device_product">Device / Product: %1$s / %2$s</string>
+    <string name="diag_device_os">Android %1$s (SDK %2$d)</string>
+    <string name="diag_device_build">Build: %1$s (%2$s)</string>
+    <string name="diag_privacy_notice">Offline probe only: no IMEI, serial number, Android ID, or photos are collected or uploaded.</string>
+
+    <string name="diag_summary_section">Scan Summary</string>
+    <string name="diag_accessible_cameras">Accessible Camera IDs: %1$d (Default: %2$s)</string>
+    <string name="diag_copy_json">Copy JSON</string>
+    <string name="diag_share_json">Export / Share JSON</string>
+    <string name="diag_copied_toast">Capability report JSON copied to clipboard.</string>
+    <string name="diag_export_failed">Failed to export JSON report: %1$s</string>
+    <string name="diag_share_chooser_title">Share Camera Capability Report (JSON)</string>
+
+    <string name="diag_camera_card_title">Camera ID %1$s • %2$s</string>
+    <string name="diag_hardware_level">Hardware Level: %1$s</string>
+    <string name="diag_facing_orientation">Facing: %1$s • Sensor: %2$d° • Flash: %3$s</string>
+    <string name="diag_sensor_array">Pixel Array: %1$s • Active Array: %2$s</string>
+    <string name="diag_logical_camera">Logical Multi-Camera: Physical IDs [%1$s]</string>
+    <string name="diag_single_camera">Single Camera (non-logical)</string>
+
+    <string name="diag_cap_manual_shutter">Manual Shutter</string>
+    <string name="diag_cap_manual_iso">Manual ISO</string>
+    <string name="diag_cap_manual_focus">Manual Focus</string>
+    <string name="diag_cap_manual_wb">Manual WB Params</string>
+    <string name="diag_supported">Supported</string>
+    <string name="diag_unsupported">Unsupported</string>
+    <string name="diag_yes">Yes</string>
+    <string name="diag_no">No</string>
+
+    <string name="diag_exposure_section">Exposure &amp; ISO</string>
+    <string name="diag_shutter_range">Shutter Range: %1$s</string>
+    <string name="diag_iso_range">ISO Range: %1$s</string>
+    <string name="diag_ae_modes">AE Modes: %1$s (EV %2$s)</string>
+
+    <string name="diag_focus_section">Focus</string>
+    <string name="diag_focus_modes">AF Modes: %1$s</string>
+    <string name="diag_focus_distance">Min Focus: %1$s • Hyperfocal: %2$s • Variable: %3$s</string>
+
+    <string name="diag_wb_section">White Balance &amp; Color</string>
+    <string name="diag_wb_modes">AWB Modes: %1$s • AWB OFF: %2$s • Manual Post-Proc: %3$s</string>
+
+    <string name="diag_lens_section">Lens Optics</string>
+    <string name="diag_lens_optics">Focal: %1$s • Aperture: %2$s • OIS: %3$s</string>
+
+    <string name="diag_outputs_section">Image Outputs</string>
+    <string name="diag_jpeg_summary">Standard JPEG (%1$d sizes, max %2$s, selected %3$s)</string>
+    <string name="diag_yuv_summary">YUV_420_888 (%1$d sizes, max %2$s)</string>
+    <string name="diag_highres_summary">High-Res JPEG (%1$d sizes, max %2$s)</string>
+    <string name="diag_preview_summary">Recommended Preview: %1$s (Compatible: %2$s)</string>
+    <string name="diag_keys_summary">Keys — Request: %1$d • Result: %2$d • Characteristics: %3$d</string>
+
+    <string name="diag_physical_section">Physical Sub-Cameras (%1$d)</string>
+    <string name="diag_physical_line">Physical ID %1$s • Focal %2$s • Aperture %3$s • Manual[S:%4$s I:%5$s F:%6$s WB:%7$s]</string>
+    <string name="diag_limitations_section">Errors &amp; Limitations</string>
+    <string name="diag_query_error">Query Error: %1$s</string>
+    <string name="diag_no_cameras_in_report">No Camera2 devices detected during scan.</string>
+</resources>

@@ -6,6 +6,7 @@ This guide explains how to install, upgrade, configure, and use **PAOS (Personal
 - **PAOS Notes** (`com.paos.notes`, `v0.1.4`, `versionCode=5`) — Standalone offline notes app with read/write/delete AAP tools.
 - **PAOS Todo** (`com.paos.todo`, `v0.1.3`, `versionCode=4`) — Standalone offline task list app with read/write/delete AAP tools.
 - **PAOS Calendar** (`com.paos.calendar`, `v0.1.3`, `versionCode=4`) — Standalone offline calendar app with conflict-safe read/write/delete AAP tools.
+- **PAOS AI Camera** (`com.paos.camera`, `v0.1.0`, `versionCode=1`, optional standalone companion) — Offline Camera2 viewfinder, JPEG capture (`Pictures/PAOS AI Camera`), and Camera2 hardware capability diagnostics / JSON report exporter (see [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md)).
 
 For physical Android phone step-by-step self-acceptance, also see [`docs/DEVICE_ACCEPTANCE_GUIDE.md`](DEVICE_ACCEPTANCE_GUIDE.md).
 
