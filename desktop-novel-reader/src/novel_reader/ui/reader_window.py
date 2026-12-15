@@ -37,20 +37,31 @@ RESIZE_MARGIN = 6
 class BookLoadWorker(QThread):
     """Background worker thread for decoding large TXT novels and parsing chapters."""
 
-    loaded = Signal(object, int)  # BookDocument, initial_offset
-    failed = Signal(str, str)  # file_path, error_message
+    loaded = Signal(int, object, int)  # request_id, BookDocument, initial_offset
+    failed = Signal(int, str, str)  # request_id, file_path, error_message
 
-    def __init__(self, file_path: str, initial_offset: int = 0, parent=None) -> None:
+    def __init__(
+        self,
+        request_id: int,
+        file_path: str,
+        initial_offset: int = 0,
+        encoding_override: str = "auto",
+        parent=None,
+    ) -> None:
         super().__init__(parent)
+        self.request_id = request_id
         self._file_path = file_path
         self._initial_offset = initial_offset
+        self._encoding_override = encoding_override
 
     def run(self) -> None:
         try:
-            doc = load_book(self._file_path)
-            self.loaded.emit(doc, self._initial_offset)
+            doc = load_book(self._file_path, preferred_encoding=self._encoding_override)
+            if not self.isInterruptionRequested():
+                self.loaded.emit(self.request_id, doc, self._initial_offset)
         except Exception as exc:
-            self.failed.emit(self._file_path, str(exc))
+            if not self.isInterruptionRequested():
+                self.failed.emit(self.request_id, self._file_path, str(exc))
 
 
 class ReaderWindow(QWidget):
@@ -436,65 +447,56 @@ class ReaderWindow(QWidget):
         else:
             self.unsetCursor()
 
+    def _handle_pointer_event(self, event: QMouseEvent, allow_drag: bool) -> bool:
+        etype = event.type()
+        global_pos = event.globalPosition().toPoint()
+        local_pos = self.mapFromGlobal(global_pos)
+
+        if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            edges = self._edges_at(local_pos)
+            if edges:
+                self._start_resize(edges, global_pos)
+                return True
+            if allow_drag:
+                self._start_drag(global_pos)
+                return True
+        elif etype == QEvent.Type.MouseMove:
+            if self._resizing:
+                self._perform_resize(global_pos)
+                return True
+            if self._dragging:
+                self._perform_drag(global_pos)
+                return True
+            self._update_resize_cursor(self._edges_at(local_pos))
+        elif etype == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+            if self._dragging or self._resizing:
+                self._finish_drag_or_resize()
+                return True
+        return False
+
     def eventFilter(self, watched, event: QEvent) -> bool:
-        top_bar = getattr(self, "_top_bar", None)
-        title_label = getattr(self, "_title_label", None)
-        if watched is not None and watched in (top_bar, title_label):
-            etype = event.type()
-            if etype == QEvent.Type.MouseButtonPress:
-                mouse_ev = event
-                assert isinstance(mouse_ev, QMouseEvent)
-                if mouse_ev.button() == Qt.MouseButton.LeftButton:
-                    local_pos = self.mapFromGlobal(mouse_ev.globalPosition().toPoint())
-                    edges = self._edges_at(local_pos)
-                    if edges:
-                        self._start_resize(edges, mouse_ev.globalPosition().toPoint())
-                    else:
-                        self._start_drag(mouse_ev.globalPosition().toPoint())
-                    return True
-            elif etype == QEvent.Type.MouseMove:
-                mouse_ev = event
-                assert isinstance(mouse_ev, QMouseEvent)
-                if self._resizing:
-                    self._perform_resize(mouse_ev.globalPosition().toPoint())
-                    return True
-                if self._dragging:
-                    self._perform_drag(mouse_ev.globalPosition().toPoint())
-                    return True
-                local_pos = self.mapFromGlobal(mouse_ev.globalPosition().toPoint())
-                self._update_resize_cursor(self._edges_at(local_pos))
-            elif etype == QEvent.Type.MouseButtonRelease:
-                if self._dragging or self._resizing:
-                    self._finish_drag_or_resize()
-                    return True
+        if watched is not None and watched in (
+            getattr(self, "_top_bar", None),
+            getattr(self, "_title_label", None),
+        ):
+            if isinstance(event, QMouseEvent) and self._handle_pointer_event(event, allow_drag=True):
+                return True
         return super().eventFilter(watched, event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            pos = event.position().toPoint()
-            edges = self._edges_at(pos)
-            if edges:
-                self._start_resize(edges, event.globalPosition().toPoint())
-                event.accept()
-                return
+        if self._handle_pointer_event(event, allow_drag=False):
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        global_pos = event.globalPosition().toPoint()
-        if self._resizing:
-            self._perform_resize(global_pos)
+        if self._handle_pointer_event(event, allow_drag=False):
             event.accept()
             return
-        if self._dragging:
-            self._perform_drag(global_pos)
-            event.accept()
-            return
-        self._update_resize_cursor(self._edges_at(event.position().toPoint()))
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and (self._dragging or self._resizing):
-            self._finish_drag_or_resize()
+        if self._handle_pointer_event(event, allow_drag=False):
             event.accept()
             return
         super().mouseReleaseEvent(event)

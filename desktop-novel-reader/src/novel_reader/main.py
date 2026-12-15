@@ -1,4 +1,4 @@
-"""Application coordinator and entrypoint for Novel Reader v0.1."""
+"""Application coordinator and entrypoint for Novel Reader v0.1.1."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
+from novel_reader import __version__
 from novel_reader.hover_controller import HoverController
 from novel_reader.models import AppSettings, BookDocument, BookProgress, ReaderMode, WindowRect
 from novel_reader.platform import create_hotkey_manager, create_window_adapter
@@ -54,17 +55,14 @@ class NovelReaderApp(QObject):
         self.hotkey_manager = create_hotkey_manager()
         self.hotkey_results = []
 
-        # Validate saved window rect against current screens
         screens, primary = get_qt_screen_geometries()
         self._target_rect = ensure_rect_on_screens(self.settings.window_rect, screens, primary)
         self.settings.window_rect = self._target_rect
 
-        # Main reader window
         self.window = ReaderWindow(self.settings)
         self.window.apply_window_rect(self._target_rect)
         self.window_adapter.configure_reader_window(self.window)
 
-        # Hover controller + 30ms QTimer
         self.hover = HoverController(
             get_cursor_pos=self._cursor_pos,
             show_window=self._show_reader,
@@ -87,7 +85,10 @@ class NovelReaderApp(QObject):
         self._peek_timer.setSingleShot(True)
         self._peek_timer.timeout.connect(lambda: self.hover.release_lock("peek"))
 
-        self._load_worker: BookLoadWorker | None = None
+        # Monotonic generation counter & worker registry prevent concurrent load races
+        self._load_generation: int = 0
+        self._active_workers: set[BookLoadWorker] = set()
+        self._shutdown_done: bool = False
         self._settings_dialog: SettingsDialog | None = None
         self.tray: ReaderTray | None = None
 
@@ -104,11 +105,9 @@ class NovelReaderApp(QObject):
         if enable_tray:
             self._setup_tray()
 
-        # Apply initial visibility based on mode
         self.hover.evaluate()
         self._poll_timer.start()
 
-        # Restore last book or CLI-provided book
         book_to_open = initial_book or self.settings.last_book_path
         if book_to_open and Path(book_to_open).is_file():
             self.open_book(book_to_open)
@@ -120,8 +119,8 @@ class NovelReaderApp(QObject):
         return pos.x(), pos.y()
 
     def _show_reader(self) -> None:
-        # Ensure window always reappears at the exact authoritative rect
-        self.window.apply_window_rect(self._target_rect)
+        if self.window.current_window_rect() != self._target_rect:
+            self.window.apply_window_rect(self._target_rect)
         self.window_adapter.show_without_activating(self.window)
 
     def _hide_reader(self) -> None:
@@ -150,6 +149,7 @@ class NovelReaderApp(QObject):
         self.tray.modeSelected.connect(self.set_mode)
         self.tray.importRequested.connect(self.prompt_import_book)
         self.tray.recentBookSelected.connect(self.open_book)
+        self.tray.encodingSelected.connect(self.set_book_encoding)
         self.tray.peekRequested.connect(self.peek_window)
         self.tray.resetPositionRequested.connect(self.reset_window_position)
         self.tray.settingsRequested.connect(self.open_settings)
@@ -167,21 +167,18 @@ class NovelReaderApp(QObject):
         self._schedule_save()
 
     def toggle_pause_mode(self) -> None:
-        if self.settings.mode == ReaderMode.PAUSED:
-            self.set_mode(ReaderMode.HOVER)
-        else:
-            self.set_mode(ReaderMode.PAUSED)
+        self.set_mode(
+            ReaderMode.HOVER if self.settings.mode == ReaderMode.PAUSED else ReaderMode.PAUSED
+        )
 
     def toggle_pin_mode(self) -> None:
-        if self.settings.mode == ReaderMode.PINNED:
-            self.set_mode(ReaderMode.HOVER)
-        else:
-            self.set_mode(ReaderMode.PINNED)
+        self.set_mode(
+            ReaderMode.HOVER if self.settings.mode == ReaderMode.PINNED else ReaderMode.PINNED
+        )
 
     def cycle_mode(self) -> None:
-        order = [ReaderMode.HOVER, ReaderMode.PINNED, ReaderMode.PAUSED]
-        idx = order.index(self.settings.mode)
-        self.set_mode(order[(idx + 1) % len(order)])
+        order = (ReaderMode.HOVER, ReaderMode.PINNED, ReaderMode.PAUSED)
+        self.set_mode(order[(order.index(self.settings.mode) + 1) % len(order)])
 
     def peek_window(self, duration_ms: int = 2000) -> None:
         if self.settings.mode == ReaderMode.PAUSED:
@@ -235,26 +232,77 @@ class NovelReaderApp(QObject):
         if file_path:
             self.open_book(file_path)
 
-    def open_book(self, file_path: str) -> None:
+    def open_book(
+        self,
+        file_path: str,
+        encoding_override: str | None = None,
+        initial_offset: int | None = None,
+    ) -> None:
         resolved = str(Path(file_path).expanduser().resolve())
         if not Path(resolved).is_file():
             logger.warning("Book file not found: %s", resolved)
             return
 
-        if self._load_worker is not None and self._load_worker.isRunning():
-            self._load_worker.wait(500)
-
         saved = self.settings.books.get(resolved)
-        initial_offset = saved.char_offset if saved is not None else 0
+        offset = (
+            initial_offset
+            if initial_offset is not None
+            else (saved.char_offset if saved is not None else 0)
+        )
+        enc_pref = (
+            encoding_override
+            if encoding_override is not None
+            else (saved.encoding_override if saved is not None else "auto")
+        )
+
+        # Invalidate any older in-flight load workers without blocking the UI thread
+        self._load_generation += 1
+        request_id = self._load_generation
+        for old_worker in list(self._active_workers):
+            old_worker.requestInterruption()
+
         self.window.set_loading_state(Path(resolved).stem)
 
-        worker = BookLoadWorker(resolved, initial_offset=initial_offset, parent=self)
+        worker = BookLoadWorker(
+            request_id=request_id,
+            file_path=resolved,
+            initial_offset=offset,
+            encoding_override=enc_pref or "auto",
+            parent=self,
+        )
+        self._active_workers.add(worker)
         worker.loaded.connect(self._on_book_loaded)
         worker.failed.connect(self._on_book_load_failed)
-        self._load_worker = worker
+        worker.finished.connect(lambda w=worker: self._cleanup_worker(w))
         worker.start()
 
-    def _on_book_loaded(self, book: BookDocument, initial_offset: int) -> None:
+    def set_book_encoding(self, encoding_override: str) -> None:
+        """Reload the active book using a manual encoding (or 'auto') at current progress."""
+        pref = (encoding_override or "auto").strip().lower()
+        current_path = self.settings.last_book_path
+        if not current_path or not Path(current_path).is_file():
+            if self.tray is not None:
+                self.tray.update_encoding(pref)
+            return
+
+        bp = self.settings.books.get(current_path)
+        if bp is None:
+            bp = BookProgress(file_path=current_path, title=Path(current_path).stem)
+            self.settings.books[current_path] = bp
+        bp.encoding_override = pref
+        current_offset = self.window.text_view.current_char_offset()
+        bp.char_offset = current_offset
+        self._schedule_save()
+        self.open_book(current_path, encoding_override=pref, initial_offset=current_offset)
+
+    def _cleanup_worker(self, worker: BookLoadWorker) -> None:
+        self._active_workers.discard(worker)
+        worker.deleteLater()
+
+    def _on_book_loaded(self, request_id: int, book: BookDocument, initial_offset: int) -> None:
+        if request_id != self._load_generation:
+            return
+
         self.settings.last_book_path = book.file_path
         bp = self.settings.books.get(book.file_path)
         if bp is None:
@@ -270,9 +318,12 @@ class NovelReaderApp(QObject):
         self.window.set_book(book, initial_offset=bp.char_offset)
         if self.tray is not None:
             self.tray.update_recent_books(self.settings.books, self.settings.last_book_path)
+            self.tray.update_encoding(bp.encoding_override, bp.encoding)
         self._flush_state()
 
-    def _on_book_load_failed(self, file_path: str, error: str) -> None:
+    def _on_book_load_failed(self, request_id: int, file_path: str, error: str) -> None:
+        if request_id != self._load_generation:
+            return
         logger.error("Failed to open %s: %s", file_path, error)
         self.hover.acquire_lock("file_dialog")
         try:
@@ -298,9 +349,19 @@ class NovelReaderApp(QObject):
             self.window_adapter.activate_for_dialog(self._settings_dialog)
             return
 
+        bp = self.settings.books.get(self.settings.last_book_path)
+        enc_override = bp.encoding_override if bp is not None else "auto"
+        detected_enc = bp.encoding if bp is not None else ""
+
         self.hover.acquire_lock("settings")
-        dlg = SettingsDialog(self.settings, self.hotkey_results)
+        dlg = SettingsDialog(
+            self.settings,
+            self.hotkey_results,
+            current_encoding_override=enc_override,
+            detected_encoding=detected_enc,
+        )
         dlg.settingsChanged.connect(self._on_settings_changed)
+        dlg.encodingChanged.connect(self.set_book_encoding)
         dlg.finished.connect(self._on_settings_closed)
         self._settings_dialog = dlg
         dlg.show()
@@ -339,11 +400,26 @@ class NovelReaderApp(QObject):
         self.app.quit()
 
     def shutdown(self) -> None:
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
+        self._load_generation += 1  # Discard all pending worker completions
+
         self._poll_timer.stop()
         self._peek_timer.stop()
         self._save_timer.stop()
-        if self._load_worker is not None and self._load_worker.isRunning():
-            self._load_worker.wait(1000)
+
+        for worker in list(self._active_workers):
+            worker.requestInterruption()
+            try:
+                worker.loaded.disconnect()
+                worker.failed.disconnect()
+            except RuntimeError:
+                pass
+            if worker.isRunning():
+                worker.wait(5000)
+        self._active_workers.clear()
+
         self.hotkey_manager.unregister_all()
         if self.tray is not None:
             self.tray.hide()
@@ -351,7 +427,7 @@ class NovelReaderApp(QObject):
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Novel Reader v0.1 — 跨平台悬浮小说阅读器")
+    parser = argparse.ArgumentParser(description=f"Novel Reader v{__version__} — 跨平台悬浮小说阅读器")
     parser.add_argument("book", nargs="?", help="启动时打开的本地 TXT 小说路径")
     parser.add_argument("--config-dir", help="自定义配置与进度存储目录")
     parser.add_argument(
@@ -372,8 +448,6 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if sys.platform == "darwin":
-        # Prevent Qt from transforming a CLI-launched Python process into a
-        # foreground app that steals keyboard focus on launch or hover-show.
         os.environ.setdefault("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1")
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
@@ -381,9 +455,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     qt_app = QApplication(sys.argv)
     qt_app.setApplicationName("Novel Reader")
-    qt_app.setApplicationVersion("0.1.0")
+    qt_app.setApplicationVersion(__version__)
 
-    # Allow Ctrl+C clean exit when launched from terminal
     signal.signal(signal.SIGINT, lambda *_: qt_app.quit())
     sig_timer = QTimer()
     sig_timer.start(250)

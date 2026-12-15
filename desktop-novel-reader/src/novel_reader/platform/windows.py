@@ -1,4 +1,4 @@
-"""Windows platform adapter using Win32 ctypes (WS_EX_NOACTIVATE + RegisterHotKey).
+"""Windows platform adapter using 64-bit-safe Win32 ctypes (WS_EX_NOACTIVATE + RegisterHotKey).
 
 Does not use low-level keyboard hooks or require administrator privileges.
 """
@@ -6,7 +6,7 @@ Does not use low-level keyboard hooks or require administrator privileges.
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
+from ctypes import c_int, c_ssize_t, c_uint, c_void_p
 import logging
 from typing import Callable
 
@@ -20,16 +20,26 @@ from novel_reader.platform.base import (
 
 logger = logging.getLogger(__name__)
 
-# Win32 window style constants
+# Pointer-sized Win32 types (64-bit safe on x64 and 32-bit safe on x86)
+HWND = c_void_p
+LONG_PTR = c_ssize_t
+BOOL = c_int
+UINT = c_uint
+
+# Win32 window style & positioning constants
 _GWL_EXSTYLE = -20
 _WS_EX_TOOLWINDOW = 0x00000080
 _WS_EX_NOACTIVATE = 0x08000000
 
+_SW_HIDE = 0
 _SW_SHOWNOACTIVATE = 4
-_HWND_TOPMOST = -1
+
+_HWND_TOPMOST = c_void_p(-1)
 _SWP_NOSIZE = 0x0001
 _SWP_NOMOVE = 0x0002
+_SWP_NOZORDER = 0x0004
 _SWP_NOACTIVATE = 0x0010
+_SWP_FRAMECHANGED = 0x0020
 _SWP_SHOWWINDOW = 0x0040
 
 # Win32 hotkey constants
@@ -43,28 +53,100 @@ _VK_F = 0x46
 _VK_R = 0x52
 
 
-class WindowsWindowAdapter(PlatformWindowAdapter):
-    """Win32 adapter for focusless always-on-top display."""
+class _WIN32_POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
-    def __init__(self) -> None:
-        self._user32 = getattr(ctypes, "windll", None)
+
+class _WIN32_MSG(ctypes.Structure):
+    """64-bit-accurate Win32 MSG structure (WPARAM=c_size_t, LPARAM=c_ssize_t)."""
+
+    _fields_ = [
+        ("hwnd", HWND),
+        ("message", UINT),
+        ("wParam", ctypes.c_size_t),
+        ("lParam", ctypes.c_ssize_t),
+        ("time", ctypes.c_uint32),
+        ("pt", _WIN32_POINT),
+    ]
+
+
+def configure_user32_signatures(user32) -> tuple:
+    """Attach explicit 64-bit-safe argtypes/restype to Win32 user32 calls.
+
+    Returns (get_window_long_ptr, set_window_long_ptr) function handles.
+    """
+    is_64bit = ctypes.sizeof(c_void_p) == 8
+    get_long = (
+        getattr(user32, "GetWindowLongPtrW", None)
+        if is_64bit
+        else getattr(user32, "GetWindowLongW", None)
+    ) or getattr(user32, "GetWindowLongW")
+    set_long = (
+        getattr(user32, "SetWindowLongPtrW", None)
+        if is_64bit
+        else getattr(user32, "SetWindowLongW", None)
+    ) or getattr(user32, "SetWindowLongW")
+
+    get_long.argtypes = [HWND, c_int]
+    get_long.restype = LONG_PTR
+
+    set_long.argtypes = [HWND, c_int, LONG_PTR]
+    set_long.restype = LONG_PTR
+
+    user32.ShowWindow.argtypes = [HWND, c_int]
+    user32.ShowWindow.restype = BOOL
+
+    user32.SetWindowPos.argtypes = [HWND, HWND, c_int, c_int, c_int, c_int, UINT]
+    user32.SetWindowPos.restype = BOOL
+
+    user32.RegisterHotKey.argtypes = [HWND, c_int, UINT, UINT]
+    user32.RegisterHotKey.restype = BOOL
+
+    user32.UnregisterHotKey.argtypes = [HWND, c_int]
+    user32.UnregisterHotKey.restype = BOOL
+
+    return get_long, set_long
+
+
+def _load_user32():
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return None
+    return windll.user32
+
+
+class WindowsWindowAdapter(PlatformWindowAdapter):
+    """Win32 adapter for focusless always-on-top display and clean hiding."""
+
+    def __init__(self, user32=None) -> None:
+        self._user32 = user32 if user32 is not None else _load_user32()
+        self._get_long = None
+        self._set_long = None
         if self._user32 is not None:
-            self._user32 = self._user32.user32
+            self._get_long, self._set_long = configure_user32_signatures(self._user32)
 
     def configure_reader_window(self, widget) -> None:
         super().configure_reader_window(widget)
-        if self._user32 is None:
+        if self._user32 is None or self._get_long is None or self._set_long is None:
             return
         try:
-            hwnd = int(widget.winId())
-            if not hwnd:
+            hwnd_val = int(widget.winId())
+            if not hwnd_val:
                 return
-            get_long = getattr(self._user32, "GetWindowLongPtrW", self._user32.GetWindowLongW)
-            set_long = getattr(self._user32, "SetWindowLongPtrW", self._user32.SetWindowLongW)
-            ex_style = get_long(hwnd, _GWL_EXSTYLE)
+            hwnd = HWND(hwnd_val)
+            ex_style = int(self._get_long(hwnd, _GWL_EXSTYLE))
             desired = ex_style | _WS_EX_NOACTIVATE | _WS_EX_TOOLWINDOW
             if desired != ex_style:
-                set_long(hwnd, _GWL_EXSTYLE, desired)
+                self._set_long(hwnd, _GWL_EXSTYLE, desired)
+                self._user32.SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED,
+                )
         except Exception as exc:
             logger.warning("Failed to apply Win32 WS_EX_NOACTIVATE: %s", exc)
 
@@ -75,8 +157,9 @@ class WindowsWindowAdapter(PlatformWindowAdapter):
         if self._user32 is None:
             return
         try:
-            hwnd = int(widget.winId())
-            if hwnd:
+            hwnd_val = int(widget.winId())
+            if hwnd_val:
+                hwnd = HWND(hwnd_val)
                 self._user32.ShowWindow(hwnd, _SW_SHOWNOACTIVATE)
                 self._user32.SetWindowPos(
                     hwnd,
@@ -90,6 +173,16 @@ class WindowsWindowAdapter(PlatformWindowAdapter):
         except Exception as exc:
             logger.debug("Win32 show_without_activating failed: %s", exc)
 
+    def hide_window(self, widget) -> None:
+        if self._user32 is not None:
+            try:
+                hwnd_val = int(widget.winId())
+                if hwnd_val:
+                    self._user32.ShowWindow(HWND(hwnd_val), _SW_HIDE)
+            except Exception as exc:
+                logger.debug("Win32 SW_HIDE failed: %s", exc)
+        widget.hide()
+
 
 class _Win32HotkeyEventFilter(QAbstractNativeEventFilter):
     def __init__(self, callbacks: dict[int, Callable[[], None]]) -> None:
@@ -99,7 +192,7 @@ class _Win32HotkeyEventFilter(QAbstractNativeEventFilter):
     def nativeEventFilter(self, event_type, message):
         if event_type in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
             try:
-                msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
+                msg = ctypes.cast(int(message), ctypes.POINTER(_WIN32_MSG)).contents
                 if msg.message == _WM_HOTKEY:
                     cb = self._callbacks.get(int(msg.wParam))
                     if cb is not None:
@@ -111,12 +204,12 @@ class _Win32HotkeyEventFilter(QAbstractNativeEventFilter):
 
 
 class WindowsHotkeyManager(GlobalHotkeyManager):
-    """Global hotkey manager using Win32 RegisterHotKey."""
+    """Global hotkey manager using 64-bit-safe Win32 RegisterHotKey."""
 
-    def __init__(self) -> None:
-        self._user32 = getattr(ctypes, "windll", None)
+    def __init__(self, user32=None) -> None:
+        self._user32 = user32 if user32 is not None else _load_user32()
         if self._user32 is not None:
-            self._user32 = self._user32.user32
+            configure_user32_signatures(self._user32)
         self._registered_ids: list[int] = []
         self._callbacks: dict[int, Callable[[], None]] = {}
         self._filter: _Win32HotkeyEventFilter | None = None

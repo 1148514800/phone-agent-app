@@ -22,19 +22,22 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from novel_reader.models import AppSettings, THEME_PRESETS, default_font_family
+from novel_reader.models import AppSettings, ENCODING_OPTIONS, THEME_PRESETS, default_font_family
 from novel_reader.platform.base import HotkeyRegistrationResult
 
 
 class SettingsDialog(QDialog):
-    """Settings dialog for typography, colors, opacity, and hotkey status."""
+    """Settings dialog for typography, colors, opacity, encoding, and hotkey status."""
 
     settingsChanged = Signal(object)  # AppSettings
+    encodingChanged = Signal(str)  # encoding_override ("auto", "utf-8", "gb18030", ...)
 
     def __init__(
         self,
         settings: AppSettings,
         hotkey_results: list[HotkeyRegistrationResult],
+        current_encoding_override: str = "auto",
+        detected_encoding: str = "",
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -46,6 +49,8 @@ class SettingsDialog(QDialog):
 
         self._settings = deepcopy(settings)
         self._hotkey_results = hotkey_results
+        self._encoding_override = current_encoding_override or "auto"
+        self._detected_encoding = detected_encoding
         self._updating_ui = False
 
         self._build_ui()
@@ -112,6 +117,17 @@ class SettingsDialog(QDialog):
         self._poll_spin.valueChanged.connect(self._on_poll_changed)
         form.addRow("悬浮检测间隔：", self._poll_spin)
 
+        self._encoding_combo = QComboBox()
+        for code, label in ENCODING_OPTIONS:
+            display = (
+                f"{label}（当前：{self._detected_encoding}）"
+                if code == "auto" and self._detected_encoding
+                else label
+            )
+            self._encoding_combo.addItem(display, code)
+        self._encoding_combo.currentIndexChanged.connect(self._on_encoding_changed)
+        form.addRow("文本编码：", self._encoding_combo)
+
         root.addWidget(typo_group)
 
         # Hotkey status overview
@@ -156,6 +172,8 @@ class SettingsDialog(QDialog):
             self._opacity_slider.setValue(int(round(self._settings.opacity * 100)))
             self._opacity_label.setText(f"{int(round(self._settings.opacity * 100))}%")
             self._poll_spin.setValue(self._settings.poll_interval_ms)
+            enc_idx = self._encoding_combo.findData(self._encoding_override)
+            self._encoding_combo.setCurrentIndex(enc_idx if enc_idx >= 0 else 0)
 
             matched_idx = self._theme_combo.count() - 1
             for i, (_label, bg, fg) in enumerate(THEME_PRESETS):
@@ -244,6 +262,14 @@ class SettingsDialog(QDialog):
             return
         self._settings.poll_interval_ms = value
         self._emit_change()
+
+    def _on_encoding_changed(self, index: int) -> None:
+        if self._updating_ui:
+            return
+        code = self._encoding_combo.itemData(index)
+        if code:
+            self._encoding_override = str(code)
+            self.encodingChanged.emit(self._encoding_override)
 
     def _reset_defaults(self) -> None:
         self._settings.font_family = default_font_family()

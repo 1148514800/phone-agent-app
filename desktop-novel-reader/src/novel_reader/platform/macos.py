@@ -24,10 +24,7 @@ logger = logging.getLogger(__name__)
 # AppKit constants
 _NS_APPLICATION_ACTIVATION_POLICY_ACCESSORY = 1
 _NS_FLOATING_WINDOW_LEVEL = 3
-_NS_WINDOW_COLLECTION_CAN_JOIN_ALL_SPACES = 1 << 0
-_NS_WINDOW_COLLECTION_STATIONARY = 1 << 4
-_NS_WINDOW_COLLECTION_IGNORES_CYCLE = 1 << 6
-_NS_WINDOW_COLLECTION_FULLSCREEN_AUXILIARY = 1 << 8
+_NS_WINDOW_COLLECTION_BEHAVIOR = (1 << 0) | (1 << 6) | (1 << 8)  # AllSpaces | IgnoresCycle | FullScreenAux
 
 # Carbon HIToolbox constants
 _K_EVENT_CLASS_KEYBOARD = 0x6B657962  # 'keyb'
@@ -36,10 +33,7 @@ _K_EVENT_PARAM_DIRECT_OBJECT = 0x2D2D2D2D  # '----'
 _TYPE_EVENT_HOTKEY_ID = 0x686B6964  # 'hkid'
 _SIGNATURE_NVLR = 0x4E564C52  # 'NVLR'
 
-_OPTION_KEY = 1 << 11  # 2048
-_CONTROL_KEY = 1 << 12  # 4096
-
-# macOS virtual key codes (HIToolbox/Events.h)
+_MOD_CTRL_OPT = (1 << 12) | (1 << 11)
 _KVK_ANSI_P = 0x23
 _KVK_ANSI_F = 0x03
 _KVK_ANSI_R = 0x0F
@@ -63,13 +57,18 @@ class _ObjCRuntime:
         self.msg_bool_long = ctypes.CFUNCTYPE(c_bool, c_void_p, c_void_p, c_long)(msg_addr)
         self.msg_void_long = ctypes.CFUNCTYPE(None, c_void_p, c_void_p, c_long)(msg_addr)
         self.msg_void_ulong = ctypes.CFUNCTYPE(None, c_void_p, c_void_p, c_ulong)(msg_addr)
-        self.msg_bool_void = ctypes.CFUNCTYPE(c_bool, c_void_p, c_void_p)(msg_addr)
 
     def cls(self, name: bytes) -> int:
         return self._lib.objc_getClass(name)
 
     def sel(self, name: bytes) -> int:
         return self._lib.sel_registerName(name)
+
+    def shared_ns_app(self) -> int | None:
+        ns_app_cls = self.cls(b"NSApplication")
+        if not ns_app_cls:
+            return None
+        return self.msg_ptr(ns_app_cls, self.sel(b"sharedApplication")) or None
 
 
 _objc_instance: _ObjCRuntime | None = None
@@ -94,8 +93,7 @@ def _ns_window_for_widget(widget) -> int | None:
         win_id = int(widget.winId())
         if not win_id:
             return None
-        ns_win = objc.msg_ptr(c_void_p(win_id), objc.sel(b"window"))
-        return ns_win or None
+        return objc.msg_ptr(c_void_p(win_id), objc.sel(b"window")) or None
     except Exception as exc:
         logger.debug("Could not resolve NSWindow: %s", exc)
         return None
@@ -104,15 +102,15 @@ def _ns_window_for_widget(widget) -> int | None:
 class MacOSWindowAdapter(PlatformWindowAdapter):
     """macOS NSWindow adapter for non-activating, always-on-top hover display."""
 
+    def __init__(self) -> None:
+        self._configured_ns_window: int | None = None
+
     def configure_application(self) -> None:
         objc = _get_objc()
         if objc is None:
             return
         try:
-            ns_app_cls = objc.cls(b"NSApplication")
-            if not ns_app_cls:
-                return
-            ns_app = objc.msg_ptr(ns_app_cls, objc.sel(b"sharedApplication"))
+            ns_app = objc.shared_ns_app()
             if ns_app:
                 objc.msg_bool_long(
                     ns_app,
@@ -126,18 +124,16 @@ class MacOSWindowAdapter(PlatformWindowAdapter):
         super().configure_reader_window(widget)
         objc = _get_objc()
         ns_win = _ns_window_for_widget(widget)
-        if objc is None or not ns_win:
+        if objc is None or not ns_win or ns_win == self._configured_ns_window:
             return
         try:
             objc.msg_void_bool(ns_win, objc.sel(b"setHidesOnDeactivate:"), False)
             objc.msg_void_long(ns_win, objc.sel(b"setLevel:"), _NS_FLOATING_WINDOW_LEVEL)
-            behavior = (
-                _NS_WINDOW_COLLECTION_CAN_JOIN_ALL_SPACES
-                | _NS_WINDOW_COLLECTION_FULLSCREEN_AUXILIARY
-                | _NS_WINDOW_COLLECTION_IGNORES_CYCLE
+            objc.msg_void_ulong(
+                ns_win, objc.sel(b"setCollectionBehavior:"), _NS_WINDOW_COLLECTION_BEHAVIOR
             )
-            objc.msg_void_ulong(ns_win, objc.sel(b"setCollectionBehavior:"), behavior)
             objc.msg_void_bool(ns_win, objc.sel(b"setHasShadow:"), True)
+            self._configured_ns_window = ns_win
         except Exception as exc:
             logger.warning("Failed to configure NSWindow attributes: %s", exc)
 
@@ -167,8 +163,7 @@ class MacOSWindowAdapter(PlatformWindowAdapter):
         objc = _get_objc()
         if objc is not None:
             try:
-                ns_app_cls = objc.cls(b"NSApplication")
-                ns_app = objc.msg_ptr(ns_app_cls, objc.sel(b"sharedApplication"))
+                ns_app = objc.shared_ns_app()
                 if ns_app:
                     objc.msg_void_bool(ns_app, objc.sel(b"activateIgnoringOtherApps:"), True)
             except Exception as exc:
@@ -177,17 +172,11 @@ class MacOSWindowAdapter(PlatformWindowAdapter):
 
 
 class _EventTypeSpec(ctypes.Structure):
-    _fields_ = [
-        ("eventClass", c_uint32),
-        ("eventKind", c_uint32),
-    ]
+    _fields_ = [("eventClass", c_uint32), ("eventKind", c_uint32)]
 
 
 class _EventHotKeyID(ctypes.Structure):
-    _fields_ = [
-        ("signature", c_uint32),
-        ("id", c_uint32),
-    ]
+    _fields_ = [("signature", c_uint32), ("id", c_uint32)]
 
 
 _EVENT_HANDLER_FUNC = ctypes.CFUNCTYPE(c_int32, c_void_p, c_void_p, c_void_p)
@@ -212,7 +201,6 @@ class MacOSHotkeyManager(GlobalHotkeyManager):
             )
             lib.GetApplicationEventTarget.argtypes = []
             lib.GetApplicationEventTarget.restype = c_void_p
-
             lib.InstallEventHandler.argtypes = [
                 c_void_p,
                 _EVENT_HANDLER_FUNC,
@@ -222,7 +210,6 @@ class MacOSHotkeyManager(GlobalHotkeyManager):
                 ctypes.POINTER(c_void_p),
             ]
             lib.InstallEventHandler.restype = c_int32
-
             lib.RegisterEventHotKey.argtypes = [
                 c_uint32,
                 c_uint32,
@@ -232,7 +219,6 @@ class MacOSHotkeyManager(GlobalHotkeyManager):
                 ctypes.POINTER(c_void_p),
             ]
             lib.RegisterEventHotKey.restype = c_int32
-
             lib.GetEventParameter.argtypes = [
                 c_void_p,
                 c_uint32,
@@ -243,13 +229,10 @@ class MacOSHotkeyManager(GlobalHotkeyManager):
                 c_void_p,
             ]
             lib.GetEventParameter.restype = c_int32
-
             lib.UnregisterEventHotKey.argtypes = [c_void_p]
             lib.UnregisterEventHotKey.restype = c_int32
-
             lib.RemoveEventHandler.argtypes = [c_void_p]
             lib.RemoveEventHandler.restype = c_int32
-
             self._carbon = lib
             return True
         except Exception as exc:
@@ -264,15 +247,15 @@ class MacOSHotkeyManager(GlobalHotkeyManager):
     ) -> list[HotkeyRegistrationResult]:
         self.unregister_all()
         specs = [
-            (1, "toggle_pause", "Ctrl+Option+P", _KVK_ANSI_P, _CONTROL_KEY | _OPTION_KEY, on_toggle_pause),
-            (2, "toggle_pin", "Ctrl+Option+F", _KVK_ANSI_F, _CONTROL_KEY | _OPTION_KEY, on_toggle_pin),
-            (3, "cycle_mode", "Ctrl+Option+R", _KVK_ANSI_R, _CONTROL_KEY | _OPTION_KEY, on_cycle_mode),
+            (1, "toggle_pause", "Ctrl+Option+P", _KVK_ANSI_P, on_toggle_pause),
+            (2, "toggle_pin", "Ctrl+Option+F", _KVK_ANSI_F, on_toggle_pin),
+            (3, "cycle_mode", "Ctrl+Option+R", _KVK_ANSI_R, on_cycle_mode),
         ]
 
         if not self._load_carbon():
             return [
                 HotkeyRegistrationResult(action, label, False, "Carbon HIToolbox 不可用")
-                for _, action, label, _, _, _ in specs
+                for _, action, label, _, _ in specs
             ]
 
         assert self._carbon is not None
@@ -280,7 +263,7 @@ class MacOSHotkeyManager(GlobalHotkeyManager):
         if not target:
             return [
                 HotkeyRegistrationResult(action, label, False, "无法获取 macOS 事件目标")
-                for _, action, label, _, _, _ in specs
+                for _, action, label, _, _ in specs
             ]
 
         def _on_carbon_event(_next_handler, event_ref, _user_data) -> int:
@@ -313,17 +296,16 @@ class MacOSHotkeyManager(GlobalHotkeyManager):
         if status != 0:
             return [
                 HotkeyRegistrationResult(action, label, False, f"InstallEventHandler 失败 ({status})")
-                for _, action, label, _, _, _ in specs
+                for _, action, label, _, _ in specs
             ]
 
         results: list[HotkeyRegistrationResult] = []
-        for hk_num, action, label, vk, mods, cb in specs:
-            hk_id = _EventHotKeyID(_SIGNATURE_NVLR, hk_num)
+        for hk_num, action, label, vk, cb in specs:
             hk_ref = c_void_p()
             err = self._carbon.RegisterEventHotKey(
                 vk,
-                mods,
-                hk_id,
+                _MOD_CTRL_OPT,
+                _EventHotKeyID(_SIGNATURE_NVLR, hk_num),
                 target,
                 0,
                 ctypes.byref(hk_ref),

@@ -1,11 +1,13 @@
 """Smooth continuous-scroll text view supporting arbitrarily large TXT novels.
 
-Uses a newline-aligned sliding text window inside QTextEdit so even 20MB+ novels
-load instantaneously, scroll continuously across the entire book, preserve exact
-character offsets, and never freeze the UI thread.
+Uses a newline-aligned sliding text window inside QTextEdit with exact
+Python code-point <-> Qt UTF-16 code-unit index mapping so emojis and rare
+non-BMP CJK characters never cause chapter jump or reading progress drift.
 """
 
 from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
 
 from PySide6.QtCore import QPoint, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPalette, QTextBlockFormat, QTextCursor
@@ -13,17 +15,50 @@ from PySide6.QtWidgets import QFrame, QTextEdit
 
 from novel_reader.models import AppSettings, BookDocument
 
-# Windowing constants tuned for sub-15ms layout time in QTextEdit
 SINGLE_PASS_LIMIT = 64_000
 WINDOW_CHARS = 48_000
 SHIFT_STEP_CHARS = 20_000
 JUMP_BACK_CONTEXT = 6_000
 
 
+class Utf16IndexMapper:
+    """Exact O(log K) bijection between Python str indices and Qt UTF-16 positions.
+
+    Fast-paths to O(1) identity whenever the window contains only BMP characters.
+    """
+
+    def __init__(self, text: str = "") -> None:
+        self._py_len = len(text)
+        utf16_len = len(text.encode("utf-16-le")) >> 1
+        self._qt_len = utf16_len
+        if utf16_len == self._py_len:
+            self._astral_py: list[int] = []
+            self._astral_qt_ends: list[int] = []
+        else:
+            self._astral_py = [i for i, ch in enumerate(text) if ord(ch) > 0xFFFF]
+            self._astral_qt_ends = [p + idx + 1 for idx, p in enumerate(self._astral_py)]
+
+    @property
+    def has_surrogates(self) -> bool:
+        return bool(self._astral_py)
+
+    def py_to_qt(self, py_idx: int) -> int:
+        clamped = max(0, min(py_idx, self._py_len))
+        if not self._astral_py:
+            return clamped
+        return clamped + bisect_left(self._astral_py, clamped)
+
+    def qt_to_py(self, qt_idx: int) -> int:
+        clamped = max(0, min(qt_idx, self._qt_len))
+        if not self._astral_qt_ends:
+            return clamped
+        return clamped - bisect_right(self._astral_qt_ends, clamped)
+
+
 class NovelTextView(QTextEdit):
     """Read-only continuous scrolling text area with sliding-window large-file support."""
 
-    positionChanged = Signal(int)  # Global character offset at viewport top
+    positionChanged = Signal(int)  # Global Python character offset at viewport top
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -39,6 +74,7 @@ class NovelTextView(QTextEdit):
         self._book: BookDocument | None = None
         self._window_start: int = 0
         self._window_end: int = 0
+        self._index_mapper = Utf16IndexMapper()
         self._suppress_scroll: bool = False
         self._line_spacing: float = 1.65
         self._font_size: int = 15
@@ -112,28 +148,19 @@ class NovelTextView(QTextEdit):
         pal.setColor(QPalette.ColorRole.Text, fg)
         self.setPalette(pal)
 
+        self._apply_block_formatting()
         if self._book is not None:
-            self._apply_block_formatting()
-            self._scroll_local_to_offset(anchor - self._window_start)
-        else:
-            self._apply_block_formatting()
+            self._scroll_local_py_offset(anchor - self._window_start)
 
     def set_book(self, book: BookDocument, initial_offset: int = 0) -> None:
         self._book = book
         clamped = max(0, min(initial_offset, book.total_chars))
         self._load_window_around(clamped, exact_scroll_offset=clamped)
 
-    def clear_book(self) -> None:
-        self._book = None
-        self._window_start = 0
-        self._window_end = 0
-        self._show_empty_state()
-
     def scroll_to_offset(self, global_offset: int) -> None:
         if self._book is None:
             return
         target = max(0, min(global_offset, self._book.total_chars))
-        # Fast path if already comfortably inside current window
         margin = 1024
         in_window = (
             (self._window_start == 0 or target >= self._window_start + margin)
@@ -143,7 +170,7 @@ class NovelTextView(QTextEdit):
             )
         )
         if in_window and self._window_end > self._window_start:
-            self._scroll_local_to_offset(target - self._window_start)
+            self._scroll_local_py_offset(target - self._window_start)
             self.positionChanged.emit(target)
         else:
             self._load_window_around(target, exact_scroll_offset=target)
@@ -154,16 +181,18 @@ class NovelTextView(QTextEdit):
         sb = self.verticalScrollBar()
         if sb.maximum() > 0 and sb.value() >= sb.maximum() and self._window_end >= self._book.total_chars:
             return self._book.total_chars
-        cursor = self.cursorForPosition(QPoint(6, 6))
-        return max(0, min(self._book.total_chars, self._window_start + cursor.position()))
+        qt_pos = self.cursorForPosition(QPoint(6, 6)).position()
+        local_py = self._index_mapper.qt_to_py(qt_pos)
+        return max(0, min(self._book.total_chars, self._window_start + local_py))
 
     def _show_empty_state(self) -> None:
         self._suppress_scroll = True
         try:
+            self._index_mapper = Utf16IndexMapper()
             self.setPlainText(
                 "\n\n尚未导入小说\n\n"
                 "点击右上角「导入」或菜单栏图标打开本地 TXT 文件。\n"
-                "支持 UTF-8 / GBK / GB18030 编码，自动识别章节并保存进度。"
+                "支持 UTF-8 / GBK / GB18030 / Big5 编码，自动识别章节并保存进度。"
             )
             self._apply_block_formatting()
         finally:
@@ -181,6 +210,23 @@ class NovelTextView(QTextEdit):
             return total
         nl = text.find("\n", pos, min(total, pos + 2048))
         return nl + 1 if nl != -1 else pos
+
+    def _set_window_slice(self, start: int, end: int, local_py: int, sub_pixel_delta: int = 0) -> None:
+        assert self._book is not None
+        slice_text = self._book.text[start:end]
+        self._window_start = start
+        self._window_end = end
+        self._index_mapper = Utf16IndexMapper(slice_text)
+
+        self._suppress_scroll = True
+        self.setUpdatesEnabled(False)
+        try:
+            self.setPlainText(slice_text)
+            self._apply_block_formatting()
+            self._scroll_local_py_offset(local_py, sub_pixel_delta=sub_pixel_delta)
+        finally:
+            self.setUpdatesEnabled(True)
+            self._suppress_scroll = False
 
     def _load_window_around(
         self,
@@ -203,20 +249,8 @@ class NovelTextView(QTextEdit):
             start = self._snap_start_to_newline(text, raw_start)
             end = self._snap_end_to_newline(text, raw_end)
 
-        self._window_start = start
-        self._window_end = end
-
-        self._suppress_scroll = True
-        self.setUpdatesEnabled(False)
-        try:
-            self.setPlainText(text[start:end])
-            self._apply_block_formatting()
-            local_pos = max(0, min(exact_scroll_offset - start, end - start))
-            self._scroll_local_to_offset(local_pos, sub_pixel_delta=sub_pixel_delta)
-        finally:
-            self.setUpdatesEnabled(True)
-            self._suppress_scroll = False
-
+        local_py = max(0, min(exact_scroll_offset - start, end - start))
+        self._set_window_slice(start, end, local_py, sub_pixel_delta=sub_pixel_delta)
         self.positionChanged.emit(self.current_char_offset())
 
     def _apply_block_formatting(self) -> None:
@@ -230,11 +264,12 @@ class NovelTextView(QTextEdit):
         fmt.setBottomMargin(max(2.0, self._font_size * 0.35))
         cursor.mergeBlockFormat(fmt)
 
-    def _scroll_local_to_offset(self, local_pos: int, sub_pixel_delta: int = 0) -> None:
+    def _scroll_local_py_offset(self, local_py: int, sub_pixel_delta: int = 0) -> None:
+        qt_pos = self._index_mapper.py_to_qt(local_py)
         doc_len = max(0, self.document().characterCount() - 1)
-        clamped = max(0, min(local_pos, doc_len))
+        clamped_qt = max(0, min(qt_pos, doc_len))
         cursor = QTextCursor(self.document())
-        cursor.setPosition(clamped)
+        cursor.setPosition(clamped_qt)
         rect = self.cursorRect(cursor)
         sb = self.verticalScrollBar()
         target_val = sb.value() + rect.top() - sub_pixel_delta
@@ -261,8 +296,7 @@ class NovelTextView(QTextEdit):
         if max_val <= 0:
             return
 
-        viewport_h = max(120, self.viewport().height())
-        threshold = viewport_h * 2
+        threshold = max(120, self.viewport().height()) * 2
         val = sb.value()
 
         need_forward = val >= max_val - threshold and self._window_end < total
@@ -270,38 +304,24 @@ class NovelTextView(QTextEdit):
         if not (need_forward or need_backward):
             return
 
-        # Capture exact visual anchor before shifting window
         anchor_cursor = self.cursorForPosition(QPoint(6, 6))
         anchor_rect = self.cursorRect(anchor_cursor)
-        anchor_global = self._window_start + anchor_cursor.position()
+        anchor_global = self._window_start + self._index_mapper.qt_to_py(anchor_cursor.position())
         sub_pixel_delta = anchor_rect.top()
 
         text = self._book.text
         if need_forward:
             new_start = self._snap_start_to_newline(
-                text, min(anchor_global - 4096, self._window_start + SHIFT_STEP_CHARS)
+                text, max(0, min(anchor_global - 4096, self._window_start + SHIFT_STEP_CHARS))
             )
-            new_start = max(0, new_start)
-            new_end = self._snap_end_to_newline(text, min(total, new_start + WINDOW_CHARS))
         else:
             new_start = self._snap_start_to_newline(
                 text, max(0, self._window_start - SHIFT_STEP_CHARS)
             )
-            new_end = self._snap_end_to_newline(text, min(total, new_start + WINDOW_CHARS))
+        new_end = self._snap_end_to_newline(text, min(total, new_start + WINDOW_CHARS))
 
         if new_start == self._window_start and new_end == self._window_end:
             return
 
-        self._window_start = new_start
-        self._window_end = new_end
-
-        self._suppress_scroll = True
-        self.setUpdatesEnabled(False)
-        try:
-            self.setPlainText(text[new_start:new_end])
-            self._apply_block_formatting()
-            local_anchor = max(0, min(anchor_global - new_start, new_end - new_start))
-            self._scroll_local_to_offset(local_anchor, sub_pixel_delta=sub_pixel_delta)
-        finally:
-            self.setUpdatesEnabled(True)
-            self._suppress_scroll = False
+        local_anchor = max(0, min(anchor_global - new_start, new_end - new_start))
+        self._set_window_slice(new_start, new_end, local_anchor, sub_pixel_delta=sub_pixel_delta)

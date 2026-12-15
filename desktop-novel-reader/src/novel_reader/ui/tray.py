@@ -8,7 +8,7 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
-from novel_reader.models import BookProgress, ReaderMode
+from novel_reader.models import BookProgress, ENCODING_OPTIONS, ReaderMode
 from novel_reader.platform.base import HotkeyRegistrationResult
 
 
@@ -77,6 +77,7 @@ class ReaderTray(QSystemTrayIcon):
     modeSelected = Signal(object)  # ReaderMode
     importRequested = Signal()
     recentBookSelected = Signal(str)
+    encodingSelected = Signal(str)
     peekRequested = Signal()
     resetPositionRequested = Signal()
     settingsRequested = Signal()
@@ -123,6 +124,19 @@ class ReaderTray(QSystemTrayIcon):
 
         self._recent_menu = QMenu("最近阅读", self._menu)
         self._menu.addMenu(self._recent_menu)
+
+        self._encoding_menu = QMenu("文本编码", self._menu)
+        enc_group = QActionGroup(self._encoding_menu)
+        enc_group.setExclusive(True)
+        self._encoding_actions: dict[str, QAction] = {}
+        for code, label in ENCODING_OPTIONS:
+            act = QAction(label, self._encoding_menu, checkable=True)
+            act.setChecked(code == "auto")
+            act.triggered.connect(lambda _checked=False, c=code: self.encodingSelected.emit(c))
+            enc_group.addAction(act)
+            self._encoding_menu.addAction(act)
+            self._encoding_actions[code] = act
+        self._menu.addMenu(self._encoding_menu)
 
         self._menu.addSeparator()
 
@@ -195,6 +209,14 @@ class ReaderTray(QSystemTrayIcon):
                 lambda _checked=False, p=bp.file_path: self.recentBookSelected.emit(p)
             )
             self._recent_menu.addAction(act)
+
+    def update_encoding(self, encoding_override: str, detected: str = "") -> None:
+        target = encoding_override if encoding_override in self._encoding_actions else "auto"
+        for code, act in self._encoding_actions.items():
+            act.setChecked(code == target)
+        auto_act = self._encoding_actions.get("auto")
+        if auto_act is not None:
+            auto_act.setText(f"自动识别（当前：{detected}）" if detected else "自动识别")
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if sys.platform != "darwin" and reason == QSystemTrayIcon.ActivationReason.Trigger:

@@ -97,6 +97,7 @@ class BookProgress:
     total_chars: int = 0
     chapter_index: int = 0
     encoding: str = "utf-8"
+    encoding_override: str = "auto"
     last_opened: float = 0.0
 
     @property
@@ -113,6 +114,7 @@ class BookProgress:
             "total_chars": int(max(0, self.total_chars)),
             "chapter_index": int(max(0, self.chapter_index)),
             "encoding": self.encoding,
+            "encoding_override": self.encoding_override or "auto",
             "last_opened": float(self.last_opened),
         }
 
@@ -128,6 +130,7 @@ class BookProgress:
             total_chars=max(0, int(data.get("total_chars", 0) or 0)),
             chapter_index=max(0, int(data.get("chapter_index", 0) or 0)),
             encoding=str(data.get("encoding", "utf-8") or "utf-8"),
+            encoding_override=str(data.get("encoding_override", "auto") or "auto"),
             last_opened=float(data.get("last_opened", 0.0) or 0.0),
         )
 
@@ -218,4 +221,13 @@ THEME_PRESETS: list[tuple[str, str, str]] = [
     ("青瓷浅绿", "#E6F0E6", "#233326"),
     ("纯净素白", "#FAFAFA", "#222222"),
     ("暗夜深灰", "#1E1F22", "#D4D4D4"),
+]
+
+ENCODING_OPTIONS: list[tuple[str, str]] = [
+    ("auto", "自动识别"),
+    ("utf-8", "UTF-8"),
+    ("utf-8-sig", "UTF-8 (BOM)"),
+    ("gb18030", "GB18030 / GBK"),
+    ("big5", "Big5（繁体）"),
+    ("utf-16", "UTF-16"),
 ]
