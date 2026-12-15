@@ -39,6 +39,12 @@ data class IntRangeInfo(
 )
 
 @Serializable
+data class FloatRangeInfo(
+    val min: Float,
+    val max: Float
+)
+
+@Serializable
 data class RationalInfo(
     val numerator: Int,
     val denominator: Int
@@ -74,6 +80,9 @@ data class ExposureCapabilities(
     val aeAvailableModes: List<String> = emptyList(),
     val aeCompensationRange: IntRangeInfo? = null,
     val aeCompensationStep: RationalInfo? = null,
+    val maxAnalogSensitivity: Int? = null,
+    val postRawSensitivityBoostRange: IntRangeInfo? = null,
+    val supportsAeLock: Boolean = false,
     val supportsAutoExposure: Boolean,
     val supportsManualShutter: Boolean,
     val supportsManualIso: Boolean,
@@ -85,6 +94,8 @@ data class FocusCapabilities(
     val afAvailableModes: List<String> = emptyList(),
     val minimumFocusDistanceDiopters: Float? = null,
     val hyperfocalDistanceDiopters: Float? = null,
+    val focusDistanceCalibration: String = "UNKNOWN",
+    val maxAfRegions: Int = 0,
     val hasLensFocusDistanceRequestKey: Boolean,
     val hasLensFocusDistanceResultKey: Boolean,
     val supportsAutoFocus: Boolean,
@@ -103,6 +114,7 @@ data class WhiteBalanceCapabilities(
     val hasColorCorrectionTransformRequestKey: Boolean,
     val supportsAutoWhiteBalance: Boolean,
     val supportsAwbOff: Boolean,
+    val supportsAwbLock: Boolean = false,
     val supportsManualColorCorrection: Boolean,
     val supportsManualWhiteBalanceParameters: Boolean,
     val notes: List<String> = emptyList()
@@ -127,6 +139,8 @@ data class LensCharacteristicsInfo(
     val filterDensities: List<Float> = emptyList(),
     val opticalStabilizationModes: List<String> = emptyList(),
     val minimumFocusDistanceDiopters: Float? = null,
+    val zoomRatioRange: FloatRangeInfo? = null,
+    val maxDigitalZoom: Float? = null,
     val inferredRole: InferredLensRole = InferredLensRole.UNKNOWN
 )
 
@@ -173,6 +187,9 @@ data class PhysicalCameraInfo(
     val supportsManualWhiteBalanceParameters: Boolean = false,
     val exposureTimeRangeNs: LongRangeInfo? = null,
     val isoSensitivityRange: IntRangeInfo? = null,
+    val maxFrameDurationNs: Long? = null,
+    val maxAnalogSensitivity: Int? = null,
+    val focusDistanceCalibration: String = "UNKNOWN",
     val jpegSizes: List<SizeInfo> = emptyList(),
     val yuv420888Sizes: List<SizeInfo> = emptyList(),
     val highResolutionJpegSizes: List<SizeInfo> = emptyList(),
@@ -216,19 +233,39 @@ data class CameraDeviceReport(
 )
 
 /**
- * Real observed CaptureResult metadata captured during preview or still capture (v0.1 read-only).
+ * Real observed CaptureResult metadata captured during preview or still capture.
+ * Includes exact sensor timestamp and active physical camera ID for closed-loop verification.
  */
 @Serializable
 data class CaptureResultSnapshot(
+    val sensorTimestampNs: Long? = null,
     val sensorExposureTimeNs: Long? = null,
     val sensorSensitivityIso: Int? = null,
+    val sensorFrameDurationNs: Long? = null,
+    val postRawSensitivityBoost: Int? = null,
     val lensFocusDistanceDiopters: Float? = null,
+    val aeMode: String? = null,
     val aeState: String? = null,
+    val aeLock: Boolean? = null,
+    val aeExposureCompensation: Int? = null,
+    val afMode: String? = null,
     val afState: String? = null,
+    val awbMode: String? = null,
     val awbState: String? = null,
+    val awbLock: Boolean? = null,
+    val colorCorrectionMode: String? = null,
     val colorCorrectionGainsRgbg: List<Float>? = null,
+    val activePhysicalCameraId: String? = null,
+    val zoomRatio: Float? = null,
     val timestampIso: String
 )
+
+@Serializable
+enum class CaptureMetadataStatus {
+    MATCHED_EXACT,
+    UNAVAILABLE_TIMEOUT,
+    UNAVAILABLE_UNREPORTED
+}
 
 data class CapturedPhotoInfo(
     val uriString: String,
@@ -238,5 +275,8 @@ data class CapturedPhotoInfo(
     val jpegOrientation: Int,
     val cameraId: String,
     val capturedAtIso: String,
-    val captureMetadata: CaptureResultSnapshot? = null
+    val captureMetadata: CaptureResultSnapshot? = null,
+    val captureMetadataStatus: CaptureMetadataStatus = CaptureMetadataStatus.UNAVAILABLE_UNREPORTED,
+    val sensorTimestampNs: Long? = null,
+    val verificationSummary: String? = null
 )

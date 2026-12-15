@@ -41,7 +41,7 @@ phone-agent-app/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
 │       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.3, zero INTERNET / system calendar perms)
-│       ├── camera/                  # Independent Offline AI Camera APK (com.paos.camera, v0.1.0, Camera2 Foundation & Capability Probe, zero INTERNET)
+│       ├── camera/                  # Independent Offline AI Camera APK (com.paos.camera, v0.2.0, Camera2 Pro Controls, Verification Loop & Capability Probe, zero INTERNET)
 │       ├── untrusted-caller/        # Differently signed test APK for negative security tests
 │       └── test-fixtures/           # Same-signed fixture APK for Binder/lifecycle/identity tests
 ├── scripts/                         # Isolated macOS dev environment, desktop.sh, build/test/emulator/e2e scripts
@@ -77,7 +77,7 @@ Built artifacts:
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
-- **AI Camera (`v0.1.0`, `versionCode=1`, offline Camera2 Foundation)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
+- **AI Camera (`v0.2.0`, `versionCode=2`, offline Camera2 Pro Mode & Capability Probe)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
 - **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 
@@ -191,6 +191,7 @@ Interactive Phase 1 walkthrough:
 - [Phase 3.9.2 (`v0.4.9.2`) Final Autonomous Agent Reliability Closure Report](docs/PHASE3_9_2_REPORT.md)
 - [Phase 3.10 (`v0.5.0`) Agent Intelligence Evaluation & Enhancement Report](docs/PHASE3_10_REPORT.md)
 - [PAOS AI Camera 0.1 (`v0.1.0`) Delivery & Verification Report](docs/AI_CAMERA_0_1_REPORT.md)
+- [PAOS AI Camera 0.2 (`v0.2.0`) Camera Parameter Control & Pro Mode Report](docs/AI_CAMERA_0_2_REPORT.md)
 - [PAOS AI Camera Device Capability Validation Guide (Xiaomi 15 Pro)](docs/AI_CAMERA_DEVICE_VALIDATION.md)
 - [User Installation & Setup Guide (`v0.5.0`)](docs/USER_GUIDE.md)
 - [Physical Android Phone Self-Acceptance Guide (`v0.4.8.1`)](docs/DEVICE_ACCEPTANCE_GUIDE.md)

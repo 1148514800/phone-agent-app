@@ -114,4 +114,46 @@
     <string name="diag_limitations_section">Errors &amp; Limitations</string>
     <string name="diag_query_error">Query Error: %1$s</string>
     <string name="diag_no_cameras_in_report">No Camera2 devices detected during scan.</string>
+
+    <!-- Phase 0.2 Pro Mode & Parameter Control -->
+    <string name="mode_auto">AUTO</string>
+    <string name="mode_pro">PRO</string>
+    <string name="pro_reset_all_auto">All Auto</string>
+    <string name="pro_param_shutter">Shutter</string>
+    <string name="pro_param_iso">ISO</string>
+    <string name="pro_param_focus">Focus</string>
+    <string name="pro_param_wb">WB</string>
+    <string name="pro_param_ev">EV</string>
+    <string name="pro_auto">Auto</string>
+    <string name="pro_lock">Lock</string>
+    <string name="pro_locked">Locked</string>
+    <string name="pro_ae_lock">AE Lock</string>
+    <string name="pro_unsupported_on_lens">Not supported on active lens</string>
+    <string name="pro_fixed_focus_hint">Fixed-focus lens: manual focus and tap-to-focus are disabled.</string>
+    <string name="pro_wb_approx_kelvin_hint">Approx. RGB gain curve (~%1$dK, uncalibrated)</string>
+    <string name="pro_focus_calibration_note">Focus distance (%1$s, uncalibrated diopters are relative)</string>
+    <string name="pro_long_exposure_warning">Long exposure active — preview frame rate reduced</string>
+    <string name="pro_digital_gain_warning">Digital ISO gain active above analog max</string>
+    <string name="pro_linkage_badge">Exposure: %1$s</string>
+    <string name="pro_target_actual">Target: %1$s • Actual: %2$s (%3$s)</string>
+    <string name="pro_lens_optical">Optical (Phys %1$s)</string>
+    <string name="pro_lens_digital">Digital Zoom (Phys %1$s)</string>
+    <string name="pro_lens_unverified">Lens unverified</string>
+    <string name="pro_metadata_unavailable">Still capture metadata unavailable (preview metadata NOT substituted)</string>
+    <string name="pro_metadata_matched">Still capture metadata matched by sensor timestamp</string>
+    <string name="pro_verification_section">Parameter Verification</string>
+    <string name="wb_preset_auto">AWB</string>
+    <string name="wb_preset_daylight">Daylight</string>
+    <string name="wb_preset_cloudy">Cloudy</string>
+    <string name="wb_preset_shade">Shade</string>
+    <string name="wb_preset_incandescent">Tungsten</string>
+    <string name="wb_preset_fluorescent">Fluorescent</string>
+    <string name="wb_preset_warm_fluorescent">Warm Fl.</string>
+    <string name="wb_preset_twilight">Twilight</string>
+    <string name="ver_status_applied">Applied</string>
+    <string name="ver_status_clamped">Clamped</string>
+    <string name="ver_status_unverified">Unverified</string>
+    <string name="ver_status_mismatch">Mismatch</string>
+    <string name="ver_status_unsupported">Unsupported</string>
+    <string name="ver_status_auto">Auto</string>
 </resources>

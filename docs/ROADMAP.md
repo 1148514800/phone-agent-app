@@ -281,7 +281,17 @@ Goal: Establish a standalone offline Android Camera2 application (`android/apps/
   - **Static & Build**: PASS (`camera-debug.apk` built cleanly; `aapt2 dump permissions` audit verified).
   - **JVM Tests**: `11/11` AI Camera JVM tests PASS; `288/288` total executed PAOS JVM tests across 17 modules PASS (`0` regressions).
   - **Dedicated PAOS Emulator Instrumented Tests (Fake Camera Provider + Real MediaStore)**: `6/6` PASS (`8.165s`, Xiaomi 15 Pro untouched).
-  - **Xiaomi 15 Pro (HyperOS 4.0.5.0) Real-Device Validation**: **`PENDING`** — awaiting user manual installation and exported JSON capability report (see [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md) and [`docs/AI_CAMERA_0_1_REPORT.md`](AI_CAMERA_0_1_REPORT.md)).
+  - **Xiaomi 15 Pro (HyperOS 4.0.5.0) Real-Device Capability Probe**: **VERIFIED** (`2410DPN6CC / OS4.0.5.0.XOBCNXM`, Logical Rear `0` [`phys 2/3/4`] + Fixed-Focus Front `1`; see [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md)).
+
+---
+
+## PAOS AI Camera 0.2 (`com.paos.camera`, `v0.2.0`, code 2) — Camera Parameter Control & Pro Mode — JVM & EMULATOR PASS / XIAOMI 15 PRO RUNTIME `PENDING`
+
+Goal: Build a unified, closed-loop Camera2 parameter control & Pro Mode architecture (Shutter, ISO, Focus, White Balance, Logical Multi-Camera Zoom/Lens switching, reserved `AiPhotographyPolicy` with user-lock precedence) and close all 5 Phase 0.1 async/timestamp/metadata residuals without adding AI models or network permissions.
+
+- **Unified Control & Verification Core (`com.paos.camera.control/`)**: Single `CameraControlState` driving UI, preview repeating requests, and final JPEG captures; smooth Auto→Manual seeding from real `CaptureResult`; Full Manual + Shutter-Priority / ISO-Priority local EV-preserving linkage (never letting `AE_ON` overwrite locked values); Tap-to-Focus sensor coordinate mapping + fixed-focus lens protection + focus calibration honesty; AWB presets, AWB Lock, and honestly labeled approximate Kelvin RGBG curve; dynamic logical multi-camera lens discovery & per-physical-lens clamping (`Telephoto ISO <= 1119`); closed-loop `target -> submitted -> actual` verification (`APPLIED / CLAMPED / UNVERIFIED / IGNORED_OR_MISMATCH / UNSUPPORTED / AUTO_MANAGED`); reserved `AiPhotographyPolicy` honoring strict user-`LOCKED` priority.
+- **Phase 0.1 Residual Fixes**: Exact `(sessionGeneration, captureId, sensorTimestampNs)` JPEG↔CaptureResult matching (`StillCaptureCorrelator`), zero preview-metadata substitution, fully asynchronous non-blocking `closeSessionAsync`, and generation-tagged callback isolation.
+- **Verification Status**: `camera-debug.apk` built (`aapt2` zero forbidden permissions); **`22/22`** AI Camera JVM tests & **`299/299`** full 17-module PAOS JVM tests PASS; **`9/9`** dedicated emulator instrumented tests (`FakeCameraBackend` + real `MediaStore`) PASS (`8.415s`); **Xiaomi 15 Pro real-device `v0.2.0` runtime verification**: **`PENDING`** (see [`docs/AI_CAMERA_0_2_REPORT.md`](AI_CAMERA_0_2_REPORT.md)).
 
 ---
 

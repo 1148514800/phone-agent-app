@@ -826,10 +826,10 @@ run_instrument 1 com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test
 
 echo ""
 echo ""
-echo "=== [AI Camera 0.1] Deterministic Fake Camera Provider, Diagnostics, MediaStore & Lifecycle Instrumented Suite ==="
+echo "=== [AI Camera 0.2] Deterministic Fake Camera Provider, Pro Mode, Verification, MediaStore & Lifecycle Suite ==="
 adb -s "$SERIAL" install -r "$CAMERA_APK"
 adb -s "$SERIAL" install -r "$CAMERA_TEST_APK"
-run_instrument 6 com.paos.camera.CameraAppInstrumentedTest
+run_instrument 9 com.paos.camera.CameraAppInstrumentedTest
 
 echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="

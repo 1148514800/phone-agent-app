@@ -114,4 +114,46 @@
     <string name="diag_limitations_section">异常与限制说明</string>
     <string name="diag_query_error">查询异常：%1$s</string>
     <string name="diag_no_cameras_in_report">扫描期间未检测到任何 Camera2 设备。</string>
+
+    <!-- Phase 0.2 专业模式与参数控制 -->
+    <string name="mode_auto">自动</string>
+    <string name="mode_pro">专业</string>
+    <string name="pro_reset_all_auto">全部自动</string>
+    <string name="pro_param_shutter">快门</string>
+    <string name="pro_param_iso">ISO</string>
+    <string name="pro_param_focus">对焦</string>
+    <string name="pro_param_wb">白平衡</string>
+    <string name="pro_param_ev">曝光补偿</string>
+    <string name="pro_auto">自动</string>
+    <string name="pro_lock">锁定</string>
+    <string name="pro_locked">已锁定</string>
+    <string name="pro_ae_lock">锁定曝光</string>
+    <string name="pro_unsupported_on_lens">当前镜头不支持此参数</string>
+    <string name="pro_fixed_focus_hint">定焦镜头：已禁用手动对焦与点击对焦。</string>
+    <string name="pro_wb_approx_kelvin_hint">近似色温增益（约 %1$dK，未经色温校准）</string>
+    <string name="pro_focus_calibration_note">对焦距离（校准：%1$s，屈光度仅作相对参考）</string>
+    <string name="pro_long_exposure_warning">长曝光生效中：预览帧率会相应下降</string>
+    <string name="pro_digital_gain_warning">当前 ISO 超出模拟感光上限（含数字增益）</string>
+    <string name="pro_linkage_badge">曝光模式：%1$s</string>
+    <string name="pro_target_actual">目标：%1$s • 实际：%2$s（%3$s）</string>
+    <string name="pro_lens_optical">光学切换（物理 %1$s）</string>
+    <string name="pro_lens_digital">数字变焦（物理 %1$s）</string>
+    <string name="pro_lens_unverified">镜头切换未确认</string>
+    <string name="pro_metadata_unavailable">未获取到实际拍照元数据（绝不以预览数据冒充）</string>
+    <string name="pro_metadata_matched">已通过传感器时间戳精确匹配拍照元数据</string>
+    <string name="pro_verification_section">参数实际生效验证</string>
+    <string name="wb_preset_auto">自动</string>
+    <string name="wb_preset_daylight">日光</string>
+    <string name="wb_preset_cloudy">阴天</string>
+    <string name="wb_preset_shade">阴影</string>
+    <string name="wb_preset_incandescent">白炽灯</string>
+    <string name="wb_preset_fluorescent">荧光灯</string>
+    <string name="wb_preset_warm_fluorescent">暖荧光</string>
+    <string name="wb_preset_twilight">黄昏</string>
+    <string name="ver_status_applied">已生效</string>
+    <string name="ver_status_clamped">已限幅</string>
+    <string name="ver_status_unverified">未验证</string>
+    <string name="ver_status_mismatch">未生效/偏差</string>
+    <string name="ver_status_unsupported">不支持</string>
+    <string name="ver_status_auto">自动</string>
 </resources>

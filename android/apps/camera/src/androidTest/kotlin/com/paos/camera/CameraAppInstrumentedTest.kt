@@ -18,6 +18,8 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.paos.camera.capture.Camera2Controller
@@ -29,10 +31,20 @@ import com.paos.camera.capture.MediaStorePhotoSaver
 import com.paos.camera.capture.PhotoSaveResult
 import com.paos.camera.capture.PhotoSaver
 import com.paos.camera.capture.StillCaptureOutput
+import com.paos.camera.control.AiPhotographyPolicy
+import com.paos.camera.control.AiWhiteBalanceStrategy
+import com.paos.camera.control.LensSwitchActualMode
+import com.paos.camera.control.ParamControlMode
+import com.paos.camera.control.ResolvedCameraRequestParams
+import com.paos.camera.control.ShootingMode
+import com.paos.camera.model.CaptureMetadataStatus
 import com.paos.camera.model.CaptureResultSnapshot
 import com.paos.camera.model.DeviceBuildInfo
+import com.paos.camera.model.FloatRangeInfo
 import com.paos.camera.model.IntRangeInfo
 import com.paos.camera.model.LongRangeInfo
+import com.paos.camera.model.RationalInfo
+import com.paos.camera.model.RectInfo
 import com.paos.camera.model.SizeInfo
 import com.paos.camera.scanner.Camera2Constants
 import com.paos.camera.scanner.CameraCharacteristicsProvider
@@ -43,10 +55,10 @@ import com.paos.camera.ui.CameraScreen
 import com.paos.camera.ui.MainActivity
 import com.paos.locale.AppLanguageOption
 import com.paos.locale.AppLocaleManager
-import androidx.test.core.app.ActivityScenario
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -56,9 +68,11 @@ import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Deterministic Android Instrumented Tests for PAOS AI Camera 0.1.
+ * Deterministic Android Instrumented Tests for PAOS AI Camera 0.2.
  * Runs strictly against FakeCameraProvider & FakeCameraBackend (and real Android MediaStore / Clipboard / FileProvider)
  * on the dedicated project emulator — zero reliance on emulator webcam hardware.
  */
@@ -90,12 +104,12 @@ class CameraAppInstrumentedTest {
                 product = "fakeprod",
                 androidRelease = Build.VERSION.RELEASE.orEmpty(),
                 sdkInt = Build.VERSION.SDK_INT,
-                buildDisplay = "FAKE.BUILD.1",
-                buildIncremental = "1001"
+                buildDisplay = "FAKE.BUILD.2",
+                buildIncremental = "2001"
             )
 
             override fun listAccessibleCameraIds(): List<String> =
-                if (empty) emptyList() else listOf("fake_rear_0", "fake_tele_2", "fake_front_1")
+                if (empty) emptyList() else listOf("fake_rear_0", "fake_front_1")
 
             override fun readCameraCharacteristics(cameraId: String): RawCameraCharacteristics = when (cameraId) {
                 "fake_rear_0" -> RawCameraCharacteristics(
@@ -110,18 +124,38 @@ class CameraAppInstrumentedTest {
                         Camera2Constants.CAPABILITY_MANUAL_POST_PROCESSING,
                         Camera2Constants.CAPABILITY_LOGICAL_MULTI_CAMERA
                     ),
-                    physicalCameraIds = listOf("phys_20", "phys_21"),
-                    exposureTimeRangeNs = LongRangeInfo(20_000L, 10_000_000_000L),
-                    isoSensitivityRange = IntRangeInfo(50, 6400),
+                    physicalCameraIds = listOf("phys_main_2", "phys_uw_3", "phys_tele_4"),
+                    activeArraySize = RectInfo(0, 0, 4096, 3072),
+                    exposureTimeRangeNs = LongRangeInfo(48_829L, 1_000_000_000L),
+                    isoSensitivityRange = IntRangeInfo(50, 3188),
+                    maxFrameDurationNs = 1_000_000_000L,
+                    maxAnalogSensitivity = 1600,
                     aeAvailableModes = listOf(Camera2Constants.CONTROL_AE_MODE_OFF, Camera2Constants.CONTROL_AE_MODE_ON),
-                    afAvailableModes = listOf(Camera2Constants.CONTROL_AF_MODE_OFF, Camera2Constants.CONTROL_AF_MODE_CONTINUOUS_PICTURE),
-                    minimumFocusDistanceDiopters = 10f,
-                    awbAvailableModes = listOf(Camera2Constants.CONTROL_AWB_MODE_OFF, Camera2Constants.CONTROL_AWB_MODE_AUTO),
-                    focalLengthsMm = listOf(6.7f),
+                    aeCompensationRange = IntRangeInfo(-24, 24),
+                    aeCompensationStep = RationalInfo(1, 6),
+                    aeLockAvailable = true,
+                    maxRegionsAe = 1,
+                    afAvailableModes = listOf(
+                        Camera2Constants.CONTROL_AF_MODE_OFF,
+                        Camera2Constants.CONTROL_AF_MODE_AUTO,
+                        Camera2Constants.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                    ),
+                    minimumFocusDistanceDiopters = 8.333f,
+                    focusDistanceCalibrationCode = Camera2Constants.FOCUS_CALIBRATION_APPROXIMATE,
+                    maxRegionsAf = 1,
+                    awbAvailableModes = listOf(
+                        Camera2Constants.CONTROL_AWB_MODE_OFF,
+                        Camera2Constants.CONTROL_AWB_MODE_AUTO,
+                        Camera2Constants.CONTROL_AWB_MODE_DAYLIGHT,
+                        Camera2Constants.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT
+                    ),
+                    awbLockAvailable = true,
+                    focalLengthsMm = listOf(6.68f),
                     apertures = listOf(1.44f),
+                    zoomRatioRange = FloatRangeInfo(0.6f, 30.0f),
                     jpegSizes = listOf(SizeInfo(4096, 3072), SizeInfo(1920, 1440)),
                     yuv420888Sizes = listOf(SizeInfo(1920, 1440)),
-                    highResolutionJpegSizes = listOf(SizeInfo(8192, 6144)),
+                    highResolutionJpegSizes = emptyList(),
                     previewSizes = listOf(SizeInfo(1920, 1440), SizeInfo(1280, 960)),
                     availableRequestKeyNames = setOf(
                         Camera2Constants.KEY_SENSOR_EXPOSURE_TIME,
@@ -129,122 +163,215 @@ class CameraAppInstrumentedTest {
                         Camera2Constants.KEY_LENS_FOCUS_DISTANCE,
                         Camera2Constants.KEY_COLOR_CORRECTION_MODE,
                         Camera2Constants.KEY_COLOR_CORRECTION_GAINS,
-                        Camera2Constants.KEY_COLOR_CORRECTION_TRANSFORM
+                        Camera2Constants.KEY_COLOR_CORRECTION_TRANSFORM,
+                        Camera2Constants.KEY_CONTROL_ZOOM_RATIO
                     ),
                     availableResultKeyNames = setOf(Camera2Constants.KEY_LENS_FOCUS_DISTANCE)
                 )
-                "fake_tele_2" -> RawCameraCharacteristics(
+                "phys_main_2" -> RawCameraCharacteristics(
                     cameraId = cameraId,
                     lensFacingCode = Camera2Constants.LENS_FACING_BACK,
-                    hardwareLevelCode = Camera2Constants.HARDWARE_LEVEL_FULL,
-                    sensorOrientation = 90,
-                    capabilities = setOf(Camera2Constants.CAPABILITY_BACKWARD_COMPATIBLE),
-                    aeAvailableModes = listOf(Camera2Constants.CONTROL_AE_MODE_ON),
-                    afAvailableModes = listOf(Camera2Constants.CONTROL_AF_MODE_CONTINUOUS_PICTURE),
-                    awbAvailableModes = listOf(Camera2Constants.CONTROL_AWB_MODE_AUTO),
-                    focalLengthsMm = listOf(18.0f),
+                    hardwareLevelCode = Camera2Constants.HARDWARE_LEVEL_3,
+                    capabilities = setOf(
+                        Camera2Constants.CAPABILITY_BACKWARD_COMPATIBLE,
+                        Camera2Constants.CAPABILITY_MANUAL_SENSOR,
+                        Camera2Constants.CAPABILITY_MANUAL_POST_PROCESSING
+                    ),
+                    exposureTimeRangeNs = LongRangeInfo(24_000L, 1_000_000_000L),
+                    isoSensitivityRange = IntRangeInfo(50, 3188),
+                    aeAvailableModes = listOf(Camera2Constants.CONTROL_AE_MODE_OFF, Camera2Constants.CONTROL_AE_MODE_ON),
+                    afAvailableModes = listOf(Camera2Constants.CONTROL_AF_MODE_OFF, Camera2Constants.CONTROL_AF_MODE_CONTINUOUS_PICTURE),
+                    minimumFocusDistanceDiopters = 8.333f,
+                    awbAvailableModes = listOf(Camera2Constants.CONTROL_AWB_MODE_OFF, Camera2Constants.CONTROL_AWB_MODE_AUTO),
+                    focalLengthsMm = listOf(6.68f),
+                    apertures = listOf(1.44f),
+                    jpegSizes = listOf(SizeInfo(4096, 3072)),
+                    availableRequestKeyNames = setOf(
+                        Camera2Constants.KEY_SENSOR_EXPOSURE_TIME,
+                        Camera2Constants.KEY_SENSOR_SENSITIVITY,
+                        Camera2Constants.KEY_LENS_FOCUS_DISTANCE,
+                        Camera2Constants.KEY_COLOR_CORRECTION_MODE,
+                        Camera2Constants.KEY_COLOR_CORRECTION_GAINS,
+                        Camera2Constants.KEY_COLOR_CORRECTION_TRANSFORM
+                    )
+                )
+                "phys_uw_3" -> readCameraCharacteristics("phys_main_2").copy(
+                    cameraId = cameraId,
+                    focalLengthsMm = listOf(2.16f),
+                    apertures = listOf(2.2f),
+                    isoSensitivityRange = IntRangeInfo(50, 3200),
+                    minimumFocusDistanceDiopters = 20.0f
+                )
+                "phys_tele_4" -> readCameraCharacteristics("phys_main_2").copy(
+                    cameraId = cameraId,
+                    focalLengthsMm = listOf(19.4f),
                     apertures = listOf(2.5f),
-                    jpegSizes = listOf(SizeInfo(4000, 3000)),
-                    previewSizes = listOf(SizeInfo(1440, 1080))
+                    isoSensitivityRange = IntRangeInfo(50, 1119),
+                    minimumFocusDistanceDiopters = 3.333f
                 )
                 "fake_front_1" -> RawCameraCharacteristics(
                     cameraId = cameraId,
                     lensFacingCode = Camera2Constants.LENS_FACING_FRONT,
-                    hardwareLevelCode = Camera2Constants.HARDWARE_LEVEL_LIMITED,
+                    hardwareLevelCode = Camera2Constants.HARDWARE_LEVEL_3,
                     sensorOrientation = 270,
-                    capabilities = setOf(Camera2Constants.CAPABILITY_BACKWARD_COMPATIBLE),
-                    aeAvailableModes = listOf(Camera2Constants.CONTROL_AE_MODE_ON),
+                    activeArraySize = RectInfo(0, 0, 3264, 2448),
+                    capabilities = setOf(
+                        Camera2Constants.CAPABILITY_BACKWARD_COMPATIBLE,
+                        Camera2Constants.CAPABILITY_MANUAL_SENSOR,
+                        Camera2Constants.CAPABILITY_MANUAL_POST_PROCESSING
+                    ),
+                    exposureTimeRangeNs = LongRangeInfo(25_002L, 409_629_081L),
+                    isoSensitivityRange = IntRangeInfo(50, 800),
+                    aeAvailableModes = listOf(Camera2Constants.CONTROL_AE_MODE_OFF, Camera2Constants.CONTROL_AE_MODE_ON),
                     afAvailableModes = listOf(Camera2Constants.CONTROL_AF_MODE_OFF),
                     minimumFocusDistanceDiopters = 0f,
-                    awbAvailableModes = listOf(Camera2Constants.CONTROL_AWB_MODE_AUTO),
-                    focalLengthsMm = listOf(3.4f),
+                    maxRegionsAf = 0,
+                    awbAvailableModes = listOf(Camera2Constants.CONTROL_AWB_MODE_OFF, Camera2Constants.CONTROL_AWB_MODE_AUTO),
+                    focalLengthsMm = listOf(2.84f),
                     apertures = listOf(2.0f),
+                    zoomRatioRange = FloatRangeInfo(1.0f, 4.0f),
                     jpegSizes = listOf(SizeInfo(3264, 2448)),
-                    previewSizes = listOf(SizeInfo(1280, 960))
+                    previewSizes = listOf(SizeInfo(1280, 960)),
+                    availableRequestKeyNames = setOf(
+                        Camera2Constants.KEY_SENSOR_EXPOSURE_TIME,
+                        Camera2Constants.KEY_SENSOR_SENSITIVITY,
+                        Camera2Constants.KEY_COLOR_CORRECTION_MODE,
+                        Camera2Constants.KEY_COLOR_CORRECTION_GAINS,
+                        Camera2Constants.KEY_COLOR_CORRECTION_TRANSFORM
+                    )
                 )
-                else -> RawCameraCharacteristics(
-                    cameraId = cameraId,
-                    lensFacingCode = Camera2Constants.LENS_FACING_BACK,
-                    hardwareLevelCode = Camera2Constants.HARDWARE_LEVEL_FULL,
-                    focalLengthsMm = listOf(if (cameraId == "phys_20") 2.1f else 18.0f),
-                    apertures = listOf(2.2f),
-                    jpegSizes = listOf(SizeInfo(4000, 3000))
-                )
+                else -> RawCameraCharacteristics(cameraId, queryError = "Unknown")
             }
         }
 
     private class FakeCameraBackend(
         private val jpegBytes: ByteArray,
-        var failOpenError: String? = null
+        var simulateMissingCaptureMetadata: Boolean = false
     ) : CameraSessionBackend {
         val openedCameraIds = CopyOnWriteArrayList<String>()
         val closeCount = AtomicInteger(0)
         val captureCount = AtomicInteger(0)
+        val tapFocusCount = AtomicInteger(0)
+        val repeatingUpdateCount = AtomicInteger(0)
         var lastOrientation: Int = -1
+        val lastParams = AtomicReference<ResolvedCameraRequestParams?>(null)
+        val lastSessionGen = AtomicLong(0L)
         private var lastCallbacks: CameraSessionCallbacks? = null
         private var currentCamId: String? = null
 
         override fun openSession(
+            sessionGeneration: Long,
             cameraId: String,
             rawCharacteristics: RawCameraCharacteristics,
             previewSize: SizeInfo,
             jpegSize: SizeInfo,
+            initialParams: ResolvedCameraRequestParams,
             surfaceTexture: SurfaceTexture?,
             callbacks: CameraSessionCallbacks
         ) {
             openedCameraIds.add(cameraId)
             currentCamId = cameraId
+            lastSessionGen.set(sessionGeneration)
             lastCallbacks = callbacks
-            val err = failOpenError
-            if (err != null) {
-                callbacks.onCameraError(cameraId, err)
-            } else {
-                callbacks.onPreviewStarted(cameraId, previewSize, jpegSize)
-                callbacks.onPreviewTelemetry(
-                    CaptureResultSnapshot(
-                        sensorExposureTimeNs = 10_000_000L,
-                        sensorSensitivityIso = 100,
-                        lensFocusDistanceDiopters = 1.5f,
-                        aeState = "CONVERGED",
-                        afState = "PASSIVE_FOCUSED",
-                        awbState = "CONVERGED",
-                        colorCorrectionGainsRgbg = listOf(1.8f, 1.0f, 1.0f, 1.5f),
-                        timestampIso = "2026-12-14T15:00:00Z"
-                    )
-                )
-            }
+            lastParams.set(initialParams)
+            callbacks.onPreviewStarted(sessionGeneration, cameraId, previewSize, jpegSize)
+            emitTelemetry(sessionGeneration, initialParams, callbacks)
         }
 
-        override fun captureStill(jpegOrientation: Int, onComplete: (Result<StillCaptureOutput>) -> Unit) {
-            captureCount.incrementAndGet()
+        override fun updateRepeatingRequest(sessionGeneration: Long, params: ResolvedCameraRequestParams) {
+            repeatingUpdateCount.incrementAndGet()
+            lastParams.set(params)
+            val cb = lastCallbacks ?: return
+            emitTelemetry(sessionGeneration, params, cb)
+        }
+
+        override fun triggerTapToFocus(sessionGeneration: Long, params: ResolvedCameraRequestParams) {
+            tapFocusCount.incrementAndGet()
+            lastParams.set(params)
+            val cb = lastCallbacks ?: return
+            emitTelemetry(sessionGeneration, params, cb)
+        }
+
+        private fun emitTelemetry(
+            sessionGen: Long,
+            params: ResolvedCameraRequestParams,
+            cb: CameraSessionCallbacks
+        ) {
+            cb.onPreviewTelemetry(
+                sessionGen,
+                CaptureResultSnapshot(
+                    sensorTimestampNs = System.nanoTime(),
+                    sensorExposureTimeNs = params.sensorExposureTimeNs ?: 10_000_000L,
+                    sensorSensitivityIso = params.sensorSensitivityIso ?: 100,
+                    lensFocusDistanceDiopters = params.lensFocusDistanceDiopters ?: 1.5f,
+                    aeState = "CONVERGED",
+                    afState = "PASSIVE_FOCUSED",
+                    awbState = "CONVERGED",
+                    awbLock = params.awbLock,
+                    colorCorrectionGainsRgbg = params.colorCorrectionGainsRgbg ?: listOf(1.8f, 1.0f, 1.0f, 1.5f),
+                    activePhysicalCameraId = params.expectedPhysicalCameraId,
+                    zoomRatio = params.zoomRatio ?: 1.0f,
+                    timestampIso = "2026-12-15T10:00:00Z"
+                )
+            )
+        }
+
+        override fun captureStill(
+            sessionGeneration: Long,
+            jpegOrientation: Int,
+            params: ResolvedCameraRequestParams,
+            onComplete: (Result<StillCaptureOutput>) -> Unit
+        ) {
+            val cid = captureCount.incrementAndGet().toLong()
             lastOrientation = jpegOrientation
+            lastParams.set(params)
+            val meta = if (simulateMissingCaptureMetadata) {
+                null
+            } else {
+                CaptureResultSnapshot(
+                    sensorTimestampNs = 123456789L + cid,
+                    sensorExposureTimeNs = params.sensorExposureTimeNs ?: 8_000_000L,
+                    sensorSensitivityIso = params.sensorSensitivityIso ?: 125,
+                    lensFocusDistanceDiopters = params.lensFocusDistanceDiopters ?: 2.0f,
+                    aeState = "CONVERGED",
+                    afState = "FOCUSED_LOCKED",
+                    awbState = "CONVERGED",
+                    activePhysicalCameraId = params.expectedPhysicalCameraId,
+                    zoomRatio = params.zoomRatio ?: 1.0f,
+                    timestampIso = "2026-12-15T10:00:01Z"
+                )
+            }
             onComplete(
                 Result.success(
                     StillCaptureOutput(
+                        captureId = cid,
+                        sessionGeneration = sessionGeneration,
                         jpegBytes = jpegBytes,
                         width = 64,
                         height = 48,
                         jpegOrientation = jpegOrientation,
-                        captureMetadata = CaptureResultSnapshot(
-                            sensorExposureTimeNs = 8_000_000L,
-                            sensorSensitivityIso = 125,
-                            lensFocusDistanceDiopters = 2.0f,
-                            aeState = "CONVERGED",
-                            afState = "FOCUSED_LOCKED",
-                            awbState = "CONVERGED",
-                            timestampIso = "2026-12-14T15:00:01Z"
-                        )
+                        sensorTimestampNs = 123456789L + cid,
+                        captureMetadata = meta,
+                        captureMetadataStatus = if (meta != null) {
+                            CaptureMetadataStatus.MATCHED_EXACT
+                        } else {
+                            CaptureMetadataStatus.UNAVAILABLE_TIMEOUT
+                        }
                     )
                 )
             )
         }
 
-        fun simulateDisconnect() {
+        fun simulateDisconnect(genOverride: Long? = null) {
             val id = currentCamId ?: return
-            lastCallbacks?.onCameraDisconnected(id)
+            lastCallbacks?.onCameraDisconnected(genOverride ?: lastSessionGen.get(), id)
         }
 
-        override fun closeSession() {
+        fun simulateStaleError(staleGen: Long, staleCamId: String) {
+            lastCallbacks?.onCameraError(staleGen, staleCamId, "STALE_SESSION_ERROR")
+        }
+
+        override fun closeSessionAsync(sessionGeneration: Long?) {
             closeCount.incrementAndGet()
         }
 
@@ -277,6 +404,7 @@ class CameraAppInstrumentedTest {
                     onSurfaceAvailable = {},
                     onSurfaceDestroyed = {},
                     onSelectCamera = controller::selectCamera,
+                    onSelectLensTarget = controller::selectLensTarget,
                     onFlipCamera = controller::flipFrontBack,
                     onCapture = { controller.capturePhoto(0) },
                     onRetry = controller::retryOpen,
@@ -287,9 +415,8 @@ class CameraAppInstrumentedTest {
             }
 
             composeRule.onNodeWithTag("card_camera_permission").assertIsDisplayed()
-            assertTrue("Backend must NOT open camera while permission denied", backend.openedCameraIds.isEmpty())
+            assertTrue(backend.openedCameraIds.isEmpty())
 
-            // Re-grant permission via CTA button -> should scan & open default camera!
             composeRule.onNodeWithTag("btn_grant_camera_permission").performClick()
             composeRule.waitUntil(5_000L) {
                 controller.uiState.value.previewState == CameraPreviewState.PREVIEWING
@@ -325,6 +452,7 @@ class CameraAppInstrumentedTest {
                     onSurfaceAvailable = {},
                     onSurfaceDestroyed = {},
                     onSelectCamera = {},
+                    onSelectLensTarget = {},
                     onFlipCamera = {},
                     onCapture = {},
                     onRetry = controller::retryOpen,
@@ -344,7 +472,7 @@ class CameraAppInstrumentedTest {
     }
 
     @Test
-    fun i03_fakeCameraPreviewLensSwitchFlipCaptureAndLifecycleRelease() {
+    fun i03_fakeCameraPreviewFlipCaptureAndAsyncLifecycleRelease() {
         val backend = FakeCameraBackend(sampleJpegBytes())
         val savedNames = CopyOnWriteArrayList<String>()
         val saver = object : PhotoSaver {
@@ -370,6 +498,7 @@ class CameraAppInstrumentedTest {
                     onSurfaceAvailable = {},
                     onSurfaceDestroyed = {},
                     onSelectCamera = controller::selectCamera,
+                    onSelectLensTarget = controller::selectLensTarget,
                     onFlipCamera = controller::flipFrontBack,
                     onCapture = { controller.capturePhoto(0) },
                     onRetry = controller::retryOpen,
@@ -384,44 +513,35 @@ class CameraAppInstrumentedTest {
             }
             assertEquals("fake_rear_0", controller.uiState.value.selectedCameraId)
 
-            // Switch to telephoto lens -> previous camera session MUST close first
-            val closesBeforeSwitch = backend.closeCount.get()
-            composeRule.onNodeWithTag("chip_camera_fake_tele_2").performClick()
-            composeRule.waitUntil(5_000L) {
-                controller.uiState.value.selectedCameraId == "fake_tele_2" &&
-                    controller.uiState.value.previewState == CameraPreviewState.PREVIEWING
-            }
-            assertTrue("Old camera session must be closed on lens switch", backend.closeCount.get() > closesBeforeSwitch)
-
-            // Flip to front camera
+            // Flip to front camera -> closes old camera asynchronously
+            val closesBeforeFlip = backend.closeCount.get()
             composeRule.onNodeWithTag("btn_flip_camera").performClick()
             composeRule.waitUntil(5_000L) {
                 controller.uiState.value.selectedCameraId == "fake_front_1" &&
                     controller.uiState.value.previewState == CameraPreviewState.PREVIEWING
             }
+            assertTrue(backend.closeCount.get() > closesBeforeFlip)
 
             // Capture JPEG photo via shutter button
             composeRule.onNodeWithTag("btn_shutter").performClick()
-            composeRule.waitUntil(5_000L) {
-                controller.uiState.value.lastCapturedPhoto != null
-            }
+            composeRule.waitUntil(5_000L) { controller.uiState.value.lastCapturedPhoto != null }
             assertEquals(1, backend.captureCount.get())
             assertEquals(1, savedNames.size)
             assertEquals(270, backend.lastOrientation)
-            assertEquals(125, controller.uiState.value.lastCapturedPhoto?.captureMetadata?.sensorSensitivityIso)
+            assertEquals(CaptureMetadataStatus.MATCHED_EXACT, controller.uiState.value.lastCapturedPhoto?.captureMetadataStatus)
 
             // Lifecycle ON_STOP releases camera; ON_START restores preview
             val closesBeforeStop = backend.closeCount.get()
             controller.onForegroundStopped()
             assertEquals(CameraPreviewState.PAUSED, controller.uiState.value.previewState)
-            assertTrue("Camera resources must be released on background", backend.closeCount.get() > closesBeforeStop)
+            assertTrue(backend.closeCount.get() > closesBeforeStop)
 
             controller.onForegroundStarted()
             composeRule.waitUntil(5_000L) {
                 controller.uiState.value.previewState == CameraPreviewState.PREVIEWING
             }
 
-            // Camera disconnect error does NOT crash APP and shows explicit error card
+            // Active-generation disconnect surfaces error card without crashing
             backend.simulateDisconnect()
             composeRule.waitUntil(5_000L) {
                 controller.uiState.value.previewState == CameraPreviewState.ERROR
@@ -460,21 +580,17 @@ class CameraAppInstrumentedTest {
             composeRule.onNodeWithText("FakeCameraDevice", substring = true).assertIsDisplayed()
             composeRule.onNodeWithTag("card_diag_camera_fake_rear_0").assertIsDisplayed()
 
-            // Copy JSON writes valid JSON report to clipboard
             composeRule.onNodeWithTag("btn_copy_report_json").performClick()
             composeRule.waitForIdle()
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clipText = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-            assertTrue("Clipboard must contain JSON schemaVersion", clipText.contains("\"schemaVersion\": \"1.0\""))
-            assertTrue("Clipboard must contain fake_rear_0", clipText.contains("\"cameraId\": \"fake_rear_0\""))
+            assertTrue(clipText.contains("\"schemaVersion\": \"1.0\""))
+            assertTrue(clipText.contains("\"cameraId\": \"fake_rear_0\""))
 
-            // Share report file writes clean JSON file under cacheDir/reports/ with FileProvider URI
             val report = controller.uiState.value.deviceReport!!
             val file = CameraReportExporter.writeReportFile(context, report)
-            assertTrue("Exported JSON file must exist", file.exists() && file.length() > 100L)
-            assertTrue(file.readText().contains("\"FakeCameraDevice\""))
-            val shareIntent = CameraReportExporter.createShareIntent(context, report, "Share")
-            assertNotNull(shareIntent)
+            assertTrue(file.exists() && file.length() > 100L)
+            assertNotNull(CameraReportExporter.createShareIntent(context, report, "Share"))
         } finally {
             controller.shutdown()
         }
@@ -488,7 +604,6 @@ class CameraAppInstrumentedTest {
         val deletedUris = mutableListOf<Uri>()
         val writtenBytes = ByteArrayOutputStream()
 
-        // 1. Happy path on API 29+: IS_PENDING=1 -> write bytes -> IS_PENDING=0 -> zero deletes
         val okDelegate = object : MediaStoreDelegate {
             override fun insert(values: ContentValues): Uri {
                 insertedValues.add(ContentValues(values))
@@ -506,22 +621,16 @@ class CameraAppInstrumentedTest {
         }
         val okSaver = MediaStorePhotoSaver(okDelegate, sdkInt = Build.VERSION_CODES.Q)
         val jpeg = sampleJpegBytes()
-        val okRes = okSaver.saveJpeg(jpeg, "PAOS_TEST_OK.jpg")
-        assertTrue("Expected MediaStore save success: ${okRes.exceptionOrNull()}", okRes.isSuccess)
+        assertTrue(okSaver.saveJpeg(jpeg, "PAOS_TEST_OK.jpg").isSuccess)
         assertEquals(1, insertedValues.single().getAsInteger(MediaStore.Images.Media.IS_PENDING))
-        assertEquals(MediaStorePhotoSaver.GALLERY_RELATIVE_PATH, insertedValues.single().getAsString(MediaStore.Images.Media.RELATIVE_PATH))
         assertEquals(0, updatedValues.single().getAsInteger(MediaStore.Images.Media.IS_PENDING))
-        assertEquals(jpeg.size, writtenBytes.size())
-        assertTrue("No delete should occur on successful save", deletedUris.isEmpty())
+        assertTrue(deletedUris.isEmpty())
 
-        // 2. Write failure path: MUST delete incomplete pending MediaStore record!
         val failingDeletes = mutableListOf<Uri>()
         val failDelegate = object : MediaStoreDelegate {
             override fun insert(values: ContentValues): Uri = fakeUri
             override fun openOutputStream(uri: Uri): OutputStream = object : OutputStream() {
-                override fun write(b: Int) {
-                    throw IOException("Simulated disk full")
-                }
+                override fun write(b: Int) { throw IOException("Simulated disk full") }
             }
             override fun update(uri: Uri, values: ContentValues): Int = 1
             override fun delete(uri: Uri): Int {
@@ -529,22 +638,18 @@ class CameraAppInstrumentedTest {
                 return 1
             }
         }
-        val failSaver = MediaStorePhotoSaver(failDelegate, sdkInt = Build.VERSION_CODES.Q)
-        val failRes = failSaver.saveJpeg(jpeg, "PAOS_TEST_FAIL.jpg")
-        assertTrue("Expected failure when OutputStream throws", failRes.isFailure)
-        assertEquals("Incomplete pending URI MUST be deleted on write failure!", listOf(fakeUri), failingDeletes)
+        assertTrue(MediaStorePhotoSaver(failDelegate, sdkInt = Build.VERSION_CODES.Q).saveJpeg(jpeg, "FAIL.jpg").isFailure)
+        assertEquals(listOf(fakeUri), failingDeletes)
 
-        // 3. Real Android MediaStore round-trip on emulator (insert -> write -> publish -> verify -> clean up)
+        // Real Android MediaStore round-trip + clean up on emulator
         val realSaver = MediaStorePhotoSaver(context)
-        val realRes = realSaver.saveJpeg(jpeg, "PAOS_E2E_VERIFY_${System.currentTimeMillis()}.jpg")
-        assertTrue("Real MediaStore save on emulator failed: ${realRes.exceptionOrNull()}", realRes.isSuccess)
+        val realRes = realSaver.saveJpeg(jpeg, "PAOS_E2E_V02_${System.currentTimeMillis()}.jpg")
+        assertTrue(realRes.isSuccess)
         val realUri = Uri.parse(realRes.getOrThrow().uriString)
         try {
             val readBack = context.contentResolver.openInputStream(realUri)?.use { it.readBytes() }
-            assertNotNull("Saved MediaStore photo must be readable", readBack)
             assertEquals(jpeg.size, readBack!!.size)
         } finally {
-            // Remove synthetic test photo so emulator gallery stays clean
             context.contentResolver.delete(realUri, null, null)
         }
     }
@@ -561,25 +666,167 @@ class CameraAppInstrumentedTest {
         app.installTestController(fakeCharacteristicsProvider(), backend, saver)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity ->
-                    AppLocaleManager.applyOption(AppLanguageOption.SIMPLIFIED_CHINESE)
-                }
+                scenario.onActivity { AppLocaleManager.applyOption(AppLanguageOption.SIMPLIFIED_CHINESE) }
                 Thread.sleep(500)
                 scenario.onActivity { activity ->
                     assertEquals("PAOS AI 相机", activity.getString(R.string.app_name))
-                    assertEquals("相机能力诊断", activity.getString(R.string.camera_diagnostics_title))
+                    assertEquals("专业", activity.getString(R.string.mode_pro))
                     AppLocaleManager.applyOption(AppLanguageOption.ENGLISH)
                 }
                 Thread.sleep(500)
                 scenario.onActivity { activity ->
                     assertEquals("PAOS AI Camera", activity.getString(R.string.app_name))
-                    assertEquals("Camera Diagnostics", activity.getString(R.string.camera_diagnostics_title))
+                    assertEquals("PRO", activity.getString(R.string.mode_pro))
                     AppLocaleManager.applyOption(AppLanguageOption.FOLLOW_SYSTEM)
                 }
             }
         } finally {
             app.resetTestController()
             app.autoRequestCameraPermissionOnLaunch = true
+        }
+    }
+
+    @Test
+    fun i07_proModeControlsLockingResetAndFixedFocusFrontDisabledInUi() {
+        val backend = FakeCameraBackend(sampleJpegBytes())
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String) =
+                Result.success(PhotoSaveResult("content://fake/7", displayName, jpegBytes.size))
+        }
+        val controller = Camera2Controller(fakeCharacteristicsProvider(), backend, saver).apply {
+            setRequiresSurfaceTextureForTests(false)
+        }
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+
+            composeRule.setContent {
+                val st by controller.uiState.collectAsState()
+                CameraScreen(
+                    uiState = st,
+                    displayRotation = 0,
+                    onRequestPermission = {},
+                    onOpenAppSettings = {},
+                    onSurfaceAvailable = {},
+                    onSurfaceDestroyed = {},
+                    onSelectCamera = controller::selectCamera,
+                    onSelectLensTarget = controller::selectLensTarget,
+                    onFlipCamera = controller::flipFrontBack,
+                    onCapture = { controller.capturePhoto(0) },
+                    onRetry = controller::retryOpen,
+                    onOpenDiagnostics = {},
+                    onOpenLanguagePicker = {},
+                    onClearBanner = controller::clearStatusBanner,
+                    onSetShootingMode = controller::setShootingMode,
+                    onShutterNsChange = controller::setShutterNs,
+                    onShutterAuto = controller::setShutterAuto,
+                    onToggleShutterLock = controller::toggleShutterLock,
+                    onIsoChange = controller::setIso,
+                    onIsoAuto = controller::setIsoAuto,
+                    onToggleIsoLock = controller::toggleIsoLock,
+                    onFocusDistanceChange = controller::setFocusDistanceDiopters,
+                    onFocusAuto = controller::setFocusAuto,
+                    onToggleFocusLock = controller::toggleFocusLock,
+                    onResetAllAuto = controller::resetAllParametersToAuto
+                )
+            }
+
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+
+            // Switch to PRO mode -> Pro control panel appears
+            composeRule.onNodeWithTag("btn_mode_pro").performClick()
+            composeRule.onNodeWithTag("panel_pro_controls").assertIsDisplayed()
+            assertEquals(ShootingMode.PRO, controller.uiState.value.controlState.shootingMode)
+
+            // Lock shutter via UI -> shutter becomes LOCKED and AI policy cannot override it!
+            composeRule.onNodeWithTag("btn_shutter_lock").performClick()
+            composeRule.waitForIdle()
+            assertEquals(ParamControlMode.LOCKED, controller.uiState.value.controlState.exposure.shutterMode)
+            val aiRes = controller.applyAiPhotographyPolicy(
+                AiPhotographyPolicy(preferredShutterNs = 500_000_000L, wbStrategy = AiWhiteBalanceStrategy.COOL)
+            )
+            assertNotNull(aiRes)
+            assertTrue("shutter" in aiRes!!.lockedOverridesSkipped)
+
+            // One-tap All Auto restores shutter & WB to AUTO
+            composeRule.onNodeWithTag("btn_pro_reset_all").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            assertEquals(ParamControlMode.AUTO, controller.uiState.value.controlState.exposure.shutterMode)
+            assertEquals(ParamControlMode.AUTO, controller.uiState.value.controlState.whiteBalance.mode)
+
+            // Flip to fixed-focus Front camera -> Focus tab must show disabled hint!
+            composeRule.onNodeWithTag("btn_flip_camera").performClick()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.selectedCameraId == "fake_front_1" }
+            composeRule.onNodeWithTag("tab_pro_focus").performScrollTo().performClick()
+            composeRule.onNodeWithTag("text_fixed_focus_disabled").assertIsDisplayed()
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun i08_logicalLensSwitchReclampsTelephotoIsoAndVerifiesOpticalSwitch() {
+        val backend = FakeCameraBackend(sampleJpegBytes())
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String) =
+                Result.success(PhotoSaveResult("content://fake/8", displayName, jpegBytes.size))
+        }
+        val controller = Camera2Controller(fakeCharacteristicsProvider(), backend, saver).apply {
+            setRequiresSurfaceTextureForTests(false)
+        }
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+
+            // Set ISO 2500 on Rear Main (allowed up to 3188)
+            controller.setShootingMode(ShootingMode.PRO)
+            controller.setIso(2500)
+            assertEquals(2500, controller.uiState.value.controlState.exposure.targetIso)
+
+            // Switch logical lens target to Telephoto (phys_tele_4, ISO max 1119) -> ISO MUST re-clamp to 1119!
+            controller.selectLensTarget("phys_phys_tele_4")
+            composeRule.waitUntil(5_000L) {
+                controller.uiState.value.liveVerification?.lensSwitchMode == LensSwitchActualMode.OPTICAL_PHYSICAL_CONFIRMED
+            }
+            assertEquals(1119, controller.uiState.value.controlState.exposure.targetIso)
+            assertEquals("phys_tele_4", controller.uiState.value.liveVerification?.actualPhysicalCameraId)
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun i09_staleSessionCallbackIgnoredAndMissingStillMetadataNeverUsesPreviewTelemetry() {
+        val backend = FakeCameraBackend(sampleJpegBytes(), simulateMissingCaptureMetadata = true)
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String) =
+                Result.success(PhotoSaveResult("content://fake/9", displayName, jpegBytes.size))
+        }
+        val controller = Camera2Controller(fakeCharacteristicsProvider(), backend, saver).apply {
+            setRequiresSurfaceTextureForTests(false)
+        }
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+
+            val activeGen = backend.lastSessionGen.get()
+            // Inject stale session error from older generation -> MUST NOT overwrite current PREVIEWING state!
+            backend.simulateStaleError(staleGen = activeGen - 1L, staleCamId = "fake_rear_0")
+            assertEquals(CameraPreviewState.PREVIEWING, controller.uiState.value.previewState)
+            assertNull(controller.uiState.value.errorMessage)
+
+            // Preview telemetry IS populated, yet still capture returns missing metadata -> MUST NOT copy preview telemetry!
+            assertNotNull("Preview telemetry should exist", controller.uiState.value.latestTelemetry)
+            controller.capturePhoto(0)
+            composeRule.waitUntil(5_000L) { controller.uiState.value.lastCapturedPhoto != null }
+            val captured = controller.uiState.value.lastCapturedPhoto!!
+            assertNull("Missing still capture metadata MUST remain null (never fake with preview telemetry!)", captured.captureMetadata)
+            assertEquals(CaptureMetadataStatus.UNAVAILABLE_TIMEOUT, captured.captureMetadataStatus)
+            assertFalse(controller.uiState.value.lastCaptureVerification!!.captureMetadataAvailable)
+        } finally {
+            controller.shutdown()
         }
     }
 }

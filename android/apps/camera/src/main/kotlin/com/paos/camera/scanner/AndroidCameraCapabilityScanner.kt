@@ -9,6 +9,7 @@ import android.os.Build
 import com.paos.camera.BuildConfig
 import com.paos.camera.model.CameraDeviceReport
 import com.paos.camera.model.DeviceBuildInfo
+import com.paos.camera.model.FloatRangeInfo
 import com.paos.camera.model.IntRangeInfo
 import com.paos.camera.model.LongRangeInfo
 import com.paos.camera.model.RationalInfo
@@ -59,22 +60,37 @@ class AndroidCameraCharacteristicsProvider(
         val isoRange = safeGet { chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) }
             ?.let { IntRangeInfo(it.lower, it.upper) }
         val maxFrameDur = safeGet { chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) }
+        val maxAnalogIso = safeGet { chars.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY) }
+        val postRawBoost = safeGet { chars.get(CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE) }
+            ?.let { IntRangeInfo(it.lower, it.upper) }
         val aeModes = safeGet { chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)?.toList() }.orEmpty()
         val aeCompRange = safeGet { chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) }
             ?.let { IntRangeInfo(it.lower, it.upper) }
         val aeCompStep = safeGet { chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP) }
             ?.let { RationalInfo(it.numerator, it.denominator) }
+        val aeLockAvail = safeGet { chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) }
+        val maxRegionsAe = safeGet { chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) }
 
         val afModes = safeGet { chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toList() }.orEmpty()
         val minFocus = safeGet { chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) }
         val hyperfocal = safeGet { chars.get(CameraCharacteristics.LENS_INFO_HYPERFOCAL_DISTANCE) }
+        val focusCalib = safeGet { chars.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION) }
+        val maxRegionsAf = safeGet { chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) }
 
         val awbModes = safeGet { chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toList() }.orEmpty()
+        val awbLockAvail = safeGet { chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) }
 
         val focalLengths = safeGet { chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.toList() }.orEmpty()
         val apertures = safeGet { chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.toList() }.orEmpty()
         val filterDensities = safeGet { chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FILTER_DENSITIES)?.toList() }.orEmpty()
         val oisModes = safeGet { chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.toList() }.orEmpty()
+        val maxDigitalZoom = safeGet { chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) }
+        val zoomRatioRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            safeGet { chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) }
+                ?.let { FloatRangeInfo(it.lower, it.upper) }
+        } else {
+            maxDigitalZoom?.takeIf { it >= 1f }?.let { FloatRangeInfo(1.0f, it) }
+        }
 
         val streamMap = safeGet { chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) }
         val jpegSizes = safeGet {
@@ -107,17 +123,26 @@ class AndroidCameraCharacteristicsProvider(
             exposureTimeRangeNs = expRange,
             isoSensitivityRange = isoRange,
             maxFrameDurationNs = maxFrameDur,
+            maxAnalogSensitivity = maxAnalogIso,
+            postRawSensitivityBoostRange = postRawBoost,
             aeAvailableModes = aeModes,
             aeCompensationRange = aeCompRange,
             aeCompensationStep = aeCompStep,
+            aeLockAvailable = aeLockAvail,
+            maxRegionsAe = maxRegionsAe,
             afAvailableModes = afModes,
             minimumFocusDistanceDiopters = minFocus,
             hyperfocalDistanceDiopters = hyperfocal,
+            focusDistanceCalibrationCode = focusCalib,
+            maxRegionsAf = maxRegionsAf,
             awbAvailableModes = awbModes,
+            awbLockAvailable = awbLockAvail,
             focalLengthsMm = focalLengths,
             apertures = apertures,
             filterDensities = filterDensities,
             opticalStabilizationModes = oisModes,
+            zoomRatioRange = zoomRatioRange,
+            maxDigitalZoom = maxDigitalZoom,
             jpegSizes = jpegSizes,
             yuv420888Sizes = yuvSizes,
             highResolutionJpegSizes = highResJpegSizes,

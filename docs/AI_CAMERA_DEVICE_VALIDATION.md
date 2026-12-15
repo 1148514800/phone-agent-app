@@ -112,3 +112,19 @@ Source report: `paos-camera-capabilities-2410DPN6CC-20261214-154002.json` (`sche
 | Per-lens Camera2 capability declarations (`MANUAL_SENSOR`, `MANUAL_POST_PROCESSING`, ranges, keys) | **PASS (Probed)** | Declared capabilities verified via real `CameraCharacteristics`; runtime manual parameter effectiveness (`AE_OFF` / `AF_OFF` / `AWB_OFF` actual `CaptureResult` match) to be tested in Phase 0.2 |
 | Camera2 live preview & rotation visual check | **`PENDING USER CONFIRMATION`** | Awaiting user visual confirmation |
 | JPEG capture & `Pictures/PAOS AI Camera` gallery visual check | **`PENDING USER CONFIRMATION`** | Awaiting user visual confirmation |
+
+---
+
+## 4. Phase 0.2 (`v0.2.0`) Xiaomi 15 Pro Runtime Parameter Verification Plan (`PENDING`)
+
+Once your Xiaomi 15 Pro is connected via USB and authorized, install `v0.2.0` non-destructively (`adb -s <SERIAL> install -r android/apps/camera/build/outputs/apk/debug/camera-debug.apk`) and verify each parameter's **requested -> submitted -> actual `CaptureResult`** loop:
+
+| Test Case (Xiaomi 15 Pro `v0.2.0`) | Expected Behavior | Real-Device Result |
+|---|---|---|
+| **0.1 Backlog**: Live preview, portrait/landscape rotation, JPEG save & gallery orientation | Undistorted preview, correct `JPEG_ORIENTATION` in `Pictures/PAOS AI Camera`, matched still `CaptureResult` timestamp | **`PENDING`** |
+| **Shutter / ISO Full Manual (`ID 0` Main)** | e.g., `1/250s` + `ISO 200` -> `CaptureResult` reports within ±6% (`APPLIED`), shutter capped at `1.0s`, long exposure (>100ms) warns preview FPS | **`PENDING`** |
+| **Shutter-Priority / ISO-Priority Lock** | Lock Shutter `1/500s` with ISO Auto -> `AE_OFF`, ISO adjusts automatically while Shutter stays locked at `1/500s` | **`PENDING`** |
+| **Rear Lens Switch (`0.6x` UW / `1x` Main / Telephoto)** | Observe `activePhysicalCameraId` (`3` / `2` / `4`) confirming `OPTICAL_PHYSICAL_CONFIRMED` vs `DIGITAL_ZOOM_ONLY`; verify Telephoto ISO clamps at `1119` | **`PENDING`** |
+| **Focus (Rear Tap-to-Focus + Manual Diopters + Front Fixed-Focus)** | Rear tap reticle triggers AF & Manual Focus slider updates `LENS_FOCUS_DISTANCE`; Front `ID 1` disables Manual Focus cleanly | **`PENDING`** |
+| **White Balance (Presets + AWB Lock + Approx Kelvin)** | Presets & AWB Lock avoid color jump; Approx Kelvin (`2500K–8500K`) shifts image visibly and displays uncalibrated approximation label | **`PENDING`** |
+| **One-Tap `All Auto` & Mode Switch (`PRO -> AUTO`)** | Smoothly restores all 4 parameters to Auto 3A without crash or stuck `AE_OFF` | **`PENDING`** |

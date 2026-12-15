@@ -122,6 +122,8 @@ object CameraCapabilityEvaluator {
             filterDensities = raw.filterDensities,
             opticalStabilizationModes = raw.opticalStabilizationModes.map { oisModeName(it) },
             minimumFocusDistanceDiopters = raw.minimumFocusDistanceDiopters,
+            zoomRatioRange = raw.zoomRatioRange,
+            maxDigitalZoom = raw.maxDigitalZoom,
             inferredRole = InferredLensRole.UNKNOWN
         )
 
@@ -193,9 +195,12 @@ object CameraCapabilityEvaluator {
             supportsManualWhiteBalanceParameters = wb.supportsManualWhiteBalanceParameters,
             exposureTimeRangeNs = exp.exposureTimeRangeNs,
             isoSensitivityRange = exp.isoSensitivityRange,
-            jpegSizes = raw.jpegSizes.sortedByDescending { it.area },
-            yuv420888Sizes = raw.yuv420888Sizes.sortedByDescending { it.area },
-            highResolutionJpegSizes = raw.highResolutionJpegSizes.sortedByDescending { it.area },
+            maxFrameDurationNs = raw.maxFrameDurationNs,
+            maxAnalogSensitivity = raw.maxAnalogSensitivity,
+            focusDistanceCalibration = focusCalibrationName(raw.focusDistanceCalibrationCode),
+            jpegSizes = raw.jpegSizes.distinct().sortedByDescending { it.area },
+            yuv420888Sizes = raw.yuv420888Sizes.distinct().sortedByDescending { it.area },
+            highResolutionJpegSizes = raw.highResolutionJpegSizes.distinct().sortedByDescending { it.area },
             queryError = null
         )
     }
@@ -240,6 +245,9 @@ object CameraCapabilityEvaluator {
             aeAvailableModes = raw.aeAvailableModes.map { aeModeName(it) },
             aeCompensationRange = raw.aeCompensationRange,
             aeCompensationStep = raw.aeCompensationStep,
+            maxAnalogSensitivity = raw.maxAnalogSensitivity,
+            postRawSensitivityBoostRange = raw.postRawSensitivityBoostRange,
+            supportsAeLock = raw.aeLockAvailable == true,
             supportsAutoExposure = supportsAe,
             supportsManualShutter = supportsManualShutter,
             supportsManualIso = supportsManualIso,
@@ -277,6 +285,8 @@ object CameraCapabilityEvaluator {
             afAvailableModes = raw.afAvailableModes.map { afModeName(it) },
             minimumFocusDistanceDiopters = raw.minimumFocusDistanceDiopters,
             hyperfocalDistanceDiopters = raw.hyperfocalDistanceDiopters,
+            focusDistanceCalibration = focusCalibrationName(raw.focusDistanceCalibrationCode),
+            maxAfRegions = (raw.maxRegionsAf ?: 0).coerceAtLeast(0),
             hasLensFocusDistanceRequestKey = hasReqKey,
             hasLensFocusDistanceResultKey = hasResKey,
             supportsAutoFocus = supportsAf,
@@ -317,6 +327,7 @@ object CameraCapabilityEvaluator {
             hasColorCorrectionTransformRequestKey = hasTransformKey,
             supportsAutoWhiteBalance = supportsAwb,
             supportsAwbOff = supportsAwbOff,
+            supportsAwbLock = raw.awbLockAvailable == true,
             supportsManualColorCorrection = supportsManualColorCorrection,
             supportsManualWhiteBalanceParameters = supportsManualWbParams,
             notes = notes
@@ -641,6 +652,13 @@ object CameraCapabilityEvaluator {
         Camera2Constants.OIS_MODE_OFF -> "OFF"
         Camera2Constants.OIS_MODE_ON -> "ON"
         else -> "OIS_$code"
+    }
+
+    fun focusCalibrationName(code: Int?): String = when (code) {
+        Camera2Constants.FOCUS_CALIBRATION_UNCALIBRATED -> "UNCALIBRATED"
+        Camera2Constants.FOCUS_CALIBRATION_APPROXIMATE -> "APPROXIMATE"
+        Camera2Constants.FOCUS_CALIBRATION_CALIBRATED -> "CALIBRATED"
+        else -> "UNKNOWN"
     }
 
     fun formatExposureDuration(ns: Long): String {

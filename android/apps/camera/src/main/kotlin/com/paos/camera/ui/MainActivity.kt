@@ -128,6 +128,15 @@ class MainActivity : AppCompatActivity() {
                 val displayRotation = remember(resources.configuration.orientation) {
                     currentDisplayRotation()
                 }
+                LaunchedEffect(displayRotation) {
+                    val deg = when (displayRotation) {
+                        Surface.ROTATION_90 -> 90
+                        Surface.ROTATION_180 -> 180
+                        Surface.ROTATION_270 -> 270
+                        else -> 0
+                    }
+                    controller.updateDisplayRotationDegrees(deg)
+                }
 
                 if (showDiagnostics) {
                     CameraDiagnosticsScreen(
@@ -161,6 +170,9 @@ class MainActivity : AppCompatActivity() {
                         onSelectCamera = { cameraId ->
                             controller.selectCamera(cameraId)
                         },
+                        onSelectLensTarget = { targetId ->
+                            controller.selectLensTarget(targetId)
+                        },
                         onFlipCamera = {
                             controller.flipFrontBack()
                         },
@@ -187,7 +199,33 @@ class MainActivity : AppCompatActivity() {
                         },
                         onClearBanner = {
                             controller.clearStatusBanner()
-                        }
+                        },
+                        onSetShootingMode = controller::setShootingMode,
+                        onTapToFocus = { nx, ny ->
+                            val deg = when (displayRotation) {
+                                Surface.ROTATION_90 -> 90
+                                Surface.ROTATION_180 -> 180
+                                Surface.ROTATION_270 -> 270
+                                else -> 0
+                            }
+                            controller.tapToFocus(nx, ny, deg)
+                        },
+                        onShutterNsChange = controller::setShutterNs,
+                        onShutterAuto = controller::setShutterAuto,
+                        onToggleShutterLock = controller::toggleShutterLock,
+                        onIsoChange = controller::setIso,
+                        onIsoAuto = controller::setIsoAuto,
+                        onToggleIsoLock = controller::toggleIsoLock,
+                        onEvChange = controller::setEvCompensationSteps,
+                        onToggleAeLock = controller::toggleAeLock,
+                        onFocusDistanceChange = controller::setFocusDistanceDiopters,
+                        onFocusAuto = controller::setFocusAuto,
+                        onToggleFocusLock = controller::toggleFocusLock,
+                        onWbPresetSelect = controller::setWhiteBalancePreset,
+                        onWbApproxKelvinChange = controller::setWhiteBalanceApproximateKelvin,
+                        onWbAuto = controller::setWhiteBalanceAuto,
+                        onToggleWbLock = controller::toggleWhiteBalanceLock,
+                        onResetAllAuto = controller::resetAllParametersToAuto
                     )
                 }
 

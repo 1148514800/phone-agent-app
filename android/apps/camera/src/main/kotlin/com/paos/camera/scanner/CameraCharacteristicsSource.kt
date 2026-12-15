@@ -1,6 +1,7 @@
 package com.paos.camera.scanner
 
 import com.paos.camera.model.DeviceBuildInfo
+import com.paos.camera.model.FloatRangeInfo
 import com.paos.camera.model.IntRangeInfo
 import com.paos.camera.model.LongRangeInfo
 import com.paos.camera.model.RationalInfo
@@ -27,23 +28,32 @@ data class RawCameraCharacteristics(
     val exposureTimeRangeNs: LongRangeInfo? = null,
     val isoSensitivityRange: IntRangeInfo? = null,
     val maxFrameDurationNs: Long? = null,
+    val maxAnalogSensitivity: Int? = null,
+    val postRawSensitivityBoostRange: IntRangeInfo? = null,
     val aeAvailableModes: List<Int> = emptyList(),
     val aeCompensationRange: IntRangeInfo? = null,
     val aeCompensationStep: RationalInfo? = null,
+    val aeLockAvailable: Boolean? = null,
+    val maxRegionsAe: Int? = null,
 
     // Focus
     val afAvailableModes: List<Int> = emptyList(),
     val minimumFocusDistanceDiopters: Float? = null,
     val hyperfocalDistanceDiopters: Float? = null,
+    val focusDistanceCalibrationCode: Int? = null,
+    val maxRegionsAf: Int? = null,
 
     // White Balance
     val awbAvailableModes: List<Int> = emptyList(),
+    val awbLockAvailable: Boolean? = null,
 
-    // Lens
+    // Lens & Zoom
     val focalLengthsMm: List<Float> = emptyList(),
     val apertures: List<Float> = emptyList(),
     val filterDensities: List<Float> = emptyList(),
     val opticalStabilizationModes: List<Int> = emptyList(),
+    val zoomRatioRange: FloatRangeInfo? = null,
+    val maxDigitalZoom: Float? = null,
 
     // Outputs
     val jpegSizes: List<SizeInfo> = emptyList(),
@@ -143,6 +153,21 @@ object Camera2Constants {
     const val CONTROL_AWB_MODE_CLOUDY_DAYLIGHT = 6
     const val CONTROL_AWB_MODE_TWILIGHT = 7
     const val CONTROL_AWB_MODE_SHADE = 8
+
+    // LENS_INFO_FOCUS_DISTANCE_CALIBRATION
+    const val FOCUS_CALIBRATION_UNCALIBRATED = 0
+    const val FOCUS_CALIBRATION_APPROXIMATE = 1
+    const val FOCUS_CALIBRATION_CALIBRATED = 2
+
+    // COLOR_CORRECTION_MODE
+    const val COLOR_CORRECTION_MODE_TRANSFORM_MATRIX = 0
+    const val COLOR_CORRECTION_MODE_FAST = 1
+    const val COLOR_CORRECTION_MODE_HIGH_QUALITY = 2
+
+    // CONTROL_AF_TRIGGER
+    const val CONTROL_AF_TRIGGER_IDLE = 0
+    const val CONTROL_AF_TRIGGER_START = 1
+    const val CONTROL_AF_TRIGGER_CANCEL = 2
 
     // LENS_OPTICAL_STABILIZATION_MODE
     const val OIS_MODE_OFF = 0
