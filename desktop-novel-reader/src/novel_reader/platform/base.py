@@ -39,6 +39,9 @@ class PlatformWindowAdapter:
         """Completely hide the reader window so it cannot intercept mouse events."""
         widget.hide()
 
+    def set_transparent_style(self, widget, transparent: bool) -> None:
+        """Adjust native window shadow/transparency hints for text-only transparent mode."""
+
     def activate_for_dialog(self, dialog=None) -> None:
         """Bring a modal/settings dialog cleanly to the foreground for user input."""
         if dialog is not None:

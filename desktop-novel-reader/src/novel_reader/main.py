@@ -48,6 +48,9 @@ class NovelReaderApp(QObject):
 
         self.store = StateStore(config_dir=config_dir)
         self.settings = self.store.load()
+        # Always open in PINNED mode by default so the reader window is visible on launch
+        # (can be overridden by --mode CLI argument or switched immediately via bar/tray/hotkey).
+        self.settings.mode = ReaderMode.PINNED
 
         self.window_adapter = create_window_adapter()
         self.window_adapter.configure_application()
@@ -62,6 +65,7 @@ class NovelReaderApp(QObject):
         self.window = ReaderWindow(self.settings)
         self.window.apply_window_rect(self._target_rect)
         self.window_adapter.configure_reader_window(self.window)
+        self.window_adapter.set_transparent_style(self.window, self.settings.transparent_mode)
 
         self.hover = HoverController(
             get_cursor_pos=self._cursor_pos,
@@ -130,6 +134,8 @@ class NovelReaderApp(QObject):
         self.window.importRequested.connect(self.prompt_import_book)
         self.window.settingsRequested.connect(self.open_settings)
         self.window.modeToggleRequested.connect(self.toggle_pin_mode)
+        self.window.modeSelected.connect(self.set_mode)
+        self.window.transparentToggleRequested.connect(self.toggle_transparent_mode)
         self.window.fileDropped.connect(self.open_book)
         self.window.geometryUpdated.connect(self._on_window_geometry_updated)
         self.window.readingProgressChanged.connect(self._on_reading_progress_changed)
@@ -145,8 +151,10 @@ class NovelReaderApp(QObject):
     def _setup_tray(self) -> None:
         self.tray = ReaderTray(self.settings.mode, parent=self)
         self.tray.set_hotkey_results(self.hotkey_results)
+        self.tray.update_transparent_mode(self.settings.transparent_mode)
         self.tray.update_recent_books(self.settings.books, self.settings.last_book_path)
         self.tray.modeSelected.connect(self.set_mode)
+        self.tray.transparentToggled.connect(self.set_transparent_mode)
         self.tray.importRequested.connect(self.prompt_import_book)
         self.tray.recentBookSelected.connect(self.open_book)
         self.tray.encodingSelected.connect(self.set_book_encoding)
@@ -175,6 +183,17 @@ class NovelReaderApp(QObject):
         self.set_mode(
             ReaderMode.HOVER if self.settings.mode == ReaderMode.PINNED else ReaderMode.PINNED
         )
+
+    def set_transparent_mode(self, enabled: bool) -> None:
+        self.settings.transparent_mode = bool(enabled)
+        self.window.apply_settings(self.settings)
+        self.window_adapter.set_transparent_style(self.window, self.settings.transparent_mode)
+        if self.tray is not None:
+            self.tray.update_transparent_mode(self.settings.transparent_mode)
+        self._schedule_save()
+
+    def toggle_transparent_mode(self) -> None:
+        self.set_transparent_mode(not self.settings.transparent_mode)
 
     def cycle_mode(self) -> None:
         order = (ReaderMode.HOVER, ReaderMode.PINNED, ReaderMode.PAUSED)
@@ -374,10 +393,14 @@ class NovelReaderApp(QObject):
         self.settings.bg_color = updated.bg_color
         self.settings.text_color = updated.text_color
         self.settings.opacity = updated.opacity
+        self.settings.transparent_mode = bool(updated.transparent_mode)
         self.settings.poll_interval_ms = updated.poll_interval_ms
         self.settings.clamped()
 
         self.window.apply_settings(self.settings)
+        self.window_adapter.set_transparent_style(self.window, self.settings.transparent_mode)
+        if self.tray is not None:
+            self.tray.update_transparent_mode(self.settings.transparent_mode)
         self._poll_timer.setInterval(self.settings.poll_interval_ms)
         self._schedule_save()
 

@@ -147,7 +147,8 @@ def default_font_family() -> str:
 class AppSettings:
     """Persisted application preferences and reading library state."""
 
-    mode: ReaderMode = ReaderMode.HOVER
+    mode: ReaderMode = ReaderMode.PINNED
+    transparent_mode: bool = False
     font_family: str = field(default_factory=default_font_family)
     font_size: int = 15
     line_spacing: float = 1.65

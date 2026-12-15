@@ -12,6 +12,7 @@ def test_save_and_reload_full_state(tmp_path: Path) -> None:
     store = StateStore(config_dir=tmp_path)
     settings = AppSettings(
         mode=ReaderMode.PINNED,
+        transparent_mode=True,
         font_family="PingFang SC",
         font_size=18,
         line_spacing=1.8,
@@ -37,6 +38,7 @@ def test_save_and_reload_full_state(tmp_path: Path) -> None:
 
     reloaded = store.load()
     assert reloaded.mode == ReaderMode.PINNED
+    assert reloaded.transparent_mode is True
     assert reloaded.font_size == 18
     assert reloaded.line_spacing == 1.8
     assert reloaded.bg_color == "#1E1F22"
@@ -55,7 +57,8 @@ def test_corrupted_state_falls_back_gracefully(tmp_path: Path) -> None:
     store.state_path.write_text("{corrupt json!!!", encoding="utf-8")
 
     loaded = store.load()
-    assert loaded.mode == ReaderMode.HOVER
+    assert loaded.mode == ReaderMode.PINNED
+    assert loaded.transparent_mode is False
     assert loaded.bg_color == "#F7F3E9"
     assert loaded.text_color == "#2C2A29"
     assert loaded.window_rect is None

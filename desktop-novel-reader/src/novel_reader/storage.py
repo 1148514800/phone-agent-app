@@ -53,11 +53,11 @@ class StateStore:
             logger.warning("Failed to load state from %s: %s", self.state_path, exc)
             return AppSettings().clamped()
 
-        mode_raw = str(raw.get("mode", ReaderMode.HOVER.value))
+        mode_raw = str(raw.get("mode", ReaderMode.PINNED.value))
         try:
             mode = ReaderMode(mode_raw)
         except ValueError:
-            mode = ReaderMode.HOVER
+            mode = ReaderMode.PINNED
 
         rect = None
         if isinstance(raw.get("window_rect"), dict):
@@ -77,6 +77,7 @@ class StateStore:
 
         settings = AppSettings(
             mode=mode,
+            transparent_mode=bool(raw.get("transparent_mode", False)),
             font_family=str(raw.get("font_family", "") or ""),
             font_size=int(raw.get("font_size", 15) or 15),
             line_spacing=float(raw.get("line_spacing", 1.65) or 1.65),
@@ -96,6 +97,7 @@ class StateStore:
         payload = {
             "version": 1,
             "mode": settings.mode.value,
+            "transparent_mode": bool(settings.transparent_mode),
             "font_family": settings.font_family,
             "font_size": settings.font_size,
             "line_spacing": settings.line_spacing,

@@ -7,6 +7,7 @@ from copy import deepcopy
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
+    QCheckBox,
     QColorDialog,
     QComboBox,
     QDialog,
@@ -110,6 +111,10 @@ class SettingsDialog(QDialog):
         opacity_row.addWidget(self._opacity_label)
         form.addRow("显示透明度：", opacity_row)
 
+        self._transparent_check = QCheckBox("仅显示小说文字（隐藏背景、边框与工具栏）")
+        self._transparent_check.toggled.connect(self._on_transparent_toggled)
+        form.addRow("背景透明模式：", self._transparent_check)
+
         self._poll_spin = QSpinBox()
         self._poll_spin.setRange(15, 100)
         self._poll_spin.setSingleStep(5)
@@ -171,6 +176,7 @@ class SettingsDialog(QDialog):
             self._spacing_spin.setValue(self._settings.line_spacing)
             self._opacity_slider.setValue(int(round(self._settings.opacity * 100)))
             self._opacity_label.setText(f"{int(round(self._settings.opacity * 100))}%")
+            self._transparent_check.setChecked(bool(self._settings.transparent_mode))
             self._poll_spin.setValue(self._settings.poll_interval_ms)
             enc_idx = self._encoding_combo.findData(self._encoding_override)
             self._encoding_combo.setCurrentIndex(enc_idx if enc_idx >= 0 else 0)
@@ -257,6 +263,12 @@ class SettingsDialog(QDialog):
         self._settings.opacity = round(value / 100.0, 2)
         self._emit_change()
 
+    def _on_transparent_toggled(self, checked: bool) -> None:
+        if self._updating_ui:
+            return
+        self._settings.transparent_mode = bool(checked)
+        self._emit_change()
+
     def _on_poll_changed(self, value: int) -> None:
         if self._updating_ui:
             return
@@ -278,6 +290,7 @@ class SettingsDialog(QDialog):
         self._settings.bg_color = "#F7F3E9"
         self._settings.text_color = "#2C2A29"
         self._settings.opacity = 0.96
+        self._settings.transparent_mode = False
         self._settings.poll_interval_ms = 30
         self._sync_ui_from_settings()
         self._emit_change()

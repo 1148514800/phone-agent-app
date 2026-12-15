@@ -10,6 +10,7 @@ import time
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QPoint, Qt
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
 from novel_reader.main import NovelReaderApp
@@ -169,9 +170,15 @@ def test_hover_cycles_non_focus_stealing_and_scroll_preservation(qapp, tmp_path:
     )
     try:
         _process_events(250)
+        # Default launch mode is PINNED (immediately visible on launch)
+        assert ctrl.settings.mode == ReaderMode.PINNED
+        assert ctrl.window.isVisible() is True
         assert ctrl._target_rect.width == DEFAULT_WIDTH
         assert ctrl._target_rect.height == DEFAULT_HEIGHT
         assert ctrl.settings.bg_color == "#F7F3E9"
+
+        # Switch to HOVER mode to verify hover enter/leave cycles
+        ctrl.set_mode(ReaderMode.HOVER)
 
         rect = ctrl._target_rect
         inside = (rect.x + rect.width // 2, rect.y + rect.height // 2)
@@ -427,6 +434,7 @@ def test_large_book_sliding_window_and_locks_and_resources(qapp, tmp_path: Path)
         initial_book=str(big_book),
     )
     try:
+        ctrl.set_mode(ReaderMode.HOVER)
         rect = ctrl._target_rect
         outside = (max(0, rect.x - 100), max(0, rect.y - 100))
         inside = (rect.x + 100, rect.y + 100)
@@ -475,3 +483,66 @@ def test_large_book_sliding_window_and_locks_and_resources(qapp, tmp_path: Path)
         assert _process_rss_mb() < 400.0
     finally:
         ctrl.shutdown()
+
+
+def test_default_pinned_and_transparent_text_only_mode(qapp, tmp_path: Path) -> None:
+    """Verify launch defaults to PINNED and transparent mode shows only novel text & persists."""
+    cfg_dir = tmp_path / "cfg_transparent"
+    book_file = _make_sample_book(tmp_path / "transparent_book.txt", chapters=20)
+
+    app1 = NovelReaderApp(
+        qapp,
+        config_dir=cfg_dir,
+        enable_hotkeys=False,
+        enable_tray=True,
+        initial_book=str(book_file),
+    )
+    try:
+        _process_events(250)
+        # Launches in PINNED mode and normal opaque card initially
+        assert app1.settings.mode == ReaderMode.PINNED
+        assert app1.window.isVisible() is True
+        assert app1.window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) is True
+        assert app1.window._top_bar.isVisible() is True
+        assert app1.window._bottom_bar.isVisible() is True
+
+        # Enable transparent text-only mode -> hides top/bottom bars & vertical scrollbar
+        app1.set_transparent_mode(True)
+        _process_events(40)
+        assert app1.settings.transparent_mode is True
+        assert app1.window._top_bar.isVisible() is False
+        assert app1.window._bottom_bar.isVisible() is False
+        assert (
+            app1.window.text_view.verticalScrollBarPolicy()
+            == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+        # Verify rendered background pixels are genuinely transparent (alpha <= 3)
+        img = QImage(app1.window.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        app1.window.render(img)
+        bg_px = img.pixelColor(img.width() - 24, img.height() - 24)
+        assert bg_px.alpha() <= 3, f"Expected transparent background, got alpha={bg_px.alpha()}"
+
+        # Opening chapter drawer temporarily restores readable backdrop, then reverts on close
+        app1.window.toggle_chapter_drawer()
+        assert app1.window._top_bar.isVisible() is True
+        app1.window.close_chapter_drawer()
+        assert app1.window._top_bar.isVisible() is False
+
+        # Switch to HOVER before quitting -> next launch still opens in PINNED by default!
+        app1.set_mode(ReaderMode.HOVER)
+        app1._flush_state()
+    finally:
+        app1.shutdown()
+
+    app2 = NovelReaderApp(qapp, config_dir=cfg_dir, enable_hotkeys=False, enable_tray=False)
+    try:
+        _process_events(250)
+        assert app2.settings.mode == ReaderMode.PINNED
+        assert app2.window.isVisible() is True
+        assert app2.settings.transparent_mode is True
+        assert app2.window._top_bar.isVisible() is False
+        assert app2.window._bottom_bar.isVisible() is False
+    finally:
+        app2.shutdown()

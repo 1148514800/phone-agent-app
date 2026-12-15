@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListView,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QStackedLayout,
@@ -70,6 +71,8 @@ class ReaderWindow(QWidget):
     importRequested = Signal()
     settingsRequested = Signal()
     modeToggleRequested = Signal()
+    modeSelected = Signal(object)  # ReaderMode
+    transparentToggleRequested = Signal()
     fileDropped = Signal(str)
     geometryUpdated = Signal(object)  # WindowRect
     readingProgressChanged = Signal(str, int, int, int)  # file_path, offset, total, chapter_idx
@@ -98,6 +101,7 @@ class ReaderWindow(QWidget):
             | Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
@@ -148,6 +152,10 @@ class ReaderWindow(QWidget):
         self._chapters_btn.clicked.connect(self.toggle_chapter_drawer)
         top_layout.addWidget(self._chapters_btn)
 
+        self._transparent_btn = self._make_bar_button("透明", "背景透明模式（仅显示小说文字）")
+        self._transparent_btn.clicked.connect(self.transparentToggleRequested.emit)
+        top_layout.addWidget(self._transparent_btn)
+
         self._mode_btn = self._make_bar_button(self._mode.short_label_zh, "切换悬浮 / 固定模式")
         self._mode_btn.clicked.connect(self.modeToggleRequested.emit)
         top_layout.addWidget(self._mode_btn)
@@ -166,6 +174,8 @@ class ReaderWindow(QWidget):
 
         self.text_view = NovelTextView(self._body_container)
         self.text_view.positionChanged.connect(self._on_text_position_changed)
+        self.text_view.viewport().setMouseTracking(True)
+        self.text_view.viewport().installEventFilter(self)
         self._body_stack.addWidget(self.text_view)
 
         self._chapter_panel = QWidget(self._body_container)
@@ -246,6 +256,10 @@ class ReaderWindow(QWidget):
         bg = QColor(settings.bg_color)
         fg = QColor(settings.text_color)
         is_dark = bg.lightness() < 128
+        pure_text_only = bool(settings.transparent_mode) and not self._chapter_drawer_open
+
+        self._top_bar.setVisible(not pure_text_only)
+        self._bottom_bar.setVisible(not pure_text_only)
 
         border = "rgba(255, 255, 255, 36)" if is_dark else "rgba(0, 0, 0, 32)"
         subtle_fg = "rgba(220, 220, 220, 170)" if is_dark else "rgba(44, 42, 41, 155)"
@@ -253,12 +267,23 @@ class ReaderWindow(QWidget):
         disabled_fg = "rgba(160, 160, 160, 90)" if is_dark else "rgba(120, 115, 110, 100)"
         sel_bg = "rgba(255, 255, 255, 32)" if is_dark else "rgba(0, 0, 0, 20)"
 
+        if pure_text_only:
+            # 0.005 alpha (~1/255): invisible to the eye, yet preserves mouse wheel & right-click hit-testing
+            card_css = (
+                "background-color: rgba(0, 0, 0, 0.005); border: none; border-radius: 0px;"
+            )
+        else:
+            card_css = (
+                f"background-color: {bg.name()}; border: 1px solid {border}; border-radius: 6px;"
+            )
+
         self.setStyleSheet(
             f"""
+            ReaderWindow {{
+                background: transparent;
+            }}
             #readerCard {{
-                background-color: {bg.name()};
-                border: 1px solid {border};
-                border-radius: 6px;
+                {card_css}
             }}
             #titleLabel {{
                 color: {fg.name()};
@@ -347,6 +372,8 @@ class ReaderWindow(QWidget):
             self._chapter_drawer_open = True
             self.interactionStarted.emit("chapter_popup")
             self._body_stack.setCurrentWidget(self._chapter_panel)
+            if self._settings.transparent_mode:
+                self.apply_settings(self._settings)
             if 0 <= self._current_chapter_index < len(self._book.chapters):
                 idx = self._chapter_model.index(self._current_chapter_index)
                 self._chapter_list.setCurrentIndex(idx)
@@ -356,6 +383,8 @@ class ReaderWindow(QWidget):
         if self._chapter_drawer_open:
             self._chapter_drawer_open = False
             self._body_stack.setCurrentWidget(self.text_view)
+            if self._settings.transparent_mode:
+                self.apply_settings(self._settings)
             self.interactionEnded.emit("chapter_popup")
 
     def go_prev_chapter(self) -> None:
@@ -474,6 +503,42 @@ class ReaderWindow(QWidget):
                 return True
         return False
 
+    def _show_context_menu(self, global_pos: QPoint) -> None:
+        menu = QMenu(self)
+        toggle_label = (
+            "退出背景透明模式" if self._settings.transparent_mode else "开启背景透明模式（仅显示文字）"
+        )
+        act_trans = menu.addAction(toggle_label)
+        act_trans.triggered.connect(self.transparentToggleRequested.emit)
+        menu.addSeparator()
+
+        for mode in (ReaderMode.PINNED, ReaderMode.HOVER, ReaderMode.PAUSED):
+            act = menu.addAction(mode.label_zh)
+            act.setCheckable(True)
+            act.setChecked(self._mode == mode)
+            act.triggered.connect(lambda _c=False, m=mode: self.modeSelected.emit(m))
+
+        if self._book is not None and self._book.has_chapters:
+            menu.addSeparator()
+            act_prev = menu.addAction("上一章")
+            act_prev.setEnabled(self._current_chapter_index > 0)
+            act_prev.triggered.connect(self.go_prev_chapter)
+            act_next = menu.addAction("下一章")
+            act_next.setEnabled(self._current_chapter_index < len(self._book.chapters) - 1)
+            act_next.triggered.connect(self.go_next_chapter)
+            act_ch = menu.addAction("章节目录")
+            act_ch.triggered.connect(self.toggle_chapter_drawer)
+
+        menu.addSeparator()
+        menu.addAction("导入本地 TXT 小说...").triggered.connect(self.importRequested.emit)
+        menu.addAction("阅读设置...").triggered.connect(self.settingsRequested.emit)
+
+        self.interactionStarted.emit("context_menu")
+        try:
+            menu.exec(global_pos)
+        finally:
+            self.interactionEnded.emit("context_menu")
+
     def eventFilter(self, watched, event: QEvent) -> bool:
         if watched is not None and watched in (
             getattr(self, "_top_bar", None),
@@ -481,6 +546,23 @@ class ReaderWindow(QWidget):
         ):
             if isinstance(event, QMouseEvent) and self._handle_pointer_event(event, allow_drag=True):
                 return True
+
+        text_view = getattr(self, "text_view", None)
+        if text_view is not None and watched is text_view.viewport() and isinstance(event, QMouseEvent):
+            etype = event.type()
+            global_pos = event.globalPosition().toPoint()
+            local_pos = self.mapFromGlobal(global_pos)
+            if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
+                self._show_context_menu(global_pos)
+                return True
+            if self._settings.transparent_mode:
+                # In text-only transparent mode, drag via top 20px strip or Alt/Option+drag anywhere
+                allow_drag = (
+                    local_pos.y() <= 20
+                    or bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+                )
+                if self._handle_pointer_event(event, allow_drag=allow_drag):
+                    return True
         return super().eventFilter(watched, event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:

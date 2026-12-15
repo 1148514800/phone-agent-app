@@ -104,6 +104,7 @@ class MacOSWindowAdapter(PlatformWindowAdapter):
 
     def __init__(self) -> None:
         self._configured_ns_window: int | None = None
+        self._transparent_mode: bool = False
 
     def configure_application(self) -> None:
         objc = _get_objc()
@@ -132,10 +133,22 @@ class MacOSWindowAdapter(PlatformWindowAdapter):
             objc.msg_void_ulong(
                 ns_win, objc.sel(b"setCollectionBehavior:"), _NS_WINDOW_COLLECTION_BEHAVIOR
             )
-            objc.msg_void_bool(ns_win, objc.sel(b"setHasShadow:"), True)
+            objc.msg_void_bool(ns_win, objc.sel(b"setHasShadow:"), not self._transparent_mode)
             self._configured_ns_window = ns_win
         except Exception as exc:
             logger.warning("Failed to configure NSWindow attributes: %s", exc)
+
+    def set_transparent_style(self, widget, transparent: bool) -> None:
+        self._transparent_mode = bool(transparent)
+        objc = _get_objc()
+        ns_win = _ns_window_for_widget(widget)
+        if objc is None or not ns_win:
+            return
+        try:
+            objc.msg_void_bool(ns_win, objc.sel(b"setHasShadow:"), not self._transparent_mode)
+            objc.msg_void(ns_win, objc.sel(b"invalidateShadow"))
+        except Exception as exc:
+            logger.debug("Failed to update NSWindow shadow for transparent mode: %s", exc)
 
     def show_without_activating(self, widget) -> None:
         widget.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)

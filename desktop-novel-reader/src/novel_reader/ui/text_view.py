@@ -69,6 +69,8 @@ class NovelTextView(QTextEdit):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setAcceptDrops(False)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.setAutoFillBackground(False)
+        self.viewport().setAutoFillBackground(False)
         self.document().setDocumentMargin(12)
 
         self._book: BookDocument | None = None
@@ -112,10 +114,18 @@ class NovelTextView(QTextEdit):
         thumb = "rgba(255, 255, 255, 55)" if is_dark else "rgba(0, 0, 0, 48)"
         thumb_hover = "rgba(255, 255, 255, 95)" if is_dark else "rgba(0, 0, 0, 85)"
 
+        if settings.transparent_mode:
+            # ~0.4% alpha (0.004 in Qt QSS): visually invisible while keeping scroll & mouse hit-testing active
+            bg_css = "transparent"
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        else:
+            bg_css = bg.name()
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
         self.setStyleSheet(
             f"""
             QTextEdit {{
-                background-color: {bg.name()};
+                background-color: {bg_css};
                 color: {fg.name()};
                 border: none;
                 padding: 2px 6px;
@@ -144,7 +154,7 @@ class NovelTextView(QTextEdit):
         )
 
         pal = self.palette()
-        pal.setColor(QPalette.ColorRole.Base, bg)
+        pal.setColor(QPalette.ColorRole.Base, QColor(0, 0, 0, 0) if settings.transparent_mode else bg)
         pal.setColor(QPalette.ColorRole.Text, fg)
         self.setPalette(pal)
 

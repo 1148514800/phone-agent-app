@@ -75,6 +75,7 @@ class ReaderTray(QSystemTrayIcon):
     """Persistent tray / menu bar controller that remains usable even when hidden."""
 
     modeSelected = Signal(object)  # ReaderMode
+    transparentToggled = Signal(bool)
     importRequested = Signal()
     recentBookSelected = Signal(str)
     encodingSelected = Signal(str)
@@ -115,6 +116,12 @@ class ReaderTray(QSystemTrayIcon):
             mode_group.addAction(action)
             self._menu.addAction(action)
             action.triggered.connect(lambda _checked=False, m=mode: self.modeSelected.emit(m))
+
+        self._menu.addSeparator()
+
+        self._transparent_action = QAction("背景透明模式（仅显示文字）", self._menu, checkable=True)
+        self._transparent_action.triggered.connect(self.transparentToggled.emit)
+        self._menu.addAction(self._transparent_action)
 
         self._menu.addSeparator()
 
@@ -186,6 +193,9 @@ class ReaderTray(QSystemTrayIcon):
         if "toggle_pause" in self._hotkey_hints:
             tooltip += f"\n暂停/恢复：{self._hotkey_hints['toggle_pause']}"
         self.setToolTip(tooltip)
+
+    def update_transparent_mode(self, enabled: bool) -> None:
+        self._transparent_action.setChecked(bool(enabled))
 
     def update_recent_books(self, books: dict[str, BookProgress], current_path: str = "") -> None:
         self._recent_menu.clear()
