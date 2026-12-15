@@ -1,0 +1,98 @@
+name: Novel Reader Build (Windows & macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/desktop-novel-reader
+    paths:
+      - "desktop-novel-reader/**"
+      - ".github/workflows/novel-reader-build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (.exe)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop-novel-reader
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --python 3.12 --frozen
+
+      - name: Run unit tests
+        run: uv run pytest -v --ignore=tests/test_gui_integration.py
+
+      - name: Run Windows GUI integration tests
+        continue-on-error: true
+        run: uv run pytest -v tests/test_gui_integration.py
+
+      - name: Package NovelReader with PyInstaller
+        run: uv run pyinstaller --noconfirm --clean packaging/novel_reader.spec
+
+      - name: Verify executable and archive package
+        run: |
+          if (-not (Test-Path "dist/NovelReader/NovelReader.exe")) {
+            throw "NovelReader.exe was not generated!"
+          }
+          Compress-Archive -Path "dist/NovelReader" -DestinationPath "dist/NovelReader-v0.1.1-windows-x64.zip" -Force
+          Get-Item "dist/NovelReader-v0.1.1-windows-x64.zip" | Select-Object Name, Length
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovelReader-v0.1.1-windows-x64
+          path: desktop-novel-reader/dist/NovelReader-v0.1.1-windows-x64.zip
+          retention-days: 30
+
+  build-macos:
+    name: Build macOS arm64 (.app)
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: desktop-novel-reader
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --python 3.12 --frozen
+
+      - name: Run unit tests
+        run: uv run pytest -v --ignore=tests/test_gui_integration.py
+
+      - name: Package NovelReader.app with PyInstaller
+        run: uv run pyinstaller --noconfirm --clean packaging/novel_reader.spec
+
+      - name: Archive macOS app bundle
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/NovelReader.app dist/NovelReader-v0.1.1-macos-arm64.zip
+          ls -lh dist/NovelReader-v0.1.1-macos-arm64.zip
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovelReader-v0.1.1-macos-arm64
+          path: desktop-novel-reader/dist/NovelReader-v0.1.1-macos-arm64.zip
+          retention-days: 30
