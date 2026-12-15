@@ -57,11 +57,13 @@ class GlobalHotkeyManager:
         on_toggle_pause: Callable[[], None],
         on_toggle_pin: Callable[[], None],
         on_cycle_mode: Callable[[], None],
+        on_toggle_transparent: Callable[[], None] | None = None,
     ) -> list[HotkeyRegistrationResult]:
         return [
             HotkeyRegistrationResult("toggle_pause", "未支持", False, "当前平台未启用全局快捷键"),
             HotkeyRegistrationResult("toggle_pin", "未支持", False, "当前平台未启用全局快捷键"),
             HotkeyRegistrationResult("cycle_mode", "未支持", False, "当前平台未启用全局快捷键"),
+            HotkeyRegistrationResult("toggle_transparent", "未支持", False, "当前平台未启用全局快捷键"),
         ]
 
     def unregister_all(self) -> None:

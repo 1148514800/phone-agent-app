@@ -37,6 +37,7 @@ _MOD_CTRL_OPT = (1 << 12) | (1 << 11)
 _KVK_ANSI_P = 0x23
 _KVK_ANSI_F = 0x03
 _KVK_ANSI_R = 0x0F
+_KVK_ANSI_T = 0x11
 
 
 class _ObjCRuntime:
@@ -257,6 +258,7 @@ class MacOSHotkeyManager(GlobalHotkeyManager):
         on_toggle_pause: Callable[[], None],
         on_toggle_pin: Callable[[], None],
         on_cycle_mode: Callable[[], None],
+        on_toggle_transparent: Callable[[], None] | None = None,
     ) -> list[HotkeyRegistrationResult]:
         self.unregister_all()
         specs = [
@@ -264,6 +266,8 @@ class MacOSHotkeyManager(GlobalHotkeyManager):
             (2, "toggle_pin", "Ctrl+Option+F", _KVK_ANSI_F, on_toggle_pin),
             (3, "cycle_mode", "Ctrl+Option+R", _KVK_ANSI_R, on_cycle_mode),
         ]
+        if on_toggle_transparent is not None:
+            specs.append((4, "toggle_transparent", "Ctrl+Option+T", _KVK_ANSI_T, on_toggle_transparent))
 
         if not self._load_carbon():
             return [

@@ -23,7 +23,13 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from novel_reader.models import AppSettings, ENCODING_OPTIONS, THEME_PRESETS, default_font_family
+from novel_reader.models import (
+    AppSettings,
+    ENCODING_OPTIONS,
+    TEXT_COLOR_PRESETS,
+    THEME_PRESETS,
+    default_font_family,
+)
 from novel_reader.platform.base import HotkeyRegistrationResult
 
 
@@ -75,7 +81,12 @@ class SettingsDialog(QDialog):
         self._size_spin.setRange(10, 36)
         self._size_spin.setSuffix(" pt")
         self._size_spin.valueChanged.connect(self._on_size_changed)
-        form.addRow("字号：", self._size_spin)
+        size_row = QHBoxLayout()
+        size_row.addWidget(self._size_spin)
+        self._bold_check = QCheckBox("加粗（透明模式下更清晰）")
+        self._bold_check.toggled.connect(self._on_bold_toggled)
+        size_row.addWidget(self._bold_check)
+        form.addRow("字号：", size_row)
 
         self._spacing_spin = QDoubleSpinBox()
         self._spacing_spin.setRange(1.10, 2.80)
@@ -101,6 +112,25 @@ class SettingsDialog(QDialog):
         color_row.addWidget(self._fg_btn)
         form.addRow("自定义颜色：", color_row)
 
+        text_preset_row = QHBoxLayout()
+        text_preset_row.setSpacing(4)
+        for label, hex_color in TEXT_COLOR_PRESETS:
+            btn = QPushButton(label)
+            btn.setFixedHeight(22)
+            btn.clicked.connect(lambda _c=False, hc=hex_color: self._apply_text_color_preset(hc))
+            text_preset_row.addWidget(btn)
+        form.addRow("文字快选：", text_preset_row)
+
+        text_opacity_row = QHBoxLayout()
+        self._text_opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self._text_opacity_slider.setRange(20, 100)
+        self._text_opacity_slider.valueChanged.connect(self._on_text_opacity_changed)
+        self._text_opacity_label = QLabel("100%")
+        self._text_opacity_label.setMinimumWidth(40)
+        text_opacity_row.addWidget(self._text_opacity_slider)
+        text_opacity_row.addWidget(self._text_opacity_label)
+        form.addRow("文字深浅：", text_opacity_row)
+
         opacity_row = QHBoxLayout()
         self._opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self._opacity_slider.setRange(35, 100)
@@ -109,7 +139,7 @@ class SettingsDialog(QDialog):
         self._opacity_label.setMinimumWidth(40)
         opacity_row.addWidget(self._opacity_slider)
         opacity_row.addWidget(self._opacity_label)
-        form.addRow("显示透明度：", opacity_row)
+        form.addRow("窗口透明度：", opacity_row)
 
         self._transparent_check = QCheckBox("仅显示小说文字（隐藏背景、边框与工具栏）")
         self._transparent_check.toggled.connect(self._on_transparent_toggled)
@@ -143,6 +173,7 @@ class SettingsDialog(QDialog):
             "toggle_pause": "暂停 / 恢复阅读",
             "toggle_pin": "固定 / 悬浮切换",
             "cycle_mode": "循环切换模式",
+            "toggle_transparent": "开启 / 退出背景透明模式",
         }
         for res in self._hotkey_results:
             name = action_names.get(res.action, res.action)
@@ -173,7 +204,11 @@ class SettingsDialog(QDialog):
         try:
             self._font_combo.setCurrentFont(QFont(self._settings.font_family))
             self._size_spin.setValue(self._settings.font_size)
+            self._bold_check.setChecked(bool(self._settings.font_bold))
             self._spacing_spin.setValue(self._settings.line_spacing)
+            t_pct = int(round(self._settings.text_opacity * 100))
+            self._text_opacity_slider.setValue(t_pct)
+            self._text_opacity_label.setText(f"{t_pct}%")
             self._opacity_slider.setValue(int(round(self._settings.opacity * 100)))
             self._opacity_label.setText(f"{int(round(self._settings.opacity * 100))}%")
             self._transparent_check.setChecked(bool(self._settings.transparent_mode))
@@ -222,6 +257,24 @@ class SettingsDialog(QDialog):
         if self._updating_ui:
             return
         self._settings.font_size = value
+        self._emit_change()
+
+    def _on_bold_toggled(self, checked: bool) -> None:
+        if self._updating_ui:
+            return
+        self._settings.font_bold = bool(checked)
+        self._emit_change()
+
+    def _apply_text_color_preset(self, hex_color: str) -> None:
+        self._settings.text_color = hex_color
+        self._sync_ui_from_settings()
+        self._emit_change()
+
+    def _on_text_opacity_changed(self, value: int) -> None:
+        self._text_opacity_label.setText(f"{value}%")
+        if self._updating_ui:
+            return
+        self._settings.text_opacity = round(value / 100.0, 2)
         self._emit_change()
 
     def _on_spacing_changed(self, value: float) -> None:
@@ -286,9 +339,11 @@ class SettingsDialog(QDialog):
     def _reset_defaults(self) -> None:
         self._settings.font_family = default_font_family()
         self._settings.font_size = 15
+        self._settings.font_bold = False
         self._settings.line_spacing = 1.65
         self._settings.bg_color = "#F7F3E9"
         self._settings.text_color = "#2C2A29"
+        self._settings.text_opacity = 1.0
         self._settings.opacity = 0.96
         self._settings.transparent_mode = False
         self._settings.poll_interval_ms = 30

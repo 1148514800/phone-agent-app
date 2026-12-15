@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Cross-platform PyInstaller spec for Novel Reader v0.1.2 (macOS & Windows)."""
+"""Cross-platform PyInstaller spec for Novel Reader v0.1.3 (macOS & Windows)."""
 
 import sys
 from pathlib import Path
@@ -75,8 +75,8 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "Novel Reader",
             "CFBundleDisplayName": "Novel Reader",
-            "CFBundleShortVersionString": "0.1.2",
-            "CFBundleVersion": "0.1.2",
+            "CFBundleShortVersionString": "0.1.3",
+            "CFBundleVersion": "0.1.3",
             "LSUIElement": True,
             "NSHighResolutionCapable": True,
         },

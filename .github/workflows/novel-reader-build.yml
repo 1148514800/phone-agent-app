@@ -49,14 +49,14 @@ jobs:
           if (-not (Test-Path "dist/NovelReader/NovelReader.exe")) {
             throw "NovelReader.exe was not generated!"
           }
-          Compress-Archive -Path "dist/NovelReader" -DestinationPath "dist/NovelReader-v0.1.2-windows-x64.zip" -Force
-          Get-Item "dist/NovelReader-v0.1.2-windows-x64.zip" | Select-Object Name, Length
+          Compress-Archive -Path "dist/NovelReader" -DestinationPath "dist/NovelReader-v0.1.3-windows-x64.zip" -Force
+          Get-Item "dist/NovelReader-v0.1.3-windows-x64.zip" | Select-Object Name, Length
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NovelReader-v0.1.2-windows-x64
-          path: desktop-novel-reader/dist/NovelReader-v0.1.2-windows-x64.zip
+          name: NovelReader-v0.1.3-windows-x64
+          path: desktop-novel-reader/dist/NovelReader-v0.1.3-windows-x64.zip
           retention-days: 30
 
   build-macos:
@@ -87,12 +87,12 @@ jobs:
 
       - name: Archive macOS app bundle
         run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/NovelReader.app dist/NovelReader-v0.1.2-macos-arm64.zip
-          ls -lh dist/NovelReader-v0.1.2-macos-arm64.zip
+          ditto -c -k --sequesterRsrc --keepParent dist/NovelReader.app dist/NovelReader-v0.1.3-macos-arm64.zip
+          ls -lh dist/NovelReader-v0.1.3-macos-arm64.zip
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NovelReader-v0.1.2-macos-arm64
-          path: desktop-novel-reader/dist/NovelReader-v0.1.2-macos-arm64.zip
+          name: NovelReader-v0.1.3-macos-arm64
+          path: desktop-novel-reader/dist/NovelReader-v0.1.3-macos-arm64.zip
           retention-days: 30

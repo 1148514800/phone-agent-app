@@ -78,7 +78,7 @@ class NovelReaderApp(QObject):
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(self.settings.poll_interval_ms)
-        self._poll_timer.timeout.connect(self.hover.poll_once)
+        self._poll_timer.timeout.connect(self._on_poll_tick)
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -104,6 +104,7 @@ class NovelReaderApp(QObject):
                 on_toggle_pause=self.toggle_pause_mode,
                 on_toggle_pin=self.toggle_pin_mode,
                 on_cycle_mode=self.cycle_mode,
+                on_toggle_transparent=self.toggle_transparent_mode,
             )
 
         if enable_tray:
@@ -122,6 +123,22 @@ class NovelReaderApp(QObject):
         pos = QCursor.pos()
         return pos.x(), pos.y()
 
+    def _on_poll_tick(self) -> None:
+        self.hover.poll_once()
+        self._update_transparent_top_bar()
+
+    def _update_transparent_top_bar(self) -> None:
+        if not self.settings.transparent_mode or not self.window.isVisible():
+            self.window.set_transparent_bar_revealed(False)
+            return
+        if "drag" in self.hover.active_locks:
+            self.window.set_transparent_bar_revealed(True)
+            return
+        px, py = self._cursor_pos()
+        r = self._target_rect
+        in_top_strip = (r.x <= px < r.right) and (r.y <= py < r.y + 34)
+        self.window.set_transparent_bar_revealed(in_top_strip)
+
     def _show_reader(self) -> None:
         if self.window.current_window_rect() != self._target_rect:
             self.window.apply_window_rect(self._target_rect)
@@ -136,6 +153,8 @@ class NovelReaderApp(QObject):
         self.window.modeToggleRequested.connect(self.toggle_pin_mode)
         self.window.modeSelected.connect(self.set_mode)
         self.window.transparentToggleRequested.connect(self.toggle_transparent_mode)
+        self.window.textOpacityAdjustRequested.connect(self.adjust_text_opacity)
+        self.window.contextMenuOpening.connect(self.window_adapter.activate_for_dialog)
         self.window.fileDropped.connect(self.open_book)
         self.window.geometryUpdated.connect(self._on_window_geometry_updated)
         self.window.readingProgressChanged.connect(self._on_reading_progress_changed)
@@ -186,6 +205,8 @@ class NovelReaderApp(QObject):
 
     def set_transparent_mode(self, enabled: bool) -> None:
         self.settings.transparent_mode = bool(enabled)
+        if not self.settings.transparent_mode:
+            self.window.set_transparent_bar_revealed(False)
         self.window.apply_settings(self.settings)
         self.window_adapter.set_transparent_style(self.window, self.settings.transparent_mode)
         if self.tray is not None:
@@ -194,6 +215,13 @@ class NovelReaderApp(QObject):
 
     def toggle_transparent_mode(self) -> None:
         self.set_transparent_mode(not self.settings.transparent_mode)
+
+    def adjust_text_opacity(self, delta: float) -> None:
+        self.settings.text_opacity = max(
+            0.20, min(1.0, round(self.settings.text_opacity + delta, 2))
+        )
+        self.window.apply_settings(self.settings)
+        self._schedule_save()
 
     def cycle_mode(self) -> None:
         order = (ReaderMode.HOVER, ReaderMode.PINNED, ReaderMode.PAUSED)
@@ -389,14 +417,18 @@ class NovelReaderApp(QObject):
     def _on_settings_changed(self, updated: AppSettings) -> None:
         self.settings.font_family = updated.font_family
         self.settings.font_size = updated.font_size
+        self.settings.font_bold = bool(updated.font_bold)
         self.settings.line_spacing = updated.line_spacing
         self.settings.bg_color = updated.bg_color
         self.settings.text_color = updated.text_color
+        self.settings.text_opacity = updated.text_opacity
         self.settings.opacity = updated.opacity
         self.settings.transparent_mode = bool(updated.transparent_mode)
         self.settings.poll_interval_ms = updated.poll_interval_ms
         self.settings.clamped()
 
+        if not self.settings.transparent_mode:
+            self.window.set_transparent_bar_revealed(False)
         self.window.apply_settings(self.settings)
         self.window_adapter.set_transparent_style(self.window, self.settings.transparent_mode)
         if self.tray is not None:

@@ -120,7 +120,11 @@ class ReaderTray(QSystemTrayIcon):
         self._menu.addSeparator()
 
         self._transparent_action = QAction("背景透明模式（仅显示文字）", self._menu, checkable=True)
-        self._transparent_action.triggered.connect(self.transparentToggled.emit)
+        self._transparent_action.triggered.connect(
+            lambda _checked=False: self.transparentToggled.emit(
+                bool(self._transparent_action.isChecked())
+            )
+        )
         self._menu.addAction(self._transparent_action)
 
         self._menu.addSeparator()
@@ -177,10 +181,16 @@ class ReaderTray(QSystemTrayIcon):
         pin_hint = f" [{self._hotkey_hints['toggle_pin']}]" if "toggle_pin" in self._hotkey_hints else ""
         pause_hint = f" [{self._hotkey_hints['toggle_pause']}]" if "toggle_pause" in self._hotkey_hints else ""
         cycle_hint = f" [{self._hotkey_hints['cycle_mode']}]" if "cycle_mode" in self._hotkey_hints else ""
+        trans_hint = (
+            f" [{self._hotkey_hints['toggle_transparent']}]"
+            if "toggle_transparent" in self._hotkey_hints
+            else ""
+        )
 
         self._hover_action.setText(f"悬浮模式（移入显示 / 移出隐藏）{cycle_hint}")
         self._pinned_action.setText(f"固定模式（持续显示）{pin_hint}")
         self._paused_action.setText(f"暂停模式（持续隐藏）{pause_hint}")
+        self._transparent_action.setText(f"背景透明模式（仅显示文字）{trans_hint}")
         self.update_mode(self._mode)
 
     def update_mode(self, mode: ReaderMode) -> None:

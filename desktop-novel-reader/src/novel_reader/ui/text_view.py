@@ -105,17 +105,20 @@ class NovelTextView(QTextEdit):
         self._font_size = settings.font_size
 
         font = QFont(settings.font_family, settings.font_size)
+        font.setBold(bool(settings.font_bold))
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
         self.setFont(font)
 
         bg = QColor(settings.bg_color)
         fg = QColor(settings.text_color)
+        text_alpha = max(0.20, min(1.0, float(settings.text_opacity)))
+        fg_css = f"rgba({fg.red()}, {fg.green()}, {fg.blue()}, {text_alpha:.2f})"
+        fg_qcolor = QColor(fg.red(), fg.green(), fg.blue(), int(round(text_alpha * 255)))
         is_dark = bg.lightness() < 128
         thumb = "rgba(255, 255, 255, 55)" if is_dark else "rgba(0, 0, 0, 48)"
         thumb_hover = "rgba(255, 255, 255, 95)" if is_dark else "rgba(0, 0, 0, 85)"
 
         if settings.transparent_mode:
-            # ~0.4% alpha (0.004 in Qt QSS): visually invisible while keeping scroll & mouse hit-testing active
             bg_css = "transparent"
             self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         else:
@@ -126,11 +129,11 @@ class NovelTextView(QTextEdit):
             f"""
             QTextEdit {{
                 background-color: {bg_css};
-                color: {fg.name()};
+                color: {fg_css};
                 border: none;
                 padding: 2px 6px;
                 selection-background-color: {"rgba(255, 255, 255, 40)" if is_dark else "rgba(0, 0, 0, 28)"};
-                selection-color: {fg.name()};
+                selection-color: {fg_css};
             }}
             QScrollBar:vertical {{
                 background: transparent;
@@ -155,7 +158,7 @@ class NovelTextView(QTextEdit):
 
         pal = self.palette()
         pal.setColor(QPalette.ColorRole.Base, QColor(0, 0, 0, 0) if settings.transparent_mode else bg)
-        pal.setColor(QPalette.ColorRole.Text, fg)
+        pal.setColor(QPalette.ColorRole.Text, fg_qcolor)
         self.setPalette(pal)
 
         self._apply_block_formatting()

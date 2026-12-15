@@ -51,6 +51,7 @@ _MOD_NOREPEAT = 0x4000
 _VK_P = 0x50
 _VK_F = 0x46
 _VK_R = 0x52
+_VK_T = 0x54
 
 
 class _WIN32_POINT(ctypes.Structure):
@@ -219,6 +220,7 @@ class WindowsHotkeyManager(GlobalHotkeyManager):
         on_toggle_pause: Callable[[], None],
         on_toggle_pin: Callable[[], None],
         on_cycle_mode: Callable[[], None],
+        on_toggle_transparent: Callable[[], None] | None = None,
     ) -> list[HotkeyRegistrationResult]:
         self.unregister_all()
         specs = [
@@ -226,6 +228,10 @@ class WindowsHotkeyManager(GlobalHotkeyManager):
             (102, "toggle_pin", "Ctrl+Alt+F", _MOD_CONTROL | _MOD_ALT | _MOD_NOREPEAT, _VK_F, on_toggle_pin),
             (103, "cycle_mode", "Ctrl+Alt+R", _MOD_CONTROL | _MOD_ALT | _MOD_NOREPEAT, _VK_R, on_cycle_mode),
         ]
+        if on_toggle_transparent is not None:
+            specs.append(
+                (104, "toggle_transparent", "Ctrl+Alt+T", _MOD_CONTROL | _MOD_ALT | _MOD_NOREPEAT, _VK_T, on_toggle_transparent)
+            )
         if self._user32 is None:
             return [
                 HotkeyRegistrationResult(action, label, False, "Win32 user32 不可用")

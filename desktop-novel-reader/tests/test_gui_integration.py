@@ -236,7 +236,7 @@ def test_hover_cycles_non_focus_stealing_and_scroll_preservation(qapp, tmp_path:
         _process_events(20)
         assert ctrl.window.isVisible() is True
         assert ctrl.window.text_view.current_char_offset() == baseline_offset
-        assert len(ctrl.hotkey_results) == 3
+        assert len(ctrl.hotkey_results) == 4
     finally:
         ctrl.shutdown()
 
@@ -510,6 +510,7 @@ def test_default_pinned_and_transparent_text_only_mode(qapp, tmp_path: Path) -> 
         app1.set_transparent_mode(True)
         _process_events(40)
         assert app1.settings.transparent_mode is True
+        assert app1.window.windowOpacity() == 1.0
         assert app1.window._top_bar.isVisible() is False
         assert app1.window._bottom_bar.isVisible() is False
         assert (
@@ -523,6 +524,32 @@ def test_default_pinned_and_transparent_text_only_mode(qapp, tmp_path: Path) -> 
         app1.window.render(img)
         bg_px = img.pixelColor(img.width() - 24, img.height() - 24)
         assert bg_px.alpha() <= 3, f"Expected transparent background, got alpha={bg_px.alpha()}"
+
+        # Top-edge hover reveals clickable 退出透明 pill bar, and hides when cursor moves down
+        app1.window.set_transparent_bar_revealed(True)
+        assert app1.window._top_bar.isVisible() is True
+        assert app1.window._transparent_btn.text() == "退出透明"
+        app1.window.set_transparent_bar_revealed(False)
+        assert app1.window._top_bar.isVisible() is False
+
+        # Tray menu toggle MUST cleanly exit transparent mode (regression guard for Qt signal overload)
+        assert app1.tray is not None
+        assert app1.tray._transparent_action.isChecked() is True
+        app1.tray._transparent_action.trigger()
+        _process_events(40)
+        assert app1.settings.transparent_mode is False
+        assert app1.window._top_bar.isVisible() is True
+        assert app1.window._bottom_bar.isVisible() is True
+
+        # Re-enter transparent mode, adjust text depth & bold, verify persistence across restart
+        app1.tray._transparent_action.trigger()
+        _process_events(40)
+        assert app1.settings.transparent_mode is True
+        app1.adjust_text_opacity(-0.30)
+        assert app1.settings.text_opacity == 0.70
+        app1.settings.font_bold = True
+        app1.window.apply_settings(app1.settings)
+        assert app1.window.text_view.font().bold() is True
 
         # Opening chapter drawer temporarily restores readable backdrop, then reverts on close
         app1.window.toggle_chapter_drawer()
@@ -542,6 +569,8 @@ def test_default_pinned_and_transparent_text_only_mode(qapp, tmp_path: Path) -> 
         assert app2.settings.mode == ReaderMode.PINNED
         assert app2.window.isVisible() is True
         assert app2.settings.transparent_mode is True
+        assert app2.settings.text_opacity == 0.70
+        assert app2.settings.font_bold is True
         assert app2.window._top_bar.isVisible() is False
         assert app2.window._bottom_bar.isVisible() is False
     finally:

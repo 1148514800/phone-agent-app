@@ -73,6 +73,8 @@ class ReaderWindow(QWidget):
     modeToggleRequested = Signal()
     modeSelected = Signal(object)  # ReaderMode
     transparentToggleRequested = Signal()
+    textOpacityAdjustRequested = Signal(float)
+    contextMenuOpening = Signal()
     fileDropped = Signal(str)
     geometryUpdated = Signal(object)  # WindowRect
     readingProgressChanged = Signal(str, int, int, int)  # file_path, offset, total, chapter_idx
@@ -86,6 +88,7 @@ class ReaderWindow(QWidget):
         self._book: BookDocument | None = None
         self._current_chapter_index: int = -1
         self._chapter_drawer_open: bool = False
+        self._transparent_bar_revealed: bool = False
 
         # Drag / resize state
         self._dragging = False
@@ -250,7 +253,8 @@ class ReaderWindow(QWidget):
 
     def apply_settings(self, settings: AppSettings) -> None:
         self._settings = settings
-        self.setWindowOpacity(settings.opacity)
+        # In transparent mode, keep windowOpacity at 1.0 so text_opacity has full crisp range
+        self.setWindowOpacity(1.0 if settings.transparent_mode else settings.opacity)
         self.text_view.apply_style(settings)
 
         bg = QColor(settings.bg_color)
@@ -258,7 +262,8 @@ class ReaderWindow(QWidget):
         is_dark = bg.lightness() < 128
         pure_text_only = bool(settings.transparent_mode) and not self._chapter_drawer_open
 
-        self._top_bar.setVisible(not pure_text_only)
+        self._transparent_btn.setText("退出透明" if settings.transparent_mode else "透明")
+        self._top_bar.setVisible((not pure_text_only) or self._transparent_bar_revealed)
         self._bottom_bar.setVisible(not pure_text_only)
 
         border = "rgba(255, 255, 255, 36)" if is_dark else "rgba(0, 0, 0, 32)"
@@ -268,14 +273,21 @@ class ReaderWindow(QWidget):
         sel_bg = "rgba(255, 255, 255, 32)" if is_dark else "rgba(0, 0, 0, 20)"
 
         if pure_text_only:
-            # 0.005 alpha (~1/255): invisible to the eye, yet preserves mouse wheel & right-click hit-testing
             card_css = (
                 "background-color: rgba(0, 0, 0, 0.005); border: none; border-radius: 0px;"
+            )
+            # When top bar is revealed on hover in transparent mode, render an opaque clickable pill
+            pill_bg = "rgba(32, 33, 36, 0.90)" if fg.lightness() > 140 else "rgba(247, 243, 233, 0.94)"
+            pill_fg = "#F0F0F0" if fg.lightness() > 140 else "#2C2A29"
+            top_bar_css = (
+                f"#topBar {{ background-color: {pill_bg}; border-radius: 6px; border: 1px solid {border}; }}"
+                f"#topBar QLabel, #topBar QPushButton {{ color: {pill_fg}; }}"
             )
         else:
             card_css = (
                 f"background-color: {bg.name()}; border: 1px solid {border}; border-radius: 6px;"
             )
+            top_bar_css = "#topBar { background: transparent; border: none; }"
 
         self.setStyleSheet(
             f"""
@@ -285,6 +297,7 @@ class ReaderWindow(QWidget):
             #readerCard {{
                 {card_css}
             }}
+            {top_bar_css}
             #titleLabel {{
                 color: {fg.name()};
                 font-size: 12px;
@@ -329,6 +342,15 @@ class ReaderWindow(QWidget):
             }}
             """
         )
+
+    def set_transparent_bar_revealed(self, revealed: bool) -> None:
+        """Show/hide compact top control pill when hovering the top edge in transparent mode."""
+        flag = bool(revealed) and bool(self._settings.transparent_mode)
+        if flag == self._transparent_bar_revealed:
+            return
+        self._transparent_bar_revealed = flag
+        if self._settings.transparent_mode and not self._chapter_drawer_open:
+            self._top_bar.setVisible(flag)
 
     def set_mode_indicator(self, mode: ReaderMode) -> None:
         self._mode = mode
@@ -510,6 +532,13 @@ class ReaderWindow(QWidget):
         )
         act_trans = menu.addAction(toggle_label)
         act_trans.triggered.connect(self.transparentToggleRequested.emit)
+
+        act_darker = menu.addAction("文字加深（+15%）")
+        act_darker.setEnabled(self._settings.text_opacity < 0.99)
+        act_darker.triggered.connect(lambda: self.textOpacityAdjustRequested.emit(0.15))
+        act_lighter = menu.addAction("文字变淡（-15%）")
+        act_lighter.setEnabled(self._settings.text_opacity > 0.21)
+        act_lighter.triggered.connect(lambda: self.textOpacityAdjustRequested.emit(-0.15))
         menu.addSeparator()
 
         for mode in (ReaderMode.PINNED, ReaderMode.HOVER, ReaderMode.PAUSED):
@@ -534,6 +563,7 @@ class ReaderWindow(QWidget):
         menu.addAction("阅读设置...").triggered.connect(self.settingsRequested.emit)
 
         self.interactionStarted.emit("context_menu")
+        self.contextMenuOpening.emit()
         try:
             menu.exec(global_pos)
         finally:

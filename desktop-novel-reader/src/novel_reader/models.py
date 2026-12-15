@@ -151,9 +151,11 @@ class AppSettings:
     transparent_mode: bool = False
     font_family: str = field(default_factory=default_font_family)
     font_size: int = 15
+    font_bold: bool = False
     line_spacing: float = 1.65
     bg_color: str = "#F7F3E9"
     text_color: str = "#2C2A29"
+    text_opacity: float = 1.0
     opacity: float = 0.96
     poll_interval_ms: int = 30
     window_rect: WindowRect | None = None
@@ -164,6 +166,7 @@ class AppSettings:
         """Return a copy with numeric preferences bounded to safe ranges."""
         self.font_size = max(10, min(36, int(self.font_size)))
         self.line_spacing = max(1.1, min(3.0, round(float(self.line_spacing), 2)))
+        self.text_opacity = max(0.20, min(1.0, round(float(self.text_opacity), 2)))
         self.opacity = max(0.35, min(1.0, round(float(self.opacity), 2)))
         self.poll_interval_ms = max(15, min(100, int(self.poll_interval_ms)))
         if not self.font_family:
@@ -222,6 +225,14 @@ THEME_PRESETS: list[tuple[str, str, str]] = [
     ("青瓷浅绿", "#E6F0E6", "#233326"),
     ("纯净素白", "#FAFAFA", "#222222"),
     ("暗夜深灰", "#1E1F22", "#D4D4D4"),
+]
+
+TEXT_COLOR_PRESETS: list[tuple[str, str]] = [
+    ("浓黑", "#000000"),
+    ("深墨", "#2C2A29"),
+    ("中灰", "#666666"),
+    ("浅灰", "#BDBDBD"),
+    ("纯白", "#FFFFFF"),
 ]
 
 ENCODING_OPTIONS: list[tuple[str, str]] = [

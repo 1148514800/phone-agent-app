@@ -1,4 +1,4 @@
-# Novel Reader v0.1.2 — 跨平台悬浮小说阅读器
+# Novel Reader v0.1.3 — 跨平台悬浮小说阅读器
 
 一款轻量、离线、极简的桌面悬浮 TXT 小说阅读器，基于 Python 3.12 + PySide6（`PySide6-Essentials`），支持 macOS 与 Windows。
 
@@ -9,7 +9,7 @@
   - **固定模式**（默认启动）：打开即持续显示，方便即刻阅读与拖动定位。
   - **悬浮模式**：鼠标移入阅读区域立即显示（实测端到端响应 < 40ms），移出立即完全隐藏且不拦截底层应用的鼠标事件。
   - **暂停模式**：持续隐藏，鼠标移入也不会显示（老板键一键切换）。
-- **背景透明模式（纯文字）**：一键隐藏背景、边框、阴影与工具栏，仅在屏幕上显示小说文字；支持滚轮/触控板滚动、窗口顶部边缘或 `Alt/Option+拖动` 移动、四边缩放，以及右键菜单或托盘随时退出透明模式。
+- **背景透明模式（纯文字）**：一键隐藏背景、边框、阴影与工具栏，仅在屏幕上显示小说文字；支持独立的**文字深浅（20%–100%）**、**文字加粗**与文字颜色快选；鼠标移至窗口顶部边缘自动浮现「退出透明」与拖动浮条，同时支持全局快捷键（`Ctrl+Option+T` / `Ctrl+Alt+T`）、右键菜单和托盘菜单一键退出透明模式。
 - **低开销检测机制**：采用 `30ms` 定时器轮询全局鼠标坐标（`QCursor.pos()`），不依赖隐藏窗口自身事件，不需要系统辅助功能或高权限全局输入监听。
 - **TXT 阅读、编码识别与大文件支持**：
   - 自动识别 `UTF-8`、`UTF-8 BOM`、`UTF-16`（含无 BOM）、`GBK`、`GB18030`、`Big5` 编码，并支持在设置或托盘菜单中一键手动切换编码且按书籍持久化。
@@ -69,8 +69,8 @@ scripts\run_windows.bat C:\path\to\novel.txt
 5. **模式切换与托盘入口**：
    - 通过 macOS 顶部菜单栏图标或 Windows 系统托盘图标随时切换模式、预览窗口位置、重置窗口到右下角、打开设置或退出程序。
    - **默认全局快捷键**（若与系统/其他软件冲突而注册失败，托盘菜单始终可用）：
-     - macOS：`Ctrl+Option+P`（暂停/恢复）、`Ctrl+Option+F`（固定/悬浮）、`Ctrl+Option+R`（循环模式）
-     - Windows：`Ctrl+Alt+P`（暂停/恢复）、`Ctrl+Alt+F`（固定/悬浮）、`Ctrl+Alt+R`（循环模式）
+     - macOS：`Ctrl+Option+P`（暂停/恢复）、`Ctrl+Option+F`（固定/悬浮）、`Ctrl+Option+R`（循环模式）、`Ctrl+Option+T`（开启/退出背景透明）
+     - Windows：`Ctrl+Alt+P`（暂停/恢复）、`Ctrl+Alt+F`（固定/悬浮）、`Ctrl+Alt+R`（循环模式）、`Ctrl+Alt+T`（开启/退出背景透明）
 6. **数据存储位置**：
    - macOS：`~/Library/Application Support/NovelReader/state.json`
    - Windows：`%APPDATA%\NovelReader\state.json`

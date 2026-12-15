@@ -124,15 +124,16 @@ def test_user32_64bit_signatures_and_high_hwnd() -> None:
 def test_windows_hotkey_manager_register_and_fallback() -> None:
     fake = _FakeUser32()
     mgr = WindowsHotkeyManager(user32=fake)
-    results = mgr.register_defaults(lambda: None, lambda: None, lambda: None)
-    assert len(results) == 3
+    results = mgr.register_defaults(lambda: None, lambda: None, lambda: None, lambda: None)
+    assert len(results) == 4
     assert all(r.registered for r in results)
-    assert len(fake.RegisterHotKey.calls) == 3
+    assert len(fake.RegisterHotKey.calls) == 4
 
     mgr.unregister_all()
-    assert len(fake.UnregisterHotKey.calls) == 3
+    assert len(fake.UnregisterHotKey.calls) == 4
 
     # Simulate hotkey conflict (RegisterHotKey returns 0)
     fake.RegisterHotKey.return_value = 0
-    conflict_results = mgr.register_defaults(lambda: None, lambda: None, lambda: None)
+    conflict_results = mgr.register_defaults(lambda: None, lambda: None, lambda: None, lambda: None)
+    assert len(conflict_results) == 4
     assert all(not r.registered for r in conflict_results)
