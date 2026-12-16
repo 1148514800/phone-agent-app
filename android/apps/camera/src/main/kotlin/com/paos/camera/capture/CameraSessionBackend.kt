@@ -22,6 +22,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Rational
 import android.view.Surface
+import com.paos.camera.control.LocalExposureFeedbackSolver
 import com.paos.camera.control.ResolvedCameraRequestParams
 import com.paos.camera.model.CaptureResultSnapshot
 import com.paos.camera.model.SizeInfo
@@ -37,6 +38,7 @@ import kotlin.math.roundToInt
 interface CameraSessionCallbacks {
     fun onPreviewStarted(sessionGeneration: Long, cameraId: String, previewSize: SizeInfo, jpegSize: SizeInfo)
     fun onPreviewTelemetry(sessionGeneration: Long, snapshot: CaptureResultSnapshot)
+    fun onRequestUpdateFailed(sessionGeneration: Long, requestVersion: Long, message: String) {}
     fun onCameraError(sessionGeneration: Long, cameraId: String, message: String)
     fun onCameraDisconnected(sessionGeneration: Long, cameraId: String)
 }
@@ -45,10 +47,12 @@ interface CameraSessionCallbacks {
  * Replaceable Camera2 hardware session backend so Camera2Controller can run against
  * real Android Camera2 hardware on Xiaomi 15 Pro OR a deterministic FakeCameraBackend in tests.
  *
- * Phase 0.2 contract:
- * - Every session open returns a monotonic `sessionGeneration` echoed in every callback.
- * - `closeSession()` is strictly asynchronous (ZERO main-thread blocking).
- * - `updateRepeatingRequest()` and `triggerTapToFocus()` update live Pro parameters without recreating session.
+ * Phase 0.2.1 contract:
+ * - Every session open carries a monotonic `sessionGeneration` echoed in every callback.
+ * - Every parameter update carries a monotonic `requestVersion` tagged onto the repeating CaptureRequest
+ *   and echoed in [CaptureResultSnapshot.requestVersion] so stale frames never verify new parameters.
+ * - High-frequency `updateRepeatingRequest` calls coalesce to the latest parameters with zero queue buildup.
+ * - `closeSessionAsync()` is strictly asynchronous (ZERO main-thread blocking).
  */
 interface CameraSessionBackend {
     fun openSession(
@@ -59,17 +63,20 @@ interface CameraSessionBackend {
         jpegSize: SizeInfo,
         initialParams: ResolvedCameraRequestParams,
         surfaceTexture: SurfaceTexture?,
-        callbacks: CameraSessionCallbacks
+        callbacks: CameraSessionCallbacks,
+        requestVersion: Long = 0L
     )
 
     fun updateRepeatingRequest(
         sessionGeneration: Long,
-        params: ResolvedCameraRequestParams
+        params: ResolvedCameraRequestParams,
+        requestVersion: Long = 0L
     )
 
     fun triggerTapToFocus(
         sessionGeneration: Long,
-        params: ResolvedCameraRequestParams
+        params: ResolvedCameraRequestParams,
+        requestVersion: Long = 0L
     )
 
     fun captureStill(
@@ -99,6 +106,17 @@ class RealCamera2Backend(
         val captureId: Long
     )
 
+    private data class PreviewRequestTag(
+        val sessionGeneration: Long,
+        val requestVersion: Long
+    )
+
+    private data class PendingRepeatingUpdate(
+        val sessionGeneration: Long,
+        val requestVersion: Long,
+        val params: ResolvedCameraRequestParams
+    )
+
     private val appContext = context.applicationContext
     private val cameraManager: CameraManager =
         appContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -118,12 +136,22 @@ class RealCamera2Backend(
     private var activePreviewSize: SizeInfo? = null
     private var activeJpegSize: SizeInfo? = null
     private var activeParams: ResolvedCameraRequestParams? = null
+    private var activeRequestVersion: Long = 0L
     private var activeCameraDevice: CameraDevice? = null
     private var activeCaptureSession: CameraCaptureSession? = null
     private var activePreviewSurface: Surface? = null
     private var activeImageReader: ImageReader? = null
+    private var activeLumaImageReader: ImageReader? = null
     private var activeCallbacks: CameraSessionCallbacks? = null
+    private var cachedAePriorityRequestKey: CaptureRequest.Key<Int>? = null
+    private var cachedAePriorityResultKey: CaptureResult.Key<Int>? = null
 
+    private var pendingRepeatingUpdate: PendingRepeatingUpdate? = null
+    private val repeatingDrainScheduled = AtomicBoolean(false)
+
+    @Volatile
+    private var latestMeasuredLuma01: Float? = null
+    private val lastLumaSampleMs = AtomicLong(0L)
     private val lastTelemetryEmitMs = AtomicLong(0L)
     private val captureInFlight = AtomicBoolean(false)
 
@@ -150,9 +178,12 @@ class RealCamera2Backend(
         jpegSize: SizeInfo,
         initialParams: ResolvedCameraRequestParams,
         surfaceTexture: SurfaceTexture?,
-        callbacks: CameraSessionCallbacks
+        callbacks: CameraSessionCallbacks,
+        requestVersion: Long
     ) {
-        latestGeneration.set(sessionGeneration)
+        // Monotonic update: never allow a preempted older openSession() call to overwrite a newer sessionGeneration!
+        val acceptedGen = latestGeneration.updateAndGet { cur -> maxOf(cur, sessionGeneration) }
+        if (acceptedGen != sessionGeneration) return
         val handler = ensureHandler()
         handler.post {
             if (latestGeneration.get() != sessionGeneration) return@post
@@ -163,6 +194,9 @@ class RealCamera2Backend(
                 return@post
             }
 
+            // Look up standard API 36+ AE priority keys once per opened session (zero per-frame IPC)
+            val aePriorityKeys = lookupAePriorityKeys(cameraId)
+
             synchronized(stateLock) {
                 activeGen = sessionGeneration
                 activeCameraId = cameraId
@@ -170,8 +204,13 @@ class RealCamera2Backend(
                 activePreviewSize = previewSize
                 activeJpegSize = jpegSize
                 activeParams = initialParams
+                activeRequestVersion = requestVersion
                 activeCallbacks = callbacks
+                cachedAePriorityRequestKey = aePriorityKeys.first
+                cachedAePriorityResultKey = aePriorityKeys.second
+                pendingRepeatingUpdate = null
             }
+            latestMeasuredLuma01 = null
 
             try {
                 cameraManager.openCamera(
@@ -274,18 +313,70 @@ class RealCamera2Backend(
                 }, handler)
             }
 
+            // Lightweight low-res YUV_420_888 luma metering reader (configured once on capable hardware,
+            // targeted ONLY when local exposure feedback loop is active -> zero overhead in AUTO/Manual!)
+            val lumaSize = selectMeteringYuvSize(raw)
+            val lumaReader = if (lumaSize != null && (raw.maxNumOutputProc ?: 0) >= 2) {
+                runCatching {
+                    ImageReader.newInstance(
+                        lumaSize.width,
+                        lumaSize.height,
+                        ImageFormat.YUV_420_888,
+                        2
+                    ).apply {
+                        setOnImageAvailableListener({ reader ->
+                            val img = try {
+                                reader.acquireLatestImage()
+                            } catch (_: Throwable) {
+                                null
+                            } ?: return@setOnImageAvailableListener
+                            try {
+                                val now = System.currentTimeMillis()
+                                val prev = lastLumaSampleMs.get()
+                                if (now - prev >= 140L && lastLumaSampleMs.compareAndSet(prev, now)) {
+                                    val yPlane = img.planes[0]
+                                    val yBuf = yPlane.buffer
+                                    val bytes = ByteArray(yBuf.remaining()).also { yBuf.get(it) }
+                                    latestMeasuredLuma01 = LocalExposureFeedbackSolver.sampleCenterWeightedLuma01(
+                                        yBytes = bytes,
+                                        width = img.width,
+                                        height = img.height,
+                                        rowStride = yPlane.rowStride,
+                                        pixelStride = yPlane.pixelStride
+                                    )
+                                }
+                            } catch (_: Throwable) {
+                                // Ignore transient metering frame read failure
+                            } finally {
+                                runCatching { img.close() }
+                            }
+                        }, handler)
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
+
             synchronized(stateLock) {
                 if (latestGeneration.get() != sessionGen) {
                     runCatching { previewSurface.release() }
                     runCatching { imageReader.close() }
+                    runCatching { lumaReader?.close() }
                     return
                 }
                 activePreviewSurface = previewSurface
                 activeImageReader = imageReader
+                activeLumaImageReader = lumaReader
+            }
+
+            val outputSurfaces = buildList {
+                add(previewSurface)
+                add(imageReader.surface)
+                if (lumaReader != null) add(lumaReader.surface)
             }
 
             camera.createCaptureSession(
-                listOf(previewSurface, imageReader.surface),
+                outputSurfaces,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
                         if (latestGeneration.get() != sessionGen) {
@@ -293,17 +384,21 @@ class RealCamera2Backend(
                             return
                         }
                         val paramsToApply: ResolvedCameraRequestParams?
+                        val reqVer: Long
                         synchronized(stateLock) {
                             activeCaptureSession = session
                             paramsToApply = activeParams
+                            reqVer = activeRequestVersion
                         }
                         if (paramsToApply == null) return
                         try {
                             submitRepeatingPreviewInternal(
                                 sessionGen = sessionGen,
+                                requestVersion = reqVer,
                                 camera = camera,
                                 session = session,
                                 previewSurface = previewSurface,
+                                lumaSurface = lumaReader?.surface,
                                 raw = raw,
                                 params = paramsToApply,
                                 callbacks = callbacks,
@@ -330,46 +425,71 @@ class RealCamera2Backend(
 
     override fun updateRepeatingRequest(
         sessionGeneration: Long,
-        params: ResolvedCameraRequestParams
+        params: ResolvedCameraRequestParams,
+        requestVersion: Long
     ) {
-        val handler = synchronized(stateLock) { workerHandler } ?: return
+        val handler: Handler
+        synchronized(stateLock) {
+            handler = workerHandler ?: return
+            pendingRepeatingUpdate = PendingRepeatingUpdate(sessionGeneration, requestVersion, params)
+        }
+        // Coalesce rapid slider updates so only the latest parameter bundle hits Camera2 HAL (zero queue backlog!)
+        if (!repeatingDrainScheduled.compareAndSet(false, true)) return
         handler.post {
-            if (latestGeneration.get() != sessionGeneration) return@post
+            repeatingDrainScheduled.set(false)
+            val update: PendingRepeatingUpdate?
             val camera: CameraDevice?
             val session: CameraCaptureSession?
             val surface: Surface?
+            val lumaSurface: Surface?
             val raw: RawCameraCharacteristics?
             val callbacks: CameraSessionCallbacks?
             synchronized(stateLock) {
-                if (activeGen != sessionGeneration) return@post
-                activeParams = params
+                update = pendingRepeatingUpdate
+                pendingRepeatingUpdate = null
+                if (update == null || latestGeneration.get() != update.sessionGeneration || activeGen != update.sessionGeneration) {
+                    return@post
+                }
+                activeParams = update.params
+                activeRequestVersion = update.requestVersion
                 camera = activeCameraDevice
                 session = activeCaptureSession
                 surface = activePreviewSurface
+                lumaSurface = activeLumaImageReader?.surface
                 raw = activeRaw
                 callbacks = activeCallbacks
             }
-            if (camera == null || session == null || surface == null || raw == null || callbacks == null) return@post
+            val u = update ?: return@post
+            if (camera == null || session == null || surface == null || raw == null || callbacks == null) {
+                return@post
+            }
             runCatching {
                 submitRepeatingPreviewInternal(
-                    sessionGen = sessionGeneration,
+                    sessionGen = u.sessionGeneration,
+                    requestVersion = u.requestVersion,
                     camera = camera,
                     session = session,
                     previewSurface = surface,
+                    lumaSurface = lumaSurface,
                     raw = raw,
-                    params = params,
+                    params = u.params,
                     callbacks = callbacks,
                     handler = handler
                 )
             }.onFailure { err ->
-                callbacks.onCameraError(sessionGeneration, activeCameraId.orEmpty(), "Preview update failed: ${err.message}")
+                callbacks.onRequestUpdateFailed(
+                    u.sessionGeneration,
+                    u.requestVersion,
+                    "Preview update failed: ${err.message ?: err::class.java.simpleName}"
+                )
             }
         }
     }
 
     override fun triggerTapToFocus(
         sessionGeneration: Long,
-        params: ResolvedCameraRequestParams
+        params: ResolvedCameraRequestParams,
+        requestVersion: Long
     ) {
         val handler = synchronized(stateLock) { workerHandler } ?: return
         handler.post {
@@ -377,14 +497,18 @@ class RealCamera2Backend(
             val camera: CameraDevice?
             val session: CameraCaptureSession?
             val surface: Surface?
+            val lumaSurface: Surface?
             val raw: RawCameraCharacteristics?
             val callbacks: CameraSessionCallbacks?
             synchronized(stateLock) {
                 if (activeGen != sessionGeneration) return@post
                 activeParams = params
+                activeRequestVersion = requestVersion
+                pendingRepeatingUpdate = null
                 camera = activeCameraDevice
                 session = activeCaptureSession
                 surface = activePreviewSurface
+                lumaSurface = activeLumaImageReader?.surface
                 raw = activeRaw
                 callbacks = activeCallbacks
             }
@@ -393,9 +517,11 @@ class RealCamera2Backend(
                 // 1. Update repeating preview request with AF/AE metering regions (AF_TRIGGER = IDLE)
                 submitRepeatingPreviewInternal(
                     sessionGen = sessionGeneration,
+                    requestVersion = requestVersion,
                     camera = camera,
                     session = session,
                     previewSurface = surface,
+                    lumaSurface = lumaSurface,
                     raw = raw,
                     params = params,
                     callbacks = callbacks,
@@ -406,17 +532,26 @@ class RealCamera2Backend(
                     addTarget(surface)
                     applyResolvedParams(this, params, raw)
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                    setTag(PreviewRequestTag(sessionGeneration, requestVersion))
                 }
                 session.capture(triggerBuilder.build(), null, handler)
+            }.onFailure { err ->
+                callbacks.onRequestUpdateFailed(
+                    sessionGeneration,
+                    requestVersion,
+                    "Tap-to-focus failed: ${err.message ?: err::class.java.simpleName}"
+                )
             }
         }
     }
 
     private fun submitRepeatingPreviewInternal(
         sessionGen: Long,
+        requestVersion: Long,
         camera: CameraDevice,
         session: CameraCaptureSession,
         previewSurface: Surface,
+        lumaSurface: Surface?,
         raw: RawCameraCharacteristics,
         params: ResolvedCameraRequestParams,
         callbacks: CameraSessionCallbacks,
@@ -424,8 +559,12 @@ class RealCamera2Backend(
     ) {
         val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
             addTarget(previewSurface)
+            if (params.requiresLumaFeedback && lumaSurface != null) {
+                addTarget(lumaSurface)
+            }
             applyResolvedParams(this, params, raw)
             set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            setTag(PreviewRequestTag(sessionGen, requestVersion))
         }
         session.setRepeatingRequest(
             reqBuilder.build(),
@@ -436,10 +575,19 @@ class RealCamera2Backend(
                     result: TotalCaptureResult
                 ) {
                     if (latestGeneration.get() != sessionGen) return
+                    val tag = request.tag as? PreviewRequestTag
+                    val reqVer = tag?.requestVersion ?: requestVersion
                     val now = System.currentTimeMillis()
                     val prev = lastTelemetryEmitMs.get()
-                    if (now - prev >= 250L && lastTelemetryEmitMs.compareAndSet(prev, now)) {
-                        callbacks.onPreviewTelemetry(sessionGen, extractCaptureSnapshot(result))
+                    // Emit immediately on a brand-new requestVersion transition, otherwise throttle to ~5Hz
+                    val minInterval = if (params.requiresLumaFeedback) 180L else 220L
+                    if (now - prev >= minInterval && lastTelemetryEmitMs.compareAndSet(prev, now)) {
+                        val snap = extractCaptureSnapshot(
+                            result = result,
+                            requestVersion = reqVer,
+                            measuredLuma01 = if (params.requiresLumaFeedback) latestMeasuredLuma01 else null
+                        )
+                        callbacks.onPreviewTelemetry(sessionGen, snap)
                     }
                 }
             },
@@ -631,21 +779,29 @@ class RealCamera2Backend(
         val session: CameraCaptureSession?
         val device: CameraDevice?
         val reader: ImageReader?
+        val lumaReader: ImageReader?
         val surface: Surface?
         synchronized(stateLock) {
             session = activeCaptureSession
             device = activeCameraDevice
             reader = activeImageReader
+            lumaReader = activeLumaImageReader
             surface = activePreviewSurface
             activeCaptureSession = null
             activeCameraDevice = null
             activeImageReader = null
+            activeLumaImageReader = null
             activePreviewSurface = null
+            pendingRepeatingUpdate = null
+            cachedAePriorityRequestKey = null
+            cachedAePriorityResultKey = null
         }
+        latestMeasuredLuma01 = null
         runCatching { session?.stopRepeating() }
         runCatching { session?.close() }
         runCatching { device?.close() }
         runCatching { reader?.close() }
+        runCatching { lumaReader?.close() }
         runCatching { surface?.release() }
     }
 
@@ -659,6 +815,10 @@ class RealCamera2Backend(
         // Exposure & ISO
         params.aeMode?.let { mode ->
             runCatching { builder.set(CaptureRequest.CONTROL_AE_MODE, mode) }
+        }
+        val aePrioKey = synchronized(stateLock) { cachedAePriorityRequestKey }
+        if (aePrioKey != null && params.aePriorityMode != null) {
+            runCatching { builder.set(aePrioKey, params.aePriorityMode) }
         }
         params.aeLock?.let { lock ->
             if (raw.aeLockAvailable == true) {
@@ -682,6 +842,14 @@ class RealCamera2Backend(
             }
             params.postRawSensitivityBoost?.let { boost ->
                 runCatching { builder.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, boost) }
+            }
+        } else if (params.aePriorityMode == Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_EXPOSURE_TIME_PRIORITY) {
+            params.sensorExposureTimeNs?.let { ns ->
+                runCatching { builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns) }
+            }
+        } else if (params.aePriorityMode == Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY) {
+            params.sensorSensitivityIso?.let { iso ->
+                runCatching { builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso) }
             }
         }
 
@@ -731,12 +899,13 @@ class RealCamera2Backend(
             }
         }
 
-        // Zoom Ratio (API 30+ CONTROL_ZOOM_RATIO; API 26–29 SCALER_CROP_REGION fallback for zoom >= 1.0)
+        // Zoom Ratio (API 30+ CONTROL_ZOOM_RATIO; API 26–29 SCALER_CROP_REGION exact shared rect)
         params.zoomRatio?.let { ratio ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                Camera2Constants.KEY_CONTROL_ZOOM_RATIO in raw.availableRequestKeyNames
-            ) {
+            if (params.usesControlZoomRatio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 runCatching { builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, ratio) }
+            } else if (params.scalerCropFallbackActive && params.scalerCropRegion != null) {
+                val r = params.scalerCropRegion
+                runCatching { builder.set(CaptureRequest.SCALER_CROP_REGION, Rect(r.left, r.top, r.right, r.bottom)) }
             } else if (ratio >= 1.0f && raw.activeArraySize != null) {
                 val active = raw.activeArraySize
                 val cropW = (active.width / ratio).roundToInt().coerceAtLeast(2)
@@ -748,9 +917,46 @@ class RealCamera2Backend(
         }
     }
 
-    private fun extractCaptureSnapshot(result: TotalCaptureResult): CaptureResultSnapshot {
+    @Suppress("UNCHECKED_CAST")
+    private fun lookupAePriorityKeys(cameraId: String): Pair<CaptureRequest.Key<Int>?, CaptureResult.Key<Int>?> {
+        return runCatching {
+            val chars = cameraManager.getCameraCharacteristics(cameraId)
+            val reqKey = chars.availableCaptureRequestKeys
+                .firstOrNull { it.name == Camera2Constants.KEY_CONTROL_AE_PRIORITY_MODE } as? CaptureRequest.Key<Int>
+            val resKey = chars.availableCaptureResultKeys
+                .firstOrNull { it.name == Camera2Constants.KEY_CONTROL_AE_PRIORITY_MODE } as? CaptureResult.Key<Int>
+            reqKey to resKey
+        }.getOrDefault(null to null)
+    }
+
+    private fun selectMeteringYuvSize(raw: RawCameraCharacteristics): SizeInfo? {
+        if (raw.yuv420888Sizes.isEmpty()) return null
+        val bounded = raw.yuv420888Sizes.filter { it.width >= 160 && it.height >= 120 && it.width <= 640 && it.height <= 480 }
+        return bounded.minByOrNull { it.area } ?: raw.yuv420888Sizes.minByOrNull { it.area }
+    }
+
+    private fun extractCaptureSnapshot(
+        result: TotalCaptureResult,
+        requestVersion: Long = 0L,
+        measuredLuma01: Float? = null
+    ): CaptureResultSnapshot {
         val gains = runCatching { result.get(CaptureResult.COLOR_CORRECTION_GAINS) }.getOrNull()?.let { g ->
             listOf(g.red, g.greenEven, g.greenOdd, g.blue)
+        }
+        val transform3x3 = runCatching { result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM) }.getOrNull()?.let { ccm ->
+            val elems = ArrayList<Float>(9)
+            for (row in 0 until 3) {
+                for (col in 0 until 3) {
+                    val r = ccm.getElement(col, row)
+                    val value = if (r.denominator != 0) r.numerator.toFloat() / r.denominator.toFloat() else 0f
+                    elems.add(value)
+                }
+            }
+            elems
+        }
+        val aePrioKey = synchronized(stateLock) { cachedAePriorityResultKey }
+        val aePriorityName = aePrioKey?.let { key ->
+            runCatching { result.get(key) }.getOrNull()?.let { CameraCapabilityEvaluator.aePriorityModeName(it) }
         }
         val activePhys = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) }.getOrNull()
@@ -770,6 +976,7 @@ class RealCamera2Backend(
             postRawSensitivityBoost = runCatching { result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) }.getOrNull(),
             lensFocusDistanceDiopters = runCatching { result.get(CaptureResult.LENS_FOCUS_DISTANCE) }.getOrNull(),
             aeMode = runCatching { result.get(CaptureResult.CONTROL_AE_MODE) }.getOrNull()?.let { CameraCapabilityEvaluator.aeModeName(it) },
+            aePriorityMode = aePriorityName,
             aeState = aeStateName(runCatching { result.get(CaptureResult.CONTROL_AE_STATE) }.getOrNull()),
             aeLock = runCatching { result.get(CaptureResult.CONTROL_AE_LOCK) }.getOrNull(),
             aeExposureCompensation = runCatching { result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION) }.getOrNull(),
@@ -780,8 +987,11 @@ class RealCamera2Backend(
             awbLock = runCatching { result.get(CaptureResult.CONTROL_AWB_LOCK) }.getOrNull(),
             colorCorrectionMode = colorCorrectionModeName(runCatching { result.get(CaptureResult.COLOR_CORRECTION_MODE) }.getOrNull()),
             colorCorrectionGainsRgbg = gains,
+            colorCorrectionTransform3x3 = transform3x3,
             activePhysicalCameraId = activePhys,
             zoomRatio = zoomRatio,
+            requestVersion = requestVersion,
+            measuredLuma01 = measuredLuma01,
             timestampIso = Instant.now().toString()
         )
     }

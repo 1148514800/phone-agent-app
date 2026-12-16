@@ -87,18 +87,27 @@ object CameraControlEngine {
         val zoomRange = unit.lens?.zoomRatioRange
             ?: unit.lens?.maxDigitalZoom?.takeIf { it >= 1f }?.let { FloatRangeInfo(1.0f, it) }
             ?: FloatRangeInfo(1.0f, 1.0f)
-        val supportsZoom = Camera2Constants.KEY_CONTROL_ZOOM_RATIO in raw.availableRequestKeyNames ||
-            (zoomRange.max > zoomRange.min + 0.01f)
+        val usesControlZoomRatio = Camera2Constants.KEY_CONTROL_ZOOM_RATIO in raw.availableRequestKeyNames
+        val supportsZoom = usesControlZoomRatio || (zoomRange.max > zoomRange.min + 0.01f)
 
         val supportsTapAf = (unit.focus?.supportsAutoFocus == true) &&
             (unit.focus.maxAfRegions > 0) &&
             (unit.activeArraySize != null)
+
+        val supportsNativeShutterPrio = (unit.exposure?.supportsNativeShutterPriority == true) &&
+            (activePhys == null || activePhys.aeAvailablePriorityModes.isEmpty() ||
+                "SENSOR_EXPOSURE_TIME_PRIORITY" in activePhys.aeAvailablePriorityModes)
+        val supportsNativeIsoPrio = (unit.exposure?.supportsNativeIsoPriority == true) &&
+            (activePhys == null || activePhys.aeAvailablePriorityModes.isEmpty() ||
+                "SENSOR_SENSITIVITY_PRIORITY" in activePhys.aeAvailablePriorityModes)
 
         return ActiveLensBounds(
             logicalCameraId = unit.cameraId,
             activePhysicalCameraId = activePhys?.physicalCameraId ?: activePhysicalCameraId,
             supportsManualShutter = supportsShutter,
             supportsManualIso = supportsIso,
+            supportsNativeShutterPriority = supportsNativeShutterPrio,
+            supportsNativeIsoPriority = supportsNativeIsoPrio,
             supportsManualFocus = supportsFocus,
             supportsManualWhiteBalance = supportsWb,
             supportsAeLock = unit.exposure?.supportsAeLock == true,
@@ -114,7 +123,8 @@ object CameraControlEngine {
             focusDistanceCalibration = focusCalib,
             supportedAwbPresets = supportedPresets,
             zoomRatioRange = zoomRange,
-            supportsZoomRatioControl = supportsZoom
+            supportsZoomRatioControl = supportsZoom,
+            usesControlZoomRatio = usesControlZoomRatio
         )
     }
 
@@ -259,8 +269,10 @@ object CameraControlEngine {
 
         val wb = state.whiteBalance
         val validPreset = if (wb.preset in bounds.supportedAwbPresets) wb.preset else WhiteBalancePreset.AUTO
-        val nextWb = if (!bounds.supportsManualWhiteBalance && wb.mode == ParamControlMode.MANUAL) {
-            wb.copy(mode = ParamControlMode.AUTO, preset = validPreset)
+        val nextWb = if (!bounds.supportsManualWhiteBalance &&
+            (wb.mode == ParamControlMode.MANUAL || (wb.mode == ParamControlMode.LOCKED && wb.lockSource == WhiteBalanceLockSource.MANUAL_CC))
+        ) {
+            wb.copy(mode = ParamControlMode.AUTO, lockSource = WhiteBalanceLockSource.NONE, preset = validPreset)
         } else {
             wb.copy(
                 preset = validPreset,
@@ -323,9 +335,12 @@ object CameraControlEngine {
         val gains = current.targetGainsRgbg?.takeIf { it.size == 4 }
             ?: telemetry?.colorCorrectionGainsRgbg?.takeIf { it.size == 4 }
             ?: NEUTRAL_RGBG_GAINS
+        val transform = current.targetTransform3x3?.takeIf { it.size == 9 }
+            ?: telemetry?.colorCorrectionTransform3x3?.takeIf { it.size == 9 }
         val approxK = current.targetApproximateKelvin ?: estimateApproximateKelvinFromGains(gains)
         return current.copy(
             targetGainsRgbg = gains,
+            targetTransform3x3 = transform,
             targetApproximateKelvin = approxK.coerceIn(2500, 8500)
         )
     }
@@ -339,7 +354,11 @@ object CameraControlEngine {
         raw: RawCameraCharacteristics,
         unit: CameraUnitReport,
         baselineAutoTelemetry: CaptureResultSnapshot?,
-        displayRotationDegrees: Int = 0
+        displayRotationDegrees: Int = 0,
+        feedbackSolvedShutterNs: Long? = null,
+        feedbackSolvedIso: Int? = null,
+        lastAutoWbTransform3x3: List<Float>? = null,
+        lastAutoWbGainsRgbg: List<Float>? = null
     ): ResolvedCameraRequestParams {
         val bounds = state.activeBounds ?: computeActiveLensBounds(unit, raw, state.activePhysicalCameraId)
         val auto3A = CameraCapabilityEvaluator.resolveAuto3AModes(raw)
@@ -352,17 +371,26 @@ object CameraControlEngine {
         } else {
             null
         }
+        val usesControlZoomRatio = bounds.usesControlZoomRatio
+        val scalerCropFallbackActive = zoomRatio != null && !usesControlZoomRatio && zoomRatio > 1.001f
+        val scalerCropRegion = if (scalerCropFallbackActive && unit.activeArraySize != null) {
+            CameraCoordinateMapper.computeScalerCropRegion(unit.activeArraySize, zoomRatio!!)
+        } else {
+            null
+        }
 
         // === AUTO MODE SHORTCUT (strictly automatic 3A + optional zoom/tap-to-focus) ===
         if (state.shootingMode == ShootingMode.AUTO) {
             val tapRect = if (bounds.supportsTapToFocus && state.focus.tapPoint != null && unit.activeArraySize != null) {
-                mapPreviewTapToMeteringRect(
-                    tap = state.focus.tapPoint,
+                CameraCoordinateMapper.imageNormalizedPointToMeteringRect(
+                    imagePoint = state.focus.tapPoint,
                     activeArray = unit.activeArraySize,
                     sensorOrientation = unit.sensorOrientation,
                     displayRotationDegrees = displayRotationDegrees,
                     isFrontFacing = unit.lensFacing == "FRONT",
-                    zoomRatio = zoomRatio ?: 1.0f
+                    usesControlZoomRatio = usesControlZoomRatio,
+                    zoomRatio = zoomRatio ?: 1.0f,
+                    scalerCropRegion = scalerCropRegion
                 )
             } else {
                 null
@@ -377,6 +405,9 @@ object CameraControlEngine {
                 shootingMode = ShootingMode.AUTO,
                 controlMode = Camera2Constants.CONTROL_MODE_AUTO,
                 aeMode = auto3A.aeMode,
+                aePriorityMode = if (Camera2Constants.KEY_CONTROL_AE_PRIORITY_MODE in raw.availableRequestKeyNames) {
+                    Camera2Constants.CONTROL_AE_PRIORITY_MODE_OFF
+                } else null,
                 aeLock = if (bounds.supportsAeLock) false else null,
                 aeExposureCompensation = if (bounds.aeCompensationRange != null) evStepsAuto else null,
                 sensorExposureTimeNs = null,
@@ -384,6 +415,8 @@ object CameraControlEngine {
                 sensorFrameDurationNs = null,
                 postRawSensitivityBoost = null,
                 exposureLinkageMode = "AUTO_AE",
+                requiresLumaFeedback = false,
+                evBiasStops = 0.0,
                 afMode = afModeAuto,
                 lensFocusDistanceDiopters = null,
                 afMeteringRect = tapRect,
@@ -394,13 +427,17 @@ object CameraControlEngine {
                 colorCorrectionMode = null,
                 colorCorrectionGainsRgbg = null,
                 colorCorrectionTransformMatrix3x3 = null,
+                wbLockSource = WhiteBalanceLockSource.NONE,
                 zoomRatio = zoomRatio,
+                usesControlZoomRatio = usesControlZoomRatio,
+                scalerCropFallbackActive = scalerCropFallbackActive,
+                scalerCropRegion = scalerCropRegion,
                 expectedPhysicalCameraId = selectedTarget?.expectedPhysicalCameraId,
                 clampingNotes = notes
             )
         }
 
-        // === 2. PRO MODE: Exposure & ISO (Auto / Locked / Full Manual / Shutter-Priority / ISO-Priority) ===
+        // === 2. PRO MODE: Exposure & ISO (Auto / Locked / Full Manual / Native or Closed-Loop Priority) ===
         val exp = state.exposure
         val shutterControlled = exp.shutterMode != ParamControlMode.AUTO && bounds.supportsManualShutter
         val isoControlled = exp.isoMode != ParamControlMode.AUTO && bounds.supportsManualIso
@@ -409,9 +446,13 @@ object CameraControlEngine {
         val evStepStops = bounds.aeCompensationStep?.let { r ->
             if (r.denominator > 0) r.numerator.toDouble() / r.denominator.toDouble() else (1.0 / 6.0)
         } ?: (1.0 / 6.0)
-        val evMultiplier = 2.0.pow(evSteps * evStepStops)
+        val evBiasStops = evSteps * evStepStops
+        val evMultiplier = 2.0.pow(evBiasStops)
 
         var aeMode: Int? = auto3A.aeMode
+        var aePriorityMode: Int? = if (Camera2Constants.KEY_CONTROL_AE_PRIORITY_MODE in raw.availableRequestKeyNames) {
+            Camera2Constants.CONTROL_AE_PRIORITY_MODE_OFF
+        } else null
         var aeLock: Boolean? = if (bounds.supportsAeLock) false else null
         var aeComp: Int? = if (evRange != null) evSteps else null
         var resolvedShutterNs: Long? = null
@@ -422,6 +463,7 @@ object CameraControlEngine {
         var isoClamped = false
         var longExpWarn = false
         var digitalGainWarn = false
+        var requiresLumaFeedback = false
         var linkageMode = "AUTO_AE"
 
         if (exp.shutterMode != ParamControlMode.AUTO && !bounds.supportsManualShutter) {
@@ -441,7 +483,6 @@ object CameraControlEngine {
                 }
             }
             shutterControlled && isoControlled -> {
-                // Full Manual: AE_OFF, submit clamped shutter + ISO + compatible frame duration
                 val sRange = bounds.exposureTimeRangeNs!!
                 val iRange = bounds.isoSensitivityRange!!
                 val rawShutter = exp.targetShutterNs ?: baselineAutoTelemetry?.sensorExposureTimeNs ?: DEFAULT_SHUTTER_NS
@@ -454,24 +495,39 @@ object CameraControlEngine {
                 if (isoClamped) notes.add("ISO clamped to [${iRange.min}, ${iRange.max}]")
 
                 aeMode = Camera2Constants.CONTROL_AE_MODE_OFF
+                aePriorityMode = if (Camera2Constants.KEY_CONTROL_AE_PRIORITY_MODE in raw.availableRequestKeyNames) {
+                    Camera2Constants.CONTROL_AE_PRIORITY_MODE_OFF
+                } else null
                 aeLock = null
-                aeComp = null // EV compensation is inactive when both shutter and ISO are explicitly fixed
+                aeComp = null
                 resolvedShutterNs = sClamped
                 resolvedIso = iClamped
                 linkageMode = "FULL_MANUAL"
             }
             shutterControlled && !isoControlled -> {
-                // Shutter-Priority: keep shutter locked, solve ISO locally without letting AE_ON overwrite shutter!
                 val sRange = bounds.exposureTimeRangeNs!!
                 val iRange = bounds.isoSensitivityRange
                 val rawShutter = exp.targetShutterNs ?: baselineAutoTelemetry?.sensorExposureTimeNs ?: DEFAULT_SHUTTER_NS
                 val sClamped = rawShutter.coerceIn(sRange.min, sRange.max)
                 shutterClamped = sClamped != rawShutter
-                if (iRange != null && bounds.supportsManualIso) {
-                    val baseShutter = (baselineAutoTelemetry?.sensorExposureTimeNs ?: DEFAULT_SHUTTER_NS).coerceAtLeast(1L).toDouble()
-                    val baseIso = (baselineAutoTelemetry?.sensorSensitivityIso ?: DEFAULT_ISO).coerceAtLeast(1).toDouble()
-                    val targetProduct = baseShutter * baseIso * evMultiplier
-                    val solvedIsoRaw = (targetProduct / sClamped.toDouble()).roundToInt()
+                if (bounds.supportsNativeShutterPriority) {
+                    aeMode = auto3A.aeMode ?: Camera2Constants.CONTROL_AE_MODE_ON
+                    aePriorityMode = Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_EXPOSURE_TIME_PRIORITY
+                    aeLock = if (bounds.supportsAeLock) false else null
+                    aeComp = if (evRange != null) evSteps else null
+                    resolvedShutterNs = sClamped
+                    resolvedIso = null
+                    requiresLumaFeedback = false
+                    linkageMode = "NATIVE_SHUTTER_PRIORITY"
+                } else if (iRange != null && bounds.supportsManualIso) {
+                    val solvedIsoRaw = if (feedbackSolvedIso != null) {
+                        feedbackSolvedIso
+                    } else {
+                        val baseShutter = (baselineAutoTelemetry?.sensorExposureTimeNs ?: DEFAULT_SHUTTER_NS).coerceAtLeast(1L).toDouble()
+                        val baseIso = (baselineAutoTelemetry?.sensorSensitivityIso ?: DEFAULT_ISO).coerceAtLeast(1).toDouble()
+                        val targetProduct = baseShutter * baseIso * evMultiplier
+                        (targetProduct / sClamped.toDouble()).roundToInt()
+                    }
                     val solvedIso = solvedIsoRaw.coerceIn(iRange.min, iRange.max)
                     isoClamped = solvedIso != solvedIsoRaw
                     if (isoClamped) notes.add("Shutter-priority ISO hit lens bound [${iRange.min}, ${iRange.max}]")
@@ -481,23 +537,36 @@ object CameraControlEngine {
                     aeComp = null
                     resolvedShutterNs = sClamped
                     resolvedIso = solvedIso
+                    requiresLumaFeedback = true
                     linkageMode = "SHUTTER_PRIORITY"
                 } else {
                     notes.add("ISO range unavailable for shutter-priority linkage; kept Auto AE.")
                 }
             }
             !shutterControlled && isoControlled -> {
-                // ISO-Priority: keep ISO locked, solve shutter locally without letting AE_ON overwrite ISO!
                 val sRange = bounds.exposureTimeRangeNs
                 val iRange = bounds.isoSensitivityRange!!
                 val rawIso = exp.targetIso ?: baselineAutoTelemetry?.sensorSensitivityIso ?: DEFAULT_ISO
                 val iClamped = rawIso.coerceIn(iRange.min, iRange.max)
                 isoClamped = iClamped != rawIso
-                if (sRange != null && bounds.supportsManualShutter) {
-                    val baseShutter = (baselineAutoTelemetry?.sensorExposureTimeNs ?: DEFAULT_SHUTTER_NS).coerceAtLeast(1L).toDouble()
-                    val baseIso = (baselineAutoTelemetry?.sensorSensitivityIso ?: DEFAULT_ISO).coerceAtLeast(1).toDouble()
-                    val targetProduct = baseShutter * baseIso * evMultiplier
-                    val solvedShutterRaw = (targetProduct / iClamped.toDouble()).roundToLong()
+                if (bounds.supportsNativeIsoPriority) {
+                    aeMode = auto3A.aeMode ?: Camera2Constants.CONTROL_AE_MODE_ON
+                    aePriorityMode = Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY
+                    aeLock = if (bounds.supportsAeLock) false else null
+                    aeComp = if (evRange != null) evSteps else null
+                    resolvedShutterNs = null
+                    resolvedIso = iClamped
+                    requiresLumaFeedback = false
+                    linkageMode = "NATIVE_ISO_PRIORITY"
+                } else if (sRange != null && bounds.supportsManualShutter) {
+                    val solvedShutterRaw = if (feedbackSolvedShutterNs != null) {
+                        feedbackSolvedShutterNs
+                    } else {
+                        val baseShutter = (baselineAutoTelemetry?.sensorExposureTimeNs ?: DEFAULT_SHUTTER_NS).coerceAtLeast(1L).toDouble()
+                        val baseIso = (baselineAutoTelemetry?.sensorSensitivityIso ?: DEFAULT_ISO).coerceAtLeast(1).toDouble()
+                        val targetProduct = baseShutter * baseIso * evMultiplier
+                        (targetProduct / iClamped.toDouble()).roundToLong()
+                    }
                     val solvedShutter = solvedShutterRaw.coerceIn(sRange.min, sRange.max)
                     shutterClamped = solvedShutter != solvedShutterRaw
                     if (shutterClamped) notes.add("ISO-priority shutter hit lens bound [${sRange.min}, ${sRange.max}] ns")
@@ -507,6 +576,7 @@ object CameraControlEngine {
                     aeComp = null
                     resolvedShutterNs = solvedShutter
                     resolvedIso = iClamped
+                    requiresLumaFeedback = true
                     linkageMode = "ISO_PRIORITY"
                 } else {
                     notes.add("Shutter range unavailable for ISO-priority linkage; kept Auto AE.")
@@ -514,24 +584,31 @@ object CameraControlEngine {
             }
         }
 
-        // Frame duration & digital gain awareness when AE_OFF
-        if (aeMode == Camera2Constants.CONTROL_AE_MODE_OFF && resolvedShutterNs != null) {
-            val desiredFrameDur = max(resolvedShutterNs, STANDARD_PREVIEW_FRAME_DURATION_NS)
-            resolvedFrameDurNs = bounds.maxFrameDurationNs?.let { maxDur ->
-                desiredFrameDur.coerceAtMost(maxDur).coerceAtLeast(resolvedShutterNs)
-            } ?: desiredFrameDur
+        // Frame duration & digital gain awareness
+        if ((aeMode == Camera2Constants.CONTROL_AE_MODE_OFF ||
+                aePriorityMode == Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_EXPOSURE_TIME_PRIORITY) &&
+            resolvedShutterNs != null
+        ) {
+            if (aeMode == Camera2Constants.CONTROL_AE_MODE_OFF) {
+                val desiredFrameDur = max(resolvedShutterNs, STANDARD_PREVIEW_FRAME_DURATION_NS)
+                resolvedFrameDurNs = bounds.maxFrameDurationNs?.let { maxDur ->
+                    desiredFrameDur.coerceAtMost(maxDur).coerceAtLeast(resolvedShutterNs)
+                } ?: desiredFrameDur
+            }
             if (resolvedShutterNs > LONG_EXPOSURE_PREVIEW_WARNING_NS) {
                 longExpWarn = true
                 notes.add("Long exposure (${CameraCapabilityEvaluator.formatExposureDuration(resolvedShutterNs)}) reduces preview FPS.")
             }
+        }
+        if (resolvedIso != null) {
             val maxAnalog = bounds.maxAnalogSensitivity
-            if (maxAnalog != null && resolvedIso != null && resolvedIso > maxAnalog) {
+            if (maxAnalog != null && resolvedIso > maxAnalog) {
                 digitalGainWarn = true
                 notes.add("ISO $resolvedIso exceeds max analog sensitivity $maxAnalog (digital gain active).")
             }
-            if (raw.postRawSensitivityBoostRange != null) {
-                postRawBoost = 100.coerceIn(raw.postRawSensitivityBoostRange.min, raw.postRawSensitivityBoostRange.max)
-            }
+        }
+        if (aeMode == Camera2Constants.CONTROL_AE_MODE_OFF && raw.postRawSensitivityBoostRange != null) {
+            postRawBoost = 100.coerceIn(raw.postRawSensitivityBoostRange.min, raw.postRawSensitivityBoostRange.max)
         }
 
         // === 3. PRO MODE: Focus (Continuous AF / Tap-to-Focus / Manual Focus / Focus Lock) ===
@@ -565,13 +642,15 @@ object CameraControlEngine {
             }
             ParamControlMode.AUTO -> {
                 if (bounds.supportsTapToFocus && foc.tapPoint != null && unit.activeArraySize != null) {
-                    afRect = mapPreviewTapToMeteringRect(
-                        tap = foc.tapPoint,
+                    afRect = CameraCoordinateMapper.imageNormalizedPointToMeteringRect(
+                        imagePoint = foc.tapPoint,
                         activeArray = unit.activeArraySize,
                         sensorOrientation = unit.sensorOrientation,
                         displayRotationDegrees = displayRotationDegrees,
                         isFrontFacing = unit.lensFacing == "FRONT",
-                        zoomRatio = zoomRatio ?: 1.0f
+                        usesControlZoomRatio = usesControlZoomRatio,
+                        zoomRatio = zoomRatio ?: 1.0f,
+                        scalerCropRegion = scalerCropRegion
                     )
                     if (aeMode != Camera2Constants.CONTROL_AE_MODE_OFF && (raw.maxRegionsAe ?: 0) > 0) {
                         aeRect = afRect
@@ -588,15 +667,21 @@ object CameraControlEngine {
             }
         }
 
-        // === 4. PRO MODE: White Balance (Auto / Device Presets / AWB Lock / Manual Gains + Approx Kelvin) ===
+        // === 4. PRO MODE: White Balance (Auto / Presets / Auto-AWB Lock / Manual-CC Lock / Manual Gains + Real CCM) ===
         val wb = state.whiteBalance
         var awbMode: Int? = auto3A.awbMode
         var awbLock: Boolean? = if (bounds.supportsAwbLock) false else null
         var ccMode: Int? = null
         var ccGains: List<Float>? = null
         var ccTransform: List<Float>? = null
+        var resolvedWbLockSource = WhiteBalanceLockSource.NONE
         var wbApproxKelvin = false
         var wbUnsupported = false
+
+        val hardwareCcm = wb.targetTransform3x3?.takeIf { it.size == 9 }
+            ?: lastAutoWbTransform3x3?.takeIf { it.size == 9 }
+            ?: baselineAutoTelemetry?.colorCorrectionTransform3x3?.takeIf { it.size == 9 }
+            ?: IDENTITY_3X3_TRANSFORM
 
         when (wb.mode) {
             ParamControlMode.AUTO -> {
@@ -605,22 +690,59 @@ object CameraControlEngine {
                 awbLock = if (bounds.supportsAwbLock) false else null
             }
             ParamControlMode.LOCKED -> {
-                if (bounds.supportsAwbLock && Camera2Constants.CONTROL_AWB_MODE_AUTO in raw.awbAvailableModes) {
-                    // Prefer hardware AWB lock to avoid any color jump
-                    awbMode = Camera2Constants.CONTROL_AWB_MODE_AUTO
-                    awbLock = true
-                } else if (bounds.supportsManualWhiteBalance) {
-                    val lockedGains = wb.targetGainsRgbg?.takeIf { it.size == 4 }
-                        ?: baselineAutoTelemetry?.colorCorrectionGainsRgbg?.takeIf { it.size == 4 }
-                        ?: NEUTRAL_RGBG_GAINS
-                    awbMode = Camera2Constants.CONTROL_AWB_MODE_OFF
-                    awbLock = null
-                    ccMode = Camera2Constants.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX
-                    ccGains = lockedGains
-                    ccTransform = IDENTITY_3X3_TRANSFORM
-                } else {
-                    wbUnsupported = true
-                    notes.add("White balance lock unsupported on active lens.")
+                val effectiveSource = when {
+                    wb.lockSource != WhiteBalanceLockSource.NONE -> wb.lockSource
+                    wb.targetApproximateKelvin != null -> WhiteBalanceLockSource.MANUAL_CC
+                    wb.preset != WhiteBalancePreset.AUTO -> WhiteBalanceLockSource.PRESET
+                    else -> WhiteBalanceLockSource.AUTO_AWB
+                }
+                resolvedWbLockSource = effectiveSource
+                when (effectiveSource) {
+                    WhiteBalanceLockSource.MANUAL_CC -> {
+                        if (bounds.supportsManualWhiteBalance) {
+                            val lockedGains = when {
+                                wb.targetGainsRgbg?.size == 4 -> wb.targetGainsRgbg
+                                wb.targetApproximateKelvin != null -> approximateKelvinToRgbgGains(wb.targetApproximateKelvin.coerceIn(2500, 8500))
+                                lastAutoWbGainsRgbg?.size == 4 -> lastAutoWbGainsRgbg
+                                baselineAutoTelemetry?.colorCorrectionGainsRgbg?.size == 4 -> baselineAutoTelemetry.colorCorrectionGainsRgbg
+                                else -> NEUTRAL_RGBG_GAINS
+                            }
+                            wbApproxKelvin = wb.targetApproximateKelvin != null
+                            awbMode = Camera2Constants.CONTROL_AWB_MODE_OFF
+                            awbLock = null
+                            ccMode = Camera2Constants.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX
+                            ccGains = lockedGains
+                            ccTransform = hardwareCcm
+                        } else {
+                            wbUnsupported = true
+                            notes.add("Manual white balance lock unsupported on active lens.")
+                        }
+                    }
+                    WhiteBalanceLockSource.PRESET -> {
+                        val presetCode = awbPresetToCamera2Code(wb.preset)
+                        awbMode = if (presetCode in raw.awbAvailableModes) presetCode else auto3A.awbMode
+                        awbLock = if (bounds.supportsAwbLock) true else null
+                    }
+                    WhiteBalanceLockSource.AUTO_AWB, WhiteBalanceLockSource.NONE -> {
+                        if (bounds.supportsAwbLock && Camera2Constants.CONTROL_AWB_MODE_AUTO in raw.awbAvailableModes) {
+                            awbMode = Camera2Constants.CONTROL_AWB_MODE_AUTO
+                            awbLock = true
+                        } else if (bounds.supportsManualWhiteBalance) {
+                            val lockedGains = lastAutoWbGainsRgbg?.takeIf { it.size == 4 }
+                                ?: baselineAutoTelemetry?.colorCorrectionGainsRgbg?.takeIf { it.size == 4 }
+                                ?: wb.targetGainsRgbg?.takeIf { it.size == 4 }
+                                ?: NEUTRAL_RGBG_GAINS
+                            resolvedWbLockSource = WhiteBalanceLockSource.MANUAL_CC
+                            awbMode = Camera2Constants.CONTROL_AWB_MODE_OFF
+                            awbLock = null
+                            ccMode = Camera2Constants.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX
+                            ccGains = lockedGains
+                            ccTransform = hardwareCcm
+                        } else {
+                            wbUnsupported = true
+                            notes.add("White balance lock unsupported on active lens.")
+                        }
+                    }
                 }
             }
             ParamControlMode.MANUAL -> {
@@ -631,6 +753,7 @@ object CameraControlEngine {
                             approximateKelvinToRgbgGains(wb.targetApproximateKelvin.coerceIn(2500, 8500))
                         }
                         wb.targetGainsRgbg?.size == 4 -> wb.targetGainsRgbg
+                        lastAutoWbGainsRgbg?.size == 4 -> lastAutoWbGainsRgbg
                         baselineAutoTelemetry?.colorCorrectionGainsRgbg?.size == 4 -> baselineAutoTelemetry.colorCorrectionGainsRgbg
                         else -> NEUTRAL_RGBG_GAINS
                     }
@@ -638,7 +761,7 @@ object CameraControlEngine {
                     awbLock = null
                     ccMode = Camera2Constants.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX
                     ccGains = gains
-                    ccTransform = IDENTITY_3X3_TRANSFORM
+                    ccTransform = hardwareCcm
                 } else {
                     wbUnsupported = true
                     notes.add("Manual white balance unsupported; falling back to AWB.")
@@ -650,6 +773,7 @@ object CameraControlEngine {
             shootingMode = ShootingMode.PRO,
             controlMode = Camera2Constants.CONTROL_MODE_AUTO,
             aeMode = aeMode,
+            aePriorityMode = aePriorityMode,
             aeLock = aeLock,
             aeExposureCompensation = aeComp,
             sensorExposureTimeNs = resolvedShutterNs,
@@ -657,6 +781,8 @@ object CameraControlEngine {
             sensorFrameDurationNs = resolvedFrameDurNs,
             postRawSensitivityBoost = postRawBoost,
             exposureLinkageMode = linkageMode,
+            requiresLumaFeedback = requiresLumaFeedback,
+            evBiasStops = evBiasStops,
             shutterClamped = shutterClamped,
             isoClamped = isoClamped,
             longExposurePreviewWarning = longExpWarn,
@@ -673,9 +799,13 @@ object CameraControlEngine {
             colorCorrectionMode = ccMode,
             colorCorrectionGainsRgbg = ccGains,
             colorCorrectionTransformMatrix3x3 = ccTransform,
+            wbLockSource = resolvedWbLockSource,
             wbIsApproximateKelvin = wbApproxKelvin,
             wbUnsupported = wbUnsupported,
             zoomRatio = zoomRatio,
+            usesControlZoomRatio = usesControlZoomRatio,
+            scalerCropFallbackActive = scalerCropFallbackActive,
+            scalerCropRegion = scalerCropRegion,
             expectedPhysicalCameraId = selectedTarget?.expectedPhysicalCameraId,
             clampingNotes = notes
         )
@@ -683,7 +813,7 @@ object CameraControlEngine {
 
     /**
      * Maps a normalized preview tap coordinate `(x, y)` in `[0, 1]` to a sensor-space [SensorMeteringRect],
-     * accounting for display rotation, sensor orientation, front-camera mirroring, and active zoom crop.
+     * delegating to [CameraCoordinateMapper] so `CONTROL_ZOOM_RATIO` never double-crops zoom.
      */
     fun mapPreviewTapToMeteringRect(
         tap: NormalizedPoint,
@@ -692,42 +822,18 @@ object CameraControlEngine {
         displayRotationDegrees: Int,
         isFrontFacing: Boolean,
         zoomRatio: Float = 1.0f,
-        regionFraction: Float = 0.14f
-    ): SensorMeteringRect {
-        val nx = tap.x.coerceIn(0f, 1f)
-        val ny = tap.y.coerceIn(0f, 1f)
-        // Account for front preview mirror
-        val ux = if (isFrontFacing) (1f - nx) else nx
-        val uy = ny
-
-        // Relative clockwise angle from display space to sensor natural orientation
-        val angle = (((sensorOrientation - displayRotationDegrees) % 360) + 360) % 360
-        val (sx, sy) = when (angle) {
-            90 -> uy to (1f - ux)
-            180 -> (1f - ux) to (1f - uy)
-            270 -> (1f - uy) to ux
-            else -> ux to uy
-        }
-
-        // Account for digital/zoom crop window centered in activeArray (when zoomRatio > 1.0)
-        val effZoom = zoomRatio.coerceAtLeast(1.0f)
-        val cropW = (activeArray.width / effZoom).coerceAtLeast(1f)
-        val cropH = (activeArray.height / effZoom).coerceAtLeast(1f)
-        val cropLeft = activeArray.left + (activeArray.width - cropW) / 2f
-        val cropTop = activeArray.top + (activeArray.height - cropH) / 2f
-
-        val centerX = (cropLeft + sx * cropW).roundToInt()
-        val centerY = (cropTop + sy * cropH).roundToInt()
-        val halfW = ((cropW * regionFraction) / 2f).roundToInt().coerceAtLeast(32)
-        val halfH = ((cropH * regionFraction) / 2f).roundToInt().coerceAtLeast(32)
-
-        val left = (centerX - halfW).coerceIn(activeArray.left, (activeArray.right - 2).coerceAtLeast(activeArray.left))
-        val top = (centerY - halfH).coerceIn(activeArray.top, (activeArray.bottom - 2).coerceAtLeast(activeArray.top))
-        val right = (centerX + halfW).coerceIn((left + 2).coerceAtMost(activeArray.right), activeArray.right)
-        val bottom = (centerY + halfH).coerceIn((top + 2).coerceAtMost(activeArray.bottom), activeArray.bottom)
-
-        return SensorMeteringRect(left = left, top = top, right = right, bottom = bottom, weight = 1000)
-    }
+        regionFraction: Float = 0.14f,
+        usesControlZoomRatio: Boolean = true
+    ): SensorMeteringRect = CameraCoordinateMapper.imageNormalizedPointToMeteringRect(
+        imagePoint = tap,
+        activeArray = activeArray,
+        sensorOrientation = sensorOrientation,
+        displayRotationDegrees = displayRotationDegrees,
+        isFrontFacing = isFrontFacing,
+        usesControlZoomRatio = usesControlZoomRatio,
+        zoomRatio = zoomRatio,
+        regionFraction = regionFraction
+    )
 
     /**
      * Approximate Kelvin (2500K–8500K) to Camera2 RGBG channel gains curve.
@@ -767,16 +873,31 @@ object CameraControlEngine {
         state: CameraControlState,
         resolved: ResolvedCameraRequestParams,
         actual: CaptureResultSnapshot?,
+        expectedRequestVersion: Long = 0L,
+        submissionState: RequestSubmissionState = RequestSubmissionState.CONFIRMED,
+        submissionError: String? = null,
         verifiedAtIso: String = Instant.now().toString()
     ): ControlVerificationSnapshot {
         val bounds = state.activeBounds
-        val metaAvailable = actual != null
+        val isFailed = submissionState == RequestSubmissionState.FAILED
+        val isStaleForVersion = !isFailed &&
+            expectedRequestVersion > 0L &&
+            (actual == null || (actual.requestVersion > 0L && actual.requestVersion < expectedRequestVersion) || submissionState == RequestSubmissionState.PENDING)
+        val effectiveActual = if (isFailed || isStaleForVersion) null else actual
+        val effectiveSubmissionState = when {
+            isFailed -> RequestSubmissionState.FAILED
+            isStaleForVersion -> RequestSubmissionState.PENDING
+            actual == null -> RequestSubmissionState.PENDING
+            else -> RequestSubmissionState.CONFIRMED
+        }
+        val metaAvailable = effectiveActual != null
 
         // 1. Shutter feedback
         val targetShutterDisp = state.exposure.targetShutterNs?.let { CameraCapabilityEvaluator.formatExposureDuration(it).substringBefore(" ") } ?: "AUTO"
         val subShutterDisp = resolved.sensorExposureTimeNs?.let { CameraCapabilityEvaluator.formatExposureDuration(it).substringBefore(" ") } ?: "AUTO"
-        val actShutterDisp = actual?.sensorExposureTimeNs?.let { CameraCapabilityEvaluator.formatExposureDuration(it).substringBefore(" ") } ?: "--"
+        val actShutterDisp = effectiveActual?.sensorExposureTimeNs?.let { CameraCapabilityEvaluator.formatExposureDuration(it).substringBefore(" ") } ?: "--"
         val shutterStatus = when {
+            isFailed && resolved.sensorExposureTimeNs != null -> ParamVerificationStatus.UNVERIFIED
             state.shootingMode == ShootingMode.AUTO || resolved.sensorExposureTimeNs == null -> {
                 if (state.exposure.shutterMode != ParamControlMode.AUTO && bounds?.supportsManualShutter == false) {
                     ParamVerificationStatus.UNSUPPORTED
@@ -784,9 +905,9 @@ object CameraControlEngine {
                     ParamVerificationStatus.AUTO_MANAGED
                 }
             }
-            actual?.sensorExposureTimeNs == null -> ParamVerificationStatus.UNVERIFIED
+            effectiveActual?.sensorExposureTimeNs == null -> ParamVerificationStatus.UNVERIFIED
             else -> {
-                val diff = abs(actual.sensorExposureTimeNs - resolved.sensorExposureTimeNs)
+                val diff = abs(effectiveActual.sensorExposureTimeNs - resolved.sensorExposureTimeNs)
                 val tol = max((resolved.sensorExposureTimeNs * 0.06).roundToLong(), 60_000L)
                 when {
                     diff <= tol && resolved.shutterClamped -> ParamVerificationStatus.CLAMPED
@@ -799,8 +920,9 @@ object CameraControlEngine {
         // 2. ISO feedback
         val targetIsoDisp = state.exposure.targetIso?.toString() ?: "AUTO"
         val subIsoDisp = resolved.sensorSensitivityIso?.toString() ?: "AUTO"
-        val actIsoDisp = actual?.sensorSensitivityIso?.toString() ?: "--"
+        val actIsoDisp = effectiveActual?.sensorSensitivityIso?.toString() ?: "--"
         val isoStatus = when {
+            isFailed && resolved.sensorSensitivityIso != null -> ParamVerificationStatus.UNVERIFIED
             state.shootingMode == ShootingMode.AUTO || resolved.sensorSensitivityIso == null -> {
                 if (state.exposure.isoMode != ParamControlMode.AUTO && bounds?.supportsManualIso == false) {
                     ParamVerificationStatus.UNSUPPORTED
@@ -808,9 +930,9 @@ object CameraControlEngine {
                     ParamVerificationStatus.AUTO_MANAGED
                 }
             }
-            actual?.sensorSensitivityIso == null -> ParamVerificationStatus.UNVERIFIED
+            effectiveActual?.sensorSensitivityIso == null -> ParamVerificationStatus.UNVERIFIED
             else -> {
-                val diff = abs(actual.sensorSensitivityIso - resolved.sensorSensitivityIso)
+                val diff = abs(effectiveActual.sensorSensitivityIso - resolved.sensorSensitivityIso)
                 val tol = max((resolved.sensorSensitivityIso * 0.06).roundToInt(), 5)
                 when {
                     diff <= tol && resolved.isoClamped -> ParamVerificationStatus.CLAMPED
@@ -824,13 +946,14 @@ object CameraControlEngine {
         val calibNote = bounds?.focusDistanceCalibration?.let { "calibration=$it" }
         val targetFocDisp = state.focus.targetFocusDistanceDiopters?.let { String.format(java.util.Locale.US, "%.2f D", it) } ?: "AUTO"
         val subFocDisp = resolved.lensFocusDistanceDiopters?.let { String.format(java.util.Locale.US, "%.2f D", it) } ?: "AUTO"
-        val actFocDisp = actual?.lensFocusDistanceDiopters?.let { String.format(java.util.Locale.US, "%.2f D", it) } ?: "--"
+        val actFocDisp = effectiveActual?.lensFocusDistanceDiopters?.let { String.format(java.util.Locale.US, "%.2f D", it) } ?: "--"
         val focusStatus = when {
             resolved.focusUnsupported -> ParamVerificationStatus.UNSUPPORTED
+            isFailed && resolved.lensFocusDistanceDiopters != null -> ParamVerificationStatus.UNVERIFIED
             state.shootingMode == ShootingMode.AUTO || resolved.lensFocusDistanceDiopters == null -> ParamVerificationStatus.AUTO_MANAGED
-            actual?.lensFocusDistanceDiopters == null -> ParamVerificationStatus.UNVERIFIED
+            effectiveActual?.lensFocusDistanceDiopters == null -> ParamVerificationStatus.UNVERIFIED
             else -> {
-                val diff = abs(actual.lensFocusDistanceDiopters - resolved.lensFocusDistanceDiopters)
+                val diff = abs(effectiveActual.lensFocusDistanceDiopters - resolved.lensFocusDistanceDiopters)
                 val tol = max(resolved.lensFocusDistanceDiopters * 0.08f, 0.2f)
                 when {
                     diff <= tol && resolved.focusClamped -> ParamVerificationStatus.CLAMPED
@@ -843,6 +966,8 @@ object CameraControlEngine {
         // 4. White Balance feedback
         val targetWbDisp = when {
             state.shootingMode == ShootingMode.AUTO -> "AUTO"
+            state.whiteBalance.mode == ParamControlMode.LOCKED && resolved.wbLockSource == WhiteBalanceLockSource.MANUAL_CC ->
+                state.whiteBalance.targetApproximateKelvin?.let { "LOCK ~${it}K" } ?: "LOCK MANUAL"
             state.whiteBalance.mode == ParamControlMode.LOCKED -> "LOCKED"
             state.whiteBalance.mode == ParamControlMode.MANUAL && state.whiteBalance.targetApproximateKelvin != null ->
                 "~${state.whiteBalance.targetApproximateKelvin}K (approx)"
@@ -855,32 +980,37 @@ object CameraControlEngine {
             resolved.awbLock == true -> "AWB_LOCK"
             else -> resolved.awbMode?.let { CameraCapabilityEvaluator.awbModeName(it) } ?: "AUTO"
         }
-        val actWbDisp = actual?.colorCorrectionGainsRgbg?.joinToString(",") {
+        val actWbDisp = effectiveActual?.colorCorrectionGainsRgbg?.joinToString(",") {
             String.format(java.util.Locale.US, "%.2f", it)
-        } ?: actual?.awbMode ?: "--"
+        } ?: effectiveActual?.awbMode ?: "--"
         val wbStatus = when {
             resolved.wbUnsupported -> ParamVerificationStatus.UNSUPPORTED
+            isFailed -> ParamVerificationStatus.UNVERIFIED
             state.shootingMode == ShootingMode.AUTO -> ParamVerificationStatus.AUTO_MANAGED
+            resolved.colorCorrectionGainsRgbg != null -> {
+                val actGains = effectiveActual?.colorCorrectionGainsRgbg
+                if (actGains == null || actGains.size != 4) {
+                    ParamVerificationStatus.UNVERIFIED
+                } else {
+                    val maxDelta = (0..3).maxOf { idx -> abs(actGains[idx] - resolved.colorCorrectionGainsRgbg[idx]) }
+                    if (maxDelta <= 0.15f && (effectiveActual.awbMode == null || effectiveActual.awbMode == "OFF")) {
+                        ParamVerificationStatus.APPLIED
+                    } else {
+                        ParamVerificationStatus.IGNORED_OR_MISMATCH
+                    }
+                }
+            }
             resolved.awbLock == true -> {
-                when (actual?.awbLock) {
+                when (effectiveActual?.awbLock) {
                     true -> ParamVerificationStatus.APPLIED
                     false -> ParamVerificationStatus.IGNORED_OR_MISMATCH
                     null -> ParamVerificationStatus.UNVERIFIED
                 }
             }
-            resolved.colorCorrectionGainsRgbg != null -> {
-                val actGains = actual?.colorCorrectionGainsRgbg
-                if (actGains == null || actGains.size != 4) {
-                    ParamVerificationStatus.UNVERIFIED
-                } else {
-                    val maxDelta = (0..3).maxOf { idx -> abs(actGains[idx] - resolved.colorCorrectionGainsRgbg[idx]) }
-                    if (maxDelta <= 0.15f) ParamVerificationStatus.APPLIED else ParamVerificationStatus.IGNORED_OR_MISMATCH
-                }
-            }
             state.whiteBalance.preset != WhiteBalancePreset.AUTO -> {
                 when {
-                    actual?.awbMode == null -> ParamVerificationStatus.UNVERIFIED
-                    actual.awbMode == state.whiteBalance.preset.awbModeName -> ParamVerificationStatus.APPLIED
+                    effectiveActual?.awbMode == null -> ParamVerificationStatus.UNVERIFIED
+                    effectiveActual.awbMode == state.whiteBalance.preset.awbModeName -> ParamVerificationStatus.APPLIED
                     else -> ParamVerificationStatus.IGNORED_OR_MISMATCH
                 }
             }
@@ -890,17 +1020,18 @@ object CameraControlEngine {
         // 5. EV Compensation feedback
         val evDisp = if (state.exposure.evCompensationSteps == 0) "0" else "%+d".format(state.exposure.evCompensationSteps)
         val evSub = resolved.aeExposureCompensation?.let { if (it == 0) "0" else "%+d".format(it) } ?: "N/A"
-        val evAct = actual?.aeExposureCompensation?.let { if (it == 0) "0" else "%+d".format(it) } ?: "--"
+        val evAct = effectiveActual?.aeExposureCompensation?.let { if (it == 0) "0" else "%+d".format(it) } ?: "--"
         val evStatus = when {
+            isFailed && resolved.aeExposureCompensation != null -> ParamVerificationStatus.UNVERIFIED
             resolved.aeExposureCompensation == null -> ParamVerificationStatus.AUTO_MANAGED
-            actual?.aeExposureCompensation == null -> ParamVerificationStatus.UNVERIFIED
-            actual.aeExposureCompensation == resolved.aeExposureCompensation -> ParamVerificationStatus.APPLIED
+            effectiveActual?.aeExposureCompensation == null -> ParamVerificationStatus.UNVERIFIED
+            effectiveActual.aeExposureCompensation == resolved.aeExposureCompensation -> ParamVerificationStatus.APPLIED
             else -> ParamVerificationStatus.IGNORED_OR_MISMATCH
         }
 
         // 6. Optical Physical Lens Switch vs. Digital Zoom verification
         val expectedPhys = resolved.expectedPhysicalCameraId
-        val actualPhys = actual?.activePhysicalCameraId
+        val actualPhys = effectiveActual?.activePhysicalCameraId
         val lensMode = when {
             state.availableLensTargets.size <= 1 -> LensSwitchActualMode.SINGLE_LENS
             expectedPhys != null && actualPhys != null && actualPhys == expectedPhys ->
@@ -918,10 +1049,13 @@ object CameraControlEngine {
             evCompensation = ParameterFeedback("ev", evDisp, evSub, evAct, evStatus),
             lensSwitchMode = lensMode,
             requestedZoomRatio = resolved.zoomRatio ?: 1.0f,
-            actualZoomRatio = actual?.zoomRatio,
+            actualZoomRatio = effectiveActual?.zoomRatio,
             expectedPhysicalCameraId = expectedPhys,
             actualPhysicalCameraId = actualPhys,
             captureMetadataAvailable = metaAvailable,
+            requestVersion = expectedRequestVersion,
+            submissionState = effectiveSubmissionState,
+            submissionError = submissionError,
             verifiedAtIso = verifiedAtIso
         )
     }
@@ -938,7 +1072,7 @@ object CameraControlEngine {
         raw: RawCameraCharacteristics,
         baselineTelemetry: CaptureResultSnapshot? = null
     ): AiPolicyApplicationResult {
-        val bounds = currentState.activeBounds ?: computeActiveLensBounds(unit, raw, currentState.activePhysicalCameraId)
+        var bounds = currentState.activeBounds ?: computeActiveLensBounds(unit, raw, currentState.activePhysicalCameraId)
         val applied = mutableListOf<String>()
         val lockedSkipped = mutableListOf<String>()
         val unsupportedSkipped = mutableListOf<String>()
@@ -948,13 +1082,17 @@ object CameraControlEngine {
             lastAiRationale = policy.rationale
         )
 
-        // 1. Lens / Zoom preference (does not override locked 3A params)
+        // 1. Lens / Zoom preference (re-evaluates active lens bounds IMMEDIATELY so downstream checks respect new lens caps
+        //    without ever unlocking user-LOCKED parameters!)
         if (policy.preferredLensRole != null) {
             val match = nextState.availableLensTargets.firstOrNull { it.role == policy.preferredLensRole }
             if (match != null) {
+                bounds = computeActiveLensBounds(unit, raw, match.expectedPhysicalCameraId)
                 nextState = nextState.copy(
                     selectedLensTargetId = match.targetId,
-                    requestedZoomRatio = match.zoomRatio
+                    requestedZoomRatio = match.zoomRatio,
+                    activePhysicalCameraId = match.expectedPhysicalCameraId,
+                    activeBounds = bounds
                 )
                 applied.add("lens=${match.role.name} (${match.labelZoomText})")
             } else {
@@ -962,7 +1100,17 @@ object CameraControlEngine {
             }
         } else if (policy.preferredZoomRatio != null) {
             val z = policy.preferredZoomRatio.coerceIn(bounds.zoomRatioRange.min, bounds.zoomRatioRange.max)
-            nextState = nextState.copy(requestedZoomRatio = z)
+            val nearest = nextState.availableLensTargets.minByOrNull { abs(it.zoomRatio - z) }
+            val matchedTarget = nearest?.takeIf { abs(it.zoomRatio - z) <= 0.15f }
+            if (matchedTarget != null) {
+                bounds = computeActiveLensBounds(unit, raw, matchedTarget.expectedPhysicalCameraId)
+            }
+            nextState = nextState.copy(
+                requestedZoomRatio = z,
+                selectedLensTargetId = matchedTarget?.targetId ?: nextState.selectedLensTargetId,
+                activePhysicalCameraId = matchedTarget?.expectedPhysicalCameraId ?: nextState.activePhysicalCameraId,
+                activeBounds = bounds
+            )
             applied.add("zoom=${formatZoomBadge(z)}")
         }
 
@@ -1031,7 +1179,7 @@ object CameraControlEngine {
                     }
                 }
                 AiExposurePreference.BRIGHTER -> {
-                    if (exp.aeLocked) lockedSkipped.add("evBias")
+                    if (exp.aeLocked || (shutterLockedByUser && isoLockedByUser)) lockedSkipped.add("evBias")
                     else if (bounds.aeCompensationRange != null) {
                         val ev = 4.coerceIn(bounds.aeCompensationRange.min, bounds.aeCompensationRange.max)
                         exp = exp.copy(evCompensationSteps = ev)
@@ -1039,7 +1187,7 @@ object CameraControlEngine {
                     }
                 }
                 AiExposurePreference.DARKER -> {
-                    if (exp.aeLocked) lockedSkipped.add("evBias")
+                    if (exp.aeLocked || (shutterLockedByUser && isoLockedByUser)) lockedSkipped.add("evBias")
                     else if (bounds.aeCompensationRange != null) {
                         val ev = (-4).coerceIn(bounds.aeCompensationRange.min, bounds.aeCompensationRange.max)
                         exp = exp.copy(evCompensationSteps = ev)
@@ -1097,10 +1245,16 @@ object CameraControlEngine {
                         }
                     }
                     AiFocusTarget.TAP_POINT -> {
-                        if (bounds.supportsTapToFocus && policy.focusPoint != null) {
+                        val resolvedPoint = policy.focusPoint ?: policy.focusSubjectBox?.let { box ->
+                            NormalizedPoint(
+                                x = ((box.left + box.right) / 2f).coerceIn(0f, 1f),
+                                y = ((box.top + box.bottom) / 2f).coerceIn(0f, 1f)
+                            )
+                        }
+                        if (bounds.supportsTapToFocus && resolvedPoint != null) {
                             foc = foc.copy(
                                 mode = ParamControlMode.AUTO,
-                                tapPoint = policy.focusPoint,
+                                tapPoint = resolvedPoint,
                                 tapTriggerNonce = foc.tapTriggerNonce + 1L
                             )
                             applied.add("focus=TAP_POINT")
@@ -1121,13 +1275,13 @@ object CameraControlEngine {
             } else {
                 when (policy.wbStrategy) {
                     AiWhiteBalanceStrategy.AUTO -> {
-                        wb = wb.copy(mode = ParamControlMode.AUTO, preset = WhiteBalancePreset.AUTO, targetApproximateKelvin = null)
+                        wb = wb.copy(mode = ParamControlMode.AUTO, lockSource = WhiteBalanceLockSource.NONE, preset = WhiteBalancePreset.AUTO, targetApproximateKelvin = null)
                         applied.add("wb=AUTO")
                     }
                     AiWhiteBalanceStrategy.PRESET -> {
                         val p = policy.wbPreset ?: WhiteBalancePreset.AUTO
                         if (p in bounds.supportedAwbPresets) {
-                            wb = wb.copy(mode = ParamControlMode.AUTO, preset = p, targetApproximateKelvin = null)
+                            wb = wb.copy(mode = ParamControlMode.AUTO, lockSource = WhiteBalanceLockSource.NONE, preset = p, targetApproximateKelvin = null)
                             applied.add("wb=PRESET(${p.name})")
                         } else {
                             unsupportedSkipped.add("wbPreset=${p.name}")
@@ -1144,8 +1298,10 @@ object CameraControlEngine {
                             }
                             wb = wb.copy(
                                 mode = ParamControlMode.MANUAL,
+                                lockSource = WhiteBalanceLockSource.NONE,
                                 targetApproximateKelvin = k,
-                                targetGainsRgbg = approximateKelvinToRgbgGains(k)
+                                targetGainsRgbg = approximateKelvinToRgbgGains(k),
+                                targetTransform3x3 = wb.targetTransform3x3 ?: baselineTelemetry?.colorCorrectionTransform3x3
                             )
                             applied.add("wb=~${k}K")
                         } else {

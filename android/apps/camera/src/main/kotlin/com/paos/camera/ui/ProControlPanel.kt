@@ -42,6 +42,7 @@ import com.paos.camera.control.CameraControlState
 import com.paos.camera.control.ControlVerificationSnapshot
 import com.paos.camera.control.ParamControlMode
 import com.paos.camera.control.ParamVerificationStatus
+import com.paos.camera.control.RequestSubmissionState
 import com.paos.camera.control.ResolvedCameraRequestParams
 import com.paos.camera.control.WhiteBalancePreset
 import com.paos.camera.scanner.CameraCapabilityEvaluator
@@ -95,7 +96,10 @@ fun ProControlPanel(
             .testTag("panel_pro_controls"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Long exposure / digital gain live warning pills
+        // Request failure / Long exposure / digital gain live warning pills
+        if (verification?.submissionState == RequestSubmissionState.FAILED && !verification.submissionError.isNullOrBlank()) {
+            WarningStrip(text = verification.submissionError)
+        }
         if (resolvedParams?.longExposurePreviewWarning == true) {
             WarningStrip(text = stringResource(R.string.pro_long_exposure_warning))
         }

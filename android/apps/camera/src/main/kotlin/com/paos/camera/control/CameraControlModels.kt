@@ -5,6 +5,7 @@ import com.paos.camera.model.InferredLensRole
 import com.paos.camera.model.IntRangeInfo
 import com.paos.camera.model.LongRangeInfo
 import com.paos.camera.model.RationalInfo
+import com.paos.camera.model.RectInfo
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -39,6 +40,30 @@ data class NormalizedPoint(
 )
 
 @Serializable
+data class NormalizedRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+)
+
+@Serializable
+enum class WhiteBalanceLockSource {
+    NONE,
+    AUTO_AWB,
+    MANUAL_CC,
+    PRESET
+}
+
+@Serializable
+enum class RequestSubmissionState {
+    IDLE,
+    PENDING,
+    CONFIRMED,
+    FAILED
+}
+
+@Serializable
 data class SensorMeteringRect(
     val left: Int,
     val top: Int,
@@ -69,10 +94,13 @@ data class FocusControlState(
 data class WhiteBalanceControlState(
     val mode: ParamControlMode = ParamControlMode.AUTO,
     val preset: WhiteBalancePreset = WhiteBalancePreset.AUTO,
+    val lockSource: WhiteBalanceLockSource = WhiteBalanceLockSource.NONE,
     /** Approximate color temperature target in Kelvin (2500..8500). Always flagged approximate — never calibrated Kelvin. */
     val targetApproximateKelvin: Int? = null,
     /** RGBG channel gains seeded from real CaptureResult or approximate Kelvin curve. */
-    val targetGainsRgbg: List<Float>? = null
+    val targetGainsRgbg: List<Float>? = null,
+    /** Real 3x3 sensor ColorSpaceTransform matrix captured from hardware CaptureResult (9 floats). */
+    val targetTransform3x3: List<Float>? = null
 )
 
 /**
@@ -101,6 +129,8 @@ data class ActiveLensBounds(
     val activePhysicalCameraId: String? = null,
     val supportsManualShutter: Boolean = false,
     val supportsManualIso: Boolean = false,
+    val supportsNativeShutterPriority: Boolean = false,
+    val supportsNativeIsoPriority: Boolean = false,
     val supportsManualFocus: Boolean = false,
     val supportsManualWhiteBalance: Boolean = false,
     val supportsAeLock: Boolean = false,
@@ -116,7 +146,8 @@ data class ActiveLensBounds(
     val focusDistanceCalibration: String = "UNKNOWN",
     val supportedAwbPresets: List<WhiteBalancePreset> = listOf(WhiteBalancePreset.AUTO),
     val zoomRatioRange: FloatRangeInfo = FloatRangeInfo(1.0f, 1.0f),
-    val supportsZoomRatioControl: Boolean = false
+    val supportsZoomRatioControl: Boolean = false,
+    val usesControlZoomRatio: Boolean = false
 )
 
 /**
@@ -147,13 +178,16 @@ data class ResolvedCameraRequestParams(
 
     // Exposure & ISO
     val aeMode: Int?,
+    val aePriorityMode: Int? = null,
     val aeLock: Boolean?,
     val aeExposureCompensation: Int?,
     val sensorExposureTimeNs: Long?,
     val sensorSensitivityIso: Int?,
     val sensorFrameDurationNs: Long?,
     val postRawSensitivityBoost: Int?,
-    val exposureLinkageMode: String, // "AUTO_AE", "AE_LOCKED", "FULL_MANUAL", "SHUTTER_PRIORITY", "ISO_PRIORITY"
+    val exposureLinkageMode: String, // "AUTO_AE", "AE_LOCKED", "FULL_MANUAL", "NATIVE_SHUTTER_PRIORITY", "NATIVE_ISO_PRIORITY", "SHUTTER_PRIORITY", "ISO_PRIORITY"
+    val requiresLumaFeedback: Boolean = false,
+    val evBiasStops: Double = 0.0,
     val shutterClamped: Boolean = false,
     val isoClamped: Boolean = false,
     val longExposurePreviewWarning: Boolean = false,
@@ -174,12 +208,15 @@ data class ResolvedCameraRequestParams(
     val colorCorrectionMode: Int?,
     val colorCorrectionGainsRgbg: List<Float>?,
     val colorCorrectionTransformMatrix3x3: List<Float>?,
+    val wbLockSource: WhiteBalanceLockSource = WhiteBalanceLockSource.NONE,
     val wbIsApproximateKelvin: Boolean = false,
     val wbUnsupported: Boolean = false,
 
     // Zoom / Logical Multi-Camera
     val zoomRatio: Float?,
+    val usesControlZoomRatio: Boolean = false,
     val scalerCropFallbackActive: Boolean = false,
+    val scalerCropRegion: RectInfo? = null,
     val expectedPhysicalCameraId: String? = null,
 
     // Diagnostic notes for UI / verification
@@ -227,6 +264,9 @@ data class ControlVerificationSnapshot(
     val expectedPhysicalCameraId: String? = null,
     val actualPhysicalCameraId: String? = null,
     val captureMetadataAvailable: Boolean,
+    val requestVersion: Long = 0L,
+    val submissionState: RequestSubmissionState = RequestSubmissionState.CONFIRMED,
+    val submissionError: String? = null,
     val verifiedAtIso: String
 ) {
     fun compactSummary(): String =
@@ -278,6 +318,7 @@ data class AiPhotographyPolicy(
     val focusTarget: AiFocusTarget? = null,
     val preferredFocusDiopters: Float? = null,
     val focusPoint: NormalizedPoint? = null,
+    val focusSubjectBox: NormalizedRect? = null,
     val wbStrategy: AiWhiteBalanceStrategy? = null,
     val wbPreset: WhiteBalancePreset? = null,
     val preferredApproximateKelvin: Int? = null,

@@ -35,6 +35,8 @@ import com.paos.camera.control.AiPhotographyPolicy
 import com.paos.camera.control.AiWhiteBalanceStrategy
 import com.paos.camera.control.LensSwitchActualMode
 import com.paos.camera.control.ParamControlMode
+import com.paos.camera.control.ParamVerificationStatus
+import com.paos.camera.control.RequestSubmissionState
 import com.paos.camera.control.ResolvedCameraRequestParams
 import com.paos.camera.control.ShootingMode
 import com.paos.camera.model.CaptureMetadataStatus
@@ -246,7 +248,9 @@ class CameraAppInstrumentedTest {
 
     private class FakeCameraBackend(
         private val jpegBytes: ByteArray,
-        var simulateMissingCaptureMetadata: Boolean = false
+        var simulateMissingCaptureMetadata: Boolean = false,
+        var failNextRepeatingUpdate: Boolean = false,
+        var holdCaptureCallback: Boolean = false
     ) : CameraSessionBackend {
         val openedCameraIds = CopyOnWriteArrayList<String>()
         val closeCount = AtomicInteger(0)
@@ -256,8 +260,11 @@ class CameraAppInstrumentedTest {
         var lastOrientation: Int = -1
         val lastParams = AtomicReference<ResolvedCameraRequestParams?>(null)
         val lastSessionGen = AtomicLong(0L)
+        val lastRequestVersion = AtomicLong(0L)
+        var simulatedLuma01: Float? = null
         private var lastCallbacks: CameraSessionCallbacks? = null
         private var currentCamId: String? = null
+        private var heldCaptureInvoker: (() -> Unit)? = null
 
         override fun openSession(
             sessionGeneration: Long,
@@ -267,35 +274,63 @@ class CameraAppInstrumentedTest {
             jpegSize: SizeInfo,
             initialParams: ResolvedCameraRequestParams,
             surfaceTexture: SurfaceTexture?,
-            callbacks: CameraSessionCallbacks
+            callbacks: CameraSessionCallbacks,
+            requestVersion: Long
         ) {
             openedCameraIds.add(cameraId)
             currentCamId = cameraId
             lastSessionGen.set(sessionGeneration)
+            lastRequestVersion.set(requestVersion)
             lastCallbacks = callbacks
             lastParams.set(initialParams)
             callbacks.onPreviewStarted(sessionGeneration, cameraId, previewSize, jpegSize)
-            emitTelemetry(sessionGeneration, initialParams, callbacks)
+            emitTelemetry(sessionGeneration, initialParams, callbacks, requestVersion)
         }
 
-        override fun updateRepeatingRequest(sessionGeneration: Long, params: ResolvedCameraRequestParams) {
+        override fun updateRepeatingRequest(
+            sessionGeneration: Long,
+            params: ResolvedCameraRequestParams,
+            requestVersion: Long
+        ) {
             repeatingUpdateCount.incrementAndGet()
             lastParams.set(params)
+            lastRequestVersion.set(requestVersion)
             val cb = lastCallbacks ?: return
-            emitTelemetry(sessionGeneration, params, cb)
+            if (failNextRepeatingUpdate) {
+                failNextRepeatingUpdate = false
+                cb.onRequestUpdateFailed(sessionGeneration, requestVersion, "Simulated HAL request failure")
+                return
+            }
+            emitTelemetry(sessionGeneration, params, cb, requestVersion)
         }
 
-        override fun triggerTapToFocus(sessionGeneration: Long, params: ResolvedCameraRequestParams) {
+        override fun triggerTapToFocus(
+            sessionGeneration: Long,
+            params: ResolvedCameraRequestParams,
+            requestVersion: Long
+        ) {
             tapFocusCount.incrementAndGet()
             lastParams.set(params)
+            lastRequestVersion.set(requestVersion)
             val cb = lastCallbacks ?: return
-            emitTelemetry(sessionGeneration, params, cb)
+            emitTelemetry(sessionGeneration, params, cb, requestVersion)
+        }
+
+        fun injectTelemetry(snapshot: CaptureResultSnapshot) {
+            val cb = lastCallbacks ?: return
+            cb.onPreviewTelemetry(lastSessionGen.get(), snapshot)
+        }
+
+        fun releaseHeldCapture() {
+            heldCaptureInvoker?.invoke()
+            heldCaptureInvoker = null
         }
 
         private fun emitTelemetry(
             sessionGen: Long,
             params: ResolvedCameraRequestParams,
-            cb: CameraSessionCallbacks
+            cb: CameraSessionCallbacks,
+            requestVersion: Long
         ) {
             cb.onPreviewTelemetry(
                 sessionGen,
@@ -306,12 +341,16 @@ class CameraAppInstrumentedTest {
                     lensFocusDistanceDiopters = params.lensFocusDistanceDiopters ?: 1.5f,
                     aeState = "CONVERGED",
                     afState = "PASSIVE_FOCUSED",
+                    awbMode = if (params.colorCorrectionGainsRgbg != null) "OFF" else "AUTO",
                     awbState = "CONVERGED",
                     awbLock = params.awbLock,
                     colorCorrectionGainsRgbg = params.colorCorrectionGainsRgbg ?: listOf(1.8f, 1.0f, 1.0f, 1.5f),
+                    colorCorrectionTransform3x3 = listOf(1.5f, -0.4f, -0.1f, -0.1f, 1.2f, -0.1f, 0.0f, -0.3f, 1.3f),
                     activePhysicalCameraId = params.expectedPhysicalCameraId,
                     zoomRatio = params.zoomRatio ?: 1.0f,
-                    timestampIso = "2026-12-15T10:00:00Z"
+                    requestVersion = requestVersion,
+                    measuredLuma01 = if (params.requiresLumaFeedback) simulatedLuma01 else null,
+                    timestampIso = "2026-12-16T10:00:00Z"
                 )
             )
         }
@@ -338,28 +377,35 @@ class CameraAppInstrumentedTest {
                     awbState = "CONVERGED",
                     activePhysicalCameraId = params.expectedPhysicalCameraId,
                     zoomRatio = params.zoomRatio ?: 1.0f,
-                    timestampIso = "2026-12-15T10:00:01Z"
+                    timestampIso = "2026-12-16T10:00:01Z"
                 )
             }
-            onComplete(
-                Result.success(
-                    StillCaptureOutput(
-                        captureId = cid,
-                        sessionGeneration = sessionGeneration,
-                        jpegBytes = jpegBytes,
-                        width = 64,
-                        height = 48,
-                        jpegOrientation = jpegOrientation,
-                        sensorTimestampNs = 123456789L + cid,
-                        captureMetadata = meta,
-                        captureMetadataStatus = if (meta != null) {
-                            CaptureMetadataStatus.MATCHED_EXACT
-                        } else {
-                            CaptureMetadataStatus.UNAVAILABLE_TIMEOUT
-                        }
+            val deliver = {
+                onComplete(
+                    Result.success(
+                        StillCaptureOutput(
+                            captureId = cid,
+                            sessionGeneration = sessionGeneration,
+                            jpegBytes = jpegBytes,
+                            width = 64,
+                            height = 48,
+                            jpegOrientation = jpegOrientation,
+                            sensorTimestampNs = 123456789L + cid,
+                            captureMetadata = meta,
+                            captureMetadataStatus = if (meta != null) {
+                                CaptureMetadataStatus.MATCHED_EXACT
+                            } else {
+                                CaptureMetadataStatus.UNAVAILABLE_TIMEOUT
+                            }
+                        )
                     )
                 )
-            )
+            }
+            if (holdCaptureCallback) {
+                heldCaptureInvoker = deliver
+            } else {
+                deliver()
+            }
         }
 
         fun simulateDisconnect(genOverride: Long? = null) {
@@ -825,6 +871,137 @@ class CameraAppInstrumentedTest {
             assertNull("Missing still capture metadata MUST remain null (never fake with preview telemetry!)", captured.captureMetadata)
             assertEquals(CaptureMetadataStatus.UNAVAILABLE_TIMEOUT, captured.captureMetadataStatus)
             assertFalse(controller.uiState.value.lastCaptureVerification!!.captureMetadataAvailable)
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun i10_closedLoopExposureFeedbackAdaptsIsoAndShutterToLiveLumaWithoutAlteringLockedParam() {
+        val backend = FakeCameraBackend(sampleJpegBytes())
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String) =
+                Result.success(PhotoSaveResult("content://fake/10", displayName, jpegBytes.size))
+        }
+        val controller = Camera2Controller(fakeCharacteristicsProvider(), backend, saver).apply {
+            setRequiresSurfaceTextureForTests(false)
+        }
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+
+            // Lock Shutter at 1/250s (4ms), ISO Auto -> inject dark luma -> ISO MUST rise while Shutter stays 4ms!
+            controller.setShootingMode(ShootingMode.PRO)
+            controller.setShutterNs(4_000_000L)
+            controller.toggleShutterLock()
+            controller.setIsoAuto()
+            val initialIso = controller.uiState.value.resolvedParams!!.sensorSensitivityIso!!
+
+            backend.injectTelemetry(
+                CaptureResultSnapshot(
+                    sensorExposureTimeNs = 4_000_000L,
+                    sensorSensitivityIso = initialIso,
+                    requestVersion = backend.lastRequestVersion.get(),
+                    measuredLuma01 = 0.14f, // Very dark scene -> solver must increase ISO!
+                    timestampIso = "t1"
+                )
+            )
+            composeRule.waitUntil(5_000L) {
+                (controller.uiState.value.resolvedParams?.sensorSensitivityIso ?: 0) > initialIso
+            }
+            assertEquals("Locked shutter must remain 4,000,000ns", 4_000_000L, controller.uiState.value.resolvedParams!!.sensorExposureTimeNs)
+            assertTrue(
+                "ISO should increase dynamically in dark scene",
+                controller.uiState.value.resolvedParams!!.sensorSensitivityIso!! > initialIso
+            )
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun i11_requestVersioningRejectsStaleTelemetryAndRequestFailureMarksFailedNeverApplied() {
+        val backend = FakeCameraBackend(sampleJpegBytes())
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String) =
+                Result.success(PhotoSaveResult("content://fake/11", displayName, jpegBytes.size))
+        }
+        val controller = Camera2Controller(fakeCharacteristicsProvider(), backend, saver).apply {
+            setRequiresSurfaceTextureForTests(false)
+        }
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+
+            controller.setShootingMode(ShootingMode.PRO)
+            controller.setShutterNs(10_000_000L)
+            controller.setIso(200)
+            val confirmedVer = backend.lastRequestVersion.get()
+
+            // Simulate HAL failure on next repeating update -> MUST show FAILED & UNVERIFIED, NEVER APPLIED!
+            backend.failNextRepeatingUpdate = true
+            controller.setIso(800)
+            composeRule.waitUntil(5_000L) {
+                controller.uiState.value.liveVerification?.submissionState == RequestSubmissionState.FAILED
+            }
+            assertEquals(ParamVerificationStatus.UNVERIFIED, controller.uiState.value.liveVerification!!.iso.status)
+            assertNotNull(controller.uiState.value.lastRequestError)
+
+            // Inject stale telemetry from older requestVersion -> MUST be dropped and NOT mark failed request as APPLIED!
+            backend.injectTelemetry(
+                CaptureResultSnapshot(
+                    sensorExposureTimeNs = 10_000_000L,
+                    sensorSensitivityIso = 800,
+                    requestVersion = confirmedVer,
+                    timestampIso = "stale"
+                )
+            )
+            assertEquals(RequestSubmissionState.FAILED, controller.uiState.value.liveVerification!!.submissionState)
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun i12_captureSnapshotIsolationPreventsLateMutationOrStaleSessionCallbackCorruption() {
+        val backend = FakeCameraBackend(sampleJpegBytes(), holdCaptureCallback = true)
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String) =
+                Result.success(PhotoSaveResult("content://fake/12", displayName, jpegBytes.size))
+        }
+        val controller = Camera2Controller(fakeCharacteristicsProvider(), backend, saver).apply {
+            setRequiresSurfaceTextureForTests(false)
+        }
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+
+            // Start capture at 1/100s + ISO 200
+            controller.setShootingMode(ShootingMode.PRO)
+            controller.setShutterNs(10_000_000L)
+            controller.setIso(200)
+            controller.capturePhoto(0)
+            assertTrue(controller.uiState.value.isCapturing)
+
+            // While capture is in flight, mutate live ISO slider to 1600
+            controller.setIso(1600)
+            // Release held capture -> capture verification MUST compare against capture-time ISO 200 (APPLIED), NOT 1600!
+            backend.releaseHeldCapture()
+            composeRule.waitUntil(5_000L) { !controller.uiState.value.isCapturing && controller.uiState.value.lastCapturedPhoto != null }
+            assertEquals("200", controller.uiState.value.lastCaptureVerification!!.iso.submittedDisplay)
+            assertEquals(ParamVerificationStatus.APPLIED, controller.uiState.value.lastCaptureVerification!!.iso.status)
+
+            // Now start a second capture and background the app BEFORE it completes -> stale callback MUST be ignored!
+            val prevPhoto = controller.uiState.value.lastCapturedPhoto
+            controller.capturePhoto(0)
+            controller.onForegroundStopped()
+            backend.releaseHeldCapture()
+            Thread.sleep(250L)
+            assertEquals(CameraPreviewState.PAUSED, controller.uiState.value.previewState)
+            assertEquals(prevPhoto, controller.uiState.value.lastCapturedPhoto)
         } finally {
             controller.shutdown()
         }

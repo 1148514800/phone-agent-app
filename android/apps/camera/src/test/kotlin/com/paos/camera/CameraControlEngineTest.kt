@@ -7,13 +7,19 @@ import com.paos.camera.control.AiPhotographyPolicy
 import com.paos.camera.control.AiWhiteBalanceStrategy
 import com.paos.camera.control.CameraControlEngine
 import com.paos.camera.control.CameraControlState
+import com.paos.camera.control.CameraCoordinateMapper
 import com.paos.camera.control.ExposureControlState
 import com.paos.camera.control.FocusControlState
 import com.paos.camera.control.LensSwitchActualMode
+import com.paos.camera.control.LocalExposureFeedbackSolver
 import com.paos.camera.control.NormalizedPoint
+import com.paos.camera.control.NormalizedRect
 import com.paos.camera.control.ParamControlMode
+import com.paos.camera.control.ParamVerificationStatus
+import com.paos.camera.control.RequestSubmissionState
 import com.paos.camera.control.ShootingMode
 import com.paos.camera.control.WhiteBalanceControlState
+import com.paos.camera.control.WhiteBalanceLockSource
 import com.paos.camera.control.WhiteBalancePreset
 import com.paos.camera.model.CaptureMetadataStatus
 import com.paos.camera.model.CaptureResultSnapshot
@@ -643,5 +649,348 @@ class CameraControlEngineTest {
         assertEquals(InferredLensRole.TELEPHOTO, targets[2].role)
         assertEquals(5.0f, targets[2].zoomRatio, 0.02f)
         assertEquals("5x", targets[2].labelZoomText)
+    }
+
+    @Test
+    fun c13_nativeAePriorityModeSelectedWhenHardwareDeclaresSupport() {
+        val raw = rearLogicalRaw().copy(
+            aeAvailablePriorityModes = listOf(
+                Camera2Constants.CONTROL_AE_PRIORITY_MODE_OFF,
+                Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY,
+                Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_EXPOSURE_TIME_PRIORITY
+            ),
+            availableRequestKeyNames = rearLogicalRaw().availableRequestKeyNames + Camera2Constants.KEY_CONTROL_AE_PRIORITY_MODE
+        )
+        val unit = CameraCapabilityEvaluator.evaluateCameraUnit(raw)
+        val bounds = CameraControlEngine.computeActiveLensBounds(unit, raw)
+        assertTrue(bounds.supportsNativeShutterPriority)
+        assertTrue(bounds.supportsNativeIsoPriority)
+
+        val spState = CameraControlState(
+            shootingMode = ShootingMode.PRO,
+            exposure = ExposureControlState(
+                shutterMode = ParamControlMode.LOCKED,
+                targetShutterNs = 2_000_000L,
+                isoMode = ParamControlMode.AUTO,
+                evCompensationSteps = 6
+            ),
+            activeBounds = bounds
+        )
+        val spResolved = CameraControlEngine.resolveRequestParams(spState, raw, unit, null)
+        assertEquals("NATIVE_SHUTTER_PRIORITY", spResolved.exposureLinkageMode)
+        assertEquals(Camera2Constants.CONTROL_AE_MODE_ON, spResolved.aeMode)
+        assertEquals(Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_EXPOSURE_TIME_PRIORITY, spResolved.aePriorityMode)
+        assertEquals(2_000_000L, spResolved.sensorExposureTimeNs)
+        assertNull(spResolved.sensorSensitivityIso)
+        assertEquals(6, spResolved.aeExposureCompensation)
+        assertFalse(spResolved.requiresLumaFeedback)
+
+        val ipState = CameraControlState(
+            shootingMode = ShootingMode.PRO,
+            exposure = ExposureControlState(
+                shutterMode = ParamControlMode.AUTO,
+                isoMode = ParamControlMode.LOCKED,
+                targetIso = 200,
+                evCompensationSteps = -6
+            ),
+            activeBounds = bounds
+        )
+        val ipResolved = CameraControlEngine.resolveRequestParams(ipState, raw, unit, null)
+        assertEquals("NATIVE_ISO_PRIORITY", ipResolved.exposureLinkageMode)
+        assertEquals(Camera2Constants.CONTROL_AE_MODE_ON, ipResolved.aeMode)
+        assertEquals(Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY, ipResolved.aePriorityMode)
+        assertEquals(200, ipResolved.sensorSensitivityIso)
+        assertNull(ipResolved.sensorExposureTimeNs)
+        assertEquals(-6, ipResolved.aeExposureCompensation)
+        assertFalse(ipResolved.requiresLumaFeedback)
+    }
+
+    @Test
+    fun c14_localExposureFeedbackSolverConvergesWithoutOscillationForShutterAndIsoPriority() {
+        val solver = LocalExposureFeedbackSolver()
+        val sRange = LongRangeInfo(48_829L, 1_000_000_000L)
+        val iRange = IntRangeInfo(50, 3188)
+
+        var iso = 100
+        var now = 1000L
+        var updates = 0
+        for (step in 0 until 6) {
+            val simLinear = (0.023 * (iso / 100.0)).coerceIn(0.005, 0.99)
+            val simLuma = Math.pow(simLinear, 1.0 / 2.2).toFloat()
+            val dec = solver.evaluate(
+                mode = LocalExposureFeedbackSolver.PriorityMode.SHUTTER_PRIORITY,
+                measuredLuma01 = simLuma,
+                currentActualShutterNs = 4_000_000L,
+                currentActualIso = iso,
+                currentSubmittedShutterNs = 4_000_000L,
+                currentSubmittedIso = iso,
+                evBiasStops = 0.0,
+                shutterRange = sRange,
+                isoRange = iRange,
+                nowMs = now
+            )
+            assertEquals("Locked shutter MUST NEVER change", 4_000_000L, dec.nextShutterNs)
+            if (dec.shouldUpdate) {
+                iso = dec.nextIso
+                updates++
+            }
+            now += 400L
+        }
+        assertTrue("ISO should rise significantly in dark scene (got $iso)", iso in 600..950)
+        assertTrue("Should converge in <= 5 steps without oscillating (updates=$updates)", updates in 2..5)
+
+        solver.reset()
+        var shutter = 50_000_000L
+        now = 10_000L
+        for (step in 0 until 6) {
+            val simLinear = (0.72 * (shutter / 50_000_000.0)).coerceIn(0.005, 0.99)
+            val simLuma = Math.pow(simLinear, 1.0 / 2.2).toFloat()
+            val dec = solver.evaluate(
+                mode = LocalExposureFeedbackSolver.PriorityMode.ISO_PRIORITY,
+                measuredLuma01 = simLuma,
+                currentActualShutterNs = shutter,
+                currentActualIso = 200,
+                currentSubmittedShutterNs = shutter,
+                currentSubmittedIso = 200,
+                evBiasStops = 0.0,
+                shutterRange = sRange,
+                isoRange = iRange,
+                nowMs = now
+            )
+            assertEquals("Locked ISO MUST NEVER change", 200, dec.nextIso)
+            if (dec.shouldUpdate) shutter = dec.nextShutterNs
+            now += 500L
+        }
+        assertTrue("Shutter should shorten near ~12.5ms in bright scene (got ${shutter}ns)", shutter in 9_000_000L..17_000_000L)
+    }
+
+    @Test
+    fun c15_manualWhiteBalanceLockPreservesManualColorCorrectionAndHardwareCcmNeverRevertsToAwb() {
+        val report = scanTestDevice()
+        val unit = report.cameras.first { it.cameraId == "0" }
+        val raw = rearLogicalRaw()
+        val bounds = CameraControlEngine.computeActiveLensBounds(unit, raw, "phys_main")
+        val realHardwareCcm = listOf(1.62f, -0.51f, -0.11f, -0.18f, 1.35f, -0.17f, 0.04f, -0.44f, 1.40f)
+        val manualGains = CameraControlEngine.approximateKelvinToRgbgGains(3400)
+
+        val lockedManualWbState = CameraControlState(
+            shootingMode = ShootingMode.PRO,
+            whiteBalance = WhiteBalanceControlState(
+                mode = ParamControlMode.LOCKED,
+                lockSource = WhiteBalanceLockSource.MANUAL_CC,
+                targetApproximateKelvin = 3400,
+                targetGainsRgbg = manualGains,
+                targetTransform3x3 = realHardwareCcm
+            ),
+            activeBounds = bounds
+        )
+        val resolved = CameraControlEngine.resolveRequestParams(
+            state = lockedManualWbState,
+            raw = raw,
+            unit = unit,
+            baselineAutoTelemetry = null,
+            lastAutoWbTransform3x3 = realHardwareCcm
+        )
+        assertEquals(Camera2Constants.CONTROL_AWB_MODE_OFF, resolved.awbMode)
+        assertNull(resolved.awbLock)
+        assertEquals(Camera2Constants.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX, resolved.colorCorrectionMode)
+        assertEquals(manualGains, resolved.colorCorrectionGainsRgbg)
+        assertEquals(realHardwareCcm, resolved.colorCorrectionTransformMatrix3x3)
+        assertEquals(WhiteBalanceLockSource.MANUAL_CC, resolved.wbLockSource)
+        assertTrue(resolved.wbIsApproximateKelvin)
+
+        val ver = CameraControlEngine.verifyAgainstCaptureResult(
+            state = lockedManualWbState,
+            resolved = resolved,
+            actual = CaptureResultSnapshot(
+                awbMode = "OFF",
+                colorCorrectionGainsRgbg = manualGains,
+                timestampIso = "t"
+            )
+        )
+        assertEquals(ParamVerificationStatus.APPLIED, ver.whiteBalance.status)
+    }
+
+    @Test
+    fun c16_autoWhiteBalanceLockPreservesAwbLockDistinctFromManualLock() {
+        val report = scanTestDevice()
+        val unit = report.cameras.first { it.cameraId == "0" }
+        val raw = rearLogicalRaw()
+        val bounds = CameraControlEngine.computeActiveLensBounds(unit, raw, "phys_main")
+
+        val autoLockedState = CameraControlState(
+            shootingMode = ShootingMode.PRO,
+            whiteBalance = WhiteBalanceControlState(
+                mode = ParamControlMode.LOCKED,
+                lockSource = WhiteBalanceLockSource.AUTO_AWB
+            ),
+            activeBounds = bounds
+        )
+        val resolved = CameraControlEngine.resolveRequestParams(autoLockedState, raw, unit, null)
+        assertEquals(Camera2Constants.CONTROL_AWB_MODE_AUTO, resolved.awbMode)
+        assertEquals(true, resolved.awbLock)
+        assertNull(resolved.colorCorrectionGainsRgbg)
+        assertEquals(WhiteBalanceLockSource.AUTO_AWB, resolved.wbLockSource)
+    }
+
+    @Test
+    fun c17_coordinateMapperPreventsDoubleZoomCropUnderControlZoomRatioAndHandlesViewfinderCenterCrop() {
+        val activeArray = RectInfo(0, 0, 4096, 3072)
+
+        val rect1x = CameraCoordinateMapper.imageNormalizedPointToMeteringRect(
+            imagePoint = NormalizedPoint(0.1f, 0.1f),
+            activeArray = activeArray,
+            sensorOrientation = 90,
+            displayRotationDegrees = 0,
+            isFrontFacing = false,
+            usesControlZoomRatio = true,
+            zoomRatio = 1.0f
+        )
+        val rect5x = CameraCoordinateMapper.imageNormalizedPointToMeteringRect(
+            imagePoint = NormalizedPoint(0.1f, 0.1f),
+            activeArray = activeArray,
+            sensorOrientation = 90,
+            displayRotationDegrees = 0,
+            isFrontFacing = false,
+            usesControlZoomRatio = true,
+            zoomRatio = 5.0f
+        )
+        assertEquals("CONTROL_ZOOM_RATIO must NOT double-crop metering rect!", rect1x, rect5x)
+
+        val leftEdge = CameraCoordinateMapper.viewfinderTouchToBufferNormalized(
+            viewX = 0f,
+            viewY = 1200f,
+            viewWidth = 1080,
+            viewHeight = 2400,
+            previewSize = SizeInfo(1920, 1440),
+            sensorOrientation = 90,
+            displayRotationDegrees = 0
+        )
+        assertEquals(0.20f, leftEdge.x, 0.01f)
+        assertEquals(0.50f, leftEdge.y, 0.01f)
+    }
+
+    @Test
+    fun c18_coordinateMapperHandlesScalerCropFallbackAndAiSubjectBoundingBox() {
+        val activeArray = RectInfo(0, 0, 4096, 3072)
+        val crop = CameraCoordinateMapper.computeScalerCropRegion(activeArray, 2.0f)
+        assertEquals(RectInfo(1024, 768, 3072, 2304), crop)
+
+        val legacyRect = CameraCoordinateMapper.imageNormalizedPointToMeteringRect(
+            imagePoint = NormalizedPoint(0.05f, 0.05f),
+            activeArray = activeArray,
+            sensorOrientation = 0,
+            displayRotationDegrees = 0,
+            isFrontFacing = false,
+            usesControlZoomRatio = false,
+            zoomRatio = 2.0f,
+            scalerCropRegion = crop
+        )
+        assertTrue(legacyRect.left >= crop.left && legacyRect.right <= crop.right)
+        assertTrue(legacyRect.top >= crop.top && legacyRect.bottom <= crop.bottom)
+
+        val aiRect = CameraCoordinateMapper.imageNormalizedBoxToMeteringRect(
+            subjectBox = NormalizedRect(0.25f, 0.25f, 0.75f, 0.75f),
+            activeArray = activeArray,
+            sensorOrientation = 0,
+            displayRotationDegrees = 0,
+            isFrontFacing = false,
+            usesControlZoomRatio = true
+        )
+        assertEquals(1024, aiRect.left)
+        assertEquals(768, aiRect.top)
+        assertEquals(3072, aiRect.right)
+        assertEquals(2304, aiRect.bottom)
+    }
+
+    @Test
+    fun c19_requestVersionRejectsStaleCaptureResultAndFailedSubmissionNeverClaimsApplied() {
+        val report = scanTestDevice()
+        val unit = report.cameras.first { it.cameraId == "0" }
+        val raw = rearLogicalRaw()
+        val bounds = CameraControlEngine.computeActiveLensBounds(unit, raw, "phys_main")
+        val state = CameraControlState(
+            shootingMode = ShootingMode.PRO,
+            exposure = ExposureControlState(
+                shutterMode = ParamControlMode.MANUAL,
+                targetShutterNs = 2_000_000L,
+                isoMode = ParamControlMode.MANUAL,
+                targetIso = 200
+            ),
+            activeBounds = bounds
+        )
+        val resolved = CameraControlEngine.resolveRequestParams(state, raw, unit, null)
+
+        val staleSnap = CaptureResultSnapshot(
+            sensorExposureTimeNs = 50_000_000L,
+            sensorSensitivityIso = 1600,
+            requestVersion = 3L,
+            timestampIso = "t"
+        )
+        val staleVer = CameraControlEngine.verifyAgainstCaptureResult(
+            state = state,
+            resolved = resolved,
+            actual = staleSnap,
+            expectedRequestVersion = 5L,
+            submissionState = RequestSubmissionState.CONFIRMED
+        )
+        assertEquals(RequestSubmissionState.PENDING, staleVer.submissionState)
+        assertEquals(ParamVerificationStatus.UNVERIFIED, staleVer.shutter.status)
+        assertEquals(ParamVerificationStatus.UNVERIFIED, staleVer.iso.status)
+
+        val failedVer = CameraControlEngine.verifyAgainstCaptureResult(
+            state = state,
+            resolved = resolved,
+            actual = CaptureResultSnapshot(sensorExposureTimeNs = 2_000_000L, sensorSensitivityIso = 200, requestVersion = 5L, timestampIso = "t"),
+            expectedRequestVersion = 5L,
+            submissionState = RequestSubmissionState.FAILED,
+            submissionError = "HAL rejected request"
+        )
+        assertEquals(RequestSubmissionState.FAILED, failedVer.submissionState)
+        assertEquals("HAL rejected request", failedVer.submissionError)
+        assertEquals(ParamVerificationStatus.UNVERIFIED, failedVer.shutter.status)
+        assertEquals(ParamVerificationStatus.UNVERIFIED, failedVer.iso.status)
+    }
+
+    @Test
+    fun c20_aiPolicyLensSwitchReclampsAgainstTargetLensWithoutUnlockingUserLockedParams() {
+        val report = scanTestDevice()
+        val unit = report.cameras.first { it.cameraId == "0" }
+        val raw = rearLogicalRaw()
+        val boundsMain = CameraControlEngine.computeActiveLensBounds(unit, raw, "phys_main")
+        val targets = CameraControlEngine.discoverLogicalLensTargets(unit, raw)
+
+        val userState = CameraControlState(
+            shootingMode = ShootingMode.PRO,
+            exposure = ExposureControlState(isoMode = ParamControlMode.LOCKED, targetIso = 2000),
+            whiteBalance = WhiteBalanceControlState(
+                mode = ParamControlMode.LOCKED,
+                lockSource = WhiteBalanceLockSource.MANUAL_CC,
+                targetApproximateKelvin = 3600,
+                targetGainsRgbg = CameraControlEngine.approximateKelvinToRgbgGains(3600)
+            ),
+            availableLensTargets = targets,
+            activePhysicalCameraId = "phys_main",
+            activeBounds = boundsMain
+        )
+
+        val aiPolicy = AiPhotographyPolicy(
+            preferredLensRole = InferredLensRole.TELEPHOTO,
+            preferredIso = 400,
+            wbStrategy = AiWhiteBalanceStrategy.COOL,
+            focusTarget = AiFocusTarget.TAP_POINT,
+            focusSubjectBox = NormalizedRect(0.3f, 0.3f, 0.7f, 0.7f)
+        )
+        val res = CameraControlEngine.applyAiPolicy(userState, aiPolicy, unit, raw)
+
+        assertTrue("iso" in res.lockedOverridesSkipped)
+        assertTrue("whiteBalance" in res.lockedOverridesSkipped)
+        assertEquals(ParamControlMode.LOCKED, res.updatedState.exposure.isoMode)
+        assertEquals(1119, res.updatedState.exposure.targetIso)
+        assertEquals(ParamControlMode.LOCKED, res.updatedState.whiteBalance.mode)
+        assertEquals(WhiteBalanceLockSource.MANUAL_CC, res.updatedState.whiteBalance.lockSource)
+        assertEquals(3600, res.updatedState.whiteBalance.targetApproximateKelvin)
+        assertEquals(0.5f, res.updatedState.focus.tapPoint!!.x, 0.001f)
+        assertEquals(0.5f, res.updatedState.focus.tapPoint!!.y, 0.001f)
     }
 }

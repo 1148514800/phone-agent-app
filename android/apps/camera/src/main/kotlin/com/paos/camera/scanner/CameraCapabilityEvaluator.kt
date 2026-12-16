@@ -28,15 +28,20 @@ object CameraCapabilityEvaluator {
         ignoreUnknownKeys = true
     }
 
+    data class DeviceScanResult(
+        val report: CameraDeviceReport,
+        val rawByCameraId: Map<String, RawCameraCharacteristics>
+    )
+
     /**
-     * Scans all accessible camera IDs from [provider], isolating any per-camera query failure
-     * so one unreadable lens never aborts scanning the rest of the device.
+     * Scans all accessible camera IDs from [provider] in a single pass, returning BOTH the structured
+     * report and cached [RawCameraCharacteristics] to eliminate duplicate Camera2 IPC queries.
      */
-    fun scanDevice(
+    fun scanDeviceWithRaw(
         provider: CameraCharacteristicsProvider,
         appVersion: String,
         generatedAtIso: String = Instant.now().toString()
-    ): CameraDeviceReport {
+    ): DeviceScanResult {
         val deviceInfo = provider.deviceBuildInfo()
         val scanErrors = mutableListOf<String>()
         val accessibleIds = try {
@@ -58,18 +63,21 @@ object CameraCapabilityEvaluator {
             }
         }
 
+        val physicalRawCache = linkedMapOf<String, RawCameraCharacteristics>()
         // First pass: evaluate raw capabilities for each top-level accessible camera ID
         val preliminaryUnits = accessibleIds.map { id ->
             val raw = rawMap.getValue(id)
             val physicalInfos = if (raw.queryError == null && raw.physicalCameraIds.isNotEmpty()) {
                 raw.physicalCameraIds.distinct().map { physId ->
-                    val physRaw = try {
-                        rawMap[physId] ?: provider.readCameraCharacteristics(physId)
-                    } catch (t: Throwable) {
-                        RawCameraCharacteristics(
-                            cameraId = physId,
-                            queryError = "Physical camera characteristics query failed: ${t.message ?: t::class.java.simpleName}"
-                        )
+                    val physRaw = rawMap[physId] ?: physicalRawCache.getOrPut(physId) {
+                        try {
+                            provider.readCameraCharacteristics(physId)
+                        } catch (t: Throwable) {
+                            RawCameraCharacteristics(
+                                cameraId = physId,
+                                queryError = "Physical camera characteristics query failed: ${t.message ?: t::class.java.simpleName}"
+                            )
+                        }
                     }
                     evaluatePhysicalCamera(physRaw)
                 }
@@ -83,7 +91,7 @@ object CameraCapabilityEvaluator {
         val units = assignInferredLensRoles(preliminaryUnits)
         val defaultId = selectDefaultCameraId(units)
 
-        return CameraDeviceReport(
+        val report = CameraDeviceReport(
             schemaVersion = "1.0",
             appVersion = appVersion,
             generatedAtIso = generatedAtIso,
@@ -93,7 +101,21 @@ object CameraCapabilityEvaluator {
             cameras = units,
             scanErrors = scanErrors
         )
+        return DeviceScanResult(
+            report = report,
+            rawByCameraId = rawMap + physicalRawCache
+        )
     }
+
+    /**
+     * Scans all accessible camera IDs from [provider], isolating any per-camera query failure
+     * so one unreadable lens never aborts scanning the rest of the device.
+     */
+    fun scanDevice(
+        provider: CameraCharacteristicsProvider,
+        appVersion: String,
+        generatedAtIso: String = Instant.now().toString()
+    ): CameraDeviceReport = scanDeviceWithRaw(provider, appVersion, generatedAtIso).report
 
     fun evaluateCameraUnit(
         raw: RawCameraCharacteristics,
@@ -199,6 +221,7 @@ object CameraCapabilityEvaluator {
             isoSensitivityRange = exp.isoSensitivityRange,
             maxFrameDurationNs = raw.maxFrameDurationNs,
             maxAnalogSensitivity = raw.maxAnalogSensitivity,
+            aeAvailablePriorityModes = raw.aeAvailablePriorityModes.map { aePriorityModeName(it) },
             focusDistanceCalibration = focusCalibrationName(raw.focusDistanceCalibrationCode),
             jpegSizes = raw.jpegSizes.distinct().sortedByDescending { it.area },
             yuv420888Sizes = raw.yuv420888Sizes.distinct().sortedByDescending { it.area },
@@ -237,6 +260,12 @@ object CameraCapabilityEvaluator {
         if (!hasIsoKey) notes.add("SENSOR_SENSITIVITY not in availableRequestKeys")
         if (!validIsoRange) notes.add("SENSOR_INFO_SENSITIVITY_RANGE missing or invalid")
 
+        val hasAePriorityKey = Camera2Constants.KEY_CONTROL_AE_PRIORITY_MODE in raw.availableRequestKeyNames
+        val supportsNativeShutterPrio = supportsAe && hasAePriorityKey && hasExpKey && validExpRange &&
+            (Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_EXPOSURE_TIME_PRIORITY in raw.aeAvailablePriorityModes)
+        val supportsNativeIsoPrio = supportsAe && hasAePriorityKey && hasIsoKey && validIsoRange &&
+            (Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY in raw.aeAvailablePriorityModes)
+
         return ExposureCapabilities(
             hasManualSensorCapability = hasManualSensor,
             exposureTimeRangeNs = raw.exposureTimeRangeNs,
@@ -245,6 +274,7 @@ object CameraCapabilityEvaluator {
             hasSensorExposureTimeRequestKey = hasExpKey,
             hasSensorSensitivityRequestKey = hasIsoKey,
             aeAvailableModes = raw.aeAvailableModes.map { aeModeName(it) },
+            aeAvailablePriorityModes = raw.aeAvailablePriorityModes.map { aePriorityModeName(it) },
             aeCompensationRange = raw.aeCompensationRange,
             aeCompensationStep = raw.aeCompensationStep,
             maxAnalogSensitivity = raw.maxAnalogSensitivity,
@@ -253,6 +283,8 @@ object CameraCapabilityEvaluator {
             supportsAutoExposure = supportsAe,
             supportsManualShutter = supportsManualShutter,
             supportsManualIso = supportsManualIso,
+            supportsNativeShutterPriority = supportsNativeShutterPrio,
+            supportsNativeIsoPriority = supportsNativeIsoPrio,
             notes = notes
         )
     }
@@ -625,6 +657,13 @@ object CameraCapabilityEvaluator {
         Camera2Constants.CONTROL_AE_MODE_ON_EXTERNAL_FLASH -> "ON_EXTERNAL_FLASH"
         Camera2Constants.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY -> "ON_LOW_LIGHT_BOOST"
         else -> "AE_$code"
+    }
+
+    fun aePriorityModeName(code: Int): String = when (code) {
+        Camera2Constants.CONTROL_AE_PRIORITY_MODE_OFF -> "OFF"
+        Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY -> "SENSOR_SENSITIVITY_PRIORITY"
+        Camera2Constants.CONTROL_AE_PRIORITY_MODE_SENSOR_EXPOSURE_TIME_PRIORITY -> "SENSOR_EXPOSURE_TIME_PRIORITY"
+        else -> "AE_PRIORITY_$code"
     }
 
     fun afModeName(code: Int): String = when (code) {

@@ -68,6 +68,10 @@ class AndroidCameraCharacteristicsProvider(
         val postRawBoost = safeGet { chars.get(CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE) }
             ?.let { IntRangeInfo(it.lower, it.upper) }
         val aeModes = safeGet { chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)?.toList() }.orEmpty()
+        val aePriorityModes = readIntListByCharacteristicKeyName(
+            chars,
+            Camera2Constants.KEY_CONTROL_AE_AVAILABLE_PRIORITY_MODES
+        )
         val aeCompRange = safeGet { chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) }
             ?.let { IntRangeInfo(it.lower, it.upper) }
         val aeCompStep = safeGet { chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP) }
@@ -131,6 +135,7 @@ class AndroidCameraCharacteristicsProvider(
             maxAnalogSensitivity = maxAnalogIso,
             postRawSensitivityBoostRange = postRawBoost,
             aeAvailableModes = aeModes,
+            aeAvailablePriorityModes = aePriorityModes,
             aeCompensationRange = aeCompRange,
             aeCompensationStep = aeCompStep,
             aeLockAvailable = aeLockAvail,
@@ -160,6 +165,19 @@ class AndroidCameraCharacteristicsProvider(
             availableCharacteristicsKeyNames = charKeys
         )
     }
+
+    private fun readIntListByCharacteristicKeyName(
+        chars: CameraCharacteristics,
+        keyName: String
+    ): List<Int> = safeGet {
+        val key = chars.keys.firstOrNull { it.name == keyName } ?: return@safeGet emptyList()
+        when (val rawVal = chars.get(key)) {
+            is IntArray -> rawVal.toList()
+            is ByteArray -> rawVal.map { it.toInt() and 0xFF }
+            is Array<*> -> rawVal.mapNotNull { (it as? Number)?.toInt() }
+            else -> emptyList()
+        }
+    }.orEmpty()
 
     private inline fun <T> safeGet(block: () -> T): T? = try {
         block()

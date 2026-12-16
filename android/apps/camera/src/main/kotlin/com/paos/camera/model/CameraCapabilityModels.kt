@@ -84,6 +84,7 @@ data class ExposureCapabilities(
     val hasSensorExposureTimeRequestKey: Boolean,
     val hasSensorSensitivityRequestKey: Boolean,
     val aeAvailableModes: List<String> = emptyList(),
+    val aeAvailablePriorityModes: List<String> = emptyList(),
     val aeCompensationRange: IntRangeInfo? = null,
     val aeCompensationStep: RationalInfo? = null,
     val maxAnalogSensitivity: Int? = null,
@@ -92,6 +93,8 @@ data class ExposureCapabilities(
     val supportsAutoExposure: Boolean,
     val supportsManualShutter: Boolean,
     val supportsManualIso: Boolean,
+    val supportsNativeShutterPriority: Boolean = false,
+    val supportsNativeIsoPriority: Boolean = false,
     val notes: List<String> = emptyList()
 )
 
@@ -196,6 +199,7 @@ data class PhysicalCameraInfo(
     val isoSensitivityRange: IntRangeInfo? = null,
     val maxFrameDurationNs: Long? = null,
     val maxAnalogSensitivity: Int? = null,
+    val aeAvailablePriorityModes: List<String> = emptyList(),
     val focusDistanceCalibration: String = "UNKNOWN",
     val jpegSizes: List<SizeInfo> = emptyList(),
     val yuv420888Sizes: List<SizeInfo> = emptyList(),
@@ -253,6 +257,7 @@ data class CaptureResultSnapshot(
     val postRawSensitivityBoost: Int? = null,
     val lensFocusDistanceDiopters: Float? = null,
     val aeMode: String? = null,
+    val aePriorityMode: String? = null,
     val aeState: String? = null,
     val aeLock: Boolean? = null,
     val aeExposureCompensation: Int? = null,
@@ -263,8 +268,11 @@ data class CaptureResultSnapshot(
     val awbLock: Boolean? = null,
     val colorCorrectionMode: String? = null,
     val colorCorrectionGainsRgbg: List<Float>? = null,
+    val colorCorrectionTransform3x3: List<Float>? = null,
     val activePhysicalCameraId: String? = null,
     val zoomRatio: Float? = null,
+    val requestVersion: Long = 0L,
+    val measuredLuma01: Float? = null,
     val timestampIso: String
 )
 

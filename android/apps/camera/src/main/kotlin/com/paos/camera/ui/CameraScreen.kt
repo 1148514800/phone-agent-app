@@ -2,6 +2,7 @@ package com.paos.camera.ui
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.view.Surface
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -76,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import com.paos.camera.R
 import com.paos.camera.capture.CameraPreviewState
 import com.paos.camera.capture.CameraUiState
+import com.paos.camera.control.CameraCoordinateMapper
 import com.paos.camera.control.ControlVerificationSnapshot
 import com.paos.camera.control.LensSwitchActualMode
 import com.paos.camera.control.ShootingMode
@@ -162,16 +164,34 @@ fun CameraScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { viewfinderSize = it }
-                    .pointerInput(uiState.controlState.activeBounds?.supportsTapToFocus, viewfinderSize) {
+                    .pointerInput(
+                        uiState.controlState.activeBounds?.supportsTapToFocus,
+                        viewfinderSize,
+                        uiState.activePreviewSize,
+                        selectedCamera?.sensorOrientation,
+                        displayRotation
+                    ) {
                         detectTapGestures { offset ->
                             if (viewfinderSize.width > 0 && viewfinderSize.height > 0 &&
                                 uiState.controlState.activeBounds?.supportsTapToFocus == true
                             ) {
                                 focusReticleOffset = offset
-                                onTapToFocus(
-                                    offset.x / viewfinderSize.width.toFloat(),
-                                    offset.y / viewfinderSize.height.toFloat()
+                                val rotDeg = when (displayRotation) {
+                                    Surface.ROTATION_90 -> 90
+                                    Surface.ROTATION_180 -> 180
+                                    Surface.ROTATION_270 -> 270
+                                    else -> 0
+                                }
+                                val bufferPt = CameraCoordinateMapper.viewfinderTouchToBufferNormalized(
+                                    viewX = offset.x,
+                                    viewY = offset.y,
+                                    viewWidth = viewfinderSize.width,
+                                    viewHeight = viewfinderSize.height,
+                                    previewSize = uiState.activePreviewSize,
+                                    sensorOrientation = selectedCamera?.sensorOrientation ?: 90,
+                                    displayRotationDegrees = rotDeg
                                 )
+                                onTapToFocus(bufferPt.x, bufferPt.y)
                             }
                         }
                     }

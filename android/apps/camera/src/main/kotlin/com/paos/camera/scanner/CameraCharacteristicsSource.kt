@@ -33,6 +33,7 @@ data class RawCameraCharacteristics(
     val maxAnalogSensitivity: Int? = null,
     val postRawSensitivityBoostRange: IntRangeInfo? = null,
     val aeAvailableModes: List<Int> = emptyList(),
+    val aeAvailablePriorityModes: List<Int> = emptyList(),
     val aeCompensationRange: IntRangeInfo? = null,
     val aeCompensationStep: RationalInfo? = null,
     val aeLockAvailable: Boolean? = null,
@@ -137,6 +138,11 @@ object Camera2Constants {
     const val CONTROL_AE_MODE_ON_EXTERNAL_FLASH = 5
     const val CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY = 6
 
+    // CONTROL_AE_PRIORITY_MODE (Android 16 / API 36+)
+    const val CONTROL_AE_PRIORITY_MODE_OFF = 0
+    const val CONTROL_AE_PRIORITY_MODE_SENSOR_SENSITIVITY_PRIORITY = 1
+    const val CONTROL_AE_PRIORITY_MODE_SENSOR_EXPOSURE_TIME_PRIORITY = 2
+
     // CONTROL_AF_MODE
     const val CONTROL_AF_MODE_OFF = 0
     const val CONTROL_AF_MODE_AUTO = 1
@@ -180,6 +186,8 @@ object Camera2Constants {
     const val KEY_SENSOR_SENSITIVITY = "android.sensor.sensitivity"
     const val KEY_SENSOR_FRAME_DURATION = "android.sensor.frameDuration"
     const val KEY_CONTROL_AE_MODE = "android.control.aeMode"
+    const val KEY_CONTROL_AE_PRIORITY_MODE = "android.control.aePriorityMode"
+    const val KEY_CONTROL_AE_AVAILABLE_PRIORITY_MODES = "android.control.aeAvailablePriorityModes"
     const val KEY_CONTROL_AE_EXPOSURE_COMPENSATION = "android.control.aeExposureCompensation"
     const val KEY_CONTROL_AF_MODE = "android.control.afMode"
     const val KEY_LENS_FOCUS_DISTANCE = "android.lens.focusDistance"
