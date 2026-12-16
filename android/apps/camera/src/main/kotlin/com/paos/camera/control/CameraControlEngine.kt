@@ -12,6 +12,7 @@ import com.paos.camera.scanner.CameraCapabilityEvaluator
 import com.paos.camera.scanner.RawCameraCharacteristics
 import java.time.Instant
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -155,27 +156,43 @@ object CameraControlEngine {
             sortedByFocal[sortedByFocal.size / 2]
         }
         val mainFocal = mainPhys.focalLengthsMm.first().coerceAtLeast(0.1f)
+        val mainDiag = mainPhys.sensorPhysicalSizeMm
+            ?.takeIf { it.widthMm > 0f && it.heightMm > 0f }
+            ?.let { hypot(it.widthMm.toDouble(), it.heightMm.toDouble()) }
 
         val targets = mutableListOf<LogicalLensTarget>()
         for (phys in sortedByFocal) {
             val f = phys.focalLengthsMm.first()
-            val rawRatio = f / mainFocal
+            val physDiag = phys.sensorPhysicalSizeMm
+                ?.takeIf { it.widthMm > 0f && it.heightMm > 0f }
+                ?.let { hypot(it.widthMm.toDouble(), it.heightMm.toDouble()) }
+            // Prefer true 35mm-equivalent optical magnification (accounts for different sensor crop factors
+            // across main / ultra-wide / periscope telephoto); fall back to raw focal ratio if unavailable.
+            val rawRatio = if (mainDiag != null && physDiag != null && physDiag > 0.0) {
+                ((f.toDouble() / physDiag) / (mainFocal.toDouble() / mainDiag)).toFloat()
+            } else {
+                f / mainFocal
+            }
             val role = when {
                 phys.physicalCameraId == mainPhys.physicalCameraId -> InferredLensRole.MAIN
                 rawRatio < 0.78f -> InferredLensRole.ULTRA_WIDE
                 rawRatio > 1.35f -> InferredLensRole.TELEPHOTO
                 else -> InferredLensRole.AUXILIARY
             }
-            // Note: on multi-sensor phones, wide-angle zoomRatio often starts at zoomRange.min (e.g. 0.5x or 0.6x)
-            // and telephoto optical switch triggers around focal ratio or sensor-crop equivalent zoom (e.g. 3x / 5x).
+            val snappedRatio = when {
+                role == InferredLensRole.ULTRA_WIDE && abs(rawRatio - zoomRange.min) <= 0.04f -> zoomRange.min
+                role == InferredLensRole.TELEPHOTO && rawRatio >= 1.8f && abs(rawRatio - rawRatio.roundToInt()) <= 0.08f ->
+                    rawRatio.roundToInt().toFloat()
+                else -> rawRatio
+            }
             val targetZoom = when (role) {
                 InferredLensRole.MAIN -> 1.0f.coerceIn(zoomRange.min, zoomRange.max)
                 InferredLensRole.ULTRA_WIDE -> {
-                    if (zoomRange.min < 0.95f) max(zoomRange.min, rawRatio.coerceAtLeast(zoomRange.min))
+                    if (zoomRange.min < 0.95f) max(zoomRange.min, snappedRatio.coerceAtLeast(zoomRange.min))
                     else zoomRange.min
                 }
-                InferredLensRole.TELEPHOTO -> rawRatio.coerceIn(zoomRange.min, zoomRange.max)
-                else -> rawRatio.coerceIn(zoomRange.min, zoomRange.max)
+                InferredLensRole.TELEPHOTO -> snappedRatio.coerceIn(zoomRange.min, zoomRange.max)
+                else -> snappedRatio.coerceIn(zoomRange.min, zoomRange.max)
             }
             val displayZoom = formatZoomBadge(targetZoom)
             targets.add(
@@ -191,7 +208,7 @@ object CameraControlEngine {
                 )
             )
         }
-        return targets
+        return targets.sortedBy { it.zoomRatio }
     }
 
     /**

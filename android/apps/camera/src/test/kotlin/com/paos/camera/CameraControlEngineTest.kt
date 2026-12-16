@@ -19,6 +19,7 @@ import com.paos.camera.model.CaptureMetadataStatus
 import com.paos.camera.model.CaptureResultSnapshot
 import com.paos.camera.model.DeviceBuildInfo
 import com.paos.camera.model.FloatRangeInfo
+import com.paos.camera.model.FloatSizeInfo
 import com.paos.camera.model.InferredLensRole
 import com.paos.camera.model.IntRangeInfo
 import com.paos.camera.model.LongRangeInfo
@@ -583,5 +584,64 @@ class CameraControlEngineTest {
         assertEquals(800, res.updatedState.exposure.targetIso)
         assertEquals(ParamControlMode.MANUAL, res.updatedState.whiteBalance.mode)
         assertEquals(6500, res.updatedState.whiteBalance.targetApproximateKelvin)
+    }
+
+    @Test
+    fun c12_logicalLensTargetsUseSensorPhysicalSizeForTrueEquivalentZoom() {
+        // Different physical sensor sizes across Main / Ultra-Wide / Periscope Telephoto:
+        // Main 6.68mm on 9.806x7.354mm, UW 2.16mm on 5.222x3.932mm (~0.6x), Tele 19.4mm on 5.734x4.301mm (~5.0x)
+        val base = rearLogicalRaw()
+        val mainRaw = base.copy(
+            cameraId = "phys_m",
+            physicalCameraIds = emptyList(),
+            focalLengthsMm = listOf(6.68f),
+            sensorPhysicalSizeMm = FloatSizeInfo(9.805824f, 7.354368f)
+        )
+        val uwRaw = base.copy(
+            cameraId = "phys_uw",
+            physicalCameraIds = emptyList(),
+            focalLengthsMm = listOf(2.16f),
+            sensorPhysicalSizeMm = FloatSizeInfo(5.2224f, 3.93216f)
+        )
+        val teleRaw = base.copy(
+            cameraId = "phys_tele",
+            physicalCameraIds = emptyList(),
+            focalLengthsMm = listOf(19.4f),
+            isoSensitivityRange = IntRangeInfo(50, 1119),
+            sensorPhysicalSizeMm = FloatSizeInfo(5.7344f, 4.3008f)
+        )
+        val logicalRaw = base.copy(
+            cameraId = "0",
+            physicalCameraIds = listOf("phys_m", "phys_uw", "phys_tele"),
+            focalLengthsMm = listOf(6.68f),
+            sensorPhysicalSizeMm = FloatSizeInfo(9.805824f, 7.354368f)
+        )
+        val provider = object : CameraCharacteristicsProvider {
+            override fun deviceBuildInfo() = DeviceBuildInfo("OEM", "B", "M", "D", "P", "15", 35, "D", "1")
+            override fun listAccessibleCameraIds() = listOf("0")
+            override fun readCameraCharacteristics(cameraId: String) = when (cameraId) {
+                "0" -> logicalRaw
+                "phys_m" -> mainRaw
+                "phys_uw" -> uwRaw
+                "phys_tele" -> teleRaw
+                else -> error("Unknown $cameraId")
+            }
+        }
+        val report = CameraCapabilityEvaluator.scanDevice(provider, "0.2.0")
+        val unit = report.cameras.first { it.cameraId == "0" }
+        val targets = CameraControlEngine.discoverLogicalLensTargets(unit, logicalRaw)
+
+        assertEquals(3, targets.size)
+        assertEquals(InferredLensRole.ULTRA_WIDE, targets[0].role)
+        assertEquals(0.6f, targets[0].zoomRatio, 0.02f)
+        assertEquals("0.6x", targets[0].labelZoomText)
+
+        assertEquals(InferredLensRole.MAIN, targets[1].role)
+        assertEquals(1.0f, targets[1].zoomRatio, 0.01f)
+        assertEquals("1x", targets[1].labelZoomText)
+
+        assertEquals(InferredLensRole.TELEPHOTO, targets[2].role)
+        assertEquals(5.0f, targets[2].zoomRatio, 0.02f)
+        assertEquals("5x", targets[2].labelZoomText)
     }
 }

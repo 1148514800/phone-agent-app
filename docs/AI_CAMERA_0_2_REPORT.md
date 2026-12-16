@@ -1,13 +1,13 @@
 # PAOS AI Camera 0.2 (`v0.2.0`, `versionCode = 2`) — Camera Parameter Control & Pro Mode Report
 
-- **Date**: 2026-12-15
+- **Date**: 2026-12-16
 - **Baseline Commit**: `702346785d34f2e005dd0abe5a800e72a8e30be7` (`PAOS AI Camera 0.1` + real Xiaomi 15 Pro probe)
 - **Target Version**: `com.paos.camera` `v0.2.0` (`versionCode = 2`, module `android/apps/camera`)
-- **Target Device**: Xiaomi 15 Pro (`2410DPN6CC` / HyperOS `OS4.0.5.0.XOBCNXM`)
+- **Target Device**: Xiaomi 15 Pro (`2410DPN6CC` / HyperOS `OS4.0.5.0.XOBCNXM`, Android 17 / SDK 37)
 - **Three-Layer Verification Status (Explicitly Separated)**:
-  1. **Hardware Declared Capabilities (Xiaomi 15 Pro `0.1.0` JSON Probe)**: **VERIFIED** (`ID 0` logical rear [`phys 2/3/4`] `LEVEL_3`, `ID 1` front `LEVEL_3` fixed-focus).
-  2. **Static Build, Permission Audit, JVM & Dedicated Emulator Tests (Fake Camera Provider + Real MediaStore)**: **100% PASS** (`22/22` Camera JVM, `299/299` 17-module PAOS JVM, `9/9` emulator instrumented tests, `aapt2` zero forbidden permissions).
-  3. **Xiaomi 15 Pro Real-Device Runtime Execution (`v0.2.0`)**: **`PENDING`** *(No physical device attached during build/test; zero runtime parameter-effectiveness results have been fabricated.)*
+  1. **Hardware Declared Capabilities (Xiaomi 15 Pro `0.1.0` + `0.2.0` `SENSOR_INFO_PHYSICAL_SIZE` Probe)**: **VERIFIED** (`ID 0` logical rear [`phys 2/3/4` -> `1x / 0.6x / 5x`] `LEVEL_3`, `ID 1` front `LEVEL_3` fixed-focus).
+  2. **Static Build, Permission Audit, JVM & Dedicated Emulator Tests (Fake Camera Provider + Real MediaStore)**: **100% PASS** (`23/23` Camera JVM, `300/300` 17-module PAOS JVM, `9/9` emulator instrumented tests, `aapt2` zero forbidden permissions).
+  3. **Xiaomi 15 Pro Real-Device Runtime Execution (`v0.2.0`, `6381e623`)**: **HARDWARE CONTROLS PASS** (`RealDeviceCamera2HardwareVerificationTest` `OK (1 test)` in `47.977s`: Shutter/ISO exact match, Shutter-Priority & ISO-Priority linkage, EV `±6`, Manual Focus & Tap-AF, WB Presets / Lock / Approx Kelvin, Logical `0.6x` optical switch & honest `DIGITAL_ZOOM_ONLY` fallback detection in low-light/close range, Rear `4096×3072` & Front `3264×2448` `TEMPLATE_STILL_CAPTURE` `MATCHED_EXACT`, cold start `447ms` zero crashes). Remaining user visual items (daylight distant `5x` periscope optical switch, viewfinder rotation & gallery orientation check) stay explicitly tracked as `PENDING USER VISUAL CONFIRMATION` in [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md).
 
 ---
 
@@ -30,7 +30,7 @@ Phase 0.2 introduces a pure-JVM unified parameter control & verification layer (
     - Auto AWB, device-supported AWB presets (`DAYLIGHT`, `CLOUDY_DAYLIGHT`, `SHADE`, `INCANDESCENT`, etc.), AWB Lock (preferring hardware `CONTROL_AWB_LOCK` to avoid color jumps), and Manual Color Correction (`AWB_OFF` + `COLOR_CORRECTION_MODE_TRANSFORM_MATRIX` + `COLOR_CORRECTION_GAINS` + identity `COLOR_CORRECTION_TRANSFORM`).
     - Manual approximate Kelvin slider (`2500K–8500K`) is **explicitly labeled approximate & uncalibrated** (`wbIsApproximateKelvin = true`) and never claimed as calibrated photometric Kelvin.
   - **Logical Multi-Camera Rear Lens Switching**:
-    - `discoverLogicalLensTargets()` dynamically discovers rear lenses (`ULTRA_WIDE`, `MAIN`, `TELEPHOTO`) from `physicalCameras` focal lengths and `CONTROL_ZOOM_RATIO_RANGE` (**zero hardcoded IDs**; never opens unexposed physical IDs directly).
+    - `discoverLogicalLensTargets()` dynamically discovers rear lenses (`ULTRA_WIDE`, `MAIN`, `TELEPHOTO`) from `physicalCameras` focal lengths, `SENSOR_INFO_PHYSICAL_SIZE` (35mm-equivalent crop-factor magnification — accurately discovering `0.6x / 1x / 5x` on Xiaomi 15 Pro without hardcoding), and `CONTROL_ZOOM_RATIO_RANGE` (**zero hardcoded IDs**; never opens unexposed physical IDs directly).
     - Switches lenses via public `CONTROL_ZOOM_RATIO` (API 30+; `SCALER_CROP_REGION` fallback on API 26–29) and verifies `CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID` to distinguish **`OPTICAL_PHYSICAL_CONFIRMED`** vs. **`DIGITAL_ZOOM_ONLY`** vs. **`UNVERIFIED`**.
     - Dynamically tightens `ActiveLensBounds` and re-clamps `CameraControlState` whenever the active camera or physical lens changes (e.g., Telephoto ISO max `1119` vs. Main `3188`, Front fixed-focus & ISO max `800`).
   - **Closed-Loop Verification (`verifyAgainstCaptureResult`)**:
@@ -68,7 +68,7 @@ Phase 0.2 introduces a pure-JVM unified parameter control & verification layer (
 |---|---|---|
 | **Official Build (`v0.2.0 / code 2`)** | `./scripts/build.sh` | **PASS** — built [`android/apps/camera/build/outputs/apk/debug/camera-debug.apk`](../android/apps/camera/build/outputs/apk/debug/camera-debug.apk) alongside Phone Agent `v0.5.0`, Notes, Todo, Calendar, Desktop CLI |
 | **Static Manifest Permission Audit** | `aapt2 dump permissions camera-debug.apk` | **PASS** — ONLY `android.permission.CAMERA` & `WRITE_EXTERNAL_STORAGE (maxSdkVersion=28)`; zero `INTERNET`, `RECORD_AUDIO`, `READ_MEDIA_*`, `LOCATION`, `QUERY_ALL_PACKAGES`, or Accessibility |
-| **AI Camera JVM Unit Tests** | `./scripts/test.sh --jvm-only` | **PASS** — **`22 / 22 PASS`** (`11` in `CameraCapabilityScannerTest` + `11` in `CameraControlEngineTest`) |
-| **Full PAOS 17-Module JVM Regression** | `./scripts/test.sh --jvm-only` | **PASS** — **`299 / 299`** executed JVM tests PASS (`0` failures, `0` errors, `20` live cloud benchmark tests cleanly skipped; zero regression in Phone Agent / Notes / Todo / Calendar) |
-| **Dedicated PAOS Emulator Instrumented Tests** | `CameraAppInstrumentedTest` on `emulator-5560` (Fake Camera Provider + Real MediaStore) | **PASS** — **`9 / 9 PASS`** (`Time: 8.415s`, `OK (9 tests)`): `i01`–`i09` covering permissions, no-camera, preview/flip/capture/async lifecycle, Diagnostics JSON export, MediaStore `IS_PENDING` & failure delete, bilingual `zh-CN`/`en` switching, Pro Mode UI locking/reset/fixed-focus disable, logical Telephoto ISO re-clamping (`2500 -> 1119`) & optical verification, stale session callback drop & missing still metadata honesty |
-| **Xiaomi 15 Pro Real-Device Runtime (`v0.2.0`)** | Physical Xiaomi 15 Pro (`2410DPN6CC`) | **`PENDING`** — device not connected; awaiting user authorization & non-destructive real-device runtime verification (see [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md)) |
+| **AI Camera JVM Unit Tests** | `./scripts/test.sh --jvm-only` | **PASS** — **`23 / 23 PASS`** (`11` in `CameraCapabilityScannerTest` + `12` in `CameraControlEngineTest`) |
+| **Full PAOS 17-Module JVM Regression** | `./scripts/test.sh --jvm-only` | **PASS** — **`300 / 300`** executed JVM tests PASS (`0` failures, `0` errors, `20` live cloud benchmark tests cleanly skipped; zero regression in Phone Agent / Notes / Todo / Calendar) |
+| **Dedicated PAOS Emulator Instrumented Tests** | `CameraAppInstrumentedTest` on `emulator-5560` (Fake Camera Provider + Real MediaStore) | **PASS** — **`9 / 9 PASS`** (`OK (9 tests)`; `RealDeviceCamera2HardwareVerificationTest` cleanly skipped via `Assume` on emulator) |
+| **Xiaomi 15 Pro Real-Device Runtime (`v0.2.0`)** | Physical Xiaomi 15 Pro (`6381e623` / `2410DPN6CC` / `OS4.0.5.0.XOBCNXM`, Android 17 / SDK 37) | **PASS (Hardware Controls Verified)** — `RealDeviceCamera2HardwareVerificationTest` `OK (1 test)` (`47.977s`, zero gallery writes): Shutter/ISO exact `APPLIED`, Shutter/ISO Priority linkage, EV `±6`, Manual Focus & Tap-AF, WB Presets/Lock/Approx Kelvin, `0.6x` optical switch & honest `DIGITAL_ZOOM_ONLY` fallback detection, Rear `4096×3072` & Front `3264×2448` `MATCHED_EXACT` JPEG capture, cold launch `447ms` zero crashes. User interactive visual checks remain tracked in [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md). |

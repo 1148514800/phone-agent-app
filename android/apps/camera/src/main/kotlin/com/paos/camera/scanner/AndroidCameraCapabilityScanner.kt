@@ -10,6 +10,7 @@ import com.paos.camera.BuildConfig
 import com.paos.camera.model.CameraDeviceReport
 import com.paos.camera.model.DeviceBuildInfo
 import com.paos.camera.model.FloatRangeInfo
+import com.paos.camera.model.FloatSizeInfo
 import com.paos.camera.model.IntRangeInfo
 import com.paos.camera.model.LongRangeInfo
 import com.paos.camera.model.RationalInfo
@@ -54,6 +55,9 @@ class AndroidCameraCharacteristicsProvider(
             ?.let { SizeInfo(it.width, it.height) }
         val activeArray = safeGet { chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) }
             ?.let { RectInfo(it.left, it.top, it.right, it.bottom) }
+        val sensorPhysSize = safeGet { chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) }
+            ?.takeIf { it.width > 0f && it.height > 0f }
+            ?.let { FloatSizeInfo(it.width, it.height) }
 
         val expRange = safeGet { chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) }
             ?.let { LongRangeInfo(it.lower, it.upper) }
@@ -120,6 +124,7 @@ class AndroidCameraCharacteristicsProvider(
             physicalCameraIds = physIds,
             pixelArraySize = pixelArray,
             activeArraySize = activeArray,
+            sensorPhysicalSizeMm = sensorPhysSize,
             exposureTimeRangeNs = expRange,
             isoSensitivityRange = isoRange,
             maxFrameDurationNs = maxFrameDur,

@@ -45,6 +45,12 @@ data class FloatRangeInfo(
 )
 
 @Serializable
+data class FloatSizeInfo(
+    val widthMm: Float,
+    val heightMm: Float
+)
+
+@Serializable
 data class RationalInfo(
     val numerator: Int,
     val denominator: Int
@@ -181,6 +187,7 @@ data class PhysicalCameraInfo(
     val minimumFocusDistanceDiopters: Float? = null,
     val pixelArraySize: SizeInfo? = null,
     val activeArraySize: RectInfo? = null,
+    val sensorPhysicalSizeMm: FloatSizeInfo? = null,
     val supportsManualShutter: Boolean = false,
     val supportsManualIso: Boolean = false,
     val supportsManualFocus: Boolean = false,
@@ -210,6 +217,7 @@ data class CameraUnitReport(
     val availableCapabilities: List<String> = emptyList(),
     val pixelArraySize: SizeInfo? = null,
     val activeArraySize: RectInfo? = null,
+    val sensorPhysicalSizeMm: FloatSizeInfo? = null,
     val exposure: ExposureCapabilities? = null,
     val focus: FocusCapabilities? = null,
     val whiteBalance: WhiteBalanceCapabilities? = null,

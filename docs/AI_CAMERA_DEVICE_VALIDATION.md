@@ -115,16 +115,38 @@ Source report: `paos-camera-capabilities-2410DPN6CC-20261214-154002.json` (`sche
 
 ---
 
-## 4. Phase 0.2 (`v0.2.0`) Xiaomi 15 Pro Runtime Parameter Verification Plan (`PENDING`)
+## 4. Phase 0.2 (`v0.2.0`) Xiaomi 15 Pro Real-Device Runtime Verification (`PASS — Hardware Controls Verified`)
 
-Once your Xiaomi 15 Pro is connected via USB and authorized, install `v0.2.0` non-destructively (`adb -s <SERIAL> install -r android/apps/camera/build/outputs/apk/debug/camera-debug.apk`) and verify each parameter's **requested -> submitted -> actual `CaptureResult`** loop:
+Executed strictly non-destructively on **Xiaomi 15 Pro (`serial = 6381e623`, `2410DPN6CC`, `device = haotian`, Android 17 / SDK 37, `CP2A.260605.016` / `OS4.0.5.0.XOBCNXM`)** on `2026-12-16` using production `Camera2Controller` + `RealCamera2Backend` + `AndroidCameraCharacteristicsProvider` with an in-memory `PhotoSaver` (`RealDeviceCamera2HardwareVerificationTest`, `OK (1 test)` in `47.977s`; **zero** files written to user gallery, **zero** app data modified).
 
-| Test Case (Xiaomi 15 Pro `v0.2.0`) | Expected Behavior | Real-Device Result |
-|---|---|---|
-| **0.1 Backlog**: Live preview, portrait/landscape rotation, JPEG save & gallery orientation | Undistorted preview, correct `JPEG_ORIENTATION` in `Pictures/PAOS AI Camera`, matched still `CaptureResult` timestamp | **`PENDING`** |
-| **Shutter / ISO Full Manual (`ID 0` Main)** | e.g., `1/250s` + `ISO 200` -> `CaptureResult` reports within ±6% (`APPLIED`), shutter capped at `1.0s`, long exposure (>100ms) warns preview FPS | **`PENDING`** |
-| **Shutter-Priority / ISO-Priority Lock** | Lock Shutter `1/500s` with ISO Auto -> `AE_OFF`, ISO adjusts automatically while Shutter stays locked at `1/500s` | **`PENDING`** |
-| **Rear Lens Switch (`0.6x` UW / `1x` Main / Telephoto)** | Observe `activePhysicalCameraId` (`3` / `2` / `4`) confirming `OPTICAL_PHYSICAL_CONFIRMED` vs `DIGITAL_ZOOM_ONLY`; verify Telephoto ISO clamps at `1119` | **`PENDING`** |
-| **Focus (Rear Tap-to-Focus + Manual Diopters + Front Fixed-Focus)** | Rear tap reticle triggers AF & Manual Focus slider updates `LENS_FOCUS_DISTANCE`; Front `ID 1` disables Manual Focus cleanly | **`PENDING`** |
-| **White Balance (Presets + AWB Lock + Approx Kelvin)** | Presets & AWB Lock avoid color jump; Approx Kelvin (`2500K–8500K`) shifts image visibly and displays uncalibrated approximation label | **`PENDING`** |
-| **One-Tap `All Auto` & Mode Switch (`PRO -> AUTO`)** | Smoothly restores all 4 parameters to Auto 3A without crash or stuck `AE_OFF` | **`PENDING`** |
+### 4.1 Sensor Physical Size & 35mm-Equivalent Optical Lens Discovery Fix
+
+Real-device `SENSOR_INFO_PHYSICAL_SIZE` probe on Xiaomi 15 Pro revealed:
+- **Main (`phys 2`)**: `focal = 6.68mm`, `sensor = 9.806 × 7.354mm` (diagonal `12.257mm`) → **`1x`**
+- **Ultra-Wide (`phys 3`)**: `focal = 2.16mm`, `sensor = 5.222 × 3.932mm` (diagonal `6.537mm`) → 35mm-equiv ratio `0.606x` → **`0.6x`** (`zoomRatioRange = [0.6, 10.0]`)
+- **Telephoto (`phys 4`)**: `focal = 19.4mm`, `sensor = 5.734 × 4.301mm` (diagonal `7.168mm`) → 35mm-equiv ratio `4.966x` → **`5x`**
+
+Upgraded `CameraControlEngine.discoverLogicalLensTargets()` to use standard Camera2 `SENSOR_INFO_PHYSICAL_SIZE` (zero hardcoded IDs), accurately discovering `phys_3 (0.6x)`, `phys_2 (1x)`, and `phys_4 (5x)` on Xiaomi 15 Pro instead of raw focal ratio `2.9x`.
+
+### 4.2 Real Hardware `Request -> Submitted -> Actual CaptureResult` Measurements
+
+| Test Case (Xiaomi 15 Pro `v0.2.0`, `6381e623`) | Requested / Submitted | Actual Observed `TotalCaptureResult` | Verification Status |
+|---|---|---|---|
+| **App Install & Cold Launch (`v0.2.0 / code 2`)** | `adb -s 6381e623 install -r camera-debug.apk` & `am start -W` | `Success`, `LaunchState=COLD`, `TotalTime=447ms`, `PID=10155`, `0` `AndroidRuntime`/`FATAL` errors | **PASS** |
+| **Rear `ID 0` AUTO Baseline** | `AUTO` (`AE_ON`, `CONTINUOUS_PICTURE`, `AWB_AUTO`, `1.0x`) | `36` frames drained, `shutter=40ms`, `ISO 3193`, `aeState=CONVERGED`, `activePhys=2`, `zoom=1.0` | **PASS** |
+| **Full Manual Shutter & ISO #1 (`ID 0`)** | `4,000,000ns (1/250s)`, `ISO 200` (`AE_OFF`) | `4,000,000ns`, `ISO 200`, `aeMode=OFF` | **PASS (`S:APPLIED, I:APPLIED`)** |
+| **Full Manual Shutter & ISO #2 (`ID 0`)** | `20,000,000ns (1/50s)`, `ISO 800` (`AE_OFF`) | `20,000,000ns`, `ISO 800`, `aeMode=OFF` | **PASS (`S:APPLIED, I:APPLIED`)** |
+| **Full Manual Shutter & ISO #3 (`ID 0`)** | `500,000,000ns (0.5s)`, `ISO 100` (`AE_OFF`) | `500,000,000ns`, `ISO 100`, `aeMode=OFF` | **PASS (`S:APPLIED, I:APPLIED`)** |
+| **Shutter-Priority Linkage (`1/500s` Locked, ISO Auto)** | Locked `2,000,000ns`, solver computed `ISO 3188` (clamped at lens ceiling in low light) | `2,000,000ns`, `ISO 3188` | **PASS (`S:APPLIED, I:CLAMPED`)** |
+| **ISO-Priority Linkage (`ISO 100` Locked, Shutter Auto)** | Locked `ISO 100`, solver computed `956,700,000ns` (`0.96s`) | `956,700,000ns`, `ISO 100` | **PASS (`S:APPLIED, I:APPLIED`)** |
+| **EV Compensation (`+6 / -6 / 0` steps)** | `ev=+6`, `ev=-6`, `ev=0` (`AE_ON`) | `actualEv=+6 (60ms)`, `-6 (30ms)`, `0 (40ms)` | **PASS (`APPLIED`)** |
+| **Manual Focus (`ID 0`, `AF_OFF`)** | `0.0 D` (infinity) & `4.0 D` (near) | `0.077 D` & `4.0 D`, `afMode=OFF`, `calibration=APPROXIMATE` | **PASS (`APPLIED`)** |
+| **Tap-to-Focus (`ID 0`)** | Tap `(0.5, 0.5)`, `displayRotation=0` | `afMode=AUTO`, `afState=ACTIVE_SCAN`, `focusD=3.25D` | **PASS** |
+| **White Balance Preset (`DAYLIGHT`)** | `AWB_MODE_DAYLIGHT` | `awbMode=DAYLIGHT`, `gains=[1.379, 1.0, 1.0, 2.779]` | **PASS (`APPLIED`)** |
+| **White Balance Lock (`AWB_LOCK`)** | `CONTROL_AWB_LOCK = true` | `awbLock=true`, `awbMode=AUTO`, `gains=[1.381, 1.0, 1.0, 2.768]` | **PASS (`APPLIED`)** |
+| **Manual Approx Kelvin (`3200K` & `7000K`)** | `3200K [1.28, 1.0, 1.0, 2.15]` / `7000K [2.22, 1.0, 1.0, 1.33]` (`AWB_OFF` + `TRANSFORM_MATRIX`) | `[1.280, 1.0, 1.0, 2.150]` / `[2.220, 1.0, 1.0, 1.330]`, `awbMode=OFF`, `ccMode=TRANSFORM_MATRIX` | **PASS (`APPLIED`)** |
+| **Logical Multi-Camera Lens Switch (`ID 0`)** | `0.6x` (UW `phys 3`) / `1.0x` (Main `phys 2`) / `5.0x` (Tele `phys 4`) | `0.6x -> activePhys=3 (OPTICAL_PHYSICAL_CONFIRMED)`; `1.0x` startup `activePhys=2`; in close/low-light desk test `5.0x` fell back to `activePhys=2` and verifier honestly reported `DIGITAL_ZOOM_ONLY` (never faked optical confirmation) | **PASS (Honest HAL Detection; daylight distant `phys 4` visual check pending user)** |
+| **Rear Full-Res JPEG Still Capture — AUTO (`TEMPLATE_STILL_CAPTURE`)** | `AUTO`, `4096×3072` (in-memory saver) | `4096×3072`, `1,298,189 B`, valid `FF D8` JPEG, `MATCHED_EXACT`, `ts=684554777664321`, `70ms / ISO 3200` | **PASS** |
+| **Rear Full-Res JPEG Still Capture — PRO (`TEMPLATE_STILL_CAPTURE`)** | `1/100s (10ms)`, `ISO 200`, `DAYLIGHT` (in-memory saver) | `4096×3072`, `326,127 B`, `MATCHED_EXACT`, `ts=684556256663733`, `10,000,000ns / ISO 200 / DAYLIGHT` (`S:APPLIED I:APPLIED WB:APPLIED`) | **PASS** |
+| **Front Camera (`ID 1`, Fixed-Focus)** | Fixed-focus check + PRO `10ms / ISO 200` + Still Capture | `supportsManualFocus=false (minFocus=0.0)`, `ISO [50,800]`, preview & `3264×2448` JPEG `MATCHED_EXACT` at `10,000,000ns / ISO 200` | **PASS** |
+| **User Visual Check** (Preview smoothness/rotation, daylight `5x` optical switch, gallery JPEG orientation in `Pictures/PAOS AI Camera`) | Interactive visual confirmation on launched app | App launched cleanly on Xiaomi 15 Pro (`PID=10155`) for user visual inspection | **`PENDING USER VISUAL CONFIRMATION`** |

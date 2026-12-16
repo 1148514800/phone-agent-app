@@ -2,6 +2,7 @@ package com.paos.camera.scanner
 
 import com.paos.camera.model.DeviceBuildInfo
 import com.paos.camera.model.FloatRangeInfo
+import com.paos.camera.model.FloatSizeInfo
 import com.paos.camera.model.IntRangeInfo
 import com.paos.camera.model.LongRangeInfo
 import com.paos.camera.model.RationalInfo
@@ -23,6 +24,7 @@ data class RawCameraCharacteristics(
     val physicalCameraIds: List<String> = emptyList(),
     val pixelArraySize: SizeInfo? = null,
     val activeArraySize: RectInfo? = null,
+    val sensorPhysicalSizeMm: FloatSizeInfo? = null,
 
     // Exposure & ISO
     val exposureTimeRangeNs: LongRangeInfo? = null,
