@@ -1,4 +1,4 @@
-# Novel Reader v0.1.3 — 跨平台悬浮小说阅读器
+# Novel Reader v0.1.4 — 跨平台悬浮小说阅读器
 
 一款轻量、离线、极简的桌面悬浮 TXT 小说阅读器，基于 Python 3.12 + PySide6（`PySide6-Essentials`），支持 macOS 与 Windows。
 

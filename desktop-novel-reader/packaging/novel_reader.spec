@@ -1,8 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Cross-platform PyInstaller spec for Novel Reader v0.1.3 (macOS & Windows)."""
+"""Cross-platform PyInstaller spec for Novel Reader v0.1.4 (Windows, macOS & Linux)."""
 
-import sys
+import os
 from pathlib import Path
+import sys
 
 ROOT = Path(SPECPATH).resolve().parent
 ENTRY = str(ROOT / "src" / "novel_reader" / "main.py")
@@ -24,10 +25,45 @@ EXCLUDED_MODULES = [
     "PySide6.QtSvgWidgets",
 ]
 
+
+def _collect_windows_msvc_runtime() -> list[tuple[str, str]]:
+    """Explicitly bundle Visual C++ 2015-2022 runtime DLLs required by Qt6Core.dll.
+
+    Prevents 'ImportError: DLL load failed while importing QtCore' on clean Windows
+    machines or Wine environments without VC++ Redistributable preinstalled.
+    """
+    if sys.platform != "win32":
+        return []
+
+    dll_names = (
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "concrt140.dll",
+    )
+    search_dirs = [
+        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32",
+        Path(sys.base_prefix),
+        Path(sys.prefix),
+    ]
+    bundled: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for name in dll_names:
+        for directory in search_dirs:
+            candidate = directory / name
+            if candidate.is_file() and name not in seen:
+                bundled.append((str(candidate), "."))
+                seen.add(name)
+                break
+    return bundled
+
+
 a = Analysis(
     [ENTRY],
     pathex=[str(ROOT / "src")],
-    binaries=[],
+    binaries=_collect_windows_msvc_runtime(),
     datas=[],
     hiddenimports=[
         "novel_reader.platform.macos",
@@ -75,8 +111,8 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "Novel Reader",
             "CFBundleDisplayName": "Novel Reader",
-            "CFBundleShortVersionString": "0.1.3",
-            "CFBundleVersion": "0.1.3",
+            "CFBundleShortVersionString": "0.1.4",
+            "CFBundleVersion": "0.1.4",
             "LSUIElement": True,
             "NSHighResolutionCapable": True,
         },
