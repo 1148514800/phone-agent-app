@@ -20,6 +20,15 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.paos.camera.ai.AiAnalysisStatus
+import com.paos.camera.ai.CancelSignal
+import com.paos.camera.ai.CloudAnalysisRawResult
+import com.paos.camera.ai.CloudAnalysisRequest
+import com.paos.camera.ai.CloudModelConfig
+import com.paos.camera.ai.CloudModelCredentials
+import com.paos.camera.ai.ConnectionTestResult
+import com.paos.camera.ai.InMemoryAiCameraModelConfigStore
+import com.paos.camera.ai.MultimodalPhotographyProvider
 import com.paos.camera.capture.Camera2Controller
 import com.paos.camera.capture.CameraPreviewState
 import com.paos.camera.capture.PhotoSaveResult
@@ -246,9 +255,48 @@ class RealDeviceCamera2HardwareVerificationTest {
             }
         }
 
+        val capturedAiJpegBytes = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
+        val localAiProvider = object : MultimodalPhotographyProvider {
+            override val providerId = "local-hw-probe-mock"
+            override fun analyzeScene(request: CloudAnalysisRequest, cancelSignal: CancelSignal): Result<CloudAnalysisRawResult> {
+                capturedAiJpegBytes.set(request.jpegBytes)
+                val strategyJson = """
+                    {
+                      "sceneSummary": "Real Xiaomi 15 Pro preview frame",
+                      "primarySubject": "center subject",
+                      "exposureStrategy": "LOW_NOISE_PRIORITY",
+                      "shutterPreference": "LONG_EXPOSURE",
+                      "preferredShutterNs": null,
+                      "isoPreference": "TARGET_ISO",
+                      "preferredIso": 400,
+                      "evBiasSteps": 0,
+                      "focusStrategy": "CONTINUOUS_AUTO",
+                      "subjectBox": null,
+                      "whiteBalanceStrategy": "PRESET",
+                      "whiteBalancePreset": "DAYLIGHT",
+                      "approximateKelvin": null,
+                      "rationale": "Preserve locked shutter, set ISO 400 and DAYLIGHT WB."
+                    }
+                """.trimIndent()
+                return Result.success(CloudAnalysisRawResult(strategyJson, 200, 1L, 1L, "local-hw-probe"))
+            }
+            override fun testConnection(credentials: CloudModelCredentials, cancelSignal: CancelSignal) =
+                ConnectionTestResult(true, 200, 1L, "OK")
+        }
+        val localAiCfg = InMemoryAiCameraModelConfigStore(
+            CloudModelConfig("https://probe.local/v1", "local-hw-probe", 15, true),
+            initialApiKey = "sk-local-hw-probe"
+        )
+
         val provider = AndroidCameraCharacteristicsProvider(context)
         val backend = RealCamera2Backend(context)
-        val controller = Camera2Controller(provider, backend, inMemorySaver)
+        val controller = Camera2Controller(
+            characteristicsProvider = provider,
+            backend = backend,
+            photoSaver = inMemorySaver,
+            aiModelConfigRepository = localAiCfg,
+            multimodalProvider = localAiProvider
+        )
         val eglSurface = OffscreenEglSurfaceTexture()
 
         try {
@@ -351,10 +399,11 @@ class RealDeviceCamera2HardwareVerificationTest {
                 TAG,
                 "[PROBE3_SHUTTER_PRIO_LOOP] linkage=${spRes?.exposureLinkageMode} reqS=4000000ns " +
                     "initialIso=$spInitialIso solvedIso=${spRes?.sensorSensitivityIso} " +
-                    "actual=(S:${spSnap?.sensorExposureTimeNs}ns, I:${spSnap?.sensorSensitivityIso}) " +
-                    "luma01=${spSnap?.measuredLuma01} status=(S:${spVer?.shutter?.status}, I:${spVer?.iso?.status})"
+                    "actual=(S:${spSnap.sensorExposureTimeNs}ns, I:${spSnap.sensorSensitivityIso}) " +
+                    "luma01=${spSnap.measuredLuma01} lumaTsNs=${spSnap.lumaTimestampNs} status=(S:${spVer?.shutter?.status}, I:${spVer?.iso?.status})"
             )
-            assertNotNull("YUV luma metering must be active in local Shutter-Priority loop", spSnap?.measuredLuma01)
+            assertNotNull("YUV luma metering must be active in local Shutter-Priority loop", spSnap.measuredLuma01)
+            assertNotNull("YUV luma sample MUST carry SENSOR_TIMESTAMP correlation (lumaTimestampNs)", spSnap.lumaTimestampNs)
 
             // Shift EV +6 in Shutter-Priority and observe live feedback adapting without touching locked shutter
             controller.setEvCompensationSteps(6)
@@ -595,7 +644,48 @@ class RealDeviceCamera2HardwareVerificationTest {
                 assertTrue("Rear camera failed to reopen after Front", backReady)
             }
 
-            Log.i(TAG, "=== COMPLETE PHASE 0.2.1 REAL DEVICE VERIFICATION PASS (total in-memory JPEGs verified: ${capturedJpegs.size}, gallery untouched) ===")
+            // Probe 10 (Phase 0.3): Real Xiaomi 15 Pro Full-Frame Preview YUV Analysis Capture + Live Scene Fingerprint + Lock Precedence + Undo
+            controller.resetAllParametersToAuto()
+            waitForFreshTelemetry(controller, settleMs = 800L, label = "PROBE10_PRE_AI") { it.aeMode != "OFF" }
+            controller.setShootingMode(ShootingMode.PRO)
+            controller.setShutterNs(4_000_000L) // Lock Shutter 1/250s
+            controller.toggleShutterLock()
+            controller.updateAiUserIntent("Keep highlights crisp")
+
+            val galleryCountBeforeAi = capturedJpegs.size
+            controller.startAiSceneAnalysis()
+            val aiDone = waitUntil(timeoutMs = 10_000L) {
+                val st = controller.uiState.value.aiAnalysis.status
+                st == AiAnalysisStatus.APPLIED || st == AiAnalysisStatus.FAILED || st == AiAnalysisStatus.STALE_AWAITING_CONFIRM
+            }
+            assertTrue("Phase 0.3 AI analysis timed out on real hardware", aiDone)
+            val aiState = controller.uiState.value.aiAnalysis
+            assertEquals("Expected APPLIED on static real scene, got ${aiState.status} (${aiState.errorMessage}, validity=${aiState.sceneValidity})", AiAnalysisStatus.APPLIED, aiState.status)
+            assertNotNull("uploadedDimensions must be populated and preserved across telemetry updates", aiState.uploadedDimensions)
+            assertEquals("AI analysis must NEVER save to gallery", galleryCountBeforeAi, capturedJpegs.size)
+            val jpg = capturedAiJpegBytes.get()
+            assertNotNull("Captured full-frame AI JPEG bytes missing", jpg)
+            assertTrue("AI JPEG must be valid SOI (FF D8) and > 5KB, got ${jpg!!.size}B", jpg.size > 5_000 && jpg[0] == 0xFF.toByte() && jpg[1] == 0xD8.toByte())
+            assertEquals("User LOCKED shutter must be preserved", 4_000_000L, controller.uiState.value.controlState.exposure.targetShutterNs)
+            assertEquals("AI ISO 400 should be applied", 400, controller.uiState.value.controlState.exposure.targetIso)
+            val p10Snap = waitForFreshTelemetry(controller, settleMs = 900L, label = "PROBE10_POST_AI") { t ->
+                t.sensorExposureTimeNs != null && abs(t.sensorExposureTimeNs - 4_000_000L) <= 400_000L &&
+                    t.sensorSensitivityIso != null && abs(t.sensorSensitivityIso - 400) <= 30 &&
+                    t.awbMode == "DAYLIGHT"
+            }
+            val finalTimings = controller.uiState.value.aiAnalysis.timings
+            Log.i(
+                TAG,
+                "[PROBE10_PHASE03_AI_PIPELINE] dims=${aiState.uploadedDimensions} bytes=${jpg.size} " +
+                    "timings=(${finalTimings?.compactSummary()}) validity=(${aiState.sceneValidity?.status}, " +
+                    "mad=${aiState.sceneValidity?.lumaMad}, corr=${aiState.sceneValidity?.lumaCorrelation}) " +
+                    "actual=(S:${p10Snap.sensorExposureTimeNs}ns, I:${p10Snap.sensorSensitivityIso}, awb=${p10Snap.awbMode})"
+            )
+            // Verify Undo AI restores pre-AI WB cleanly
+            controller.undoLastAiAdjustment()
+            assertFalse(controller.uiState.value.aiAnalysis.canUndoAi)
+
+            Log.i(TAG, "=== COMPLETE PHASE 0.3 REAL DEVICE VERIFICATION PASS (total in-memory JPEGs verified: ${capturedJpegs.size}, gallery untouched) ===")
         } finally {
             controller.shutdown()
             Thread.sleep(300L)

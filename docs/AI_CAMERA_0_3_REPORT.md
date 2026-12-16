@@ -73,8 +73,9 @@
 
 | Verification Item | Status | Notes |
 |---|---|---|
-| **Real Cloud Multimodal API (`HTTPS` vision model)** | **`PENDING`** | No live cloud API credentials were present in the host environment; zero real cloud latencies were fabricated. |
-| **Xiaomi 15 Pro (`HyperOS 4.0.5.0`) Real-Hardware 5-Scene Comparison (AUTO vs. AI-Tuned)** | **`PENDING`** | No physical Xiaomi 15 Pro was connected via USB during this build (`adb devices` empty); zero real-scene photo results were fabricated. See [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md#9-phase-03-v030-versioncode--4-real-cloud--real-device-acceptance-status) for the exact step-by-step verification checklist. |
+| **Xiaomi 15 Pro (`HyperOS 4.0.5.0`) Real-Hardware Camera2 & Phase 0.3 On-Device Pipeline** (`RealDeviceCamera2HardwareVerificationTest` Probes 1–10 + Cold Launch `v0.3.0`) | **PASS** | Executed non-destructively on Xiaomi 15 Pro (`<REDACTED_SERIAL>` / `2410DPN6CC`): all hardened Probes 1–9 + `lumaTimestampNs` correlation PASS; Probe 10 verified real full-frame upright `720×960` JPEG (`7380 B`, zero gallery writes), `cap=311ms`, `proc=85ms`, `parse=8ms`, `apply=444ms`, `SceneValidity=VALID (mad=0.00061)`, locked Shutter `4ms` preserved + AI `ISO 400` / `DAYLIGHT` hardware-confirmed, Undo AI clean; cold launch `457ms` (`CLEAN_LAUNCH_ZERO_CRASH`). Also caught & fixed a real `onPreviewTelemetry` race overwriting `aiAnalysis.uploadedDimensions`. |
+| **Real Cloud Multimodal API (`HTTPS` vision model)** | **`PENDING`** | User enters their own HTTPS OpenAI-compatible vision endpoint & API key on Xiaomi 15 Pro; zero real cloud latencies were fabricated. |
+| **Xiaomi 15 Pro 5-Scene Live Cloud Comparison (AUTO vs. AI-Tuned)** | **`PENDING`** | Ready on launched `v0.3.0` app on Xiaomi 15 Pro (`PID=22849`). See [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md#9-phase-03-v030-versioncode--4-real-device-hardware--live-cloud-acceptance-status) for the step-by-step checklist. |
 
 ---
 

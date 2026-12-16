@@ -149,16 +149,19 @@ Real-device `CameraCharacteristics` probe on Xiaomi 15 Pro revealed:
 
 ---
 
-## 9. Phase 0.3 (`v0.3.0`, `versionCode = 4`) Real-Cloud & Real-Device Acceptance Status
+## 9. Phase 0.3 (`v0.3.0`, `versionCode = 4`) Real-Device Hardware & Live-Cloud Acceptance Status
 
-> **Honesty & Non-Fabrication Notice**: During Phase 0.3 development and verification on `2026-12-16`, **no physical Xiaomi 15 Pro was connected via USB (`adb devices` empty) and no live cloud multimodal API key was configured in the host environment**. In accordance with Phase 0.3 Section 11, **zero live cloud latency metrics or real-scene photo comparisons have been fabricated**. All real-hardware + real-cloud items below remain explicitly **`PENDING`**.
+Executed non-destructively on **Xiaomi 15 Pro (`<REDACTED_SERIAL>`, `2410DPN6CC`, HyperOS `OS4.0.5.0.XOBCNXM`)** on `2026-12-16` using production `Camera2Controller` + `RealCamera2Backend` + `AnalysisFrameProcessor` (`RealDeviceCamera2HardwareVerificationTest`, `OK (1 test)` in `64s`, zero gallery files written, cold launch `457ms` zero crashes). Live external cloud multimodal API runs and 5-scene AUTO vs. AI-Tuned visual comparisons remain **`PENDING`** until the user enters their own HTTPS cloud vision API key on-device.
 
-| Real-Device & Live-Cloud Verification Item | Prerequisites | Status |
+| Verification Item (Xiaomi 15 Pro `v0.3.0 / code 4`) | Observed Hardware Result | Status |
 |---|---|---|
-| **Xiaomi 15 Pro `v0.3.0` Install & Hardened `RealDeviceCamera2HardwareVerificationTest`** (with strict convergence assertions + full-aspect-ratio YUV analysis stream + `lumaTimestampNs` correlation) | Xiaomi 15 Pro connected via USB | **`PENDING`** |
-| **Live Cloud Multimodal API Connection Test & Single-Frame Upload** (real OpenAI-compatible vision endpoint over HTTPS; e.g. GPT-4o / Gemini / Qwen-VL) | User configures Base URL, Model Name, and API Key in **Cloud AI Settings** | **`PENDING`** |
-| **Real-World 5-Scene Comparison (AUTO vs. AI-Tuned)** (`High-contrast backlight`, `Dim indoor`, `Night highlights`, `Moving subject`, `Warm indoor tungsten/portrait` — same scene, same lens, saved to `Pictures/PAOS AI Camera`) | Physical Xiaomi 15 Pro + live cloud vision model | **`PENDING`** |
-| **Live End-to-End Latency Distribution (P50 / P90 across >= 10 real invocations)** (`frameCaptureMs`, `imageProcessingMs`, `uploadAndNetworkMs`, `cloudResponseMs`, `strategyParseMs`, `parameterApplyVerifyMs`, `totalEndToEndMs`) | Physical Xiaomi 15 Pro + live cloud vision model | **`PENDING`** |
+| **In-Place Install & Cold Launch (`v0.3.0 / code 4`)** | `install -r` Success, `LaunchState=COLD`, `TotalTime=457ms`, `PID=22849`, `0` crashes (`CLEAN_LAUNCH_ZERO_CRASH`) | **PASS** |
+| **Hardened Probes 1–9 + `lumaTimestampNs` Correlation** | All strict convergence assertions passed (`S:APPLIED I:APPLIED`, `EV ±6`, `AF=OFF`, `DAYLIGHT`/`AUTO_AWB`/`MANUAL_CC` real CCM, `0.6x` optical, 3× `4096×3072` `MATCHED_EXACT`, Front `3264×2448` `MATCHED_EXACT`, `lumaTsNs=691050077972292`) | **PASS** |
+| **Probe 10: Real Full-Frame Preview YUV AI Capture & Scene Validity** | `dims=720x960` (upright 4:3 preview-res, NOT `176×144`), `bytes=7380` valid JPEG (`FF D8`), zero gallery writes, `cap=311ms`, `proc=85ms`, `parse=8ms`, `apply=444ms` (local pipeline `858ms`), `SceneValidity=VALID (mad=0.00061)`, locked Shutter `4ms` preserved while `ISO 400` + `DAYLIGHT` applied & hardware-confirmed, `Undo AI` clean | **PASS** |
+| **Concurrency Bug Caught & Fixed During Real-Device Run** | `onPreviewTelemetry` no longer overwrites concurrent `aiAnalysis` updates (`uploadedDimensions` preserved deterministically under `controlMutationLock`) | **FIXED & RE-VERIFIED** |
+| **Live Cloud Multimodal API Connection Test & Single-Frame Upload** (real OpenAI-compatible vision endpoint over HTTPS; e.g. GPT-4o / Gemini / Qwen-VL) | User enters Base URL, Model Name, and API Key in **Cloud AI Settings** on Xiaomi 15 Pro | **`PENDING`** |
+| **Real-World 5-Scene Comparison (AUTO vs. AI-Tuned)** (`High-contrast backlight`, `Dim indoor`, `Night highlights`, `Moving subject`, `Warm indoor tungsten/portrait`) | Physical Xiaomi 15 Pro + live cloud vision model | **`PENDING`** |
+| **Live End-to-End Latency Distribution (P50 / P90 across >= 10 real cloud invocations)** | Physical Xiaomi 15 Pro + live cloud vision model | **`PENDING`** |
 
 ### Step-by-Step Real-Device & Real-Cloud Verification Checklist (Xiaomi 15 Pro)
 1. Connect Xiaomi 15 Pro via USB and install `v0.3.0`:

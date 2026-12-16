@@ -1870,7 +1870,7 @@ class Camera2Controller(
                         }
 
                         // Finalize AI parameter apply -> hardware CaptureResult verification latency when matching frame arrives!
-                        var updatedAiAnalysis = curState.aiAnalysis
+                        var finalizedAiVerifyPair: Pair<Long, Long>? = null
                         if (pendingAiVerifyRequestVersion > 0L &&
                             (snapshot.requestVersion == 0L || snapshot.requestVersion >= pendingAiVerifyRequestVersion)
                         ) {
@@ -1878,15 +1878,7 @@ class Camera2Controller(
                             val verifyMs = ((nowNano - pendingAiApplyStartNano) / 1_000_000L).coerceAtLeast(0L)
                             val totalMs = ((nowNano - pendingAiAnalysisStartNano) / 1_000_000L).coerceAtLeast(verifyMs)
                             pendingAiVerifyRequestVersion = 0L
-                            val prevTimings = updatedAiAnalysis.timings
-                            if (prevTimings != null) {
-                                updatedAiAnalysis = updatedAiAnalysis.copy(
-                                    timings = prevTimings.copy(
-                                        parameterApplyVerifyMs = verifyMs,
-                                        totalEndToEndMs = maxOf(prevTimings.totalEndToEndMs, totalMs)
-                                    )
-                                )
-                            }
+                            finalizedAiVerifyPair = verifyMs to totalMs
                         }
 
                         // Dynamic physical-lens bounds re-validation when logical camera switches physical lens!
@@ -2013,12 +2005,25 @@ class Camera2Controller(
                         _uiState.update { prev ->
                             if (sessionGeneration != this@Camera2Controller.sessionGeneration.get()) return@update prev
                             if (requestVersionCounter.get() != activeExpectedVer) return@update prev.copy(latestTelemetry = snapshot)
+                            val nextAi = finalizedAiVerifyPair?.let { (verifyMs, totalMs) ->
+                                val prevTimings = prev.aiAnalysis.timings
+                                if (prevTimings != null) {
+                                    prev.aiAnalysis.copy(
+                                        timings = prevTimings.copy(
+                                            parameterApplyVerifyMs = verifyMs,
+                                            totalEndToEndMs = maxOf(prevTimings.totalEndToEndMs, totalMs)
+                                        )
+                                    )
+                                } else {
+                                    prev.aiAnalysis
+                                }
+                            } ?: prev.aiAnalysis
                             prev.copy(
                                 controlState = updatedControl,
                                 resolvedParams = updatedResolved,
                                 liveVerification = liveVerification,
                                 latestTelemetry = snapshot,
-                                aiAnalysis = updatedAiAnalysis,
+                                aiAnalysis = nextAi,
                                 lastRequestError = null
                             )
                         }
