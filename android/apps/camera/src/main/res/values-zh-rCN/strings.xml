@@ -15,7 +15,7 @@
 
     <!-- 权限与状态 -->
     <string name="perm_camera_title">需要相机权限</string>
-    <string name="perm_camera_rationale">PAOS AI 相机仅在设备本地使用 Android Camera2 实现实时取景、JPEG 拍照与硬件能力诊断，不会上传任何照片。</string>
+    <string name="perm_camera_rationale">PAOS AI 相机在本地使用 Android Camera2 实现实时取景、JPEG 拍照与硬件能力诊断。仅在您主动点击“AI 分析”时才会向您配置的云端模型上传单帧图像。</string>
     <string name="perm_camera_grant_btn">授予相机权限</string>
     <string name="perm_camera_denied_hint">相机权限已被拒绝。请前往系统设置开启权限，或点击下方按钮重试。</string>
     <string name="perm_open_settings">前往应用设置</string>
@@ -156,4 +156,42 @@
     <string name="ver_status_mismatch">未生效/偏差</string>
     <string name="ver_status_unsupported">不支持</string>
     <string name="ver_status_auto">自动</string>
+
+    <!-- Phase 0.3 云端多模态 AI 摄影 -->
+    <string name="action_ai_settings">云端模型设置</string>
+    <string name="ai_analyze_btn">AI 分析</string>
+    <string name="ai_cancel_btn">取消</string>
+    <string name="ai_undo_btn">撤销 AI</string>
+    <string name="ai_restore_auto_btn">恢复自动</string>
+    <string name="ai_reanalyze_btn">重新分析</string>
+    <string name="ai_apply_anyway_btn">仍要应用</string>
+    <string name="ai_intent_placeholder">拍摄意图（可选，如：抓拍运动人物、夜景保高光）</string>
+    <string name="ai_status_capturing">正在采集完整预览帧…</string>
+    <string name="ai_status_analyzing">正在上传并由云端 AI 分析…</string>
+    <string name="ai_status_applying">正在应用 AI 摄影策略…</string>
+    <string name="ai_status_applied">AI 已调参</string>
+    <string name="ai_status_cancelled">已取消 AI 分析。</string>
+    <string name="ai_status_failed">AI 分析失败</string>
+    <string name="ai_status_stale_title">画面已变化 — 已暂停自动应用</string>
+    <string name="ai_locked_preserved">已保留用户锁定：%1$s</string>
+    <string name="ai_edited_preserved">已保留手动修改：%1$s</string>
+    <string name="ai_open_settings_hint">前往配置云端模型</string>
+    <string name="ai_settings_title">云端多模态模型设置</string>
+    <string name="ai_settings_privacy_notice">正式请求强制使用 HTTPS。API Key 使用 AndroidKeyStore（AES-256-GCM）加密存储并与 Base URL 绑定。仅当您主动点击“AI 分析”时采集上传单帧预览图，绝不自动上传且不写入系统相册。</string>
+    <string name="ai_settings_base_url">API Base URL（OpenAI 兼容）</string>
+    <string name="ai_settings_model_name">多模态模型名称</string>
+    <string name="ai_settings_model_hint">例如 gpt-4o-mini / qwen-vl-max / gemini-2.5-flash</string>
+    <string name="ai_settings_api_key">API Key</string>
+    <string name="ai_settings_api_key_placeholder">输入 API Key（加密保存）</string>
+    <string name="ai_settings_api_key_saved_placeholder">留空则继续使用已加密保存的 Key</string>
+    <string name="ai_settings_key_status_stored">API Key 已通过 AndroidKeyStore 加密保存</string>
+    <string name="ai_settings_key_status_empty">尚未保存 API Key</string>
+    <string name="ai_settings_clear_key">清除 Key</string>
+    <string name="ai_settings_timeout_label">请求超时：%1$d 秒</string>
+    <string name="ai_settings_test_connection">测试连接</string>
+    <string name="ai_settings_save">保存配置</string>
+    <string name="ai_settings_saved">云端模型配置已保存。</string>
+    <string name="ai_settings_key_cleared">已清除保存的 API Key。</string>
+    <string name="ai_settings_test_success">连接测试成功（%1$d ms）</string>
+    <string name="ai_settings_test_failed">连接测试失败</string>
 </resources>

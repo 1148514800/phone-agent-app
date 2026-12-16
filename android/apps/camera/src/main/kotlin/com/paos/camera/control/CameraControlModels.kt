@@ -87,6 +87,7 @@ data class FocusControlState(
     val mode: ParamControlMode = ParamControlMode.AUTO,
     val targetFocusDistanceDiopters: Float? = null,
     val tapPoint: NormalizedPoint? = null,
+    val subjectBox: NormalizedRect? = null,
     val tapTriggerNonce: Long = 0L
 )
 
@@ -332,5 +333,6 @@ data class AiPolicyApplicationResult(
     val updatedState: CameraControlState,
     val appliedChanges: List<String> = emptyList(),
     val lockedOverridesSkipped: List<String> = emptyList(),
+    val userEditedAfterStartSkipped: List<String> = emptyList(),
     val unsupportedSkipped: List<String> = emptyList()
 )

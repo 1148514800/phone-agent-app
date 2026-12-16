@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -19,9 +20,25 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.paos.camera.ai.AiAnalysisStatus
+import com.paos.camera.ai.AiCameraModelConfigStore
+import com.paos.camera.ai.AndroidKeystoreCameraSecretStore
+import com.paos.camera.ai.CancelSignal
+import com.paos.camera.ai.CapturedAnalysisFrame
+import com.paos.camera.ai.CloudAnalysisRawResult
+import com.paos.camera.ai.CloudAnalysisRequest
+import com.paos.camera.ai.CloudModelConfig
+import com.paos.camera.ai.CloudModelCredentials
+import com.paos.camera.ai.ConnectionTestResult
+import com.paos.camera.ai.InMemoryAiCameraModelConfigStore
+import com.paos.camera.ai.MultimodalPhotographyProvider
+import com.paos.camera.ai.SceneFingerprint
+import com.paos.camera.ai.SceneValidityStatus
 import com.paos.camera.capture.Camera2Controller
 import com.paos.camera.capture.CameraPreviewState
 import com.paos.camera.capture.CameraSessionBackend
@@ -52,6 +69,7 @@ import com.paos.camera.scanner.Camera2Constants
 import com.paos.camera.scanner.CameraCharacteristicsProvider
 import com.paos.camera.scanner.CameraReportExporter
 import com.paos.camera.scanner.RawCameraCharacteristics
+import com.paos.camera.ui.AiModelSettingsScreen
 import com.paos.camera.ui.CameraDiagnosticsScreen
 import com.paos.camera.ui.CameraScreen
 import com.paos.camera.ui.MainActivity
@@ -69,6 +87,9 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -261,7 +282,10 @@ class CameraAppInstrumentedTest {
         val lastParams = AtomicReference<ResolvedCameraRequestParams?>(null)
         val lastSessionGen = AtomicLong(0L)
         val lastRequestVersion = AtomicLong(0L)
+        val analysisCaptureCount = AtomicInteger(0)
         var simulatedLuma01: Float? = null
+        var capturedAnalysisFingerprint: SceneFingerprint = createTestFingerprint(0.30f, 0.35f)
+        var liveSceneFingerprint: SceneFingerprint = createTestFingerprint(0.30f, 0.35f)
         private var lastCallbacks: CameraSessionCallbacks? = null
         private var currentCamId: String? = null
         private var heldCaptureInvoker: (() -> Unit)? = null
@@ -415,6 +439,56 @@ class CameraAppInstrumentedTest {
 
         fun simulateStaleError(staleGen: Long, staleCamId: String) {
             lastCallbacks?.onCameraError(staleGen, staleCamId, "STALE_SESSION_ERROR")
+        }
+
+        override fun captureAnalysisFrame(
+            sessionGeneration: Long,
+            sensorOrientation: Int,
+            displayRotationDegrees: Int,
+            isFrontFacing: Boolean,
+            zoomRatio: Float,
+            activePhysicalCameraId: String?,
+            latestTelemetry: CaptureResultSnapshot?,
+            maxLongEdgePx: Int,
+            jpegQuality: Int,
+            onComplete: (Result<CapturedAnalysisFrame>) -> Unit
+        ) {
+            analysisCaptureCount.incrementAndGet()
+            onComplete(
+                Result.success(
+                    CapturedAnalysisFrame(
+                        jpegBytes = jpegBytes,
+                        imageWidth = 768,
+                        imageHeight = 1024,
+                        sourceWidth = 1280,
+                        sourceHeight = 960,
+                        jpegQuality = jpegQuality,
+                        sessionGeneration = sessionGeneration,
+                        cameraId = currentCamId ?: "fake_rear_0",
+                        activePhysicalCameraId = activePhysicalCameraId,
+                        zoomRatio = zoomRatio,
+                        sensorOrientation = sensorOrientation,
+                        displayRotationDegrees = displayRotationDegrees,
+                        isFrontFacing = isFrontFacing,
+                        sensorTimestampNs = System.nanoTime(),
+                        capturedAtMs = System.currentTimeMillis(),
+                        telemetrySnapshot = latestTelemetry,
+                        sceneFingerprint = capturedAnalysisFingerprint,
+                        frameCaptureMs = 18L,
+                        imageProcessingMs = 22L
+                    )
+                )
+            )
+        }
+
+        override fun captureLiveSceneFingerprint(
+            sessionGeneration: Long,
+            sensorOrientation: Int,
+            displayRotationDegrees: Int,
+            isFrontFacing: Boolean,
+            onComplete: (SceneFingerprint?) -> Unit
+        ) {
+            onComplete(liveSceneFingerprint)
         }
 
         override fun closeSessionAsync(sessionGeneration: Long?) {
@@ -1004,6 +1078,465 @@ class CameraAppInstrumentedTest {
             assertEquals(prevPhoto, controller.uiState.value.lastCapturedPhoto)
         } finally {
             controller.shutdown()
+        }
+    }
+
+    companion object {
+        fun createTestFingerprint(base: Float, gradient: Float): SceneFingerprint {
+            val cells = ArrayList<Float>(SceneFingerprint.GRID_WIDTH * SceneFingerprint.GRID_HEIGHT)
+            for (y in 0 until SceneFingerprint.GRID_HEIGHT) {
+                for (x in 0 until SceneFingerprint.GRID_WIDTH) {
+                    val fx = x.toFloat() / SceneFingerprint.GRID_WIDTH
+                    cells.add((base + fx * gradient).coerceIn(0f, 1f))
+                }
+            }
+            val mean = cells.average().toFloat()
+            val std = kotlin.math.sqrt(cells.map { (it - mean) * (it - mean) }.average()).toFloat()
+            return SceneFingerprint(cells = cells, meanLuma = mean, stdLuma = std)
+        }
+    }
+
+    private fun defaultTestFingerprint(base: Float, gradient: Float): SceneFingerprint =
+        createTestFingerprint(base, gradient)
+
+    private fun validAiStrategyJson(
+        shutterPref: String = "FAST_FREEZE",
+        isoPref: String = "TARGET_ISO",
+        preferredIso: Int? = 400,
+        wbStrategy: String = "WARM_TONE",
+        rationale: String = "Freeze subject motion and warm tones."
+    ): String = """
+        {
+          "sceneSummary": "Indoor portrait with slight motion",
+          "primarySubject": "person",
+          "exposureStrategy": "FREEZE_MOTION",
+          "shutterPreference": "$shutterPref",
+          "preferredShutterNs": null,
+          "isoPreference": "$isoPref",
+          "preferredIso": ${preferredIso ?: "null"},
+          "evBiasSteps": 0,
+          "focusStrategy": "SUBJECT_BOX",
+          "subjectBox": {"left": 0.25, "top": 0.20, "right": 0.75, "bottom": 0.80},
+          "whiteBalanceStrategy": "$wbStrategy",
+          "whiteBalancePreset": null,
+          "approximateKelvin": null,
+          "rationale": "$rationale"
+        }
+    """.trimIndent()
+
+    @Test
+    fun i13_zeroNetworkUploadWithoutExplicitAiAnalyzeButtonClick() {
+        val backend = FakeCameraBackend(sampleJpegBytes())
+        val saveCount = AtomicInteger(0)
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String): Result<PhotoSaveResult> {
+                saveCount.incrementAndGet()
+                return Result.success(PhotoSaveResult("content://fake/13", displayName, jpegBytes.size))
+            }
+        }
+        val providerCalls = AtomicInteger(0)
+        val fakeProvider = object : MultimodalPhotographyProvider {
+            override val providerId = "fake-spy"
+            override fun analyzeScene(request: CloudAnalysisRequest, cancelSignal: CancelSignal): Result<CloudAnalysisRawResult> {
+                providerCalls.incrementAndGet()
+                return Result.success(CloudAnalysisRawResult(validAiStrategyJson(), 200, 10L, 40L))
+            }
+            override fun testConnection(credentials: CloudModelCredentials, cancelSignal: CancelSignal) =
+                ConnectionTestResult(true, 200, 15L, "OK")
+        }
+        val cfgStore = InMemoryAiCameraModelConfigStore(
+            CloudModelConfig("https://api.example.com/v1", "vision-v1", 20, true),
+            initialApiKey = "sk-test-never-auto-called"
+        )
+        val controller = Camera2Controller(
+            fakeCharacteristicsProvider(), backend, saver,
+            aiModelConfigRepository = cfgStore,
+            multimodalProvider = fakeProvider
+        ).apply { setRequiresSurfaceTextureForTests(false) }
+
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+
+            // Perform normal camera interactions (PRO mode, sliders, lens switch, still capture) WITHOUT clicking AI Analyze
+            controller.setShootingMode(ShootingMode.PRO)
+            controller.setIso(400)
+            controller.selectLensTarget("phys_phys_tele_4")
+            controller.capturePhoto(0)
+            composeRule.waitUntil(5_000L) { saveCount.get() == 1 && !controller.uiState.value.isCapturing }
+            Thread.sleep(300L)
+
+            assertEquals("Cloud provider MUST NEVER be called without explicit AI Analyze click", 0, providerCalls.get())
+            assertEquals("Analysis frame MUST NEVER be captured without explicit AI Analyze click", 0, backend.analysisCaptureCount.get())
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun i14_userTriggeredAiAnalyzeAutoAppliesStrategySupportsUndoAndRestoreAutoWithoutGalleryWrite() {
+        val backend = FakeCameraBackend(sampleJpegBytes())
+        val gallerySaveCount = AtomicInteger(0)
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String): Result<PhotoSaveResult> {
+                gallerySaveCount.incrementAndGet()
+                return Result.success(PhotoSaveResult("content://fake/14", displayName, jpegBytes.size))
+            }
+        }
+        val receivedContext = AtomicReference<String>("")
+        val fakeProvider = object : MultimodalPhotographyProvider {
+            override val providerId = "fake-vision"
+            override fun analyzeScene(request: CloudAnalysisRequest, cancelSignal: CancelSignal): Result<CloudAnalysisRawResult> {
+                receivedContext.set(request.userContextText)
+                return Result.success(CloudAnalysisRawResult(validAiStrategyJson(), 200, 14L, 55L))
+            }
+            override fun testConnection(credentials: CloudModelCredentials, cancelSignal: CancelSignal) =
+                ConnectionTestResult(true, 200, 12L, "OK")
+        }
+        val cfgStore = InMemoryAiCameraModelConfigStore(
+            CloudModelConfig("https://api.example.com/v1", "vision-v1", 20, true),
+            initialApiKey = "sk-test-phase03-key"
+        )
+        val controller = Camera2Controller(
+            fakeCharacteristicsProvider(), backend, saver,
+            aiModelConfigRepository = cfgStore,
+            multimodalProvider = fakeProvider
+        ).apply { setRequiresSurfaceTextureForTests(false) }
+
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+
+            composeRule.setContent {
+                val st by controller.uiState.collectAsState()
+                CameraScreen(
+                    uiState = st,
+                    displayRotation = 0,
+                    onRequestPermission = {},
+                    onOpenAppSettings = {},
+                    onSurfaceAvailable = {},
+                    onSurfaceDestroyed = {},
+                    onSelectCamera = controller::selectCamera,
+                    onSelectLensTarget = controller::selectLensTarget,
+                    onFlipCamera = controller::flipFrontBack,
+                    onCapture = { controller.capturePhoto(0) },
+                    onRetry = controller::retryOpen,
+                    onOpenDiagnostics = {},
+                    onOpenAiSettings = {},
+                    onOpenLanguagePicker = {},
+                    onClearBanner = controller::clearStatusBanner,
+                    onAiIntentChange = controller::updateAiUserIntent,
+                    onStartAiAnalysis = controller::startAiSceneAnalysis,
+                    onCancelAiAnalysis = controller::cancelAiSceneAnalysis,
+                    onUndoAi = controller::undoLastAiAdjustment,
+                    onConfirmApplyStaleAi = controller::confirmApplyStaleAiStrategy,
+                    onDismissAiStatus = controller::dismissAiResult,
+                    onSetShootingMode = controller::setShootingMode,
+                    onResetAllAuto = controller::resetAllParametersToAuto
+                )
+            }
+
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+            assertEquals(ShootingMode.AUTO, controller.uiState.value.controlState.shootingMode)
+
+            // Enter optional shooting intent and invoke AI Analyze cleanly (immune to async Gboard IME resize)
+            composeRule.onNodeWithTag("input_ai_intent").performTextInput("Freeze walking subject")
+            composeRule.waitUntil(5_000L) {
+                controller.uiState.value.aiAnalysis.userIntent == "Freeze walking subject"
+            }
+            composeRule.onNodeWithTag("btn_ai_analyze").performSemanticsAction(SemanticsActions.OnClick)
+
+            composeRule.waitUntil(5_000L) {
+                controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED
+            }
+            assertTrue("Intent must be forwarded to cloud prompt", receivedContext.get().contains("Freeze walking subject"))
+            assertEquals("AI analysis frame MUST NOT be saved to gallery", 0, gallerySaveCount.get())
+            assertEquals(ShootingMode.PRO, controller.uiState.value.controlState.shootingMode)
+            assertEquals(2_000_000L, controller.uiState.value.controlState.exposure.targetShutterNs)
+            assertEquals(400, controller.uiState.value.controlState.exposure.targetIso)
+            assertNotNull("AI subject box should be mapped to focus state", controller.uiState.value.controlState.focus.subjectBox)
+            assertNotNull("AI timings must be recorded", controller.uiState.value.aiAnalysis.timings)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("text_ai_rationale").assertIsDisplayed()
+            composeRule.onNodeWithTag("text_ai_timings").assertIsDisplayed()
+
+            // One-tap Undo AI restores exact pre-AI AUTO state!
+            composeRule.onNodeWithTag("btn_ai_undo").performClick()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.controlState.shootingMode == ShootingMode.AUTO }
+            assertEquals(ShootingMode.AUTO, controller.uiState.value.controlState.shootingMode)
+            assertFalse(controller.uiState.value.aiAnalysis.canUndoAi)
+
+            // Re-run AI Analyze and verify Restore AUTO resets all 4 params cleanly
+            composeRule.onNodeWithTag("btn_ai_analyze").performClick()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn_ai_restore_auto").performClick()
+            composeRule.waitUntil(5_000L) {
+                controller.uiState.value.controlState.exposure.shutterMode == ParamControlMode.AUTO
+            }
+            assertEquals(ParamControlMode.AUTO, controller.uiState.value.controlState.exposure.shutterMode)
+            assertEquals(ParamControlMode.AUTO, controller.uiState.value.controlState.exposure.isoMode)
+            assertEquals(ParamControlMode.AUTO, controller.uiState.value.controlState.whiteBalance.mode)
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun i15_userLockedAndMidFlightEditedParamsProtectedAndNormalCaptureUnblockedDuringAiAnalysis() {
+        val backend = FakeCameraBackend(sampleJpegBytes())
+        val gallerySaveCount = AtomicInteger(0)
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String): Result<PhotoSaveResult> {
+                gallerySaveCount.incrementAndGet()
+                return Result.success(PhotoSaveResult("content://fake/15", displayName, jpegBytes.size))
+            }
+        }
+        val aiStarted = CountDownLatch(1)
+        val allowAiFinish = CountDownLatch(1)
+        val fakeProvider = object : MultimodalPhotographyProvider {
+            override val providerId = "fake-slow"
+            override fun analyzeScene(request: CloudAnalysisRequest, cancelSignal: CancelSignal): Result<CloudAnalysisRawResult> {
+                aiStarted.countDown()
+                allowAiFinish.await(5, TimeUnit.SECONDS)
+                return Result.success(
+                    CloudAnalysisRawResult(
+                        validAiStrategyJson(shutterPref = "LONG_EXPOSURE", isoPref = "TARGET_ISO", preferredIso = 640, wbStrategy = "COOL_TONE"),
+                        200, 15L, 120L
+                    )
+                )
+            }
+            override fun testConnection(credentials: CloudModelCredentials, cancelSignal: CancelSignal) =
+                ConnectionTestResult(true, 200, 10L, "OK")
+        }
+        val cfgStore = InMemoryAiCameraModelConfigStore(
+            CloudModelConfig("https://api.example.com/v1", "vision-v1", 20, true),
+            initialApiKey = "sk-test-concurrency-key"
+        )
+        val controller = Camera2Controller(
+            fakeCharacteristicsProvider(), backend, saver,
+            aiModelConfigRepository = cfgStore,
+            multimodalProvider = fakeProvider
+        ).apply { setRequiresSurfaceTextureForTests(false) }
+
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+
+            // User LOCKS Shutter at 1/250s (4,000,000ns)
+            controller.setShootingMode(ShootingMode.PRO)
+            controller.setShutterNs(4_000_000L)
+            controller.toggleShutterLock()
+
+            // Start slow cloud AI analysis
+            controller.startAiSceneAnalysis()
+            assertTrue("Cloud AI should start promptly", aiStarted.await(3, TimeUnit.SECONDS))
+            assertTrue(controller.uiState.value.aiAnalysis.isInFlight)
+
+            // 1. Normal photo capture MUST work immediately without being blocked by in-flight AI!
+            controller.capturePhoto(0)
+            composeRule.waitUntil(5_000L) { gallerySaveCount.get() == 1 && !controller.uiState.value.isCapturing }
+
+            // 2. User manually adjusts White Balance to 3800K WHILE AI is in flight!
+            controller.setWhiteBalanceApproximateKelvin(3800)
+
+            // Now let cloud AI finish -> locked Shutter (4ms) AND mid-flight edited WB (3800K) MUST be preserved, while ISO 640 applies!
+            allowAiFinish.countDown()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED }
+
+            val st = controller.uiState.value
+            assertEquals("User LOCKED shutter must stay 4ms", 4_000_000L, st.controlState.exposure.targetShutterNs)
+            assertEquals(ParamControlMode.LOCKED, st.controlState.exposure.shutterMode)
+            assertEquals("User mid-flight edited WB must stay 3800K", 3800, st.controlState.whiteBalance.targetApproximateKelvin)
+            assertEquals("Unlocked & unedited ISO should be applied by AI", 640, st.controlState.exposure.targetIso)
+            assertTrue("shutter" in st.aiAnalysis.lastApplicationResult!!.lockedOverridesSkipped)
+            assertTrue("whiteBalance" in st.aiAnalysis.userEditedAfterStartSkipped)
+        } finally {
+            allowAiFinish.countDown()
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun i16_staleSceneDetectionBlocksAutoApplyAndAllowsManualConfirm() {
+        val backend = FakeCameraBackend(sampleJpegBytes())
+        // Captured frame is dark/left-bright, but live scene right before apply is bright/inverted -> STALE_SCENE_CHANGED!
+        backend.capturedAnalysisFingerprint = defaultTestFingerprint(base = 0.20f, gradient = 0.40f)
+        backend.liveSceneFingerprint = defaultTestFingerprint(base = 0.80f, gradient = -0.50f)
+
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String) =
+                Result.success(PhotoSaveResult("content://fake/16", displayName, jpegBytes.size))
+        }
+        val fakeProvider = object : MultimodalPhotographyProvider {
+            override val providerId = "fake-stale"
+            override fun analyzeScene(request: CloudAnalysisRequest, cancelSignal: CancelSignal) =
+                Result.success(CloudAnalysisRawResult(validAiStrategyJson(preferredIso = 800), 200, 12L, 35L))
+            override fun testConnection(credentials: CloudModelCredentials, cancelSignal: CancelSignal) =
+                ConnectionTestResult(true, 200, 10L, "OK")
+        }
+        val cfgStore = InMemoryAiCameraModelConfigStore(
+            CloudModelConfig("https://api.example.com/v1", "vision-v1", 20, true),
+            initialApiKey = "sk-test-stale-key"
+        )
+        val controller = Camera2Controller(
+            fakeCharacteristicsProvider(), backend, saver,
+            aiModelConfigRepository = cfgStore,
+            multimodalProvider = fakeProvider
+        ).apply { setRequiresSurfaceTextureForTests(false) }
+
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+
+            controller.startAiSceneAnalysis()
+            composeRule.waitUntil(5_000L) {
+                controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.STALE_AWAITING_CONFIRM
+            }
+            // Scene changed -> MUST NOT auto-apply! Camera remains in AUTO mode
+            assertEquals(SceneValidityStatus.STALE_SCENE_CHANGED, controller.uiState.value.aiAnalysis.sceneValidity?.status)
+            assertEquals(ShootingMode.AUTO, controller.uiState.value.controlState.shootingMode)
+
+            // Explicit user confirmation applies the strategy safely
+            controller.confirmApplyStaleAiStrategy()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED }
+            assertEquals(ShootingMode.PRO, controller.uiState.value.controlState.shootingMode)
+            assertEquals(800, controller.uiState.value.controlState.exposure.targetIso)
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun i17_cancelAndBackgroundStopAbortInFlightAiAndRejectLateResponses() {
+        val backend = FakeCameraBackend(sampleJpegBytes())
+        val saver = object : PhotoSaver {
+            override fun saveJpeg(jpegBytes: ByteArray, displayName: String) =
+                Result.success(PhotoSaveResult("content://fake/17", displayName, jpegBytes.size))
+        }
+        val entered = AtomicReference(CountDownLatch(1))
+        val release = AtomicReference(CountDownLatch(1))
+        val observedCancelled = AtomicBoolean(false)
+        val fakeProvider = object : MultimodalPhotographyProvider {
+            override val providerId = "fake-cancel"
+            override fun analyzeScene(request: CloudAnalysisRequest, cancelSignal: CancelSignal): Result<CloudAnalysisRawResult> {
+                cancelSignal.registerHook {
+                    observedCancelled.set(true)
+                    release.get().countDown()
+                }
+                entered.get().countDown()
+                release.get().await(5, TimeUnit.SECONDS)
+                // Even if provider erroneously returns success after cancel, controller MUST ignore it!
+                return Result.success(CloudAnalysisRawResult(validAiStrategyJson(preferredIso = 1600), 200, 10L, 90L))
+            }
+            override fun testConnection(credentials: CloudModelCredentials, cancelSignal: CancelSignal) =
+                ConnectionTestResult(true, 200, 10L, "OK")
+        }
+        val cfgStore = InMemoryAiCameraModelConfigStore(
+            CloudModelConfig("https://api.example.com/v1", "vision-v1", 20, true),
+            initialApiKey = "sk-test-cancel-key"
+        )
+        val controller = Camera2Controller(
+            fakeCharacteristicsProvider(), backend, saver,
+            aiModelConfigRepository = cfgStore,
+            multimodalProvider = fakeProvider
+        ).apply { setRequiresSurfaceTextureForTests(false) }
+
+        try {
+            controller.onPermissionChanged(granted = true)
+            controller.onForegroundStarted()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.previewState == CameraPreviewState.PREVIEWING }
+
+            // 1. Explicit user Cancel
+            controller.startAiSceneAnalysis()
+            assertTrue(entered.get().await(3, TimeUnit.SECONDS))
+            controller.cancelAiSceneAnalysis()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.CANCELLED }
+            assertTrue("CancelSignal must fire immediately", observedCancelled.get())
+            Thread.sleep(200L)
+            assertEquals("Cancelled AI must NEVER mutate shootingMode", ShootingMode.AUTO, controller.uiState.value.controlState.shootingMode)
+
+            // 2. Background ON_STOP cancels in-flight AI and blocks late auto-apply
+            entered.set(CountDownLatch(1))
+            release.set(CountDownLatch(1))
+            observedCancelled.set(false)
+            controller.startAiSceneAnalysis()
+            assertTrue(entered.get().await(3, TimeUnit.SECONDS))
+            controller.onForegroundStopped()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.CANCELLED }
+            assertTrue("ON_STOP must fire CancelSignal", observedCancelled.get())
+            Thread.sleep(200L)
+            assertEquals(ShootingMode.AUTO, controller.uiState.value.controlState.shootingMode)
+        } finally {
+            release.get().countDown()
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun i18_cloudModelSettingsUiAndRealAndroidKeystoreEncryptionRoundTrip() {
+        val secretStore = AndroidKeystoreCameraSecretStore(context)
+        val configStore = AiCameraModelConfigStore(context, secretStore)
+        val testSecret = "PAOS_CAMERA_TEST_KEY_AESGCM_03"
+        try {
+            // 1. Real AndroidKeyStore AES-256-GCM encryption + Base URL binding
+            configStore.clearApiKey()
+            val saved = configStore.saveConfig("https://api.example.com/v1/", "gpt-4o-mini", 30, testSecret)
+            assertTrue("Keystore save failed: ${saved.exceptionOrNull()}", saved.isSuccess)
+            assertTrue(configStore.currentConfig().isConfigured)
+
+            val creds = configStore.readCredentialsForRequest()
+            assertNotNull(creds)
+            assertEquals(testSecret, creds!!.apiKey)
+
+            // Raw SharedPreferences MUST NOT contain plaintext API key!
+            val rawSecretPrefs = context.getSharedPreferences("paos_camera_cloud_secrets_v1", Context.MODE_PRIVATE)
+            val allStoredValues = rawSecretPrefs.all.values.joinToString(" ")
+            assertFalse("Plaintext API key must NEVER exist in SharedPreferences", allStoredValues.contains(testSecret))
+
+            // Switching Base URL without supplying a new key MUST clear/invalidate the old bound key!
+            configStore.saveConfig("https://other.example.com/v1", "other-model", 25, null).getOrThrow()
+            assertFalse(configStore.currentConfig().hasApiKey)
+            assertNull(configStore.readCredentialsForRequest())
+
+            // 2. Exercise AiModelSettingsScreen UI (Save + Test Connection + Clear Key)
+            var testInvoked = false
+            composeRule.setContent {
+                val cfg by configStore.configFlow.collectAsState()
+                AiModelSettingsScreen(
+                    config = cfg,
+                    onBack = {},
+                    onSaveConfig = configStore::saveConfig,
+                    onClearApiKey = configStore::clearApiKey,
+                    onTestConnection = { _, model, _, _, cb ->
+                        testInvoked = true
+                        cb(ConnectionTestResult(true, 200, 42L, "Connected to $model"))
+                        CancelSignal()
+                    }
+                )
+            }
+
+            composeRule.onNodeWithTag("screen_ai_model_settings").assertIsDisplayed()
+            composeRule.onNodeWithTag("input_ai_api_key").performScrollTo().performTextInput(testSecret)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("btn_ai_save_config").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            composeRule.waitUntil(5_000L) { configStore.currentConfig().hasApiKey }
+            assertTrue(configStore.currentConfig().hasApiKey)
+            composeRule.onNodeWithTag("text_ai_save_feedback").performScrollTo().assertIsDisplayed()
+
+            composeRule.onNodeWithTag("btn_ai_test_connection").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            assertTrue(testInvoked)
+            composeRule.onNodeWithTag("text_ai_connection_result").performScrollTo().assertIsDisplayed()
+
+            composeRule.onNodeWithTag("btn_ai_clear_key").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) { !configStore.currentConfig().hasApiKey }
+            assertFalse(configStore.currentConfig().hasApiKey)
+        } finally {
+            configStore.clearApiKey()
         }
     }
 }

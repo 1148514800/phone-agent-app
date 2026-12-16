@@ -641,17 +641,30 @@ object CameraControlEngine {
                 }
             }
             ParamControlMode.AUTO -> {
-                if (bounds.supportsTapToFocus && foc.tapPoint != null && unit.activeArraySize != null) {
-                    afRect = CameraCoordinateMapper.imageNormalizedPointToMeteringRect(
-                        imagePoint = foc.tapPoint,
-                        activeArray = unit.activeArraySize,
-                        sensorOrientation = unit.sensorOrientation,
-                        displayRotationDegrees = displayRotationDegrees,
-                        isFrontFacing = unit.lensFacing == "FRONT",
-                        usesControlZoomRatio = usesControlZoomRatio,
-                        zoomRatio = zoomRatio ?: 1.0f,
-                        scalerCropRegion = scalerCropRegion
-                    )
+                if (bounds.supportsTapToFocus && (foc.subjectBox != null || foc.tapPoint != null) && unit.activeArraySize != null) {
+                    afRect = if (foc.subjectBox != null) {
+                        CameraCoordinateMapper.imageNormalizedBoxToMeteringRect(
+                            subjectBox = foc.subjectBox,
+                            activeArray = unit.activeArraySize,
+                            sensorOrientation = unit.sensorOrientation,
+                            displayRotationDegrees = displayRotationDegrees,
+                            isFrontFacing = unit.lensFacing == "FRONT",
+                            usesControlZoomRatio = usesControlZoomRatio,
+                            zoomRatio = zoomRatio ?: 1.0f,
+                            scalerCropRegion = scalerCropRegion
+                        )
+                    } else {
+                        CameraCoordinateMapper.imageNormalizedPointToMeteringRect(
+                            imagePoint = foc.tapPoint!!,
+                            activeArray = unit.activeArraySize,
+                            sensorOrientation = unit.sensorOrientation,
+                            displayRotationDegrees = displayRotationDegrees,
+                            isFrontFacing = unit.lensFacing == "FRONT",
+                            usesControlZoomRatio = usesControlZoomRatio,
+                            zoomRatio = zoomRatio ?: 1.0f,
+                            scalerCropRegion = scalerCropRegion
+                        )
+                    }
                     if (aeMode != Camera2Constants.CONTROL_AE_MODE_OFF && (raw.maxRegionsAe ?: 0) > 0) {
                         aeRect = afRect
                     }
@@ -1070,11 +1083,14 @@ object CameraControlEngine {
         policy: AiPhotographyPolicy,
         unit: CameraUnitReport,
         raw: RawCameraCharacteristics,
-        baselineTelemetry: CaptureResultSnapshot? = null
+        baselineTelemetry: CaptureResultSnapshot? = null,
+        forbidLensAndZoomChanges: Boolean = false,
+        userModifiedSinceStart: Set<String> = emptySet()
     ): AiPolicyApplicationResult {
         var bounds = currentState.activeBounds ?: computeActiveLensBounds(unit, raw, currentState.activePhysicalCameraId)
         val applied = mutableListOf<String>()
         val lockedSkipped = mutableListOf<String>()
+        val userEditedSkipped = mutableListOf<String>()
         val unsupportedSkipped = mutableListOf<String>()
 
         var nextState = currentState.copy(
@@ -1082,46 +1098,54 @@ object CameraControlEngine {
             lastAiRationale = policy.rationale
         )
 
-        // 1. Lens / Zoom preference (re-evaluates active lens bounds IMMEDIATELY so downstream checks respect new lens caps
-        //    without ever unlocking user-LOCKED parameters!)
-        if (policy.preferredLensRole != null) {
-            val match = nextState.availableLensTargets.firstOrNull { it.role == policy.preferredLensRole }
-            if (match != null) {
-                bounds = computeActiveLensBounds(unit, raw, match.expectedPhysicalCameraId)
+        // 1. Lens / Zoom preference (Phase 0.3 forbids AI lens/zoom switching!)
+        if (!forbidLensAndZoomChanges) {
+            if (policy.preferredLensRole != null) {
+                val match = nextState.availableLensTargets.firstOrNull { it.role == policy.preferredLensRole }
+                if (match != null) {
+                    bounds = computeActiveLensBounds(unit, raw, match.expectedPhysicalCameraId)
+                    nextState = nextState.copy(
+                        selectedLensTargetId = match.targetId,
+                        requestedZoomRatio = match.zoomRatio,
+                        activePhysicalCameraId = match.expectedPhysicalCameraId,
+                        activeBounds = bounds
+                    )
+                    applied.add("lens=${match.role.name} (${match.labelZoomText})")
+                } else {
+                    unsupportedSkipped.add("lensRole=${policy.preferredLensRole.name}")
+                }
+            } else if (policy.preferredZoomRatio != null) {
+                val z = policy.preferredZoomRatio.coerceIn(bounds.zoomRatioRange.min, bounds.zoomRatioRange.max)
+                val nearest = nextState.availableLensTargets.minByOrNull { abs(it.zoomRatio - z) }
+                val matchedTarget = nearest?.takeIf { abs(it.zoomRatio - z) <= 0.15f }
+                if (matchedTarget != null) {
+                    bounds = computeActiveLensBounds(unit, raw, matchedTarget.expectedPhysicalCameraId)
+                }
                 nextState = nextState.copy(
-                    selectedLensTargetId = match.targetId,
-                    requestedZoomRatio = match.zoomRatio,
-                    activePhysicalCameraId = match.expectedPhysicalCameraId,
+                    requestedZoomRatio = z,
+                    selectedLensTargetId = matchedTarget?.targetId ?: nextState.selectedLensTargetId,
+                    activePhysicalCameraId = matchedTarget?.expectedPhysicalCameraId ?: nextState.activePhysicalCameraId,
                     activeBounds = bounds
                 )
-                applied.add("lens=${match.role.name} (${match.labelZoomText})")
-            } else {
-                unsupportedSkipped.add("lensRole=${policy.preferredLensRole.name}")
+                applied.add("zoom=${formatZoomBadge(z)}")
             }
-        } else if (policy.preferredZoomRatio != null) {
-            val z = policy.preferredZoomRatio.coerceIn(bounds.zoomRatioRange.min, bounds.zoomRatioRange.max)
-            val nearest = nextState.availableLensTargets.minByOrNull { abs(it.zoomRatio - z) }
-            val matchedTarget = nearest?.takeIf { abs(it.zoomRatio - z) <= 0.15f }
-            if (matchedTarget != null) {
-                bounds = computeActiveLensBounds(unit, raw, matchedTarget.expectedPhysicalCameraId)
-            }
-            nextState = nextState.copy(
-                requestedZoomRatio = z,
-                selectedLensTargetId = matchedTarget?.targetId ?: nextState.selectedLensTargetId,
-                activePhysicalCameraId = matchedTarget?.expectedPhysicalCameraId ?: nextState.activePhysicalCameraId,
-                activeBounds = bounds
-            )
-            applied.add("zoom=${formatZoomBadge(z)}")
+        } else {
+            if (policy.preferredLensRole != null) unsupportedSkipped.add("lensSwitchForbidden")
+            if (policy.preferredZoomRatio != null) unsupportedSkipped.add("zoomChangeForbidden")
         }
 
-        // 2. Exposure & ISO (strictly respect user LOCKED state!)
+        // 2. Exposure & ISO (strictly respect user LOCKED state AND mid-flight user edits!)
         var exp = nextState.exposure
         val shutterLockedByUser = exp.shutterMode == ParamControlMode.LOCKED || exp.aeLocked
         val isoLockedByUser = exp.isoMode == ParamControlMode.LOCKED || exp.aeLocked
+        val shutterEditedByUser = "shutter" in userModifiedSinceStart
+        val isoEditedByUser = "iso" in userModifiedSinceStart
+        val evEditedByUser = "ev" in userModifiedSinceStart
 
         if (policy.preferredShutterNs != null) {
             when {
                 shutterLockedByUser -> lockedSkipped.add("shutter")
+                shutterEditedByUser -> userEditedSkipped.add("shutter")
                 !bounds.supportsManualShutter || bounds.exposureTimeRangeNs == null -> unsupportedSkipped.add("shutter")
                 else -> {
                     val clamped = policy.preferredShutterNs.coerceIn(bounds.exposureTimeRangeNs.min, bounds.exposureTimeRangeNs.max)
@@ -1133,6 +1157,7 @@ object CameraControlEngine {
         if (policy.preferredIso != null) {
             when {
                 isoLockedByUser -> lockedSkipped.add("iso")
+                isoEditedByUser -> userEditedSkipped.add("iso")
                 !bounds.supportsManualIso || bounds.isoSensitivityRange == null -> unsupportedSkipped.add("iso")
                 else -> {
                     val clamped = policy.preferredIso.coerceIn(bounds.isoSensitivityRange.min, bounds.isoSensitivityRange.max)
@@ -1144,6 +1169,8 @@ object CameraControlEngine {
         if (policy.evBiasSteps != null) {
             if (exp.aeLocked || (shutterLockedByUser && isoLockedByUser)) {
                 lockedSkipped.add("evBias")
+            } else if (evEditedByUser) {
+                userEditedSkipped.add("evBias")
             } else if (bounds.aeCompensationRange != null) {
                 val ev = policy.evBiasSteps.coerceIn(bounds.aeCompensationRange.min, bounds.aeCompensationRange.max)
                 exp = exp.copy(evCompensationSteps = ev)
@@ -1156,6 +1183,7 @@ object CameraControlEngine {
             when (policy.exposurePreference) {
                 AiExposurePreference.FREEZE_MOTION -> {
                     if (shutterLockedByUser) lockedSkipped.add("shutter")
+                    else if (shutterEditedByUser) userEditedSkipped.add("shutter")
                     else if (bounds.supportsManualShutter && bounds.exposureTimeRangeNs != null) {
                         val fast = 2_000_000L.coerceIn(bounds.exposureTimeRangeNs.min, bounds.exposureTimeRangeNs.max) // 1/500s
                         exp = exp.copy(shutterMode = ParamControlMode.MANUAL, targetShutterNs = fast)
@@ -1164,6 +1192,7 @@ object CameraControlEngine {
                 }
                 AiExposurePreference.LOW_NOISE -> {
                     if (isoLockedByUser) lockedSkipped.add("iso")
+                    else if (isoEditedByUser) userEditedSkipped.add("iso")
                     else if (bounds.supportsManualIso && bounds.isoSensitivityRange != null) {
                         val lowIso = 100.coerceIn(bounds.isoSensitivityRange.min, bounds.isoSensitivityRange.max)
                         exp = exp.copy(isoMode = ParamControlMode.MANUAL, targetIso = lowIso)
@@ -1172,6 +1201,7 @@ object CameraControlEngine {
                 }
                 AiExposurePreference.LONG_EXPOSURE -> {
                     if (shutterLockedByUser) lockedSkipped.add("shutter")
+                    else if (shutterEditedByUser) userEditedSkipped.add("shutter")
                     else if (bounds.supportsManualShutter && bounds.exposureTimeRangeNs != null) {
                         val slow = 500_000_000L.coerceIn(bounds.exposureTimeRangeNs.min, bounds.exposureTimeRangeNs.max) // 0.5s
                         exp = exp.copy(shutterMode = ParamControlMode.MANUAL, targetShutterNs = slow)
@@ -1180,6 +1210,7 @@ object CameraControlEngine {
                 }
                 AiExposurePreference.BRIGHTER -> {
                     if (exp.aeLocked || (shutterLockedByUser && isoLockedByUser)) lockedSkipped.add("evBias")
+                    else if (evEditedByUser) userEditedSkipped.add("evBias")
                     else if (bounds.aeCompensationRange != null) {
                         val ev = 4.coerceIn(bounds.aeCompensationRange.min, bounds.aeCompensationRange.max)
                         exp = exp.copy(evCompensationSteps = ev)
@@ -1188,6 +1219,7 @@ object CameraControlEngine {
                 }
                 AiExposurePreference.DARKER -> {
                     if (exp.aeLocked || (shutterLockedByUser && isoLockedByUser)) lockedSkipped.add("evBias")
+                    else if (evEditedByUser) userEditedSkipped.add("evBias")
                     else if (bounds.aeCompensationRange != null) {
                         val ev = (-4).coerceIn(bounds.aeCompensationRange.min, bounds.aeCompensationRange.max)
                         exp = exp.copy(evCompensationSteps = ev)
@@ -1195,29 +1227,35 @@ object CameraControlEngine {
                     }
                 }
                 AiExposurePreference.BALANCED -> {
-                    if (!shutterLockedByUser) exp = exp.copy(shutterMode = ParamControlMode.AUTO, targetShutterNs = null)
-                    if (!isoLockedByUser) exp = exp.copy(isoMode = ParamControlMode.AUTO, targetIso = null)
-                    if (!exp.aeLocked) exp = exp.copy(evCompensationSteps = 0)
+                    if (!shutterLockedByUser && !shutterEditedByUser) exp = exp.copy(shutterMode = ParamControlMode.AUTO, targetShutterNs = null)
+                    else if (shutterEditedByUser) userEditedSkipped.add("shutter")
+                    if (!isoLockedByUser && !isoEditedByUser) exp = exp.copy(isoMode = ParamControlMode.AUTO, targetIso = null)
+                    else if (isoEditedByUser) userEditedSkipped.add("iso")
+                    if (!exp.aeLocked && !evEditedByUser) exp = exp.copy(evCompensationSteps = 0)
+                    else if (evEditedByUser) userEditedSkipped.add("evBias")
                     applied.add("exposurePreference=BALANCED")
                 }
             }
         }
         nextState = nextState.copy(exposure = exp)
 
-        // 3. Focus (strictly respect user LOCKED state!)
+        // 3. Focus (strictly respect user LOCKED state AND mid-flight user edits!)
         var foc = nextState.focus
+        val focusEditedByUser = "focus" in userModifiedSinceStart
         if (policy.focusTarget != null) {
             if (foc.mode == ParamControlMode.LOCKED) {
                 lockedSkipped.add("focus")
+            } else if (focusEditedByUser) {
+                userEditedSkipped.add("focus")
             } else {
                 when (policy.focusTarget) {
                     AiFocusTarget.AUTO -> {
-                        foc = foc.copy(mode = ParamControlMode.AUTO, targetFocusDistanceDiopters = null, tapPoint = null)
+                        foc = foc.copy(mode = ParamControlMode.AUTO, targetFocusDistanceDiopters = null, tapPoint = null, subjectBox = null)
                         applied.add("focus=AUTO")
                     }
                     AiFocusTarget.INFINITY -> {
                         if (bounds.supportsManualFocus) {
-                            foc = foc.copy(mode = ParamControlMode.MANUAL, targetFocusDistanceDiopters = 0f, tapPoint = null)
+                            foc = foc.copy(mode = ParamControlMode.MANUAL, targetFocusDistanceDiopters = 0f, tapPoint = null, subjectBox = null)
                             applied.add("focus=INFINITY")
                         } else {
                             unsupportedSkipped.add("focus=INFINITY")
@@ -1228,7 +1266,8 @@ object CameraControlEngine {
                             foc = foc.copy(
                                 mode = ParamControlMode.MANUAL,
                                 targetFocusDistanceDiopters = bounds.minimumFocusDistanceDiopters,
-                                tapPoint = null
+                                tapPoint = null,
+                                subjectBox = null
                             )
                             applied.add("focus=MACRO")
                         } else {
@@ -1238,7 +1277,7 @@ object CameraControlEngine {
                     AiFocusTarget.MANUAL_DIOPTERS -> {
                         if (bounds.supportsManualFocus && policy.preferredFocusDiopters != null) {
                             val d = policy.preferredFocusDiopters.coerceIn(0f, bounds.minimumFocusDistanceDiopters)
-                            foc = foc.copy(mode = ParamControlMode.MANUAL, targetFocusDistanceDiopters = d, tapPoint = null)
+                            foc = foc.copy(mode = ParamControlMode.MANUAL, targetFocusDistanceDiopters = d, tapPoint = null, subjectBox = null)
                             applied.add("focus=${String.format(java.util.Locale.US, "%.2f", d)}D")
                         } else {
                             unsupportedSkipped.add("focus=MANUAL_DIOPTERS")
@@ -1255,9 +1294,10 @@ object CameraControlEngine {
                             foc = foc.copy(
                                 mode = ParamControlMode.AUTO,
                                 tapPoint = resolvedPoint,
+                                subjectBox = policy.focusSubjectBox,
                                 tapTriggerNonce = foc.tapTriggerNonce + 1L
                             )
-                            applied.add("focus=TAP_POINT")
+                            applied.add(if (policy.focusSubjectBox != null) "focus=SUBJECT_BOX" else "focus=TAP_POINT")
                         } else {
                             unsupportedSkipped.add("focus=TAP_POINT")
                         }
@@ -1267,11 +1307,14 @@ object CameraControlEngine {
         }
         nextState = nextState.copy(focus = foc)
 
-        // 4. White Balance (strictly respect user LOCKED state!)
+        // 4. White Balance (strictly respect user LOCKED state AND mid-flight user edits!)
         var wb = nextState.whiteBalance
+        val wbEditedByUser = "whiteBalance" in userModifiedSinceStart
         if (policy.wbStrategy != null) {
             if (wb.mode == ParamControlMode.LOCKED) {
                 lockedSkipped.add("whiteBalance")
+            } else if (wbEditedByUser) {
+                userEditedSkipped.add("whiteBalance")
             } else {
                 when (policy.wbStrategy) {
                     AiWhiteBalanceStrategy.AUTO -> {
@@ -1319,6 +1362,7 @@ object CameraControlEngine {
             updatedState = finalState,
             appliedChanges = applied,
             lockedOverridesSkipped = lockedSkipped,
+            userEditedAfterStartSkipped = userEditedSkipped,
             unsupportedSkipped = unsupportedSkipped
         )
     }

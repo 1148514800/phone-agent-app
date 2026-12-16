@@ -41,7 +41,7 @@ phone-agent-app/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
 │       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.3, zero INTERNET / system calendar perms)
-│       ├── camera/                  # Independent Offline AI Camera APK (com.paos.camera, v0.2.1, Camera2 Pro Controls, Real-Time Exposure Feedback, Unified Coordinate Mapping & Xiaomi 15 Pro Verified, zero INTERNET)
+│       ├── camera/                  # Independent AI Camera APK (com.paos.camera, v0.3.0, Camera2 Pro Controls, Real-Time Exposure Feedback & User-Triggered HTTPS Cloud Multimodal AI Photography)
 │       ├── untrusted-caller/        # Differently signed test APK for negative security tests
 │       └── test-fixtures/           # Same-signed fixture APK for Binder/lifecycle/identity tests
 ├── scripts/                         # Isolated macOS dev environment, desktop.sh, build/test/emulator/e2e scripts
@@ -77,7 +77,7 @@ Built artifacts:
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
-- **AI Camera (`v0.2.1`, `versionCode=3`, offline Camera2 Pro Mode, Closed-Loop Exposure Feedback & Xiaomi 15 Pro Verified)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
+- **AI Camera (`v0.3.0`, `versionCode=4`, Camera2 Pro Mode + User-Triggered HTTPS Cloud Multimodal AI Photography)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
 - **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 

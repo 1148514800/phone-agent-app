@@ -13,11 +13,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -27,16 +29,23 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -48,6 +57,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +76,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +87,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.paos.camera.R
+import com.paos.camera.ai.AiAnalysisState
+import com.paos.camera.ai.AiAnalysisStatus
 import com.paos.camera.capture.CameraPreviewState
 import com.paos.camera.capture.CameraUiState
 import com.paos.camera.control.CameraCoordinateMapper
@@ -105,8 +119,15 @@ fun CameraScreen(
     onCapture: () -> Unit,
     onRetry: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onOpenAiSettings: () -> Unit = {},
     onOpenLanguagePicker: () -> Unit,
     onClearBanner: () -> Unit,
+    onAiIntentChange: (String) -> Unit = {},
+    onStartAiAnalysis: () -> Unit = {},
+    onCancelAiAnalysis: () -> Unit = {},
+    onUndoAi: () -> Unit = {},
+    onConfirmApplyStaleAi: () -> Unit = {},
+    onDismissAiStatus: () -> Unit = {},
     onSetShootingMode: (ShootingMode) -> Unit = {},
     onTapToFocus: (Float, Float) -> Unit = { _, _ -> },
     onShutterNsChange: (Long) -> Unit = {},
@@ -147,6 +168,8 @@ fun CameraScreen(
     }
 
     val selectedCamera = uiState.selectedCamera
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val hasFrontAndRear = remember(uiState.availableCameras) {
         val facings = uiState.availableCameras.map { it.lensFacing }.toSet()
         "BACK" in facings && "FRONT" in facings
@@ -221,6 +244,24 @@ fun CameraScreen(
                             .border(2.dp, Color(0xFFFFD54F), RoundedCornerShape(8.dp))
                             .testTag("focus_reticle")
                     )
+                }
+
+                // AI-identified subject focus region indicator (normalized box)
+                uiState.controlState.focus.subjectBox?.let { box ->
+                    if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
+                        val density = LocalDensity.current
+                        val leftPx = (box.left * viewfinderSize.width).roundToInt()
+                        val topPx = (box.top * viewfinderSize.height).roundToInt()
+                        val wDp = with(density) { ((box.right - box.left) * viewfinderSize.width).coerceAtLeast(36f).toDp() }
+                        val hDp = with(density) { ((box.bottom - box.top) * viewfinderSize.height).coerceAtLeast(36f).toDp() }
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(leftPx, topPx) }
+                                .size(wDp, hDp)
+                                .border(2.dp, Color(0xFF4FC3F7), RoundedCornerShape(8.dp))
+                                .testTag("ai_subject_box_overlay")
+                        )
+                    }
                 }
             }
         }
@@ -347,6 +388,17 @@ fun CameraScreen(
                     }
 
                     IconButton(
+                        onClick = onOpenAiSettings,
+                        modifier = Modifier.testTag("btn_open_ai_settings")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = stringResource(R.string.action_ai_settings),
+                            tint = if (uiState.cloudModelConfig.isConfigured) Color(0xFF81D4FA) else Color.White
+                        )
+                    }
+
+                    IconButton(
                         onClick = onOpenDiagnostics,
                         modifier = Modifier.testTag("btn_open_diagnostics")
                     ) {
@@ -399,20 +451,35 @@ fun CameraScreen(
             }
         }
 
-        // 5. Bottom camera dock: Pro panel (when PRO) + logical lens chips + thumbnail / shutter / flip
+        // 5. Bottom camera dock: AI Photography strip + Pro panel (when PRO) + logical lens chips + thumbnail / shutter / flip
         Surface(
-            color = Color.Black.copy(alpha = 0.72f),
+            color = Color.Black.copy(alpha = 0.74f),
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
+                .imePadding()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (uiState.hasCameraPermission && uiState.previewState != CameraPreviewState.NO_CAMERA) {
+                    AiPhotographyInputBar(
+                        aiState = uiState.aiAnalysis,
+                        canStartAnalysis = uiState.previewState == CameraPreviewState.PREVIEWING,
+                        onIntentChange = onAiIntentChange,
+                        onAnalyze = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            onStartAiAnalysis()
+                        },
+                        onCancel = onCancelAiAnalysis
+                    )
+                }
+
                 if (uiState.controlState.shootingMode == ShootingMode.PRO && uiState.hasCameraPermission) {
                     ProControlPanel(
                         controlState = uiState.controlState,
@@ -563,6 +630,29 @@ fun CameraScreen(
                 }
             }
         }
+
+        // 6. Floating AI Photography Status / Result / Stale Card below top HUD (top z-order so Undo/Restore/Apply are ALWAYS clickable!)
+        if (uiState.hasCameraPermission && uiState.aiAnalysis.status != AiAnalysisStatus.IDLE) {
+            AiPhotographyStatusCard(
+                aiState = uiState.aiAnalysis,
+                isModelConfigured = uiState.cloudModelConfig.isConfigured,
+                liveVerification = uiState.liveVerification,
+                onAnalyze = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    onStartAiAnalysis()
+                },
+                onUndoAi = onUndoAi,
+                onRestoreAuto = onResetAllAuto,
+                onApplyStale = onConfirmApplyStaleAi,
+                onDismissStatus = onDismissAiStatus,
+                onOpenSettings = onOpenAiSettings,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 68.dp, start = 12.dp, end = 12.dp)
+            )
+        }
     }
 
     if (showCaptureDetail && uiState.lastCapturedPhoto != null) {
@@ -571,6 +661,398 @@ fun CameraScreen(
             verification = uiState.lastCaptureVerification,
             onDismiss = { showCaptureDetail = false }
         )
+    }
+}
+
+@Composable
+private fun AiPhotographyStatusCard(
+    aiState: AiAnalysisState,
+    isModelConfigured: Boolean,
+    liveVerification: ControlVerificationSnapshot?,
+    onAnalyze: () -> Unit,
+    onUndoAi: () -> Unit,
+    onRestoreAuto: () -> Unit,
+    onApplyStale: () -> Unit,
+    onDismissStatus: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = when (aiState.status) {
+        AiAnalysisStatus.STALE_AWAITING_CONFIRM -> Color(0xE05D4000)
+        AiAnalysisStatus.FAILED -> Color(0xE06B1717)
+        AiAnalysisStatus.APPLIED -> Color(0xE00D3B4C)
+        else -> Color(0xE01E2630)
+    }
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("card_ai_status")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            when (aiState.status) {
+                AiAnalysisStatus.CAPTURING_FRAME,
+                AiAnalysisStatus.UPLOADING_AND_ANALYZING,
+                AiAnalysisStatus.APPLYING -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color(0xFF4FC3F7),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when (aiState.status) {
+                                AiAnalysisStatus.CAPTURING_FRAME -> stringResource(R.string.ai_status_capturing)
+                                AiAnalysisStatus.UPLOADING_AND_ANALYZING -> stringResource(R.string.ai_status_analyzing)
+                                else -> stringResource(R.string.ai_status_applying)
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                AiAnalysisStatus.APPLIED -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ai_status_applied) +
+                                (aiState.latestStrategy?.primarySubject?.let { " • $it" } ?: ""),
+                            color = Color(0xFF81D4FA),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable(onClick = onDismissStatus)
+                        )
+                    }
+                    aiState.latestStrategy?.rationale?.let { rationale ->
+                        Text(
+                            text = rationale,
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("text_ai_rationale")
+                        )
+                    }
+                    liveVerification?.let { ver ->
+                        Text(
+                            text = "S:${ver.shutter.actualDisplay}(${ver.shutter.status.name}) • " +
+                                "ISO:${ver.iso.actualDisplay}(${ver.iso.status.name}) • " +
+                                "F:${ver.focus.status.name} • WB:${ver.whiteBalance.status.name}",
+                            color = Color(0xFFB3E5FC),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("text_ai_verification")
+                        )
+                    }
+                    val lockedSkipped = aiState.lastApplicationResult?.lockedOverridesSkipped.orEmpty()
+                    if (lockedSkipped.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.ai_locked_preserved, lockedSkipped.joinToString(", ")),
+                            color = Color(0xFFFFD54F),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (aiState.userEditedAfterStartSkipped.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.ai_edited_preserved, aiState.userEditedAfterStartSkipped.joinToString(", ")),
+                            color = Color(0xFFFFD54F),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    aiState.timings?.let { t ->
+                        Text(
+                            text = t.compactSummary(),
+                            color = Color.White.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("text_ai_timings")
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (aiState.canUndoAi) {
+                            Surface(
+                                onClick = onUndoAi,
+                                color = Color.White.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("btn_ai_undo")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.ai_undo_btn), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = onRestoreAuto,
+                            color = Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("btn_ai_restore_auto")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ai_restore_auto_btn),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                AiAnalysisStatus.STALE_AWAITING_CONFIRM -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.testTag("card_ai_stale")
+                    ) {
+                        Icon(Icons.Default.WarningAmber, contentDescription = null, tint = Color(0xFFFFD54F), modifier = Modifier.size(16.dp))
+                        Text(
+                            text = stringResource(R.string.ai_status_stale_title),
+                            color = Color(0xFFFFD54F),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    aiState.sceneValidity?.reason?.let { reason ->
+                        Text(
+                            text = reason,
+                            color = Color.White.copy(alpha = 0.92f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            onClick = onAnalyze,
+                            color = Color(0xFFFFD54F),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("btn_ai_reanalyze")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ai_reanalyze_btn),
+                                color = Color.Black,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = onApplyStale,
+                            color = Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("btn_ai_apply_stale")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ai_apply_anyway_btn),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                AiAnalysisStatus.CANCELLED -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.ai_status_cancelled),
+                            color = Color.White.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("text_ai_error")
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable(onClick = onDismissStatus)
+                        )
+                    }
+                }
+
+                AiAnalysisStatus.FAILED -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "${stringResource(R.string.ai_status_failed)}: ${aiState.errorMessage.orEmpty()}",
+                            color = Color(0xFFFFCDD2),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("text_ai_error")
+                        )
+                        if (!isModelConfigured) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .padding(start = 6.dp)
+                                    .clickable(onClick = onOpenSettings)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.ai_open_settings_hint),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .padding(start = 4.dp)
+                                .size(16.dp)
+                                .clickable(onClick = onDismissStatus)
+                        )
+                    }
+                }
+
+                AiAnalysisStatus.IDLE -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiPhotographyInputBar(
+    aiState: AiAnalysisState,
+    canStartAnalysis: Boolean,
+    onIntentChange: (String) -> Unit,
+    onAnalyze: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .testTag("panel_ai_photography"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            color = Color.White.copy(alpha = 0.12f),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+            modifier = Modifier
+                .weight(1f)
+                .height(36.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp)
+            ) {
+                if (aiState.userIntent.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.ai_intent_placeholder),
+                        color = Color.White.copy(alpha = 0.55f),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = aiState.userIntent,
+                    onValueChange = onIntentChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.labelMedium.copy(color = Color.White),
+                    cursorBrush = SolidColor(Color(0xFF4FC3F7)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_ai_intent")
+                )
+            }
+        }
+
+        if (aiState.isInFlight) {
+            Button(
+                onClick = onCancel,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFD32F2F),
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(18.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .height(38.dp)
+                    .testTag("btn_ai_cancel")
+            ) {
+                Text(
+                    text = stringResource(R.string.ai_cancel_btn),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        } else {
+            Button(
+                onClick = onAnalyze,
+                enabled = canStartAnalysis,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF0288D1),
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(18.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .height(38.dp)
+                    .testTag("btn_ai_analyze")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = stringResource(R.string.ai_analyze_btn),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
     }
 }
 

@@ -2,6 +2,27 @@ package com.paos.camera.capture
 
 import android.graphics.SurfaceTexture
 import com.paos.camera.BuildConfig
+import com.paos.camera.ai.AiAnalysisState
+import com.paos.camera.ai.AiAnalysisStatus
+import com.paos.camera.ai.AiAnalysisTimings
+import com.paos.camera.ai.AiCameraModelConfigRepository
+import com.paos.camera.ai.AiPhotographyPromptBuilder
+import com.paos.camera.ai.AiSceneStrategyResponse
+import com.paos.camera.ai.AiStrategyParserValidator
+import com.paos.camera.ai.CancelSignal
+import com.paos.camera.ai.CapturedAnalysisFrame
+import com.paos.camera.ai.CloudAnalysisRequest
+import com.paos.camera.ai.CloudModelConfig
+import com.paos.camera.ai.CloudModelCredentials
+import com.paos.camera.ai.ConnectionTestResult
+import com.paos.camera.ai.InMemoryAiCameraModelConfigStore
+import com.paos.camera.ai.MultimodalPhotographyProvider
+import com.paos.camera.ai.OpenAiMultimodalPhotographyProvider
+import com.paos.camera.ai.PendingStaleAiStrategy
+import com.paos.camera.ai.SceneFingerprint
+import com.paos.camera.ai.SceneValidityEvaluator
+import com.paos.camera.ai.UserParameterEpochs
+import com.paos.camera.control.AiFocusTarget
 import com.paos.camera.control.AiPhotographyPolicy
 import com.paos.camera.control.AiPolicyApplicationResult
 import com.paos.camera.control.CameraControlEngine
@@ -34,8 +55,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.time.Instant
+import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 
 enum class CameraPreviewState {
     PERMISSION_REQUIRED,
@@ -66,7 +90,9 @@ data class CameraUiState(
     val lastCaptureVerification: ControlVerificationSnapshot? = null,
     val lastStatusBanner: String? = null,
     val lastRequestError: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val cloudModelConfig: CloudModelConfig = CloudModelConfig(),
+    val aiAnalysis: AiAnalysisState = AiAnalysisState()
 ) {
     val selectedCamera: CameraUnitReport?
         get() = availableCameras.firstOrNull { it.cameraId == selectedCameraId }
@@ -86,11 +112,15 @@ class Camera2Controller(
     private val backend: CameraSessionBackend,
     private val photoSaver: PhotoSaver,
     private val appVersion: String = BuildConfig.VERSION_NAME,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val aiModelConfigRepository: AiCameraModelConfigRepository = InMemoryAiCameraModelConfigStore(),
+    private val multimodalProvider: MultimodalPhotographyProvider = OpenAiMultimodalPhotographyProvider()
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
-    private val _uiState = MutableStateFlow(CameraUiState())
+    private val _uiState = MutableStateFlow(
+        CameraUiState(cloudModelConfig = aiModelConfigRepository.currentConfig())
+    )
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
     private data class CaptureExecutionSnapshot(
@@ -104,10 +134,35 @@ class Camera2Controller(
 
     private val sessionGeneration = AtomicLong(0L)
     private val requestVersionCounter = AtomicLong(0L)
+    private val aiAnalysisIdCounter = AtomicLong(0L)
     private val exposureFeedbackSolver = LocalExposureFeedbackSolver()
-    private val feedbackLock = Any()
+
+    /**
+     * Unified serialization lock (Phase 0.3 Section 2):
+     * Strictly serializes ALL user parameter adjustments, local exposure feedback updates,
+     * physical-lens re-clamps, and Cloud AI strategy applications so stale updates can NEVER
+     * overwrite newer user operations.
+     */
+    private val controlMutationLock = Any()
     private val openLock = Any()
+    private val aiLock = Any()
     private val scanInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private var userEpochs = UserParameterEpochs()
+    private var preAiControlSnapshot: CameraControlState? = null
+    private var activeAiCancelSignal: CancelSignal? = null
+    private var activeAiAnalysisId: Long = 0L
+    private var pendingAiVerifyRequestVersion: Long = 0L
+    private var pendingAiApplyStartNano: Long = 0L
+    private var pendingAiAnalysisStartNano: Long = 0L
+
+    init {
+        scope.launch {
+            aiModelConfigRepository.configFlow.collect { cfg ->
+                _uiState.update { it.copy(cloudModelConfig = cfg) }
+            }
+        }
+    }
 
     @Volatile
     private var activeOpenedCameraId: String? = null
@@ -247,6 +302,7 @@ class Camera2Controller(
     }
 
     fun onForegroundStopped() {
+        cancelInFlightAiInternal(markCancelledUi = true, clearPendingStale = true)
         synchronized(openLock) {
             isForeground = false
             activeOpenedCameraId = null
@@ -298,31 +354,38 @@ class Camera2Controller(
         val unit = state.availableCameras.firstOrNull { it.cameraId == cameraId } ?: return
         val raw = rawCharacteristicsById[cameraId] ?: RawCameraCharacteristics(cameraId)
 
+        cancelInFlightAiInternal(markCancelledUi = true, clearPendingStale = true)
         synchronized(openLock) {
             activeOpenedCameraId = null
             activeOpenedSurface = null
             val nextGen = sessionGeneration.incrementAndGet()
             backend.closeSessionAsync(nextGen)
         }
-        lastAutoBaselineTelemetry = null
-        lastAutoWbTransform3x3 = null
-        lastAutoWbGainsRgbg = null
-        resetExposureFeedbackState()
-        val nextControl = buildInitializedControlState(
-            current = state.controlState.copy(requestedZoomRatio = 1.0f, selectedLensTargetId = null, activePhysicalCameraId = null),
-            unit = unit,
-            raw = raw
-        )
-        _uiState.update {
-            it.copy(
-                selectedCameraId = cameraId,
-                controlState = nextControl,
-                resolvedParams = null,
-                liveVerification = null,
-                latestTelemetry = null,
-                errorMessage = null,
-                isCapturing = false
+        synchronized(controlMutationLock) {
+            lastAutoBaselineTelemetry = null
+            lastAutoWbTransform3x3 = null
+            lastAutoWbGainsRgbg = null
+            preAiControlSnapshot = null
+            pendingAiVerifyRequestVersion = 0L
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked(shutter = true, iso = true, ev = true, focus = true, wb = true)
+            val nextControl = buildInitializedControlState(
+                current = _uiState.value.controlState.copy(requestedZoomRatio = 1.0f, selectedLensTargetId = null, activePhysicalCameraId = null),
+                unit = unit,
+                raw = raw
             )
+            _uiState.update {
+                it.copy(
+                    selectedCameraId = cameraId,
+                    controlState = nextControl,
+                    resolvedParams = null,
+                    liveVerification = null,
+                    latestTelemetry = null,
+                    errorMessage = null,
+                    isCapturing = false,
+                    aiAnalysis = it.aiAnalysis.copy(canUndoAi = false, pendingStaleStrategy = null)
+                )
+            }
         }
         openSelectedCameraIfReady()
     }
@@ -344,243 +407,287 @@ class Camera2Controller(
      * Re-evaluates active lens bounds immediately against expected physical lens characteristics!
      */
     fun selectLensTarget(targetId: String) {
-        val state = _uiState.value
-        if (state.isCapturing) return
-        val unit = state.selectedCamera ?: return
-        val raw = rawCharacteristicsById[unit.cameraId] ?: return
-        val target = state.controlState.availableLensTargets.firstOrNull { it.targetId == targetId } ?: return
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            if (state.isCapturing) return
+            val unit = state.selectedCamera ?: return
+            val raw = rawCharacteristicsById[unit.cameraId] ?: return
+            val target = state.controlState.availableLensTargets.firstOrNull { it.targetId == targetId } ?: return
 
-        resetExposureFeedbackState()
-        val nextBounds = CameraControlEngine.computeActiveLensBounds(
-            unit = unit,
-            raw = raw,
-            activePhysicalCameraId = target.expectedPhysicalCameraId
-        )
-        val updated = CameraControlEngine.clampStateToBounds(
-            state.controlState.copy(
-                selectedLensTargetId = target.targetId,
-                requestedZoomRatio = target.zoomRatio,
-                activePhysicalCameraId = target.expectedPhysicalCameraId,
-                activeBounds = nextBounds
-            ),
-            nextBounds
-        )
-        applyControlStateUpdate(updated, triggerTapAf = false)
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked()
+            val nextBounds = CameraControlEngine.computeActiveLensBounds(
+                unit = unit,
+                raw = raw,
+                activePhysicalCameraId = target.expectedPhysicalCameraId
+            )
+            val updated = CameraControlEngine.clampStateToBounds(
+                state.controlState.copy(
+                    selectedLensTargetId = target.targetId,
+                    requestedZoomRatio = target.zoomRatio,
+                    activePhysicalCameraId = target.expectedPhysicalCameraId,
+                    activeBounds = nextBounds
+                ),
+                nextBounds
+            )
+            applyControlStateUpdateLocked(updated, triggerTapAf = false)
+        }
     }
 
     fun setZoomRatio(ratio: Float) {
-        val state = _uiState.value
-        if (state.isCapturing) return
-        val bounds = state.controlState.activeBounds ?: return
-        val clamped = ratio.coerceIn(bounds.zoomRatioRange.min, bounds.zoomRatioRange.max)
-        val nearestTarget = state.controlState.availableLensTargets.minByOrNull { kotlin.math.abs(it.zoomRatio - clamped) }
-        val updated = state.controlState.copy(
-            requestedZoomRatio = clamped,
-            selectedLensTargetId = nearestTarget?.takeIf { kotlin.math.abs(it.zoomRatio - clamped) <= 0.15f }?.targetId
-        )
-        applyControlStateUpdate(updated, triggerTapAf = false)
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            if (state.isCapturing) return
+            val bounds = state.controlState.activeBounds ?: return
+            val clamped = ratio.coerceIn(bounds.zoomRatioRange.min, bounds.zoomRatioRange.max)
+            val nearestTarget = state.controlState.availableLensTargets.minByOrNull { kotlin.math.abs(it.zoomRatio - clamped) }
+            bumpUserEpochsLocked()
+            val updated = state.controlState.copy(
+                requestedZoomRatio = clamped,
+                selectedLensTargetId = nearestTarget?.takeIf { kotlin.math.abs(it.zoomRatio - clamped) <= 0.15f }?.targetId
+            )
+            applyControlStateUpdateLocked(updated, triggerTapAf = false)
+        }
     }
 
-    // === Unified AUTO / PRO Mode & 4-Parameter Controls ===
+    // === Unified AUTO / PRO Mode & 4-Parameter Controls (ALL serialized under controlMutationLock) ===
 
     fun setShootingMode(mode: ShootingMode) {
-        val state = _uiState.value
-        val cur = state.controlState
-        if (cur.shootingMode == mode) return
-        val updated = if (mode == ShootingMode.AUTO) {
-            resetExposureFeedbackState()
-            cur.copy(
-                shootingMode = ShootingMode.AUTO,
-                exposure = cur.exposure.copy(
-                    shutterMode = ParamControlMode.AUTO,
-                    isoMode = ParamControlMode.AUTO,
-                    aeLocked = false,
-                    evCompensationSteps = 0
-                ),
-                focus = cur.focus.copy(mode = ParamControlMode.AUTO, targetFocusDistanceDiopters = null),
-                whiteBalance = cur.whiteBalance.copy(
-                    mode = ParamControlMode.AUTO,
-                    lockSource = WhiteBalanceLockSource.NONE,
-                    preset = WhiteBalancePreset.AUTO
-                ),
-                lastAiRationale = null
-            )
-        } else {
-            // Smooth transition to PRO: keep parameters AUTO initially until user adjusts/locks them,
-            // while pre-seeding reference values from real telemetry so first manual drag has zero jump!
-            val bounds = cur.activeBounds
-            val seededExp = if (bounds != null) {
-                CameraControlEngine.seedManualExposureFromTelemetry(cur.exposure, state.latestTelemetry, bounds)
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val cur = state.controlState
+            if (cur.shootingMode == mode) return
+            val updated = if (mode == ShootingMode.AUTO) {
+                resetExposureFeedbackStateLocked()
+                bumpUserEpochsLocked(shutter = true, iso = true, ev = true, focus = true, wb = true)
+                preAiControlSnapshot = null
+                _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(canUndoAi = false)) }
+                cur.copy(
+                    shootingMode = ShootingMode.AUTO,
+                    exposure = cur.exposure.copy(
+                        shutterMode = ParamControlMode.AUTO,
+                        isoMode = ParamControlMode.AUTO,
+                        aeLocked = false,
+                        evCompensationSteps = 0
+                    ),
+                    focus = cur.focus.copy(mode = ParamControlMode.AUTO, targetFocusDistanceDiopters = null, subjectBox = null),
+                    whiteBalance = cur.whiteBalance.copy(
+                        mode = ParamControlMode.AUTO,
+                        lockSource = WhiteBalanceLockSource.NONE,
+                        preset = WhiteBalancePreset.AUTO
+                    ),
+                    lastAiRationale = null
+                )
             } else {
-                cur.exposure
+                bumpUserEpochsLocked()
+                val bounds = cur.activeBounds
+                val seededExp = if (bounds != null) {
+                    CameraControlEngine.seedManualExposureFromTelemetry(cur.exposure, state.latestTelemetry, bounds)
+                } else {
+                    cur.exposure
+                }
+                val seededWb = CameraControlEngine.seedManualWhiteBalanceFromTelemetry(cur.whiteBalance, state.latestTelemetry)
+                cur.copy(
+                    shootingMode = ShootingMode.PRO,
+                    exposure = seededExp,
+                    whiteBalance = seededWb
+                )
             }
-            val seededWb = CameraControlEngine.seedManualWhiteBalanceFromTelemetry(cur.whiteBalance, state.latestTelemetry)
-            cur.copy(
-                shootingMode = ShootingMode.PRO,
-                exposure = seededExp,
-                whiteBalance = seededWb
-            )
+            applyControlStateUpdateLocked(updated, triggerTapAf = false)
         }
-        applyControlStateUpdate(updated, triggerTapAf = false)
     }
 
     fun setShutterNs(shutterNs: Long) {
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (!bounds.supportsManualShutter) return
-        val range = bounds.exposureTimeRangeNs ?: return
-        val clamped = shutterNs.coerceIn(range.min, range.max)
-        resetExposureFeedbackState()
-        val seeded = CameraControlEngine.seedManualExposureFromTelemetry(state.controlState.exposure, state.latestTelemetry, bounds)
-        val nextMode = if (seeded.shutterMode == ParamControlMode.LOCKED) ParamControlMode.LOCKED else ParamControlMode.MANUAL
-        applyControlStateUpdate(
-            state.controlState.copy(
-                shootingMode = ShootingMode.PRO,
-                exposure = seeded.copy(shutterMode = nextMode, targetShutterNs = clamped, aeLocked = false)
-            ),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (!bounds.supportsManualShutter) return
+            val range = bounds.exposureTimeRangeNs ?: return
+            val clamped = shutterNs.coerceIn(range.min, range.max)
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked(shutter = true)
+            val seeded = CameraControlEngine.seedManualExposureFromTelemetry(state.controlState.exposure, state.latestTelemetry, bounds)
+            val nextMode = if (seeded.shutterMode == ParamControlMode.LOCKED) ParamControlMode.LOCKED else ParamControlMode.MANUAL
+            applyControlStateUpdateLocked(
+                state.controlState.copy(
+                    shootingMode = ShootingMode.PRO,
+                    exposure = seeded.copy(shutterMode = nextMode, targetShutterNs = clamped, aeLocked = false)
+                ),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun setShutterAuto() {
-        resetExposureFeedbackState()
-        val cur = _uiState.value.controlState
-        applyControlStateUpdate(
-            cur.copy(exposure = cur.exposure.copy(shutterMode = ParamControlMode.AUTO, targetShutterNs = null)),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked(shutter = true)
+            val cur = _uiState.value.controlState
+            applyControlStateUpdateLocked(
+                cur.copy(exposure = cur.exposure.copy(shutterMode = ParamControlMode.AUTO, targetShutterNs = null)),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun toggleShutterLock() {
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (!bounds.supportsManualShutter) return
-        resetExposureFeedbackState()
-        val exp = state.controlState.exposure
-        val nextExp = if (exp.shutterMode == ParamControlMode.LOCKED) {
-            exp.copy(shutterMode = ParamControlMode.MANUAL)
-        } else {
-            val seeded = CameraControlEngine.seedManualExposureFromTelemetry(exp, state.latestTelemetry, bounds)
-            seeded.copy(shutterMode = ParamControlMode.LOCKED, aeLocked = false)
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (!bounds.supportsManualShutter) return
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked(shutter = true)
+            val exp = state.controlState.exposure
+            val nextExp = if (exp.shutterMode == ParamControlMode.LOCKED) {
+                exp.copy(shutterMode = ParamControlMode.MANUAL)
+            } else {
+                val seeded = CameraControlEngine.seedManualExposureFromTelemetry(exp, state.latestTelemetry, bounds)
+                seeded.copy(shutterMode = ParamControlMode.LOCKED, aeLocked = false)
+            }
+            applyControlStateUpdateLocked(
+                state.controlState.copy(shootingMode = ShootingMode.PRO, exposure = nextExp),
+                triggerTapAf = false
+            )
         }
-        applyControlStateUpdate(
-            state.controlState.copy(shootingMode = ShootingMode.PRO, exposure = nextExp),
-            triggerTapAf = false
-        )
     }
 
     fun setIso(iso: Int) {
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (!bounds.supportsManualIso) return
-        val range = bounds.isoSensitivityRange ?: return
-        val clamped = iso.coerceIn(range.min, range.max)
-        resetExposureFeedbackState()
-        val seeded = CameraControlEngine.seedManualExposureFromTelemetry(state.controlState.exposure, state.latestTelemetry, bounds)
-        val nextMode = if (seeded.isoMode == ParamControlMode.LOCKED) ParamControlMode.LOCKED else ParamControlMode.MANUAL
-        applyControlStateUpdate(
-            state.controlState.copy(
-                shootingMode = ShootingMode.PRO,
-                exposure = seeded.copy(isoMode = nextMode, targetIso = clamped, aeLocked = false)
-            ),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (!bounds.supportsManualIso) return
+            val range = bounds.isoSensitivityRange ?: return
+            val clamped = iso.coerceIn(range.min, range.max)
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked(iso = true)
+            val seeded = CameraControlEngine.seedManualExposureFromTelemetry(state.controlState.exposure, state.latestTelemetry, bounds)
+            val nextMode = if (seeded.isoMode == ParamControlMode.LOCKED) ParamControlMode.LOCKED else ParamControlMode.MANUAL
+            applyControlStateUpdateLocked(
+                state.controlState.copy(
+                    shootingMode = ShootingMode.PRO,
+                    exposure = seeded.copy(isoMode = nextMode, targetIso = clamped, aeLocked = false)
+                ),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun setIsoAuto() {
-        resetExposureFeedbackState()
-        val cur = _uiState.value.controlState
-        applyControlStateUpdate(
-            cur.copy(exposure = cur.exposure.copy(isoMode = ParamControlMode.AUTO, targetIso = null)),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked(iso = true)
+            val cur = _uiState.value.controlState
+            applyControlStateUpdateLocked(
+                cur.copy(exposure = cur.exposure.copy(isoMode = ParamControlMode.AUTO, targetIso = null)),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun toggleIsoLock() {
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (!bounds.supportsManualIso) return
-        resetExposureFeedbackState()
-        val exp = state.controlState.exposure
-        val nextExp = if (exp.isoMode == ParamControlMode.LOCKED) {
-            exp.copy(isoMode = ParamControlMode.MANUAL)
-        } else {
-            val seeded = CameraControlEngine.seedManualExposureFromTelemetry(exp, state.latestTelemetry, bounds)
-            seeded.copy(isoMode = ParamControlMode.LOCKED, aeLocked = false)
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (!bounds.supportsManualIso) return
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked(iso = true)
+            val exp = state.controlState.exposure
+            val nextExp = if (exp.isoMode == ParamControlMode.LOCKED) {
+                exp.copy(isoMode = ParamControlMode.MANUAL)
+            } else {
+                val seeded = CameraControlEngine.seedManualExposureFromTelemetry(exp, state.latestTelemetry, bounds)
+                seeded.copy(isoMode = ParamControlMode.LOCKED, aeLocked = false)
+            }
+            applyControlStateUpdateLocked(
+                state.controlState.copy(shootingMode = ShootingMode.PRO, exposure = nextExp),
+                triggerTapAf = false
+            )
         }
-        applyControlStateUpdate(
-            state.controlState.copy(shootingMode = ShootingMode.PRO, exposure = nextExp),
-            triggerTapAf = false
-        )
     }
 
     fun setEvCompensationSteps(steps: Int) {
-        val state = _uiState.value
-        val range = state.controlState.activeBounds?.aeCompensationRange ?: return
-        val clamped = steps.coerceIn(range.min, range.max)
-        resetExposureFeedbackState()
-        applyControlStateUpdate(
-            state.controlState.copy(exposure = state.controlState.exposure.copy(evCompensationSteps = clamped)),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val range = state.controlState.activeBounds?.aeCompensationRange ?: return
+            val clamped = steps.coerceIn(range.min, range.max)
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked(ev = true)
+            applyControlStateUpdateLocked(
+                state.controlState.copy(exposure = state.controlState.exposure.copy(evCompensationSteps = clamped)),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun toggleAeLock() {
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (!bounds.supportsAeLock) return
-        val exp = state.controlState.exposure
-        applyControlStateUpdate(
-            state.controlState.copy(
-                shootingMode = ShootingMode.PRO,
-                exposure = exp.copy(aeLocked = !exp.aeLocked)
-            ),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (!bounds.supportsAeLock) return
+            bumpUserEpochsLocked(shutter = true, iso = true, ev = true)
+            val exp = state.controlState.exposure
+            applyControlStateUpdateLocked(
+                state.controlState.copy(
+                    shootingMode = ShootingMode.PRO,
+                    exposure = exp.copy(aeLocked = !exp.aeLocked)
+                ),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun setFocusDistanceDiopters(diopters: Float) {
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (!bounds.supportsManualFocus) return
-        val clamped = diopters.coerceIn(0f, bounds.minimumFocusDistanceDiopters)
-        val nextMode = if (state.controlState.focus.mode == ParamControlMode.LOCKED) ParamControlMode.LOCKED else ParamControlMode.MANUAL
-        applyControlStateUpdate(
-            state.controlState.copy(
-                shootingMode = ShootingMode.PRO,
-                focus = state.controlState.focus.copy(
-                    mode = nextMode,
-                    targetFocusDistanceDiopters = clamped,
-                    tapPoint = null
-                )
-            ),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (!bounds.supportsManualFocus) return
+            val clamped = diopters.coerceIn(0f, bounds.minimumFocusDistanceDiopters)
+            bumpUserEpochsLocked(focus = true)
+            val nextMode = if (state.controlState.focus.mode == ParamControlMode.LOCKED) ParamControlMode.LOCKED else ParamControlMode.MANUAL
+            applyControlStateUpdateLocked(
+                state.controlState.copy(
+                    shootingMode = ShootingMode.PRO,
+                    focus = state.controlState.focus.copy(
+                        mode = nextMode,
+                        targetFocusDistanceDiopters = clamped,
+                        tapPoint = null,
+                        subjectBox = null
+                    )
+                ),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun setFocusAuto() {
-        val cur = _uiState.value.controlState
-        applyControlStateUpdate(
-            cur.copy(focus = cur.focus.copy(mode = ParamControlMode.AUTO, targetFocusDistanceDiopters = null, tapPoint = null)),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            bumpUserEpochsLocked(focus = true)
+            val cur = _uiState.value.controlState
+            applyControlStateUpdateLocked(
+                cur.copy(focus = cur.focus.copy(mode = ParamControlMode.AUTO, targetFocusDistanceDiopters = null, tapPoint = null, subjectBox = null)),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun toggleFocusLock() {
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (!bounds.supportsManualFocus) return
-        val foc = state.controlState.focus
-        val nextFoc = if (foc.mode == ParamControlMode.LOCKED) {
-            foc.copy(mode = ParamControlMode.MANUAL)
-        } else {
-            val seeded = CameraControlEngine.seedManualFocusFromTelemetry(foc, state.latestTelemetry, bounds)
-            seeded.copy(mode = ParamControlMode.LOCKED, tapPoint = null)
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (!bounds.supportsManualFocus) return
+            bumpUserEpochsLocked(focus = true)
+            val foc = state.controlState.focus
+            val nextFoc = if (foc.mode == ParamControlMode.LOCKED) {
+                foc.copy(mode = ParamControlMode.MANUAL)
+            } else {
+                val seeded = CameraControlEngine.seedManualFocusFromTelemetry(foc, state.latestTelemetry, bounds)
+                seeded.copy(mode = ParamControlMode.LOCKED, tapPoint = null, subjectBox = null)
+            }
+            applyControlStateUpdateLocked(
+                state.controlState.copy(shootingMode = ShootingMode.PRO, focus = nextFoc),
+                triggerTapAf = false
+            )
         }
-        applyControlStateUpdate(
-            state.controlState.copy(shootingMode = ShootingMode.PRO, focus = nextFoc),
-            triggerTapAf = false
-        )
     }
 
     fun tapToFocusViewfinder(
@@ -605,183 +712,780 @@ class Camera2Controller(
     }
 
     fun tapToFocus(normalizedX: Float, normalizedY: Float, displayRotationDegrees: Int) {
-        lastDisplayRotationDegrees = displayRotationDegrees
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (!bounds.supportsTapToFocus) return
-        // Do not overwrite user's explicitly LOCKED focus
-        if (state.controlState.focus.mode == ParamControlMode.LOCKED) return
-        val nextFocus = state.controlState.focus.copy(
-            mode = ParamControlMode.AUTO,
-            targetFocusDistanceDiopters = null,
-            tapPoint = NormalizedPoint(normalizedX.coerceIn(0f, 1f), normalizedY.coerceIn(0f, 1f)),
-            tapTriggerNonce = state.controlState.focus.tapTriggerNonce + 1L
-        )
-        applyControlStateUpdate(
-            state.controlState.copy(focus = nextFocus),
-            triggerTapAf = true
-        )
+        synchronized(controlMutationLock) {
+            lastDisplayRotationDegrees = displayRotationDegrees
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (!bounds.supportsTapToFocus) return
+            if (state.controlState.focus.mode == ParamControlMode.LOCKED) return
+            bumpUserEpochsLocked(focus = true)
+            val nextFocus = state.controlState.focus.copy(
+                mode = ParamControlMode.AUTO,
+                targetFocusDistanceDiopters = null,
+                tapPoint = NormalizedPoint(normalizedX.coerceIn(0f, 1f), normalizedY.coerceIn(0f, 1f)),
+                subjectBox = null,
+                tapTriggerNonce = state.controlState.focus.tapTriggerNonce + 1L
+            )
+            applyControlStateUpdateLocked(
+                state.controlState.copy(focus = nextFocus),
+                triggerTapAf = true
+            )
+        }
     }
 
     fun setWhiteBalancePreset(preset: WhiteBalancePreset) {
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (preset !in bounds.supportedAwbPresets) return
-        applyControlStateUpdate(
-            state.controlState.copy(
-                shootingMode = ShootingMode.PRO,
-                whiteBalance = state.controlState.whiteBalance.copy(
-                    mode = ParamControlMode.AUTO,
-                    lockSource = WhiteBalanceLockSource.NONE,
-                    preset = preset,
-                    targetApproximateKelvin = null
-                )
-            ),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (preset !in bounds.supportedAwbPresets) return
+            bumpUserEpochsLocked(wb = true)
+            applyControlStateUpdateLocked(
+                state.controlState.copy(
+                    shootingMode = ShootingMode.PRO,
+                    whiteBalance = state.controlState.whiteBalance.copy(
+                        mode = ParamControlMode.AUTO,
+                        lockSource = WhiteBalanceLockSource.NONE,
+                        preset = preset,
+                        targetApproximateKelvin = null
+                    )
+                ),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun setWhiteBalanceApproximateKelvin(kelvin: Int) {
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (!bounds.supportsManualWhiteBalance) return
-        val clampedK = kelvin.coerceIn(2500, 8500)
-        val gains = CameraControlEngine.approximateKelvinToRgbgGains(clampedK)
-        val wasLocked = state.controlState.whiteBalance.mode == ParamControlMode.LOCKED
-        val nextMode = if (wasLocked) ParamControlMode.LOCKED else ParamControlMode.MANUAL
-        val nextLockSource = if (wasLocked) WhiteBalanceLockSource.MANUAL_CC else WhiteBalanceLockSource.NONE
-        val hardwareCcm = state.controlState.whiteBalance.targetTransform3x3
-            ?: lastAutoWbTransform3x3
-            ?: state.latestTelemetry?.colorCorrectionTransform3x3
-        applyControlStateUpdate(
-            state.controlState.copy(
-                shootingMode = ShootingMode.PRO,
-                whiteBalance = state.controlState.whiteBalance.copy(
-                    mode = nextMode,
-                    lockSource = nextLockSource,
-                    preset = WhiteBalancePreset.AUTO,
-                    targetApproximateKelvin = clampedK,
-                    targetGainsRgbg = gains,
-                    targetTransform3x3 = hardwareCcm
-                )
-            ),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (!bounds.supportsManualWhiteBalance) return
+            bumpUserEpochsLocked(wb = true)
+            val clampedK = kelvin.coerceIn(2500, 8500)
+            val gains = CameraControlEngine.approximateKelvinToRgbgGains(clampedK)
+            val wasLocked = state.controlState.whiteBalance.mode == ParamControlMode.LOCKED
+            val nextMode = if (wasLocked) ParamControlMode.LOCKED else ParamControlMode.MANUAL
+            val nextLockSource = if (wasLocked) WhiteBalanceLockSource.MANUAL_CC else WhiteBalanceLockSource.NONE
+            val hardwareCcm = state.controlState.whiteBalance.targetTransform3x3
+                ?: lastAutoWbTransform3x3
+                ?: state.latestTelemetry?.colorCorrectionTransform3x3
+            applyControlStateUpdateLocked(
+                state.controlState.copy(
+                    shootingMode = ShootingMode.PRO,
+                    whiteBalance = state.controlState.whiteBalance.copy(
+                        mode = nextMode,
+                        lockSource = nextLockSource,
+                        preset = WhiteBalancePreset.AUTO,
+                        targetApproximateKelvin = clampedK,
+                        targetGainsRgbg = gains,
+                        targetTransform3x3 = hardwareCcm
+                    )
+                ),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun setWhiteBalanceAuto() {
-        val cur = _uiState.value.controlState
-        applyControlStateUpdate(
-            cur.copy(
-                whiteBalance = cur.whiteBalance.copy(
-                    mode = ParamControlMode.AUTO,
-                    lockSource = WhiteBalanceLockSource.NONE,
-                    preset = WhiteBalancePreset.AUTO,
-                    targetApproximateKelvin = null
-                )
-            ),
-            triggerTapAf = false
-        )
+        synchronized(controlMutationLock) {
+            bumpUserEpochsLocked(wb = true)
+            val cur = _uiState.value.controlState
+            applyControlStateUpdateLocked(
+                cur.copy(
+                    whiteBalance = cur.whiteBalance.copy(
+                        mode = ParamControlMode.AUTO,
+                        lockSource = WhiteBalanceLockSource.NONE,
+                        preset = WhiteBalancePreset.AUTO,
+                        targetApproximateKelvin = null
+                    )
+                ),
+                triggerTapAf = false
+            )
+        }
     }
 
     fun toggleWhiteBalanceLock() {
-        val state = _uiState.value
-        val bounds = state.controlState.activeBounds ?: return
-        if (!bounds.supportsAwbLock && !bounds.supportsManualWhiteBalance) return
-        val wb = state.controlState.whiteBalance
-        val nextWb = if (wb.mode == ParamControlMode.LOCKED) {
-            // Unlock cleanly back to its pre-lock mode without losing manual Kelvin/gains!
-            when (wb.lockSource) {
-                WhiteBalanceLockSource.MANUAL_CC -> wb.copy(
-                    mode = ParamControlMode.MANUAL,
-                    lockSource = WhiteBalanceLockSource.NONE
-                )
-                WhiteBalanceLockSource.PRESET -> wb.copy(
-                    mode = ParamControlMode.AUTO,
-                    lockSource = WhiteBalanceLockSource.NONE
-                )
-                WhiteBalanceLockSource.AUTO_AWB, WhiteBalanceLockSource.NONE -> wb.copy(
-                    mode = ParamControlMode.AUTO,
-                    lockSource = WhiteBalanceLockSource.NONE
-                )
-            }
-        } else {
-            // Strictly distinguish AUTO AWB lock vs. MANUAL color-correction lock vs. PRESET lock!
-            when {
-                wb.mode == ParamControlMode.MANUAL -> {
-                    val seeded = CameraControlEngine.seedManualWhiteBalanceFromTelemetry(wb, state.latestTelemetry)
-                    seeded.copy(
-                        mode = ParamControlMode.LOCKED,
-                        lockSource = WhiteBalanceLockSource.MANUAL_CC,
-                        targetTransform3x3 = seeded.targetTransform3x3 ?: lastAutoWbTransform3x3
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val bounds = state.controlState.activeBounds ?: return
+            if (!bounds.supportsAwbLock && !bounds.supportsManualWhiteBalance) return
+            bumpUserEpochsLocked(wb = true)
+            val wb = state.controlState.whiteBalance
+            val nextWb = if (wb.mode == ParamControlMode.LOCKED) {
+                when (wb.lockSource) {
+                    WhiteBalanceLockSource.MANUAL_CC -> wb.copy(
+                        mode = ParamControlMode.MANUAL,
+                        lockSource = WhiteBalanceLockSource.NONE
+                    )
+                    WhiteBalanceLockSource.PRESET -> wb.copy(
+                        mode = ParamControlMode.AUTO,
+                        lockSource = WhiteBalanceLockSource.NONE
+                    )
+                    WhiteBalanceLockSource.AUTO_AWB, WhiteBalanceLockSource.NONE -> wb.copy(
+                        mode = ParamControlMode.AUTO,
+                        lockSource = WhiteBalanceLockSource.NONE
                     )
                 }
-                wb.preset != WhiteBalancePreset.AUTO -> wb.copy(
-                    mode = ParamControlMode.LOCKED,
-                    lockSource = WhiteBalanceLockSource.PRESET
-                )
-                else -> wb.copy(
-                    mode = ParamControlMode.LOCKED,
-                    lockSource = WhiteBalanceLockSource.AUTO_AWB,
-                    targetGainsRgbg = lastAutoWbGainsRgbg ?: state.latestTelemetry?.colorCorrectionGainsRgbg ?: wb.targetGainsRgbg,
-                    targetTransform3x3 = lastAutoWbTransform3x3 ?: state.latestTelemetry?.colorCorrectionTransform3x3 ?: wb.targetTransform3x3
-                )
+            } else {
+                when {
+                    wb.mode == ParamControlMode.MANUAL -> {
+                        val seeded = CameraControlEngine.seedManualWhiteBalanceFromTelemetry(wb, state.latestTelemetry)
+                        seeded.copy(
+                            mode = ParamControlMode.LOCKED,
+                            lockSource = WhiteBalanceLockSource.MANUAL_CC,
+                            targetTransform3x3 = seeded.targetTransform3x3 ?: lastAutoWbTransform3x3
+                        )
+                    }
+                    wb.preset != WhiteBalancePreset.AUTO -> wb.copy(
+                        mode = ParamControlMode.LOCKED,
+                        lockSource = WhiteBalanceLockSource.PRESET
+                    )
+                    else -> wb.copy(
+                        mode = ParamControlMode.LOCKED,
+                        lockSource = WhiteBalanceLockSource.AUTO_AWB,
+                        targetGainsRgbg = lastAutoWbGainsRgbg ?: state.latestTelemetry?.colorCorrectionGainsRgbg ?: wb.targetGainsRgbg,
+                        targetTransform3x3 = lastAutoWbTransform3x3 ?: state.latestTelemetry?.colorCorrectionTransform3x3 ?: wb.targetTransform3x3
+                    )
+                }
             }
+            applyControlStateUpdateLocked(
+                state.controlState.copy(shootingMode = ShootingMode.PRO, whiteBalance = nextWb),
+                triggerTapAf = false
+            )
         }
-        applyControlStateUpdate(
-            state.controlState.copy(shootingMode = ShootingMode.PRO, whiteBalance = nextWb),
-            triggerTapAf = false
-        )
     }
 
     /** One-tap restore all 4 parameters (Exposure/ISO, Focus, WB, EV) back to AUTO while staying in current mode. */
     fun resetAllParametersToAuto() {
-        resetExposureFeedbackState()
-        val cur = _uiState.value.controlState
-        applyControlStateUpdate(
-            cur.copy(
-                exposure = cur.exposure.copy(
-                    shutterMode = ParamControlMode.AUTO,
-                    targetShutterNs = null,
-                    isoMode = ParamControlMode.AUTO,
-                    targetIso = null,
-                    evCompensationSteps = 0,
-                    aeLocked = false
+        synchronized(controlMutationLock) {
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked(shutter = true, iso = true, ev = true, focus = true, wb = true)
+            preAiControlSnapshot = null
+            pendingAiVerifyRequestVersion = 0L
+            val cur = _uiState.value.controlState
+            applyControlStateUpdateLocked(
+                cur.copy(
+                    exposure = cur.exposure.copy(
+                        shutterMode = ParamControlMode.AUTO,
+                        targetShutterNs = null,
+                        isoMode = ParamControlMode.AUTO,
+                        targetIso = null,
+                        evCompensationSteps = 0,
+                        aeLocked = false
+                    ),
+                    focus = cur.focus.copy(
+                        mode = ParamControlMode.AUTO,
+                        targetFocusDistanceDiopters = null,
+                        tapPoint = null,
+                        subjectBox = null
+                    ),
+                    whiteBalance = cur.whiteBalance.copy(
+                        mode = ParamControlMode.AUTO,
+                        lockSource = WhiteBalanceLockSource.NONE,
+                        preset = WhiteBalancePreset.AUTO,
+                        targetApproximateKelvin = null
+                    ),
+                    lastAiRationale = null
                 ),
-                focus = cur.focus.copy(
-                    mode = ParamControlMode.AUTO,
-                    targetFocusDistanceDiopters = null,
-                    tapPoint = null
-                ),
-                whiteBalance = cur.whiteBalance.copy(
-                    mode = ParamControlMode.AUTO,
-                    lockSource = WhiteBalanceLockSource.NONE,
-                    preset = WhiteBalancePreset.AUTO,
-                    targetApproximateKelvin = null
-                ),
-                lastAiRationale = null
-            ),
-            triggerTapAf = false
+                triggerTapAf = false
+            )
+            _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(canUndoAi = false, pendingStaleStrategy = null)) }
+        }
+    }
+
+    /**
+     * Phase 0.2/0.3 unified structured AI policy entry point (serialized under [controlMutationLock]).
+     * Validates against live active lens bounds and strictly respects all user-LOCKED parameters.
+     */
+    fun applyAiPhotographyPolicy(
+        policy: AiPhotographyPolicy,
+        forbidLensAndZoomChanges: Boolean = false
+    ): AiPolicyApplicationResult? {
+        synchronized(controlMutationLock) {
+            val state = _uiState.value
+            val unit = state.selectedCamera ?: return null
+            val raw = rawCharacteristicsById[unit.cameraId] ?: return null
+            val preSnapshot = state.controlState
+            val res = CameraControlEngine.applyAiPolicy(
+                currentState = preSnapshot,
+                policy = policy,
+                unit = unit,
+                raw = raw,
+                baselineTelemetry = lastAutoBaselineTelemetry ?: state.latestTelemetry,
+                forbidLensAndZoomChanges = forbidLensAndZoomChanges
+            )
+            preAiControlSnapshot = preSnapshot
+            resetExposureFeedbackStateLocked()
+            applyControlStateUpdateLocked(
+                res.updatedState,
+                triggerTapAf = policy.focusTarget == AiFocusTarget.TAP_POINT && "focus" !in res.lockedOverridesSkipped
+            )
+            _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(canUndoAi = true)) }
+            return res
+        }
+    }
+
+    // === Phase 0.3: Cloud Multimodal Model Settings & Active Single-Frame AI Photography ===
+
+    fun saveCloudModelConfig(
+        baseUrl: String,
+        modelName: String,
+        timeoutSeconds: Int,
+        newApiKey: String? = null
+    ): Result<CloudModelConfig> {
+        val result = aiModelConfigRepository.saveConfig(baseUrl, modelName, timeoutSeconds, newApiKey)
+        result.onSuccess { cfg ->
+            _uiState.update { it.copy(cloudModelConfig = cfg) }
+        }
+        return result
+    }
+
+    fun clearCloudApiKey(): Result<CloudModelConfig> {
+        val result = aiModelConfigRepository.clearApiKey()
+        result.onSuccess { cfg ->
+            _uiState.update { it.copy(cloudModelConfig = cfg) }
+        }
+        return result
+    }
+
+    fun testCloudModelConnection(
+        baseUrl: String,
+        modelName: String,
+        timeoutSeconds: Int,
+        apiKeyOverride: String?,
+        onResult: (ConnectionTestResult) -> Unit
+    ): CancelSignal {
+        val signal = CancelSignal()
+        scope.launch {
+            val normalizedUrl = OpenAiMultimodalPhotographyProvider.normalizeBaseUrl(baseUrl)
+            val resolvedKey = apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() }
+                ?: aiModelConfigRepository.readCredentialsForRequest()
+                    ?.takeIf { it.baseUrl == normalizedUrl }
+                    ?.apiKey
+            if (normalizedUrl == null) {
+                onResult(ConnectionTestResult(success = false, message = "Base URL is required."))
+                return@launch
+            }
+            if (modelName.trim().isEmpty()) {
+                onResult(ConnectionTestResult(success = false, message = "Model name is required."))
+                return@launch
+            }
+            if (resolvedKey.isNullOrBlank()) {
+                onResult(ConnectionTestResult(success = false, message = "API key is required."))
+                return@launch
+            }
+            val creds = CloudModelCredentials(
+                baseUrl = normalizedUrl,
+                modelName = modelName.trim(),
+                apiKey = resolvedKey,
+                timeoutSeconds = timeoutSeconds.coerceIn(
+                    CloudModelConfig.MIN_TIMEOUT_SECONDS,
+                    CloudModelConfig.MAX_TIMEOUT_SECONDS
+                )
+            )
+            val res = multimodalProvider.testConnection(creds, signal)
+            onResult(res)
+        }
+        return signal
+    }
+
+    fun updateAiUserIntent(intent: String) {
+        val trimmed = intent.take(AiPhotographyPromptBuilder.MAX_INTENT_LENGTH)
+        _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(userIntent = trimmed)) }
+    }
+
+    fun dismissAiResult() {
+        _uiState.update { prev ->
+            if (prev.aiAnalysis.isInFlight) prev
+            else prev.copy(
+                aiAnalysis = prev.aiAnalysis.copy(
+                    status = AiAnalysisStatus.IDLE,
+                    pendingStaleStrategy = null,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    /**
+     * Explicit user-triggered single-frame AI Photography analysis (Phase 0.3 Sections 4–9).
+     * Strictly single-flight: cancels any prior in-flight request; NEVER triggers automatically;
+     * NEVER blocks normal viewfinder or still photo shutter!
+     */
+    fun startAiSceneAnalysis() {
+        val snapshotState = _uiState.value
+        if (!snapshotState.hasCameraPermission || !isForeground || snapshotState.previewState != CameraPreviewState.PREVIEWING) {
+            _uiState.update {
+                it.copy(
+                    aiAnalysis = it.aiAnalysis.copy(
+                        status = AiAnalysisStatus.FAILED,
+                        errorMessage = "Camera preview is not active."
+                    )
+                )
+            }
+            return
+        }
+        val cam = snapshotState.selectedCamera ?: return
+        val credentials = aiModelConfigRepository.readCredentialsForRequest()
+        if (credentials == null) {
+            _uiState.update {
+                it.copy(
+                    aiAnalysis = it.aiAnalysis.copy(
+                        status = AiAnalysisStatus.FAILED,
+                        errorMessage = "Cloud AI model is not configured. Open Model Settings first."
+                    )
+                )
+            }
+            return
+        }
+
+        val analysisId = aiAnalysisIdCounter.incrementAndGet()
+        val cancelSignal = CancelSignal()
+        val myGen = sessionGeneration.get()
+        val startedEpochs = synchronized(controlMutationLock) { userEpochs }
+        val userIntent = snapshotState.aiAnalysis.userIntent
+        val startControlState = snapshotState.controlState
+        val startTelemetry = snapshotState.latestTelemetry
+        val startDisplayRot = lastDisplayRotationDegrees
+        val totalStartNano = System.nanoTime()
+
+        synchronized(aiLock) {
+            activeAiCancelSignal?.cancel()
+            activeAiCancelSignal = cancelSignal
+            activeAiAnalysisId = analysisId
+        }
+
+        _uiState.update { prev ->
+            prev.copy(
+                aiAnalysis = prev.aiAnalysis.copy(
+                    status = AiAnalysisStatus.CAPTURING_FRAME,
+                    analysisId = analysisId,
+                    errorMessage = null,
+                    sceneValidity = null,
+                    pendingStaleStrategy = null
+                )
+            )
+        }
+
+        scope.launch {
+            try {
+                // Stage 1 & 2: Capture single full-frame preview-resolution upright JPEG + 16x12 fingerprint in memory
+                val frameResult = suspendCancellableCoroutine<Result<CapturedAnalysisFrame>> { cont ->
+                    val unregister = cancelSignal.registerHook {
+                        if (cont.isActive) {
+                            cont.resume(Result.failure(CancellationException("AI analysis cancelled during frame capture.")))
+                        }
+                    }
+                    backend.captureAnalysisFrame(
+                        sessionGeneration = myGen,
+                        sensorOrientation = cam.sensorOrientation,
+                        displayRotationDegrees = startDisplayRot,
+                        isFrontFacing = cam.lensFacing == "FRONT",
+                        zoomRatio = startControlState.requestedZoomRatio,
+                        activePhysicalCameraId = startControlState.activePhysicalCameraId,
+                        latestTelemetry = startTelemetry
+                    ) { res ->
+                        unregister()
+                        if (cont.isActive) cont.resume(res)
+                    }
+                }
+
+                if (cancelSignal.isCancelled || !isAnalysisStillCurrent(analysisId, myGen)) {
+                    markAiCancelledIfCurrent(analysisId)
+                    return@launch
+                }
+
+                val capturedFrame = frameResult.getOrElse { err ->
+                    failAiIfCurrent(analysisId, err.message ?: "Failed to capture preview frame.")
+                    return@launch
+                }
+
+                // Update UI to UPLOADING_AND_ANALYZING (frame memory ready; viewfinder & shutter stay fully interactive!)
+                _uiState.update { prev ->
+                    if (prev.aiAnalysis.analysisId != analysisId) return@update prev
+                    prev.copy(
+                        aiAnalysis = prev.aiAnalysis.copy(
+                            status = AiAnalysisStatus.UPLOADING_AND_ANALYZING,
+                            uploadedByteCount = capturedFrame.byteCount,
+                            uploadedDimensions = "${capturedFrame.imageWidth}x${capturedFrame.imageHeight}",
+                            timings = AiAnalysisTimings(
+                                frameCaptureMs = capturedFrame.frameCaptureMs,
+                                imageProcessingMs = capturedFrame.imageProcessingMs
+                            )
+                        )
+                    )
+                }
+
+                // Stage 3 & 4: Build structured multimodal request and upload ONCE (ZERO auto-retry!)
+                val systemPrompt = AiPhotographyPromptBuilder.buildSystemPrompt()
+                val userContext = AiPhotographyPromptBuilder.buildUserContextText(
+                    userIntent = userIntent,
+                    controlState = startControlState,
+                    telemetry = capturedFrame.telemetrySnapshot ?: startTelemetry,
+                    bounds = startControlState.activeBounds,
+                    cameraId = capturedFrame.cameraId,
+                    activePhysicalCameraId = capturedFrame.activePhysicalCameraId,
+                    zoomRatio = capturedFrame.zoomRatio,
+                    imageWidth = capturedFrame.imageWidth,
+                    imageHeight = capturedFrame.imageHeight
+                )
+                val cloudResult = multimodalProvider.analyzeScene(
+                    request = CloudAnalysisRequest(
+                        credentials = credentials,
+                        systemPrompt = systemPrompt,
+                        userContextText = userContext,
+                        jpegBytes = capturedFrame.jpegBytes
+                    ),
+                    cancelSignal = cancelSignal
+                )
+
+                if (cancelSignal.isCancelled || !isAnalysisStillCurrent(analysisId, myGen)) {
+                    markAiCancelledIfCurrent(analysisId)
+                    return@launch
+                }
+
+                val rawCloud = cloudResult.getOrElse { err ->
+                    if (err is CancellationException || cancelSignal.isCancelled) {
+                        markAiCancelledIfCurrent(analysisId)
+                    } else {
+                        failAiIfCurrent(analysisId, err.message ?: "Cloud AI request failed.")
+                    }
+                    return@launch
+                }
+
+                // Stage 5: Strictly parse & validate JSON strategy against hardware bounds & safety rules
+                val tParseStart = System.nanoTime()
+                val liveBounds = _uiState.value.controlState.activeBounds ?: startControlState.activeBounds
+                val parsedStrategy = AiStrategyParserValidator.parseAndValidate(rawCloud.rawModelText, liveBounds)
+                val parseMs = ((System.nanoTime() - tParseStart) / 1_000_000L).coerceAtLeast(0L)
+
+                val strategy = parsedStrategy.getOrElse { err ->
+                    failAiIfCurrent(analysisId, err.message ?: "Invalid AI strategy response.")
+                    return@launch
+                }
+
+                if (cancelSignal.isCancelled || !isAnalysisStillCurrent(analysisId, myGen)) {
+                    markAiCancelledIfCurrent(analysisId)
+                    return@launch
+                }
+
+                // Stage 6 (Pre-Apply Scene Validity): Grab fresh <1ms live 16x12 fingerprint & verify scene consistency!
+                val liveFingerprint = suspendCancellableCoroutine<SceneFingerprint?> { cont ->
+                    val unregister = cancelSignal.registerHook {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                    backend.captureLiveSceneFingerprint(
+                        sessionGeneration = myGen,
+                        sensorOrientation = cam.sensorOrientation,
+                        displayRotationDegrees = lastDisplayRotationDegrees,
+                        isFrontFacing = cam.lensFacing == "FRONT"
+                    ) { fp ->
+                        unregister()
+                        if (cont.isActive) cont.resume(fp)
+                    }
+                }
+
+                if (cancelSignal.isCancelled || !isAnalysisStillCurrent(analysisId, myGen)) {
+                    markAiCancelledIfCurrent(analysisId)
+                    return@launch
+                }
+
+                val stateNow = _uiState.value
+                val validity = SceneValidityEvaluator.evaluate(
+                    captured = capturedFrame,
+                    currentSessionGeneration = sessionGeneration.get(),
+                    currentCameraId = stateNow.selectedCameraId,
+                    currentPhysicalCameraId = stateNow.controlState.activePhysicalCameraId,
+                    currentZoomRatio = stateNow.controlState.requestedZoomRatio,
+                    currentDisplayRotationDegrees = lastDisplayRotationDegrees,
+                    liveFingerprint = liveFingerprint,
+                    nowMs = System.currentTimeMillis()
+                )
+
+                val preApplyTotalMs = ((System.nanoTime() - totalStartNano) / 1_000_000L).coerceAtLeast(0L)
+                val partialTimings = AiAnalysisTimings(
+                    frameCaptureMs = capturedFrame.frameCaptureMs,
+                    imageProcessingMs = capturedFrame.imageProcessingMs,
+                    uploadAndNetworkMs = rawCloud.uploadAndNetworkMs,
+                    cloudResponseMs = rawCloud.cloudResponseMs,
+                    strategyParseMs = parseMs,
+                    parameterApplyVerifyMs = null,
+                    totalEndToEndMs = preApplyTotalMs
+                )
+
+                if (!validity.isValid) {
+                    // Scene/lens/zoom/orientation/time changed -> DO NOT auto-apply; ask user to Re-analyze or Apply Anyway!
+                    val pendingStale = PendingStaleAiStrategy(
+                        analysisId = analysisId,
+                        sessionGeneration = myGen,
+                        cameraId = capturedFrame.cameraId,
+                        startedAtUserEpochs = startedEpochs,
+                        strategy = strategy,
+                        timings = partialTimings,
+                        validity = validity
+                    )
+                    _uiState.update { prev ->
+                        if (prev.aiAnalysis.analysisId != analysisId) return@update prev
+                        prev.copy(
+                            aiAnalysis = prev.aiAnalysis.copy(
+                                status = AiAnalysisStatus.STALE_AWAITING_CONFIRM,
+                                latestStrategy = strategy,
+                                timings = partialTimings,
+                                sceneValidity = validity,
+                                pendingStaleStrategy = pendingStale,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                // Stage 7: Scene valid -> auto-apply immediately under unified controlMutationLock!
+                applyValidatedCloudStrategy(
+                    analysisId = analysisId,
+                    expectedSessionGen = myGen,
+                    startedAtEpochs = startedEpochs,
+                    strategy = strategy,
+                    partialTimings = partialTimings,
+                    validity = validity,
+                    totalStartNano = totalStartNano
+                )
+            } catch (ce: CancellationException) {
+                markAiCancelledIfCurrent(analysisId)
+            } catch (t: Throwable) {
+                failAiIfCurrent(analysisId, t.message ?: "Unexpected AI photography error.")
+            } finally {
+                synchronized(aiLock) {
+                    if (activeAiAnalysisId == analysisId && activeAiCancelSignal === cancelSignal) {
+                        activeAiCancelSignal = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelAiSceneAnalysis() {
+        cancelInFlightAiInternal(markCancelledUi = true, clearPendingStale = true)
+    }
+
+    /**
+     * Explicit user confirmation to apply a strategy that was flagged STALE due to scene/framing drift.
+     * Still enforces strict user locks, mid-flight user edits, and forbidden lens/zoom rules!
+     */
+    fun confirmApplyStaleAiStrategy() {
+        val pending = _uiState.value.aiAnalysis.pendingStaleStrategy ?: return
+        val curGen = sessionGeneration.get()
+        if (!isForeground || curGen != pending.sessionGeneration || _uiState.value.selectedCameraId != pending.cameraId) {
+            _uiState.update {
+                it.copy(
+                    aiAnalysis = it.aiAnalysis.copy(
+                        status = AiAnalysisStatus.FAILED,
+                        pendingStaleStrategy = null,
+                        errorMessage = "Camera session changed; please re-analyze."
+                    )
+                )
+            }
+            return
+        }
+        applyValidatedCloudStrategy(
+            analysisId = pending.analysisId,
+            expectedSessionGen = curGen,
+            startedAtEpochs = pending.startedAtUserEpochs,
+            strategy = pending.strategy,
+            partialTimings = pending.timings,
+            validity = pending.validity,
+            totalStartNano = System.nanoTime() - (pending.timings.totalEndToEndMs * 1_000_000L)
         )
     }
 
     /**
-     * Section 10: Reserved unified structured AI policy interface.
-     * Validates against live active lens bounds and strictly respects all user-LOCKED parameters.
+     * One-tap Undo of the most recent AI parameter adjustment, restoring the exact pre-AI [CameraControlState].
      */
-    fun applyAiPhotographyPolicy(policy: AiPhotographyPolicy): AiPolicyApplicationResult? {
-        val state = _uiState.value
-        val unit = state.selectedCamera ?: return null
-        val raw = rawCharacteristicsById[unit.cameraId] ?: return null
-        val res = CameraControlEngine.applyAiPolicy(
-            currentState = state.controlState,
-            policy = policy,
-            unit = unit,
-            raw = raw,
-            baselineTelemetry = lastAutoBaselineTelemetry ?: state.latestTelemetry
+    fun undoLastAiAdjustment() {
+        synchronized(controlMutationLock) {
+            val snapshot = preAiControlSnapshot ?: return
+            val state = _uiState.value
+            val unit = state.selectedCamera ?: return
+            val raw = rawCharacteristicsById[unit.cameraId] ?: return
+            preAiControlSnapshot = null
+            pendingAiVerifyRequestVersion = 0L
+            resetExposureFeedbackStateLocked()
+            bumpUserEpochsLocked(shutter = true, iso = true, ev = true, focus = true, wb = true)
+            val liveBounds = CameraControlEngine.computeActiveLensBounds(unit, raw, state.controlState.activePhysicalCameraId)
+            val restored = CameraControlEngine.clampStateToBounds(
+                snapshot.copy(
+                    requestedZoomRatio = state.controlState.requestedZoomRatio,
+                    selectedLensTargetId = state.controlState.selectedLensTargetId,
+                    activePhysicalCameraId = state.controlState.activePhysicalCameraId,
+                    activeBounds = liveBounds
+                ),
+                liveBounds
+            )
+            applyControlStateUpdateLocked(restored, triggerTapAf = false)
+            _uiState.update { prev ->
+                prev.copy(
+                    aiAnalysis = prev.aiAnalysis.copy(
+                        status = AiAnalysisStatus.IDLE,
+                        canUndoAi = false,
+                        pendingStaleStrategy = null
+                    )
+                )
+            }
+        }
+    }
+
+    private fun applyValidatedCloudStrategy(
+        analysisId: Long,
+        expectedSessionGen: Long,
+        startedAtEpochs: UserParameterEpochs,
+        strategy: AiSceneStrategyResponse,
+        partialTimings: AiAnalysisTimings,
+        validity: com.paos.camera.ai.SceneValidityResult,
+        totalStartNano: Long
+    ) {
+        synchronized(controlMutationLock) {
+            if (!isForeground || sessionGeneration.get() != expectedSessionGen) {
+                markAiCancelledIfCurrent(analysisId)
+                return
+            }
+            val currentId = synchronized(aiLock) { activeAiAnalysisId }
+            if (currentId != analysisId) return
+
+            val state = _uiState.value
+            val unit = state.selectedCamera ?: return
+            val raw = rawCharacteristicsById[unit.cameraId] ?: return
+
+            // Identify any parameters manually edited by the user AFTER this AI analysis began!
+            val modifiedByUser = buildSet {
+                if (userEpochs.shutterEpoch > startedAtEpochs.shutterEpoch) add("shutter")
+                if (userEpochs.isoEpoch > startedAtEpochs.isoEpoch) add("iso")
+                if (userEpochs.evEpoch > startedAtEpochs.evEpoch) add("ev")
+                if (userEpochs.focusEpoch > startedAtEpochs.focusEpoch) add("focus")
+                if (userEpochs.whiteBalanceEpoch > startedAtEpochs.whiteBalanceEpoch) add("whiteBalance")
+            }
+
+            val preSnapshot = state.controlState
+            val appRes = CameraControlEngine.applyAiPolicy(
+                currentState = preSnapshot,
+                policy = strategy.policy,
+                unit = unit,
+                raw = raw,
+                baselineTelemetry = lastAutoBaselineTelemetry ?: state.latestTelemetry,
+                forbidLensAndZoomChanges = true, // Phase 0.3 HARD RULE: AI NEVER switches lens or zoom!
+                userModifiedSinceStart = modifiedByUser
+            )
+
+            preAiControlSnapshot = preSnapshot
+            resetExposureFeedbackStateLocked()
+
+            val tApplySubmit = System.nanoTime()
+            val triggerTapAf = strategy.policy.focusTarget == AiFocusTarget.TAP_POINT &&
+                "focus" !in appRes.lockedOverridesSkipped &&
+                "focus" !in appRes.userEditedAfterStartSkipped
+            val submittedReqVer = applyControlStateUpdateLocked(appRes.updatedState, triggerTapAf = triggerTapAf)
+
+            val applySubmitMs = ((System.nanoTime() - tApplySubmit) / 1_000_000L).coerceAtLeast(0L)
+            val totalNowMs = ((System.nanoTime() - totalStartNano) / 1_000_000L).coerceAtLeast(0L)
+            val timingsAfterApply = partialTimings.copy(
+                parameterApplyVerifyMs = applySubmitMs,
+                totalEndToEndMs = totalNowMs
+            )
+            pendingAiVerifyRequestVersion = submittedReqVer
+            pendingAiApplyStartNano = tApplySubmit
+            pendingAiAnalysisStartNano = totalStartNano
+
+            _uiState.update { prev ->
+                prev.copy(
+                    aiAnalysis = prev.aiAnalysis.copy(
+                        status = AiAnalysisStatus.APPLIED,
+                        analysisId = analysisId,
+                        latestStrategy = strategy,
+                        lastApplicationResult = appRes,
+                        userEditedAfterStartSkipped = appRes.userEditedAfterStartSkipped,
+                        timings = timingsAfterApply,
+                        sceneValidity = validity,
+                        pendingStaleStrategy = null,
+                        canUndoAi = true,
+                        errorMessage = null
+                    )
+                )
+            }
+        }
+    }
+
+    private fun isAnalysisStillCurrent(analysisId: Long, expectedGen: Long): Boolean {
+        val currentId = synchronized(aiLock) { activeAiAnalysisId }
+        return isForeground && currentId == analysisId && sessionGeneration.get() == expectedGen
+    }
+
+    private fun cancelInFlightAiInternal(markCancelledUi: Boolean, clearPendingStale: Boolean) {
+        val signalToCancel: CancelSignal?
+        synchronized(aiLock) {
+            signalToCancel = activeAiCancelSignal
+            activeAiCancelSignal = null
+            // Advance activeAiAnalysisId so any late response from the cancelled request is ignored
+            activeAiAnalysisId = aiAnalysisIdCounter.incrementAndGet()
+        }
+        signalToCancel?.cancel()
+        if (markCancelledUi || clearPendingStale) {
+            _uiState.update { prev ->
+                val wasInFlight = prev.aiAnalysis.isInFlight
+                val nextStatus = when {
+                    markCancelledUi && wasInFlight -> AiAnalysisStatus.CANCELLED
+                    clearPendingStale && prev.aiAnalysis.status == AiAnalysisStatus.STALE_AWAITING_CONFIRM -> AiAnalysisStatus.IDLE
+                    else -> prev.aiAnalysis.status
+                }
+                prev.copy(
+                    aiAnalysis = prev.aiAnalysis.copy(
+                        status = nextStatus,
+                        pendingStaleStrategy = if (clearPendingStale) null else prev.aiAnalysis.pendingStaleStrategy
+                    )
+                )
+            }
+        }
+    }
+
+    private fun markAiCancelledIfCurrent(analysisId: Long) {
+        _uiState.update { prev ->
+            if (prev.aiAnalysis.analysisId != analysisId) return@update prev
+            prev.copy(
+                aiAnalysis = prev.aiAnalysis.copy(
+                    status = AiAnalysisStatus.CANCELLED,
+                    pendingStaleStrategy = null,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    private fun failAiIfCurrent(analysisId: Long, message: String) {
+        val safeMsg = OpenAiMultimodalPhotographyProvider.sanitizeErrorMessage(message)
+        _uiState.update { prev ->
+            if (prev.aiAnalysis.analysisId != analysisId) return@update prev
+            prev.copy(
+                aiAnalysis = prev.aiAnalysis.copy(
+                    status = AiAnalysisStatus.FAILED,
+                    pendingStaleStrategy = null,
+                    errorMessage = safeMsg
+                )
+            )
+        }
+    }
+
+    private fun bumpUserEpochsLocked(
+        shutter: Boolean = false,
+        iso: Boolean = false,
+        ev: Boolean = false,
+        focus: Boolean = false,
+        wb: Boolean = false
+    ) {
+        userEpochs = userEpochs.copy(
+            globalEpoch = userEpochs.globalEpoch + 1L,
+            shutterEpoch = if (shutter) userEpochs.shutterEpoch + 1L else userEpochs.shutterEpoch,
+            isoEpoch = if (iso) userEpochs.isoEpoch + 1L else userEpochs.isoEpoch,
+            evEpoch = if (ev) userEpochs.evEpoch + 1L else userEpochs.evEpoch,
+            focusEpoch = if (focus) userEpochs.focusEpoch + 1L else userEpochs.focusEpoch,
+            whiteBalanceEpoch = if (wb) userEpochs.whiteBalanceEpoch + 1L else userEpochs.whiteBalanceEpoch
         )
-        applyControlStateUpdate(res.updatedState, triggerTapAf = policy.focusTarget == com.paos.camera.control.AiFocusTarget.TAP_POINT)
-        return res
     }
 
     fun retryOpen() {
@@ -931,6 +1635,7 @@ class Camera2Controller(
     }
 
     fun shutdown() {
+        cancelInFlightAiInternal(markCancelledUi = false, clearPendingStale = true)
         isForeground = false
         attachedSurfaceTexture = null
         sessionGeneration.incrementAndGet()
@@ -964,21 +1669,19 @@ class Camera2Controller(
         )
     }
 
-    private fun resetExposureFeedbackState() {
-        synchronized(feedbackLock) {
-            exposureFeedbackSolver.reset()
-            feedbackSolvedShutterNs = null
-            feedbackSolvedIso = null
-        }
+    private fun resetExposureFeedbackStateLocked() {
+        exposureFeedbackSolver.reset()
+        feedbackSolvedShutterNs = null
+        feedbackSolvedIso = null
     }
 
-    private fun applyControlStateUpdate(nextControl: CameraControlState, triggerTapAf: Boolean) {
+    private fun applyControlStateUpdateLocked(nextControl: CameraControlState, triggerTapAf: Boolean): Long {
         val state = _uiState.value
         val unit = state.selectedCamera
         val raw = unit?.let { rawCharacteristicsById[it.cameraId] }
         if (unit == null || raw == null) {
             _uiState.update { it.copy(controlState = nextControl) }
-            return
+            return requestVersionCounter.get()
         }
         val resolved = CameraControlEngine.resolveRequestParams(
             state = nextControl,
@@ -1030,6 +1733,7 @@ class Camera2Controller(
                 backend.updateRepeatingRequest(myGen, resolved, nextReqVersion)
             }
         }
+        return nextReqVersion
     }
 
     private fun openSelectedCameraIfReady() {
@@ -1053,7 +1757,7 @@ class Camera2Controller(
             val raw = rawCharacteristicsById[cam.cameraId] ?: RawCameraCharacteristics(cam.cameraId)
             val jpegSize = cam.outputs?.recommendedStandardJpegSize ?: SizeInfo(1920, 1440)
             val previewSize = cam.outputs?.recommendedPreviewSize ?: SizeInfo(1280, 960)
-            resetExposureFeedbackState()
+            synchronized(controlMutationLock) { resetExposureFeedbackStateLocked() }
             val resolvedInitial = CameraControlEngine.resolveRequestParams(
                 state = state.controlState,
                 raw = raw,
@@ -1134,94 +1838,117 @@ class Camera2Controller(
 
                 override fun onPreviewTelemetry(sessionGeneration: Long, snapshot: CaptureResultSnapshot) {
                     if (sessionGeneration != this@Camera2Controller.sessionGeneration.get()) return
-                    val curState = _uiState.value
-                    val curUnit = curState.selectedCamera
-                    val curRaw = curUnit?.let { rawCharacteristicsById[it.cameraId] }
-                    val expectedReqVer = requestVersionCounter.get()
+                    // Phase 0.3 Section 2: Serialize telemetry-driven physical-lens re-clamp and local exposure
+                    // feedback under the exact same [controlMutationLock] as user edits and AI strategy applies!
+                    synchronized(controlMutationLock) {
+                        if (sessionGeneration != this@Camera2Controller.sessionGeneration.get()) return
+                        val curState = _uiState.value
+                        val curUnit = curState.selectedCamera
+                        val curRaw = curUnit?.let { rawCharacteristicsById[it.cameraId] }
+                        val expectedReqVer = requestVersionCounter.get()
 
-                    // Track latest converged Auto AE baseline and real hardware AWB transform/gains
-                    if (curState.resolvedParams?.exposureLinkageMode == "AUTO_AE" &&
-                        snapshot.sensorExposureTimeNs != null &&
-                        snapshot.sensorSensitivityIso != null
-                    ) {
-                        lastAutoBaselineTelemetry = snapshot
-                    }
-                    if (snapshot.awbMode != "OFF") {
-                        snapshot.colorCorrectionTransform3x3?.takeIf { it.size == 9 }?.let {
-                            lastAutoWbTransform3x3 = it
-                        }
-                        snapshot.colorCorrectionGainsRgbg?.takeIf { it.size == 4 }?.let {
-                            lastAutoWbGainsRgbg = it
-                        }
-                    }
-
-                    // Drop stale telemetry frames (produced by an earlier requestVersion) for verification/feedback
-                    val isStaleFrame = snapshot.requestVersion > 0L && snapshot.requestVersion < expectedReqVer
-                    if (isStaleFrame) {
-                        return
-                    }
-
-                    // Dynamic physical-lens bounds re-validation when logical camera switches physical lens!
-                    var updatedControl = curState.controlState
-                    var updatedResolved = curState.resolvedParams
-                    var activeExpectedVer = expectedReqVer
-                    var triggeredSubmission = false
-                    val reportedPhysId = snapshot.activePhysicalCameraId
-                    if (curUnit != null && curRaw != null &&
-                        !reportedPhysId.isNullOrBlank() &&
-                        reportedPhysId != updatedControl.activePhysicalCameraId
-                    ) {
-                        val nextBounds = CameraControlEngine.computeActiveLensBounds(curUnit, curRaw, reportedPhysId)
-                        updatedControl = CameraControlEngine.clampStateToBounds(
-                            updatedControl.copy(activePhysicalCameraId = reportedPhysId, activeBounds = nextBounds),
-                            nextBounds
-                        )
-                        val reResolved = CameraControlEngine.resolveRequestParams(
-                            state = updatedControl,
-                            raw = curRaw,
-                            unit = curUnit,
-                            baselineAutoTelemetry = lastAutoBaselineTelemetry ?: snapshot,
-                            displayRotationDegrees = lastDisplayRotationDegrees,
-                            feedbackSolvedShutterNs = feedbackSolvedShutterNs,
-                            feedbackSolvedIso = feedbackSolvedIso,
-                            lastAutoWbTransform3x3 = lastAutoWbTransform3x3,
-                            lastAutoWbGainsRgbg = lastAutoWbGainsRgbg
-                        )
-                        if (curState.previewState == CameraPreviewState.PREVIEWING &&
-                            reResolved != updatedResolved
+                        // Track latest converged Auto AE baseline and real hardware AWB transform/gains
+                        if (curState.resolvedParams?.exposureLinkageMode == "AUTO_AE" &&
+                            snapshot.sensorExposureTimeNs != null &&
+                            snapshot.sensorSensitivityIso != null
                         ) {
-                            updatedResolved = reResolved
-                            activeExpectedVer = requestVersionCounter.incrementAndGet()
-                            triggeredSubmission = true
-                            backend.updateRepeatingRequest(sessionGeneration, reResolved, activeExpectedVer)
+                            lastAutoBaselineTelemetry = snapshot
                         }
-                    }
+                        if (snapshot.awbMode != "OFF") {
+                            snapshot.colorCorrectionTransform3x3?.takeIf { it.size == 9 }?.let {
+                                lastAutoWbTransform3x3 = it
+                            }
+                            snapshot.colorCorrectionGainsRgbg?.takeIf { it.size == 4 }?.let {
+                                lastAutoWbGainsRgbg = it
+                            }
+                        }
 
-                    // Closed-loop local exposure feedback for Shutter-Priority / ISO-Priority when hardware lacks native AE priority
-                    val currentResForFeedback = updatedResolved
-                    val luma01 = snapshot.measuredLuma01
-                    val boundsNow = updatedControl.activeBounds
-                    if (!triggeredSubmission &&
-                        !curState.isCapturing &&
-                        curState.previewState == CameraPreviewState.PREVIEWING &&
-                        curUnit != null &&
-                        curRaw != null &&
-                        currentResForFeedback != null &&
-                        currentResForFeedback.requiresLumaFeedback &&
-                        luma01 != null &&
-                        boundsNow?.exposureTimeRangeNs != null &&
-                        boundsNow.isoSensitivityRange != null &&
-                        currentResForFeedback.sensorExposureTimeNs != null &&
-                        currentResForFeedback.sensorSensitivityIso != null
-                    ) {
-                        val prioMode = when (currentResForFeedback.exposureLinkageMode) {
-                            "SHUTTER_PRIORITY" -> LocalExposureFeedbackSolver.PriorityMode.SHUTTER_PRIORITY
-                            "ISO_PRIORITY" -> LocalExposureFeedbackSolver.PriorityMode.ISO_PRIORITY
-                            else -> null
+                        // Drop stale telemetry frames (produced by an earlier requestVersion) for verification/feedback
+                        val isStaleFrame = snapshot.requestVersion > 0L && snapshot.requestVersion < expectedReqVer
+                        if (isStaleFrame) {
+                            return
                         }
-                        if (prioMode != null) {
-                            val decision = synchronized(feedbackLock) {
-                                exposureFeedbackSolver.evaluate(
+
+                        // Finalize AI parameter apply -> hardware CaptureResult verification latency when matching frame arrives!
+                        var updatedAiAnalysis = curState.aiAnalysis
+                        if (pendingAiVerifyRequestVersion > 0L &&
+                            (snapshot.requestVersion == 0L || snapshot.requestVersion >= pendingAiVerifyRequestVersion)
+                        ) {
+                            val nowNano = System.nanoTime()
+                            val verifyMs = ((nowNano - pendingAiApplyStartNano) / 1_000_000L).coerceAtLeast(0L)
+                            val totalMs = ((nowNano - pendingAiAnalysisStartNano) / 1_000_000L).coerceAtLeast(verifyMs)
+                            pendingAiVerifyRequestVersion = 0L
+                            val prevTimings = updatedAiAnalysis.timings
+                            if (prevTimings != null) {
+                                updatedAiAnalysis = updatedAiAnalysis.copy(
+                                    timings = prevTimings.copy(
+                                        parameterApplyVerifyMs = verifyMs,
+                                        totalEndToEndMs = maxOf(prevTimings.totalEndToEndMs, totalMs)
+                                    )
+                                )
+                            }
+                        }
+
+                        // Dynamic physical-lens bounds re-validation when logical camera switches physical lens!
+                        var updatedControl = curState.controlState
+                        var updatedResolved = curState.resolvedParams
+                        var activeExpectedVer = expectedReqVer
+                        var triggeredSubmission = false
+                        val reportedPhysId = snapshot.activePhysicalCameraId
+                        if (curUnit != null && curRaw != null &&
+                            !reportedPhysId.isNullOrBlank() &&
+                            reportedPhysId != updatedControl.activePhysicalCameraId
+                        ) {
+                            val nextBounds = CameraControlEngine.computeActiveLensBounds(curUnit, curRaw, reportedPhysId)
+                            updatedControl = CameraControlEngine.clampStateToBounds(
+                                updatedControl.copy(activePhysicalCameraId = reportedPhysId, activeBounds = nextBounds),
+                                nextBounds
+                            )
+                            val reResolved = CameraControlEngine.resolveRequestParams(
+                                state = updatedControl,
+                                raw = curRaw,
+                                unit = curUnit,
+                                baselineAutoTelemetry = lastAutoBaselineTelemetry ?: snapshot,
+                                displayRotationDegrees = lastDisplayRotationDegrees,
+                                feedbackSolvedShutterNs = feedbackSolvedShutterNs,
+                                feedbackSolvedIso = feedbackSolvedIso,
+                                lastAutoWbTransform3x3 = lastAutoWbTransform3x3,
+                                lastAutoWbGainsRgbg = lastAutoWbGainsRgbg
+                            )
+                            if (curState.previewState == CameraPreviewState.PREVIEWING &&
+                                reResolved != updatedResolved
+                            ) {
+                                updatedResolved = reResolved
+                                activeExpectedVer = requestVersionCounter.incrementAndGet()
+                                triggeredSubmission = true
+                                backend.updateRepeatingRequest(sessionGeneration, reResolved, activeExpectedVer)
+                            }
+                        }
+
+                        // Closed-loop local exposure feedback for Shutter-Priority / ISO-Priority when hardware lacks native AE priority
+                        val currentResForFeedback = updatedResolved
+                        val luma01 = snapshot.measuredLuma01
+                        val boundsNow = updatedControl.activeBounds
+                        if (!triggeredSubmission &&
+                            !curState.isCapturing &&
+                            curState.previewState == CameraPreviewState.PREVIEWING &&
+                            curUnit != null &&
+                            curRaw != null &&
+                            currentResForFeedback != null &&
+                            currentResForFeedback.requiresLumaFeedback &&
+                            luma01 != null &&
+                            boundsNow?.exposureTimeRangeNs != null &&
+                            boundsNow.isoSensitivityRange != null &&
+                            currentResForFeedback.sensorExposureTimeNs != null &&
+                            currentResForFeedback.sensorSensitivityIso != null
+                        ) {
+                            val prioMode = when (currentResForFeedback.exposureLinkageMode) {
+                                "SHUTTER_PRIORITY" -> LocalExposureFeedbackSolver.PriorityMode.SHUTTER_PRIORITY
+                                "ISO_PRIORITY" -> LocalExposureFeedbackSolver.PriorityMode.ISO_PRIORITY
+                                else -> null
+                            }
+                            if (prioMode != null) {
+                                val decision = exposureFeedbackSolver.evaluate(
                                     mode = prioMode,
                                     measuredLuma01 = luma01,
                                     currentActualShutterNs = snapshot.sensorExposureTimeNs ?: currentResForFeedback.sensorExposureTimeNs,
@@ -1233,9 +1960,7 @@ class Camera2Controller(
                                     isoRange = boundsNow.isoSensitivityRange,
                                     nowMs = System.currentTimeMillis()
                                 )
-                            }
-                            if (decision.shouldUpdate) {
-                                synchronized(feedbackLock) {
+                                if (decision.shouldUpdate) {
                                     when (prioMode) {
                                         LocalExposureFeedbackSolver.PriorityMode.SHUTTER_PRIORITY -> {
                                             feedbackSolvedIso = decision.nextIso
@@ -1244,59 +1969,59 @@ class Camera2Controller(
                                             feedbackSolvedShutterNs = decision.nextShutterNs
                                         }
                                     }
-                                }
-                                val nextFeedbackResolved = CameraControlEngine.resolveRequestParams(
-                                    state = updatedControl,
-                                    raw = curRaw,
-                                    unit = curUnit,
-                                    baselineAutoTelemetry = lastAutoBaselineTelemetry ?: snapshot,
-                                    displayRotationDegrees = lastDisplayRotationDegrees,
-                                    feedbackSolvedShutterNs = feedbackSolvedShutterNs,
-                                    feedbackSolvedIso = feedbackSolvedIso,
-                                    lastAutoWbTransform3x3 = lastAutoWbTransform3x3,
-                                    lastAutoWbGainsRgbg = lastAutoWbGainsRgbg
-                                )
-                                if (nextFeedbackResolved != updatedResolved) {
-                                    updatedResolved = nextFeedbackResolved
-                                    activeExpectedVer = requestVersionCounter.incrementAndGet()
-                                    triggeredSubmission = true
-                                    backend.updateRepeatingRequest(sessionGeneration, nextFeedbackResolved, activeExpectedVer)
+                                    val nextFeedbackResolved = CameraControlEngine.resolveRequestParams(
+                                        state = updatedControl,
+                                        raw = curRaw,
+                                        unit = curUnit,
+                                        baselineAutoTelemetry = lastAutoBaselineTelemetry ?: snapshot,
+                                        displayRotationDegrees = lastDisplayRotationDegrees,
+                                        feedbackSolvedShutterNs = feedbackSolvedShutterNs,
+                                        feedbackSolvedIso = feedbackSolvedIso,
+                                        lastAutoWbTransform3x3 = lastAutoWbTransform3x3,
+                                        lastAutoWbGainsRgbg = lastAutoWbGainsRgbg
+                                    )
+                                    if (nextFeedbackResolved != updatedResolved) {
+                                        updatedResolved = nextFeedbackResolved
+                                        activeExpectedVer = requestVersionCounter.incrementAndGet()
+                                        triggeredSubmission = true
+                                        backend.updateRepeatingRequest(sessionGeneration, nextFeedbackResolved, activeExpectedVer)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    val liveVerification = updatedResolved?.let { res ->
-                        if (triggeredSubmission) {
-                            CameraControlEngine.verifyAgainstCaptureResult(
-                                state = updatedControl,
-                                resolved = res,
-                                actual = null,
-                                expectedRequestVersion = activeExpectedVer,
-                                submissionState = RequestSubmissionState.PENDING
-                            )
-                        } else {
-                            CameraControlEngine.verifyAgainstCaptureResult(
-                                state = updatedControl,
-                                resolved = res,
-                                actual = snapshot,
-                                expectedRequestVersion = activeExpectedVer,
-                                submissionState = RequestSubmissionState.CONFIRMED
+                        val liveVerification = updatedResolved?.let { res ->
+                            if (triggeredSubmission) {
+                                CameraControlEngine.verifyAgainstCaptureResult(
+                                    state = updatedControl,
+                                    resolved = res,
+                                    actual = null,
+                                    expectedRequestVersion = activeExpectedVer,
+                                    submissionState = RequestSubmissionState.PENDING
+                                )
+                            } else {
+                                CameraControlEngine.verifyAgainstCaptureResult(
+                                    state = updatedControl,
+                                    resolved = res,
+                                    actual = snapshot,
+                                    expectedRequestVersion = activeExpectedVer,
+                                    submissionState = RequestSubmissionState.CONFIRMED
+                                )
+                            }
+                        }
+
+                        _uiState.update { prev ->
+                            if (sessionGeneration != this@Camera2Controller.sessionGeneration.get()) return@update prev
+                            if (requestVersionCounter.get() != activeExpectedVer) return@update prev.copy(latestTelemetry = snapshot)
+                            prev.copy(
+                                controlState = updatedControl,
+                                resolvedParams = updatedResolved,
+                                liveVerification = liveVerification,
+                                latestTelemetry = snapshot,
+                                aiAnalysis = updatedAiAnalysis,
+                                lastRequestError = null
                             )
                         }
-                    }
-
-                    _uiState.update { prev ->
-                        if (sessionGeneration != this@Camera2Controller.sessionGeneration.get()) return@update prev
-                        // Do not overwrite if a newer user control update already incremented requestVersion
-                        if (requestVersionCounter.get() != activeExpectedVer) return@update prev.copy(latestTelemetry = snapshot)
-                        prev.copy(
-                            controlState = updatedControl,
-                            resolvedParams = updatedResolved,
-                            liveVerification = liveVerification,
-                            latestTelemetry = snapshot,
-                            lastRequestError = null
-                        )
                     }
                 }
 

@@ -273,6 +273,7 @@ data class CaptureResultSnapshot(
     val zoomRatio: Float? = null,
     val requestVersion: Long = 0L,
     val measuredLuma01: Float? = null,
+    val lumaTimestampNs: Long? = null,
     val timestampIso: String
 )
 

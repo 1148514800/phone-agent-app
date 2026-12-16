@@ -15,7 +15,7 @@
 
     <!-- Permission & status states -->
     <string name="perm_camera_title">Camera Access Required</string>
-    <string name="perm_camera_rationale">PAOS AI Camera uses Android Camera2 strictly on-device for live preview, JPEG capture, and hardware capability diagnostics. No images are uploaded.</string>
+    <string name="perm_camera_rationale">PAOS AI Camera uses Android Camera2 locally for live preview, JPEG capture, and hardware diagnostics. Images are ONLY sent to your configured cloud AI endpoint when you explicitly tap AI Analyze.</string>
     <string name="perm_camera_grant_btn">Grant Camera Permission</string>
     <string name="perm_camera_denied_hint">Camera permission was denied. Grant permission in system settings or tap below to retry.</string>
     <string name="perm_open_settings">Open App Settings</string>
@@ -156,4 +156,42 @@
     <string name="ver_status_mismatch">Mismatch</string>
     <string name="ver_status_unsupported">Unsupported</string>
     <string name="ver_status_auto">Auto</string>
+
+    <!-- Phase 0.3 Cloud Multimodal AI Photography -->
+    <string name="action_ai_settings">Cloud AI Settings</string>
+    <string name="ai_analyze_btn">AI Analyze</string>
+    <string name="ai_cancel_btn">Cancel</string>
+    <string name="ai_undo_btn">Undo AI</string>
+    <string name="ai_restore_auto_btn">Restore AUTO</string>
+    <string name="ai_reanalyze_btn">Re-analyze</string>
+    <string name="ai_apply_anyway_btn">Apply Anyway</string>
+    <string name="ai_intent_placeholder">Shooting intent (optional, e.g. freeze motion, night highlights)</string>
+    <string name="ai_status_capturing">Capturing full-frame preview…</string>
+    <string name="ai_status_analyzing">Uploading &amp; analyzing with cloud AI…</string>
+    <string name="ai_status_applying">Applying AI photography strategy…</string>
+    <string name="ai_status_applied">AI Applied</string>
+    <string name="ai_status_cancelled">AI analysis cancelled.</string>
+    <string name="ai_status_failed">AI analysis failed</string>
+    <string name="ai_status_stale_title">Scene Changed — Auto-Apply Paused</string>
+    <string name="ai_locked_preserved">User locks preserved: %1$s</string>
+    <string name="ai_edited_preserved">Manual edits preserved: %1$s</string>
+    <string name="ai_open_settings_hint">Configure Cloud AI Model</string>
+    <string name="ai_settings_title">Cloud AI Model Settings</string>
+    <string name="ai_settings_privacy_notice">HTTPS-only cloud requests. Your API key is encrypted with AndroidKeyStore (AES-256-GCM) and bound to the Base URL. Frames are captured and uploaded ONLY when you explicitly tap AI Analyze and are never saved to your gallery.</string>
+    <string name="ai_settings_base_url">API Base URL (OpenAI-compatible)</string>
+    <string name="ai_settings_model_name">Multimodal Model Name</string>
+    <string name="ai_settings_model_hint">e.g. gpt-4o-mini / qwen-vl-max / gemini-2.5-flash</string>
+    <string name="ai_settings_api_key">API Key</string>
+    <string name="ai_settings_api_key_placeholder">Enter API Key (stored encrypted)</string>
+    <string name="ai_settings_api_key_saved_placeholder">Leave blank to keep stored encrypted key</string>
+    <string name="ai_settings_key_status_stored">API Key stored securely in AndroidKeyStore</string>
+    <string name="ai_settings_key_status_empty">No API Key stored</string>
+    <string name="ai_settings_clear_key">Clear Key</string>
+    <string name="ai_settings_timeout_label">Request Timeout: %1$d s</string>
+    <string name="ai_settings_test_connection">Test Connection</string>
+    <string name="ai_settings_save">Save</string>
+    <string name="ai_settings_saved">Cloud AI model configuration saved.</string>
+    <string name="ai_settings_key_cleared">Stored API Key cleared.</string>
+    <string name="ai_settings_test_success">Connection verified (%1$d ms)</string>
+    <string name="ai_settings_test_failed">Connection failed</string>
 </resources>

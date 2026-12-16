@@ -44,7 +44,7 @@
 ```bash
 source scripts/env.sh
 adb devices -l
-# Replace <XIAOMI_SERIAL> with your Xiaomi 15 Pro serial (e.g., 6381e623):
+# Replace <XIAOMI_SERIAL> with your Xiaomi 15 Pro ADB serial:
 adb -s <XIAOMI_SERIAL> install -r android/apps/camera/build/outputs/apk/debug/camera-debug.apk
 ```
 
@@ -117,7 +117,7 @@ Source report: `paos-camera-capabilities-2410DPN6CC-20261214-154002.json` (`sche
 
 ## 4. Phase 0.2.1 (`v0.2.1`) Xiaomi 15 Pro Real-Device Runtime Verification (`PASS — Hardware Controls Verified`)
 
-Executed strictly non-destructively on **Xiaomi 15 Pro (`serial = 6381e623`, `2410DPN6CC`, `device = haotian`, Android 17 / SDK 37, `CP2A.260605.016` / `OS4.0.5.0.XOBCNXM`)** on `2026-12-16` using production `Camera2Controller` + `RealCamera2Backend` + `AndroidCameraCharacteristicsProvider` with an in-memory `PhotoSaver` (`RealDeviceCamera2HardwareVerificationTest`, `OK (1 test)` in `50s`, `[SHUTDOWN_DONE] Clean release complete`; **zero** files written to user gallery, **zero** app data modified).
+Executed strictly non-destructively on **Xiaomi 15 Pro (`serial = <REDACTED_SERIAL>`, `2410DPN6CC`, `device = haotian`, Android 17 / SDK 37, `CP2A.260605.016` / `OS4.0.5.0.XOBCNXM`)** on `2026-12-16` using production `Camera2Controller` + `RealCamera2Backend` + `AndroidCameraCharacteristicsProvider` with an in-memory `PhotoSaver` (`RealDeviceCamera2HardwareVerificationTest`, `OK (1 test)` in `50s`, `[SHUTDOWN_DONE] Clean release complete`; **zero** files written to user gallery, **zero** app data modified).
 
 ### 4.1 Sensor Physical Size & Native AE Priority Mode Probe
 
@@ -130,9 +130,9 @@ Real-device `CameraCharacteristics` probe on Xiaomi 15 Pro revealed:
 
 ### 4.2 Real Hardware `Request -> Submitted -> Actual CaptureResult` Measurements (`v0.2.1`)
 
-| Test Case (Xiaomi 15 Pro `v0.2.1`, `6381e623`) | Requested / Submitted | Actual Observed `TotalCaptureResult` | Verification Status |
+| Test Case (Xiaomi 15 Pro `v0.2.1`, `<REDACTED_SERIAL>`) | Requested / Submitted | Actual Observed `TotalCaptureResult` | Verification Status |
 |---|---|---|---|
-| **App Install & Cold Launch (`v0.2.1 / code 3`)** | `adb -s 6381e623 install -r camera-debug.apk` & `am start -W` | `Success`, `LaunchState=COLD`, `TotalTime=506ms`, `PID=29059`, `0` `AndroidRuntime`/`FATAL` errors | **PASS** |
+| **App Install & Cold Launch (`v0.2.1 / code 3`)** | `adb -s <REDACTED_SERIAL> install -r camera-debug.apk` & `am start -W` | `Success`, `LaunchState=COLD`, `TotalTime=506ms`, `PID=29059`, `0` `AndroidRuntime`/`FATAL` errors | **PASS** |
 | **Rear `ID 0` AUTO Baseline & Hardware CCM** | `AUTO` (`AE_ON`, `CONTINUOUS_PICTURE`, `AWB_AUTO`, `1.0x`) | `36` frames drained, `shutter=40ms`, `ISO 3192`, `aeState=CONVERGED`, `activePhys=2`, `reqVer=1`, real 3×3 CCM captured | **PASS** |
 | **Full Manual Shutter & ISO (`ID 0`)** | `4ms/200`, `20ms/800`, `500ms/100` (`AE_OFF`) | `4,000,000ns / 200`, `20,000,000ns / 800`, `500,000,000ns / 100` (`subState=CONFIRMED`) | **PASS (`S:APPLIED, I:APPLIED`)** |
 | **Closed-Loop Shutter-Priority (`1/250s` Locked, ISO Auto)** | Locked `4,000,000ns`, live YUV luma `0.0138` drove ISO to ceiling `3188` | `4,000,000ns`, `ISO 3188` (`luma01=0.0138`, locked shutter untouched across EV `+6`) | **PASS (`S:APPLIED, I:CLAMPED`)** |
@@ -146,3 +146,38 @@ Real-device `CameraCharacteristics` probe on Xiaomi 15 Pro revealed:
 | **Continuous 3-Shot Still Capture (`TEMPLATE_STILL_CAPTURE`)** | 3 back-to-back `4096×3072` PRO shots (`10ms / ISO 200`, in-memory) | 3/3 `MATCHED_EXACT` in `~0.6s`, strictly monotonic timestamps (`686341299928160 < 686341632740243 < 686341932271129`), `S:APPLIED I:APPLIED` | **PASS** |
 | **Background/Foreground Recovery & Front/Rear Switch** | `ON_STOP -> ON_START`, switch to Front `ID 1` + still capture, switch back to Rear `ID 0` | `recovered=true (PREVIEWING)`, Front `supportsManualFocus=false` + `3264×2448` `MATCHED_EXACT`, clean Rear reopen & `[SHUTDOWN_DONE]` | **PASS** |
 | **User Interactive Visual Check** (Preview smoothness/rotation, daylight distant `5x` periscope optical switch, gallery JPEG orientation in `Pictures/PAOS AI Camera`) | Visual inspection on launched app | `v0.2.1` launched cleanly on Xiaomi 15 Pro (`PID=29059`) for user visual confirmation | **`PENDING USER VISUAL CONFIRMATION`** |
+
+---
+
+## 9. Phase 0.3 (`v0.3.0`, `versionCode = 4`) Real-Cloud & Real-Device Acceptance Status
+
+> **Honesty & Non-Fabrication Notice**: During Phase 0.3 development and verification on `2026-12-16`, **no physical Xiaomi 15 Pro was connected via USB (`adb devices` empty) and no live cloud multimodal API key was configured in the host environment**. In accordance with Phase 0.3 Section 11, **zero live cloud latency metrics or real-scene photo comparisons have been fabricated**. All real-hardware + real-cloud items below remain explicitly **`PENDING`**.
+
+| Real-Device & Live-Cloud Verification Item | Prerequisites | Status |
+|---|---|---|
+| **Xiaomi 15 Pro `v0.3.0` Install & Hardened `RealDeviceCamera2HardwareVerificationTest`** (with strict convergence assertions + full-aspect-ratio YUV analysis stream + `lumaTimestampNs` correlation) | Xiaomi 15 Pro connected via USB | **`PENDING`** |
+| **Live Cloud Multimodal API Connection Test & Single-Frame Upload** (real OpenAI-compatible vision endpoint over HTTPS; e.g. GPT-4o / Gemini / Qwen-VL) | User configures Base URL, Model Name, and API Key in **Cloud AI Settings** | **`PENDING`** |
+| **Real-World 5-Scene Comparison (AUTO vs. AI-Tuned)** (`High-contrast backlight`, `Dim indoor`, `Night highlights`, `Moving subject`, `Warm indoor tungsten/portrait` — same scene, same lens, saved to `Pictures/PAOS AI Camera`) | Physical Xiaomi 15 Pro + live cloud vision model | **`PENDING`** |
+| **Live End-to-End Latency Distribution (P50 / P90 across >= 10 real invocations)** (`frameCaptureMs`, `imageProcessingMs`, `uploadAndNetworkMs`, `cloudResponseMs`, `strategyParseMs`, `parameterApplyVerifyMs`, `totalEndToEndMs`) | Physical Xiaomi 15 Pro + live cloud vision model | **`PENDING`** |
+
+### Step-by-Step Real-Device & Real-Cloud Verification Checklist (Xiaomi 15 Pro)
+1. Connect Xiaomi 15 Pro via USB and install `v0.3.0`:
+   ```bash
+   ./scripts/build.sh
+   adb -s <SERIAL> install -r android/apps/camera/build/outputs/apk/debug/camera-debug.apk
+   ```
+2. Launch **PAOS AI Camera**, tap the top-right **Settings (⚙)** icon, enter your HTTPS OpenAI-compatible vision **Base URL**, **Model Name**, and **API Key**, tap **Save**, and tap **Test Connection**.
+3. Return to the viewfinder, confirm zero network calls occur while previewing or taking normal AUTO/PRO photos.
+4. For each of the 5 scenes (backlight, dim indoor, night highlights, moving subject, warm tungsten portrait):
+   - Capture one baseline **AUTO** photo.
+   - Enter an optional shooting intent (e.g. `"拍摄运动中的人物，尽量减少运动模糊"` or `"拍摄夜景，保留高光细节"`), tap **AI Analyze**, verify the strategy rationale, applied 4-param hardware feedback, and 7-stage latency bar, then capture one **AI-Tuned** photo.
+   - Test locking one parameter (e.g. Shutter `1/250s` LOCK) and running **AI Analyze** to verify the locked parameter is strictly preserved, plus **Undo AI** and **Restore AUTO**.
+   - Move/pan the phone mid-analysis to verify **Scene Changed — Auto-Apply Paused** (`Re-analyze` / `Apply Anyway`) blocks stale auto-apply.
+5. Optionally run the hardened non-destructive hardware probe:
+   ```bash
+   source scripts/env.sh
+   ./gradlew :android:apps:camera:assembleDebugAndroidTest --no-daemon
+   adb -s <SERIAL> install -r android/apps/camera/build/outputs/apk/androidTest/debug/camera-debug-androidTest.apk
+   adb -s <SERIAL> shell am instrument -w -e class com.paos.camera.RealDeviceCamera2HardwareVerificationTest com.paos.camera.test/androidx.test.runner.AndroidJUnitRunner
+   ```
+

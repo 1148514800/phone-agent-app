@@ -174,18 +174,22 @@ fi
 echo "[PASS] Phone Agent APK requests zero exact-alarm and zero ignore-battery-optimization permissions."
 
 echo ""
-echo "=== [Static Permission Audit] Verify AI Camera APK requests ONLY CAMERA & API<=28 WRITE_EXTERNAL_STORAGE ==="
+echo "=== [Static Permission Audit] Verify AI Camera APK requests ONLY CAMERA, INTERNET (HTTPS cloud AI) & API<=28 WRITE_EXTERNAL_STORAGE ==="
 CAMERA_PERMS="$("$AAPT2_BIN" dump permissions "$CAMERA_APK" 2>&1 || true)"
 echo "$CAMERA_PERMS"
 if ! grep -q "android\.permission\.CAMERA" <<< "$CAMERA_PERMS"; then
   echo "ERROR: AI Camera APK must request android.permission.CAMERA!" >&2
   exit 1
 fi
-if grep -qE "android\.permission\.INTERNET|RECORD_AUDIO|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|READ_MEDIA_VISUAL_USER_SELECTED|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|QUERY_ALL_PACKAGES|ACCESSIBILITY" <<< "$CAMERA_PERMS"; then
+if ! grep -q "android\.permission\.INTERNET" <<< "$CAMERA_PERMS"; then
+  echo "ERROR: AI Camera 0.3 APK must request android.permission.INTERNET for user-triggered HTTPS cloud AI!" >&2
+  exit 1
+fi
+if grep -qE "RECORD_AUDIO|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|READ_MEDIA_VISUAL_USER_SELECTED|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|QUERY_ALL_PACKAGES|ACCESSIBILITY" <<< "$CAMERA_PERMS"; then
   echo "ERROR: AI Camera APK requested a forbidden permission!" >&2
   exit 1
 fi
-echo "[PASS] AI Camera APK requests zero INTERNET, RECORD_AUDIO, READ_MEDIA_*, LOCATION, QUERY_ALL_PACKAGES, or Accessibility permissions."
+echo "[PASS] AI Camera APK requests ONLY CAMERA, INTERNET, and API<=28 WRITE_EXTERNAL_STORAGE (zero RECORD_AUDIO, READ_MEDIA_*, LOCATION, QUERY_ALL_PACKAGES, or Accessibility permissions)."
 
 ./scripts/emulator.sh start --headless
 SERIAL="$(./scripts/emulator.sh serial)"
@@ -826,10 +830,10 @@ run_instrument 1 com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test
 
 echo ""
 echo ""
-echo "=== [AI Camera 0.2] Deterministic Fake Camera Provider, Pro Mode, Verification, MediaStore & Lifecycle Suite ==="
+echo "=== [AI Camera 0.3] Deterministic Fake Camera Provider, Pro Mode, Cloud Multimodal AI Photography, Keystore, MediaStore & Lifecycle Suite ==="
 adb -s "$SERIAL" install -r "$CAMERA_APK"
 adb -s "$SERIAL" install -r "$CAMERA_TEST_APK"
-run_instrument 9 com.paos.camera.CameraAppInstrumentedTest
+run_instrument 18 com.paos.camera.CameraAppInstrumentedTest
 
 echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="
@@ -897,6 +901,10 @@ secrets=(
   "sk-crash-recover-key"
   "sk-p310-e2e-key"
   "OnlyOneAllowed_"
+  "PAOS_CAMERA_TEST_KEY_AESGCM_03"
+  "sk-test-phase03-key"
+  "sk-test-concurrency-key"
+  "sk-test-never-auto-called"
   "BEGIN PRIVATE KEY"
 )
 # Scan the log once and distinguish "no match" from an audit error.

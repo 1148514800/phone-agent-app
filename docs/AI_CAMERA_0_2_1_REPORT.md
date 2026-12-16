@@ -3,8 +3,8 @@
 - **Date**: 2026-12-16
 - **Baseline Commit**: `161000e3f0fbc5fadd068cd29e036a1224b6306d` (PAOS AI Camera `v0.2.0`)
 - **Target Version**: `com.paos.camera` `v0.2.1` (`versionCode = 3`, `compileSdk = 35`, `minSdk = 26`, module `android/apps/camera`)
-- **Target Device**: Xiaomi 15 Pro (`serial = 6381e623`, `2410DPN6CC`, `device = haotian`, Android 17 / SDK 37, `CP2A.260605.016` / HyperOS `OS4.0.5.0.XOBCNXM`)
-- **Gate Verdict**: **HARDWARE CONTROLS & AUTOMATED SUITES PASS** — **Ready for Phase 0.3 once user completes quick interactive visual check** (preview rotation, daylight distant `5x` periscope optical switch, and gallery JPEG orientation in `Pictures/PAOS AI Camera`; app is installed and cold-launched on `6381e623`).
+- **Target Device**: Xiaomi 15 Pro (`serial = <REDACTED_SERIAL>`, `2410DPN6CC`, `device = haotian`, Android 17 / SDK 37, `CP2A.260605.016` / HyperOS `OS4.0.5.0.XOBCNXM`)
+- **Gate Verdict**: **HARDWARE CONTROLS & AUTOMATED SUITES PASS** — **Ready for Phase 0.3 once user completes quick interactive visual check** (preview rotation, daylight distant `5x` periscope optical switch, and gallery JPEG orientation in `Pictures/PAOS AI Camera`; app is installed and cold-launched on `<REDACTED_SERIAL>`).
 
 ---
 
@@ -63,7 +63,7 @@
 
 ---
 
-## 3. Xiaomi 15 Pro Real-Device Verification Results (`6381e623`)
+## 3. Xiaomi 15 Pro Real-Device Verification Results (`<REDACTED_SERIAL>`)
 
 Executed strictly non-destructively on **Xiaomi 15 Pro (`2410DPN6CC`, Android 17 / SDK 37, HyperOS `OS4.0.5.0.XOBCNXM`)** via `RealDeviceCamera2HardwareVerificationTest` (`OK (1 test)` in `50s`, in-memory `PhotoSaver` leaving user gallery untouched, temporary `.test` package uninstalled afterward, and production `MainActivity` cold-launched in `506ms`, `PID=29059`, zero `AndroidRuntime:E` / `FATAL` logs). Full per-parameter `Requested -> Submitted -> Actual CaptureResult` measurements are recorded in [`docs/AI_CAMERA_DEVICE_VALIDATION.md`](AI_CAMERA_DEVICE_VALIDATION.md#4-phase-021-v021-xiaomi-15-pro-real-device-runtime-verification-pass--hardware-controls-verified):
 

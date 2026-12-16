@@ -64,6 +64,7 @@ class MainActivity : AppCompatActivity() {
                 val lifecycleOwner = LocalLifecycleOwner.current
 
                 var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+                var showAiSettings by rememberSaveable { mutableStateOf(false) }
                 var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
                 var selectedLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
                 var pendingCaptureAfterLegacyStorage by remember { mutableStateOf(false) }
@@ -148,6 +149,14 @@ class MainActivity : AppCompatActivity() {
                             showLanguageDialog = true
                         }
                     )
+                } else if (showAiSettings) {
+                    AiModelSettingsScreen(
+                        config = uiState.cloudModelConfig,
+                        onBack = { showAiSettings = false },
+                        onSaveConfig = controller::saveCloudModelConfig,
+                        onClearApiKey = controller::clearCloudApiKey,
+                        onTestConnection = controller::testCloudModelConnection
+                    )
                 } else {
                     CameraScreen(
                         uiState = uiState,
@@ -193,6 +202,9 @@ class MainActivity : AppCompatActivity() {
                             }
                             showDiagnostics = true
                         },
+                        onOpenAiSettings = {
+                            showAiSettings = true
+                        },
                         onOpenLanguagePicker = {
                             selectedLanguage = AppLocaleManager.currentOption()
                             showLanguageDialog = true
@@ -200,6 +212,12 @@ class MainActivity : AppCompatActivity() {
                         onClearBanner = {
                             controller.clearStatusBanner()
                         },
+                        onAiIntentChange = controller::updateAiUserIntent,
+                        onStartAiAnalysis = controller::startAiSceneAnalysis,
+                        onCancelAiAnalysis = controller::cancelAiSceneAnalysis,
+                        onUndoAi = controller::undoLastAiAdjustment,
+                        onConfirmApplyStaleAi = controller::confirmApplyStaleAiStrategy,
+                        onDismissAiStatus = controller::dismissAiResult,
                         onSetShootingMode = controller::setShootingMode,
                         onTapToFocus = { nx, ny ->
                             val deg = when (displayRotation) {

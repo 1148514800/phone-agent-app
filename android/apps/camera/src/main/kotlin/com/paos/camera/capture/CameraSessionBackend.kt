@@ -22,7 +22,9 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Rational
 import android.view.Surface
-import com.paos.camera.control.LocalExposureFeedbackSolver
+import com.paos.camera.ai.AnalysisFrameProcessor
+import com.paos.camera.ai.CapturedAnalysisFrame
+import com.paos.camera.ai.SceneFingerprint
 import com.paos.camera.control.ResolvedCameraRequestParams
 import com.paos.camera.model.CaptureResultSnapshot
 import com.paos.camera.model.SizeInfo
@@ -33,6 +35,7 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 interface CameraSessionCallbacks {
@@ -86,6 +89,39 @@ interface CameraSessionBackend {
         onComplete: (Result<StillCaptureOutput>) -> Unit
     )
 
+    /**
+     * Phase 0.3: Captures ONE full-frame preview-resolution upright JPEG + 16x12 SceneFingerprint
+     * strictly in memory (zero MediaStore writes, zero Camera2 session rebuild) on explicit user click.
+     */
+    fun captureAnalysisFrame(
+        sessionGeneration: Long,
+        sensorOrientation: Int,
+        displayRotationDegrees: Int,
+        isFrontFacing: Boolean,
+        zoomRatio: Float,
+        activePhysicalCameraId: String?,
+        latestTelemetry: CaptureResultSnapshot?,
+        maxLongEdgePx: Int = AnalysisFrameProcessor.DEFAULT_MAX_LONG_EDGE_PX,
+        jpegQuality: Int = AnalysisFrameProcessor.DEFAULT_JPEG_QUALITY,
+        onComplete: (Result<CapturedAnalysisFrame>) -> Unit
+    ) {
+        onComplete(Result.failure(UnsupportedOperationException("Analysis frame capture not supported by this backend.")))
+    }
+
+    /**
+     * Phase 0.3: Lightweight single-frame 16x12 upright Y-plane scene fingerprint captured right before
+     * auto-applying an async cloud strategy to detect major framing/scene changes (pure math, <1ms).
+     */
+    fun captureLiveSceneFingerprint(
+        sessionGeneration: Long,
+        sensorOrientation: Int,
+        displayRotationDegrees: Int,
+        isFrontFacing: Boolean,
+        onComplete: (SceneFingerprint?) -> Unit
+    ) {
+        onComplete(null)
+    }
+
     fun closeSessionAsync(sessionGeneration: Long? = null)
     fun shutdown()
 }
@@ -115,6 +151,35 @@ class RealCamera2Backend(
         val sessionGeneration: Long,
         val requestVersion: Long,
         val params: ResolvedCameraRequestParams
+    )
+
+    private data class LumaSample(
+        val sensorTimestampNs: Long,
+        val luma01: Float,
+        val sampledAtMs: Long
+    )
+
+    private data class PendingAnalysisCapture(
+        val sessionGeneration: Long,
+        val cameraId: String,
+        val sensorOrientation: Int,
+        val displayRotationDegrees: Int,
+        val isFrontFacing: Boolean,
+        val zoomRatio: Float,
+        val activePhysicalCameraId: String?,
+        val fallbackTelemetry: CaptureResultSnapshot?,
+        val maxLongEdgePx: Int,
+        val jpegQuality: Int,
+        val requestedAtNano: Long,
+        val onComplete: (Result<CapturedAnalysisFrame>) -> Unit
+    )
+
+    private data class PendingFingerprintCapture(
+        val sessionGeneration: Long,
+        val sensorOrientation: Int,
+        val displayRotationDegrees: Int,
+        val isFrontFacing: Boolean,
+        val onComplete: (SceneFingerprint?) -> Unit
     )
 
     private val appContext = context.applicationContext
@@ -149,8 +214,10 @@ class RealCamera2Backend(
     private var pendingRepeatingUpdate: PendingRepeatingUpdate? = null
     private val repeatingDrainScheduled = AtomicBoolean(false)
 
-    @Volatile
-    private var latestMeasuredLuma01: Float? = null
+    private val lumaLock = Any()
+    private val lumaRing = ArrayDeque<LumaSample>(10)
+    private var pendingAnalysisCapture: PendingAnalysisCapture? = null
+    private var pendingFingerprintCapture: PendingFingerprintCapture? = null
     private val lastLumaSampleMs = AtomicLong(0L)
     private val lastTelemetryEmitMs = AtomicLong(0L)
     private val captureInFlight = AtomicBoolean(false)
@@ -210,7 +277,11 @@ class RealCamera2Backend(
                 cachedAePriorityResultKey = aePriorityKeys.second
                 pendingRepeatingUpdate = null
             }
-            latestMeasuredLuma01 = null
+            synchronized(lumaLock) {
+                lumaRing.clear()
+                pendingAnalysisCapture = null
+                pendingFingerprintCapture = null
+            }
 
             try {
                 cameraManager.openCamera(
@@ -313,16 +384,18 @@ class RealCamera2Backend(
                 }, handler)
             }
 
-            // Lightweight low-res YUV_420_888 luma metering reader (configured once on capable hardware,
-            // targeted ONLY when local exposure feedback loop is active -> zero overhead in AUTO/Manual!)
-            val lumaSize = selectMeteringYuvSize(raw)
-            val lumaReader = if (lumaSize != null && (raw.maxNumOutputProc ?: 0) >= 2) {
+            // Phase 0.3: Full-aspect-ratio preview-resolution YUV_420_888 ImageReader shared cleanly by:
+            // (1) on-demand single-shot AI full-frame capture (1024px Q82 upright JPEG, zero session rebuild!)
+            // (2) fast <0.3ms live 16x12 scene fingerprint check before applying async AI strategy
+            // (3) zero-allocation 64-byte strided luma feedback correlated by SENSOR_TIMESTAMP!
+            val analysisYuvSize = AnalysisFrameProcessor.selectAnalysisYuvSize(raw, previewSize)
+            val lumaReader = if (analysisYuvSize != null && (raw.maxNumOutputProc ?: 0) >= 2) {
                 runCatching {
                     ImageReader.newInstance(
-                        lumaSize.width,
-                        lumaSize.height,
+                        analysisYuvSize.width,
+                        analysisYuvSize.height,
                         ImageFormat.YUV_420_888,
-                        2
+                        3
                     ).apply {
                         setOnImageAvailableListener({ reader ->
                             val img = try {
@@ -331,22 +404,111 @@ class RealCamera2Backend(
                                 null
                             } ?: return@setOnImageAvailableListener
                             try {
+                                if (latestGeneration.get() != sessionGen) return@setOnImageAvailableListener
+                                val frameTsNs = img.timestamp
+                                val yPlane = img.planes[0]
+
+                                // 1. Serve pending explicit user-triggered AI full-frame capture first
+                                val pendingAnalysis = synchronized(lumaLock) {
+                                    val req = pendingAnalysisCapture
+                                    if (req != null && req.sessionGeneration == sessionGen) {
+                                        pendingAnalysisCapture = null
+                                        req
+                                    } else {
+                                        null
+                                    }
+                                }
+                                if (pendingAnalysis != null) {
+                                    val tFrameReady = System.nanoTime()
+                                    val frameCaptureMs = ((tFrameReady - pendingAnalysis.requestedAtNano) / 1_000_000L).coerceAtLeast(0L)
+                                    val processed = runCatching {
+                                        AnalysisFrameProcessor.encodeUprightJpegFromYuvImage(
+                                            image = img,
+                                            sensorOrientation = pendingAnalysis.sensorOrientation,
+                                            displayRotationDegrees = pendingAnalysis.displayRotationDegrees,
+                                            isFrontFacing = pendingAnalysis.isFrontFacing,
+                                            maxLongEdgePx = pendingAnalysis.maxLongEdgePx,
+                                            jpegQuality = pendingAnalysis.jpegQuality
+                                        )
+                                    }
+                                    val processingMs = ((System.nanoTime() - tFrameReady) / 1_000_000L).coerceAtLeast(0L)
+                                    processed.fold(
+                                        onSuccess = { jpg ->
+                                            pendingAnalysis.onComplete(
+                                                Result.success(
+                                                    CapturedAnalysisFrame(
+                                                        jpegBytes = jpg.jpegBytes,
+                                                        imageWidth = jpg.imageWidth,
+                                                        imageHeight = jpg.imageHeight,
+                                                        sourceWidth = jpg.sourceWidth,
+                                                        sourceHeight = jpg.sourceHeight,
+                                                        jpegQuality = jpg.jpegQuality,
+                                                        sessionGeneration = pendingAnalysis.sessionGeneration,
+                                                        cameraId = pendingAnalysis.cameraId,
+                                                        activePhysicalCameraId = pendingAnalysis.activePhysicalCameraId,
+                                                        zoomRatio = pendingAnalysis.zoomRatio,
+                                                        sensorOrientation = pendingAnalysis.sensorOrientation,
+                                                        displayRotationDegrees = pendingAnalysis.displayRotationDegrees,
+                                                        isFrontFacing = pendingAnalysis.isFrontFacing,
+                                                        sensorTimestampNs = frameTsNs,
+                                                        capturedAtMs = System.currentTimeMillis(),
+                                                        telemetrySnapshot = pendingAnalysis.fallbackTelemetry,
+                                                        sceneFingerprint = jpg.sceneFingerprint,
+                                                        frameCaptureMs = frameCaptureMs,
+                                                        imageProcessingMs = processingMs
+                                                    )
+                                                )
+                                            )
+                                        },
+                                        onFailure = { err ->
+                                            pendingAnalysis.onComplete(Result.failure(err))
+                                        }
+                                    )
+                                }
+
+                                // 2. Serve pending lightweight live scene-fingerprint check (<0.3ms, zero Bitmap!)
+                                val pendingFp = synchronized(lumaLock) {
+                                    val req = pendingFingerprintCapture
+                                    if (req != null && req.sessionGeneration == sessionGen) {
+                                        pendingFingerprintCapture = null
+                                        req
+                                    } else {
+                                        null
+                                    }
+                                }
+                                if (pendingFp != null) {
+                                    val fp = runCatching {
+                                        AnalysisFrameProcessor.computeSceneFingerprintFromYPlane(
+                                            yBuf = yPlane.buffer,
+                                            width = img.width,
+                                            height = img.height,
+                                            rowStride = yPlane.rowStride,
+                                            pixelStride = yPlane.pixelStride,
+                                            sensorOrientation = pendingFp.sensorOrientation,
+                                            displayRotationDegrees = pendingFp.displayRotationDegrees,
+                                            isFrontFacing = pendingFp.isFrontFacing
+                                        )
+                                    }.getOrNull()
+                                    pendingFp.onComplete(fp)
+                                }
+
+                                // 3. Zero-allocation 64-byte center-weighted luma sample tagged with frame SENSOR_TIMESTAMP
                                 val now = System.currentTimeMillis()
                                 val prev = lastLumaSampleMs.get()
-                                if (now - prev >= 140L && lastLumaSampleMs.compareAndSet(prev, now)) {
-                                    val yPlane = img.planes[0]
-                                    val yBuf = yPlane.buffer
-                                    val bytes = ByteArray(yBuf.remaining()).also { yBuf.get(it) }
-                                    latestMeasuredLuma01 = LocalExposureFeedbackSolver.sampleCenterWeightedLuma01(
-                                        yBytes = bytes,
+                                if (now - prev >= 120L && lastLumaSampleMs.compareAndSet(prev, now)) {
+                                    val luma = AnalysisFrameProcessor.sampleCenterWeightedLuma01FromBuffer(
+                                        yBuf = yPlane.buffer,
                                         width = img.width,
                                         height = img.height,
                                         rowStride = yPlane.rowStride,
                                         pixelStride = yPlane.pixelStride
                                     )
+                                    if (luma != null) {
+                                        recordLumaSample(LumaSample(frameTsNs, luma, now))
+                                    }
                                 }
                             } catch (_: Throwable) {
-                                // Ignore transient metering frame read failure
+                                // Ignore transient frame read failure
                             } finally {
                                 runCatching { img.close() }
                             }
@@ -582,10 +744,17 @@ class RealCamera2Backend(
                     // Emit immediately on a brand-new requestVersion transition, otherwise throttle to ~5Hz
                     val minInterval = if (params.requiresLumaFeedback) 180L else 220L
                     if (now - prev >= minInterval && lastTelemetryEmitMs.compareAndSet(prev, now)) {
+                        val resultTsNs = runCatching { result.get(CaptureResult.SENSOR_TIMESTAMP) }.getOrNull()
+                        val matchedLuma = if (params.requiresLumaFeedback) {
+                            matchLumaSampleForTimestamp(resultTsNs, now)
+                        } else {
+                            null
+                        }
                         val snap = extractCaptureSnapshot(
                             result = result,
                             requestVersion = reqVer,
-                            measuredLuma01 = if (params.requiresLumaFeedback) latestMeasuredLuma01 else null
+                            measuredLuma01 = matchedLuma?.luma01,
+                            lumaTimestampNs = matchedLuma?.sensorTimestampNs
                         )
                         callbacks.onPreviewTelemetry(sessionGen, snap)
                     }
@@ -723,6 +892,195 @@ class RealCamera2Backend(
         }
     }
 
+    override fun captureAnalysisFrame(
+        sessionGeneration: Long,
+        sensorOrientation: Int,
+        displayRotationDegrees: Int,
+        isFrontFacing: Boolean,
+        zoomRatio: Float,
+        activePhysicalCameraId: String?,
+        latestTelemetry: CaptureResultSnapshot?,
+        maxLongEdgePx: Int,
+        jpegQuality: Int,
+        onComplete: (Result<CapturedAnalysisFrame>) -> Unit
+    ) {
+        val handler = ensureHandler()
+        val requestedAtNano = System.nanoTime()
+        handler.post {
+            if (latestGeneration.get() != sessionGeneration) {
+                onComplete(Result.failure(IllegalStateException("Camera session changed before analysis frame capture.")))
+                return@post
+            }
+            val device: CameraDevice?
+            val session: CameraCaptureSession?
+            val previewSurface: Surface?
+            val yuvSurface: Surface?
+            val raw: RawCameraCharacteristics?
+            val params: ResolvedCameraRequestParams?
+            val cameraId: String?
+            synchronized(stateLock) {
+                if (activeGen != sessionGeneration) {
+                    onComplete(Result.failure(IllegalStateException("Stale camera session generation.")))
+                    return@post
+                }
+                device = activeCameraDevice
+                session = activeCaptureSession
+                previewSurface = activePreviewSurface
+                yuvSurface = activeLumaImageReader?.surface
+                raw = activeRaw
+                params = activeParams
+                cameraId = activeCameraId
+            }
+            if (device == null || session == null || previewSurface == null || yuvSurface == null || raw == null || params == null || cameraId == null) {
+                onComplete(Result.failure(IllegalStateException("Preview analysis stream is not ready.")))
+                return@post
+            }
+
+            val pending = PendingAnalysisCapture(
+                sessionGeneration = sessionGeneration,
+                cameraId = cameraId,
+                sensorOrientation = sensorOrientation,
+                displayRotationDegrees = displayRotationDegrees,
+                isFrontFacing = isFrontFacing,
+                zoomRatio = zoomRatio,
+                activePhysicalCameraId = activePhysicalCameraId,
+                fallbackTelemetry = latestTelemetry,
+                maxLongEdgePx = maxLongEdgePx,
+                jpegQuality = jpegQuality,
+                requestedAtNano = requestedAtNano,
+                onComplete = onComplete
+            )
+            val replaced = synchronized(lumaLock) {
+                val prev = pendingAnalysisCapture
+                pendingAnalysisCapture = pending
+                prev
+            }
+            replaced?.onComplete?.invoke(Result.failure(IllegalStateException("Superseded by newer AI analysis capture.")))
+
+            handler.postDelayed({
+                val timedOut = synchronized(lumaLock) {
+                    if (pendingAnalysisCapture === pending) {
+                        pendingAnalysisCapture = null
+                        pending
+                    } else {
+                        null
+                    }
+                }
+                timedOut?.onComplete?.invoke(Result.failure(IllegalStateException("Timed out waiting for analysis preview frame.")))
+            }, 2500L)
+
+            try {
+                // Single-shot TEMPLATE_PREVIEW targeting preview + YUV analysis reader -> ZERO session rebuild, ZERO still stall!
+                val reqBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    addTarget(previewSurface)
+                    addTarget(yuvSurface)
+                    applyResolvedParams(this, params, raw)
+                    set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                }
+                session.capture(reqBuilder.build(), null, handler)
+            } catch (t: Throwable) {
+                val cleared = synchronized(lumaLock) {
+                    if (pendingAnalysisCapture === pending) {
+                        pendingAnalysisCapture = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (cleared) {
+                    onComplete(Result.failure(t))
+                }
+            }
+        }
+    }
+
+    override fun captureLiveSceneFingerprint(
+        sessionGeneration: Long,
+        sensorOrientation: Int,
+        displayRotationDegrees: Int,
+        isFrontFacing: Boolean,
+        onComplete: (SceneFingerprint?) -> Unit
+    ) {
+        val handler = synchronized(stateLock) { workerHandler } ?: run {
+            onComplete(null)
+            return
+        }
+        handler.post {
+            if (latestGeneration.get() != sessionGeneration) {
+                onComplete(null)
+                return@post
+            }
+            val device: CameraDevice?
+            val session: CameraCaptureSession?
+            val previewSurface: Surface?
+            val yuvSurface: Surface?
+            val raw: RawCameraCharacteristics?
+            val params: ResolvedCameraRequestParams?
+            synchronized(stateLock) {
+                if (activeGen != sessionGeneration) {
+                    onComplete(null)
+                    return@post
+                }
+                device = activeCameraDevice
+                session = activeCaptureSession
+                previewSurface = activePreviewSurface
+                yuvSurface = activeLumaImageReader?.surface
+                raw = activeRaw
+                params = activeParams
+            }
+            if (device == null || session == null || previewSurface == null || yuvSurface == null || raw == null || params == null) {
+                onComplete(null)
+                return@post
+            }
+
+            val pending = PendingFingerprintCapture(
+                sessionGeneration = sessionGeneration,
+                sensorOrientation = sensorOrientation,
+                displayRotationDegrees = displayRotationDegrees,
+                isFrontFacing = isFrontFacing,
+                onComplete = onComplete
+            )
+            val replaced = synchronized(lumaLock) {
+                val prev = pendingFingerprintCapture
+                pendingFingerprintCapture = pending
+                prev
+            }
+            replaced?.onComplete?.invoke(null)
+
+            handler.postDelayed({
+                val timedOut = synchronized(lumaLock) {
+                    if (pendingFingerprintCapture === pending) {
+                        pendingFingerprintCapture = null
+                        pending
+                    } else {
+                        null
+                    }
+                }
+                timedOut?.onComplete?.invoke(null)
+            }, 900L)
+
+            try {
+                val reqBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    addTarget(previewSurface)
+                    addTarget(yuvSurface)
+                    applyResolvedParams(this, params, raw)
+                    set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                }
+                session.capture(reqBuilder.build(), null, handler)
+            } catch (_: Throwable) {
+                val cleared = synchronized(lumaLock) {
+                    if (pendingFingerprintCapture === pending) {
+                        pendingFingerprintCapture = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (cleared) onComplete(null)
+            }
+        }
+    }
+
     private fun deliverCaptureResult(captureId: Long, result: Result<StillCaptureOutput>) {
         val cb = completionCallbacks.remove(captureId) ?: return
         captureInFlight.set(false)
@@ -796,7 +1154,17 @@ class RealCamera2Backend(
             cachedAePriorityRequestKey = null
             cachedAePriorityResultKey = null
         }
-        latestMeasuredLuma01 = null
+        val droppedAnalysis: PendingAnalysisCapture?
+        val droppedFp: PendingFingerprintCapture?
+        synchronized(lumaLock) {
+            lumaRing.clear()
+            droppedAnalysis = pendingAnalysisCapture
+            pendingAnalysisCapture = null
+            droppedFp = pendingFingerprintCapture
+            pendingFingerprintCapture = null
+        }
+        droppedAnalysis?.onComplete?.invoke(Result.failure(IllegalStateException("Camera session closed during analysis capture.")))
+        droppedFp?.onComplete?.invoke(null)
         runCatching { session?.stopRepeating() }
         runCatching { session?.close() }
         runCatching { device?.close() }
@@ -929,16 +1297,39 @@ class RealCamera2Backend(
         }.getOrDefault(null to null)
     }
 
-    private fun selectMeteringYuvSize(raw: RawCameraCharacteristics): SizeInfo? {
-        if (raw.yuv420888Sizes.isEmpty()) return null
-        val bounded = raw.yuv420888Sizes.filter { it.width >= 160 && it.height >= 120 && it.width <= 640 && it.height <= 480 }
-        return bounded.minByOrNull { it.area } ?: raw.yuv420888Sizes.minByOrNull { it.area }
+    private fun recordLumaSample(sample: LumaSample) {
+        synchronized(lumaLock) {
+            if (lumaRing.size >= 8) {
+                lumaRing.removeFirst()
+            }
+            lumaRing.addLast(sample)
+        }
+    }
+
+    /**
+     * Correlates a TotalCaptureResult's SENSOR_TIMESTAMP with the closest YUV luma sample
+     * within <= 250ms (preferring exact timestamp match). Returns null if no recent sample exists.
+     */
+    private fun matchLumaSampleForTimestamp(resultTimestampNs: Long?, nowMs: Long): LumaSample? {
+        synchronized(lumaLock) {
+            if (lumaRing.isEmpty()) return null
+            if (resultTimestampNs != null && resultTimestampNs > 0L) {
+                val exact = lumaRing.lastOrNull { it.sensorTimestampNs == resultTimestampNs }
+                if (exact != null) return exact
+                val nearest = lumaRing.minByOrNull { abs(it.sensorTimestampNs - resultTimestampNs) }
+                if (nearest != null && abs(nearest.sensorTimestampNs - resultTimestampNs) <= 250_000_000L) {
+                    return nearest
+                }
+            }
+            return lumaRing.lastOrNull { nowMs - it.sampledAtMs <= 350L }
+        }
     }
 
     private fun extractCaptureSnapshot(
         result: TotalCaptureResult,
         requestVersion: Long = 0L,
-        measuredLuma01: Float? = null
+        measuredLuma01: Float? = null,
+        lumaTimestampNs: Long? = null
     ): CaptureResultSnapshot {
         val gains = runCatching { result.get(CaptureResult.COLOR_CORRECTION_GAINS) }.getOrNull()?.let { g ->
             listOf(g.red, g.greenEven, g.greenOdd, g.blue)
@@ -992,6 +1383,7 @@ class RealCamera2Backend(
             zoomRatio = zoomRatio,
             requestVersion = requestVersion,
             measuredLuma01 = measuredLuma01,
+            lumaTimestampNs = lumaTimestampNs,
             timestampIso = Instant.now().toString()
         )
     }

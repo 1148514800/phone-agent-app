@@ -12,7 +12,7 @@ cd "$PAOS_PROJECT_ROOT"
 [ -x "./gradlew" ] || { echo "ERROR: ./gradlew not found." >&2; exit 1; }
 [ -f "$PAOS_SIGNING_PROPS" ] || { echo "ERROR: Signing config missing at $PAOS_SIGNING_PROPS. Run ./scripts/bootstrap.sh first." >&2; exit 1; }
 
-echo "=== Building PAOS Official APKs (Phone Agent v0.5.0, Notes v0.1.4, Todo v0.1.3, Calendar v0.1.3, AI Camera v0.2.1), Desktop CLI & Security Test APK ==="
+echo "=== Building PAOS Official APKs (Phone Agent v0.5.0, Notes v0.1.4, Todo v0.1.3, Calendar v0.1.3, AI Camera v0.3.0), Desktop CLI & Security Test APK ==="
 echo "JAVA_HOME        : $JAVA_HOME"
 echo "ANDROID_HOME     : $ANDROID_HOME"
 echo "GRADLE_USER_HOME : $GRADLE_USER_HOME"

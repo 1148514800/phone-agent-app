@@ -188,16 +188,24 @@ class RealDeviceCamera2HardwareVerificationTest {
     private fun waitForFreshTelemetry(
         controller: Camera2Controller,
         settleMs: Long = 900L,
+        timeoutMs: Long = 5500L,
+        label: String = "telemetry",
+        requireMatch: Boolean = true,
         predicate: (CaptureResultSnapshot) -> Boolean = { true }
-    ): CaptureResultSnapshot? {
+    ): CaptureResultSnapshot {
         Thread.sleep(settleMs)
         val baselineTs = controller.uiState.value.latestTelemetry?.sensorTimestampNs ?: -1L
-        waitUntil(timeoutMs = 5500L, pollMs = 100L) {
+        val matched = waitUntil(timeoutMs = timeoutMs, pollMs = 100L) {
             val t = controller.uiState.value.latestTelemetry ?: return@waitUntil false
             val tsOk = (t.sensorTimestampNs ?: Long.MAX_VALUE) > baselineTs
             tsOk && predicate(t)
         }
-        return controller.uiState.value.latestTelemetry
+        val latest = controller.uiState.value.latestTelemetry
+        assertNotNull("Fresh telemetry missing for $label", latest)
+        if (requireMatch) {
+            assertTrue("Timed out waiting for $label convergence; latest=$latest", matched)
+        }
+        return latest!!
     }
 
     @Test
@@ -296,7 +304,8 @@ class RealDeviceCamera2HardwareVerificationTest {
                 controller.setIso(reqIso)
                 val snap = waitForFreshTelemetry(
                     controller,
-                    settleMs = if (reqShutter >= 100_000_000L) 1800L else 900L
+                    settleMs = if (reqShutter >= 100_000_000L) 1800L else 900L,
+                    label = "PROBE2_MANUAL(${reqShutter}ns, ISO $reqIso)"
                 ) { t ->
                     t.sensorExposureTimeNs != null && abs(t.sensorExposureTimeNs - reqShutter).toDouble() / reqShutter.toDouble() <= 0.15 &&
                         t.sensorSensitivityIso != null && abs(t.sensorSensitivityIso - reqIso).toDouble() / reqIso.toDouble() <= 0.15
@@ -307,8 +316,18 @@ class RealDeviceCamera2HardwareVerificationTest {
                     TAG,
                     "[PROBE2_MANUAL] req=(${reqShutter}ns, ISO $reqIso) " +
                         "submitted=(${res?.sensorExposureTimeNs}ns, ISO ${res?.sensorSensitivityIso}, linkage=${res?.exposureLinkageMode}) " +
-                        "actual=(${snap?.sensorExposureTimeNs}ns, ISO ${snap?.sensorSensitivityIso}) " +
+                        "actual=(${snap.sensorExposureTimeNs}ns, ISO ${snap.sensorSensitivityIso}) " +
                         "status=(S:${ver?.shutter?.status}, I:${ver?.iso?.status}, subState=${ver?.submissionState})"
+                )
+                assertTrue(
+                    "Manual shutter status must be APPLIED or CLAMPED, got ${ver?.shutter?.status}",
+                    ver?.shutter?.status == com.paos.camera.control.ParamVerificationStatus.APPLIED ||
+                        ver?.shutter?.status == com.paos.camera.control.ParamVerificationStatus.CLAMPED
+                )
+                assertTrue(
+                    "Manual ISO status must be APPLIED or CLAMPED, got ${ver?.iso?.status}",
+                    ver?.iso?.status == com.paos.camera.control.ParamVerificationStatus.APPLIED ||
+                        ver?.iso?.status == com.paos.camera.control.ParamVerificationStatus.CLAMPED
                 )
             }
 
@@ -374,28 +393,30 @@ class RealDeviceCamera2HardwareVerificationTest {
             waitForFreshTelemetry(controller, settleMs = 1200L) { t -> t.aeMode != "OFF" }
             for (ev in listOf(6, -6, 0)) {
                 controller.setEvCompensationSteps(ev)
-                val evSnap = waitForFreshTelemetry(controller, settleMs = 800L) { it.aeExposureCompensation == ev }
+                val evSnap = waitForFreshTelemetry(controller, settleMs = 800L, label = "PROBE4_EV($ev)") { it.aeExposureCompensation == ev }
                 Log.i(
                     TAG,
-                    "[PROBE4_EV] reqEv=$ev actualEv=${evSnap?.aeExposureCompensation} " +
-                        "shutter=${evSnap?.sensorExposureTimeNs} iso=${evSnap?.sensorSensitivityIso} " +
+                    "[PROBE4_EV] reqEv=$ev actualEv=${evSnap.aeExposureCompensation} " +
+                        "shutter=${evSnap.sensorExposureTimeNs} iso=${evSnap.sensorSensitivityIso} " +
                         "status=${controller.uiState.value.liveVerification?.evCompensation?.status}"
                 )
+                assertEquals("EV compensation must match hardware result", ev, evSnap.aeExposureCompensation)
             }
 
             // Probe 5: Manual Focus (0.0D, 4.0D) + Viewfinder-Corrected Tap-to-Focus
             controller.resetAllParametersToAuto()
             for (reqFocus in listOf(0.0f, 4.0f)) {
                 controller.setFocusDistanceDiopters(reqFocus)
-                val focSnap = waitForFreshTelemetry(controller, settleMs = 900L) { t ->
+                val focSnap = waitForFreshTelemetry(controller, settleMs = 900L, label = "PROBE5_FOCUS($reqFocus)") { t ->
                     t.lensFocusDistanceDiopters != null && abs(t.lensFocusDistanceDiopters - reqFocus) <= 0.45f
                 }
                 val focVer = controller.uiState.value.liveVerification
                 Log.i(
                     TAG,
-                    "[PROBE5_FOCUS] reqD=$reqFocus actualD=${focSnap?.lensFocusDistanceDiopters} " +
-                        "afMode=${focSnap?.afMode} status=${focVer?.focus?.status} note=${focVer?.focus?.note}"
+                    "[PROBE5_FOCUS] reqD=$reqFocus actualD=${focSnap.lensFocusDistanceDiopters} " +
+                        "afMode=${focSnap.afMode} status=${focVer?.focus?.status} note=${focVer?.focus?.note}"
                 )
+                assertEquals("Manual focus must report AF=OFF", "OFF", focSnap.afMode)
             }
             controller.setFocusAuto()
             controller.tapToFocusViewfinder(viewX = 540f, viewY = 1200f, viewWidth = 1080, viewHeight = 2400, displayRotationDegrees = 0)
@@ -410,12 +431,13 @@ class RealDeviceCamera2HardwareVerificationTest {
             controller.resetAllParametersToAuto()
             waitForFreshTelemetry(controller, settleMs = 700L) { it.awbMode == "AUTO" }
             controller.setWhiteBalancePreset(WhiteBalancePreset.DAYLIGHT)
-            val wbPresetSnap = waitForFreshTelemetry(controller, settleMs = 900L) { it.awbMode == "DAYLIGHT" }
+            val wbPresetSnap = waitForFreshTelemetry(controller, settleMs = 900L, label = "PROBE6_WB_PRESET") { it.awbMode == "DAYLIGHT" }
             Log.i(
                 TAG,
-                "[PROBE6_WB_PRESET] req=DAYLIGHT actualAwbMode=${wbPresetSnap?.awbMode} " +
+                "[PROBE6_WB_PRESET] req=DAYLIGHT actualAwbMode=${wbPresetSnap.awbMode} " +
                     "status=${controller.uiState.value.liveVerification?.whiteBalance?.status}"
             )
+            assertEquals("DAYLIGHT", wbPresetSnap.awbMode)
 
             controller.setWhiteBalanceAuto()
             waitForFreshTelemetry(controller, settleMs = 700L) { it.awbMode == "AUTO" }
@@ -458,15 +480,16 @@ class RealDeviceCamera2HardwareVerificationTest {
             controller.resetAllParametersToAuto()
             for (target in controller.uiState.value.controlState.availableLensTargets) {
                 controller.selectLensTarget(target.targetId)
-                val zSnap = waitForFreshTelemetry(controller, settleMs = 1000L) { t ->
+                val zSnap = waitForFreshTelemetry(controller, settleMs = 1000L, label = "PROBE7_LENS_TARGET(${target.labelZoomText})") { t ->
                     t.zoomRatio != null && abs(t.zoomRatio - target.zoomRatio) <= 0.15f
                 }
                 Log.i(
                     TAG,
                     "[PROBE7_LENS_TARGET] target=${target.labelZoomText} (expPhys=${target.expectedPhysicalCameraId}) " +
-                        "actualZoom=${zSnap?.zoomRatio} actualPhys=${zSnap?.activePhysicalCameraId} " +
+                        "actualZoom=${zSnap.zoomRatio} actualPhys=${zSnap.activePhysicalCameraId} " +
                         "mode=${controller.uiState.value.liveVerification?.lensSwitchMode}"
                 )
+                assertNotNull("Zoom ratio must be reported for ${target.labelZoomText}", zSnap.zoomRatio)
             }
 
             // Probe 8: AI Policy Simulation on Real Hardware (user LOCKED Shutter 1/250s + LOCKED Manual WB 3500K!)
