@@ -915,7 +915,7 @@ private fun AiPhotographyStatusCard(
                             text = "${stringResource(R.string.ai_status_failed)}: ${aiState.errorMessage.orEmpty()}",
                             color = Color(0xFFFFCDD2),
                             style = MaterialTheme.typography.labelSmall,
-                            maxLines = 2,
+                            maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f)

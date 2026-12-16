@@ -681,4 +681,53 @@ class AiPhotographyPhase03Test {
         assertFalse(store.currentConfig().hasApiKey)
         assertNull(store.readCredentialsForRequest())
     }
+
+    @Test
+    fun t09_extractsBalancedJsonAfterThinkBlockHandlesTrailingCommaAndRejectsTruncatedFinishReason() {
+        val bounds = sampleBounds()
+        // 1. Model outputs <think> with braces + trailing comma in final JSON -> parsed cleanly!
+        val withThinkAndTrailingComma = """
+            <think>Checking box {"left":0.1,"top":0.1} before final answer.</think>
+            {
+              "sceneSummary": "Warm indoor desk scene",
+              "primarySubject": "monitor",
+              "exposureStrategy": "PROTECT_HIGHLIGHTS",
+              "shutterPreference": "BALANCED",
+              "preferredShutterNs": null,
+              "isoPreference": "LOW_NOISE",
+              "preferredIso": null,
+              "evBiasSteps": -2,
+              "focusStrategy": "SUBJECT_BOX",
+              "subjectBox": {"left": 0.10, "top": 0.06, "right": 0.82, "bottom": 0.80},
+              "whiteBalanceStrategy": "NATURAL_NEUTRAL",
+              "whiteBalancePreset": null,
+              "approximateKelvin": null,
+              "rationale": "Protect bright screen highlights with low ISO.",
+            }
+        """.trimIndent()
+        val parsed = AiStrategyParserValidator.parseAndValidate(withThinkAndTrailingComma, bounds).getOrThrow()
+        assertEquals(AiExposureStrategyType.PROTECT_HIGHLIGHTS, parsed.exposureStrategy)
+        assertEquals(-2, parsed.evBiasSteps)
+        assertNotNull(parsed.subjectBox)
+
+        // 2. Truncated response (finish_reason = "length") MUST be rejected with explicit truncation error!
+        val truncatedResp = """
+            {
+              "id": "chatcmpl-trunc",
+              "model": "vision-v1",
+              "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "{\"sceneSummary\":\"cut off"},
+                "finish_reason": "length"
+              }]
+            }
+        """.trimIndent()
+        SimpleLoopbackHttpServer { LoopbackHttpResponse(200, truncatedResp) }.use { server ->
+            val provider = OpenAiMultimodalPhotographyProvider(allowLoopbackHttp = true)
+            val creds = CloudModelCredentials(server.baseUrl, "vision-v1", "sk-test-trunc", 10)
+            val res = provider.analyzeScene(CloudAnalysisRequest(creds, "sys", "usr", byteArrayOf(1, 2)), CancelSignal())
+            assertTrue(res.isFailure)
+            assertTrue(res.exceptionOrNull()!!.message!!.contains("truncated", ignoreCase = true))
+        }
+    }
 }

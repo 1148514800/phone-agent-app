@@ -35,23 +35,15 @@ STRICT RULES:
 6. If specifying a subject region for focus, use normalized image coordinates [0.0, 1.0] for the upright image shown: {"left":x1,"top":y1,"right":x2,"bottom":y2} with left < right and top < bottom.
 7. Keep sceneSummary, primarySubject, and rationale concise (under 120 characters each) so cloud inference stays fast.
 
-REQUIRED JSON SCHEMA:
-{
-  "sceneSummary": "concise description of lighting, motion, and contrast",
-  "primarySubject": "main photographic subject",
-  "exposureStrategy": "AUTO_BALANCED|PROTECT_HIGHLIGHTS|LIFT_SHADOWS|FREEZE_MOTION|LOW_NOISE_PRIORITY|LONG_EXPOSURE",
-  "shutterPreference": "AUTO|FAST_FREEZE|BALANCED|SLOW_BRIGHT|LONG_EXPOSURE|TARGET_NS",
-  "preferredShutterNs": null or integer nanoseconds within supported range (only when shutterPreference=TARGET_NS),
-  "isoPreference": "AUTO|LOW_NOISE|BALANCED|HIGH_SENSITIVITY|TARGET_ISO",
-  "preferredIso": null or integer ISO within supported range (only when isoPreference=TARGET_ISO),
-  "evBiasSteps": null or integer steps within supported EV range,
-  "focusStrategy": "CONTINUOUS_AUTO|SUBJECT_BOX|INFINITY_LANDSCAPE|MACRO_CLOSEUP",
-  "subjectBox": null or {"left":0.0..1.0,"top":0.0..1.0,"right":0.0..1.0,"bottom":0.0..1.0},
-  "whiteBalanceStrategy": "AUTO|NATURAL_NEUTRAL|WARM_TONE|COOL_TONE|PRESET|APPROXIMATE_KELVIN",
-  "whiteBalancePreset": null or one of the supported AWB presets (only when whiteBalanceStrategy=PRESET),
-  "approximateKelvin": null or integer 2500..8500 (only when whiteBalanceStrategy=APPROXIMATE_KELVIN; approximate only),
-  "rationale": "1 concise sentence explaining why these settings fit the scene and intent"
-}
+ALLOWED ENUM VALUES:
+- exposureStrategy: AUTO_BALANCED | PROTECT_HIGHLIGHTS | LIFT_SHADOWS | FREEZE_MOTION | LOW_NOISE_PRIORITY | LONG_EXPOSURE
+- shutterPreference: AUTO | FAST_FREEZE | BALANCED | SLOW_BRIGHT | LONG_EXPOSURE | TARGET_NS
+- isoPreference: AUTO | LOW_NOISE | BALANCED | HIGH_SENSITIVITY | TARGET_ISO
+- focusStrategy: CONTINUOUS_AUTO | SUBJECT_BOX | INFINITY_LANDSCAPE | MACRO_CLOSEUP
+- whiteBalanceStrategy: AUTO | NATURAL_NEUTRAL | WARM_TONE | COOL_TONE | PRESET | APPROXIMATE_KELVIN
+
+OUTPUT EXACTLY ONE COMPACT JSON OBJECT MATCHING THIS TEMPLATE (keep text concise, <= 60 chars):
+{"sceneSummary":"...","primarySubject":"...","exposureStrategy":"AUTO_BALANCED","shutterPreference":"AUTO","preferredShutterNs":null,"isoPreference":"AUTO","preferredIso":null,"evBiasSteps":0,"focusStrategy":"CONTINUOUS_AUTO","subjectBox":null,"whiteBalanceStrategy":"AUTO","whiteBalancePreset":null,"approximateKelvin":null,"rationale":"..."}
 """.trimIndent()
 
     fun buildUserContextText(

@@ -37,9 +37,11 @@ import kotlin.math.roundToInt
  */
 object AiStrategyParserValidator {
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     private val strictJson = Json {
         ignoreUnknownKeys = false
         isLenient = false
+        allowTrailingComma = true
     }
 
     private val FORBIDDEN_ACTION_KEYS = setOf(
@@ -321,23 +323,61 @@ object AiStrategyParserValidator {
     }
 
     private fun extractJsonObjectText(raw: String): String? {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-        val unfenced = if (trimmed.startsWith("```")) {
-            val firstNewline = trimmed.indexOf('\n')
-            val lastFence = trimmed.lastIndexOf("```")
-            if (firstNewline in 0 until lastFence) {
-                trimmed.substring(firstNewline + 1, lastFence).trim()
-            } else {
-                trimmed
-            }
-        } else {
-            trimmed
+        // 1. Strip hidden reasoning blocks like <think>...</think> if a model emits them inline
+        val withoutThink = raw
+            .replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (withoutThink.isEmpty()) return null
+
+        // 2. Prefer explicit ```json ... ``` fenced block if present
+        val fenceRegex = Regex("```(?:json)?\\s*\\n?([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+        val fencedMatches = fenceRegex.findAll(withoutThink).toList()
+        for (match in fencedMatches.asReversed()) {
+            val candidate = findLastBalancedJsonObject(match.groupValues[1])
+            if (candidate != null) return candidate
         }
-        val start = unfenced.indexOf('{')
-        val end = unfenced.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return unfenced.substring(start, end + 1)
+
+        // 3. Otherwise scan balanced top-level { ... } objects (last to first)
+        return findLastBalancedJsonObject(withoutThink)
+    }
+
+    private fun findLastBalancedJsonObject(text: String): String? {
+        val candidates = mutableListOf<String>()
+        var depth = 0
+        var startIdx = -1
+        var inString = false
+        var escaped = false
+
+        for (i in text.indices) {
+            val c = text[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '{' -> {
+                    if (depth == 0) startIdx = i
+                    depth++
+                }
+                '}' -> {
+                    if (depth > 0) {
+                        depth--
+                        if (depth == 0 && startIdx >= 0) {
+                            candidates.add(text.substring(startIdx, i + 1))
+                            startIdx = -1
+                        }
+                    }
+                }
+            }
+        }
+        return candidates.lastOrNull()
     }
 
     private fun readNonBlankString(obj: JsonObject, key: String): String? {

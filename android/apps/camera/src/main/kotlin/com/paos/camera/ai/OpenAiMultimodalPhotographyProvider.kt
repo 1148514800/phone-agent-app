@@ -64,7 +64,7 @@ class OpenAiMultimodalPhotographyProvider(
         val payloadJson = buildJsonObject {
             put("model", request.credentials.modelName.trim())
             put("temperature", 0.1)
-            put("max_tokens", 480)
+            put("max_tokens", 2048)
             put("stream", false)
             put("messages", buildJsonArray {
                 add(buildJsonObject {
@@ -306,6 +306,10 @@ class OpenAiMultimodalPhotographyProvider(
             ?: return Result.failure(IOException("Cloud response missing 'choices' array."))
         val firstChoice = choices.firstOrNull() as? JsonObject
             ?: return Result.failure(IOException("Cloud response returned empty 'choices'."))
+        val finishReason = firstChoice["finish_reason"]?.jsonPrimitive?.contentOrNull?.lowercase()
+        if (finishReason == "length") {
+            return Result.failure(IOException("Cloud model output was truncated (finish_reason=length)."))
+        }
         val message = firstChoice["message"] as? JsonObject
             ?: return Result.failure(IOException("Cloud response missing 'choices[0].message'."))
         val contentElem = message["content"]
