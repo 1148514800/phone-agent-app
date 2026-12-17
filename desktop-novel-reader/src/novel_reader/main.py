@@ -23,7 +23,7 @@ from novel_reader.screen_utils import (
     ensure_rect_on_screens,
     get_qt_screen_geometries,
 )
-from novel_reader.storage import StateStore
+from novel_reader.storage import StateStore, default_config_dir
 from novel_reader.ui.reader_window import BookLoadWorker, ReaderWindow
 from novel_reader.ui.settings_dialog import SettingsDialog
 from novel_reader.ui.tray import ReaderTray
@@ -495,15 +495,59 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _setup_crash_logging(config_dir: Path, verbose: bool) -> None:
+    """Log to <config>/novel-reader.log so double-click launches never fail silently."""
+    import faulthandler
+
+    from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    try:
+        config_dir.mkdir(parents=True, exist_ok=True)
+        log_path = config_dir / "novel-reader.log"
+        if log_path.exists() and log_path.stat().st_size > 1_000_000:
+            log_path.unlink()
+        handlers.append(logging.FileHandler(log_path, encoding="utf-8"))
+        faulthandler.enable(file=open(log_path, "a", encoding="utf-8"))  # noqa: SIM115
+    except OSError:
+        pass
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        handlers=handlers,
+    )
+    logging.info("Novel Reader %s starting (%s, Python %s)", __version__, sys.platform, sys.version.split()[0])
+
+    qt_logger = logging.getLogger("qt")
+    levels = {
+        QtMsgType.QtDebugMsg: logging.DEBUG,
+        QtMsgType.QtInfoMsg: logging.INFO,
+        QtMsgType.QtWarningMsg: logging.WARNING,
+        QtMsgType.QtCriticalMsg: logging.ERROR,
+        QtMsgType.QtFatalMsg: logging.CRITICAL,
+    }
+    qInstallMessageHandler(lambda mode, _ctx, msg: qt_logger.log(levels.get(mode, logging.INFO), msg))
+
+    def _excepthook(exc_type, exc, tb) -> None:
+        logging.critical("Unhandled exception", exc_info=(exc_type, exc, tb))
+        if QApplication.instance() is not None:
+            QMessageBox.critical(None, "Novel Reader 出错", f"{exc_type.__name__}: {exc}\n\n日志：{config_dir / 'novel-reader.log'}")
+
+    sys.excepthook = _excepthook
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(sys.argv[1:] if argv is None else argv)
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
+    config_dir = Path(args.config_dir).expanduser() if args.config_dir else default_config_dir()
+    _setup_crash_logging(config_dir, args.verbose)
 
     if sys.platform == "darwin":
         os.environ.setdefault("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1")
+    elif sys.platform.startswith("linux"):
+        # Global cursor polling needs X11 (XWayland works); fall back to Wayland if absent.
+        os.environ.setdefault("QT_QPA_PLATFORM", "xcb;wayland")
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
@@ -519,7 +563,7 @@ def main(argv: list[str] | None = None) -> int:
 
     controller = NovelReaderApp(
         qt_app,
-        config_dir=Path(args.config_dir) if args.config_dir else None,
+        config_dir=config_dir,
         enable_hotkeys=not args.no_hotkeys,
         initial_book=args.book,
     )
