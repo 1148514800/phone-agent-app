@@ -172,7 +172,7 @@
     <string name="ai_status_applied">AI Applied</string>
     <string name="ai_status_cancelled">AI analysis cancelled.</string>
     <string name="ai_status_failed">AI analysis failed</string>
-    <string name="ai_status_stale_title">Scene Changed — Auto-Apply Paused</string>
+    <string name="ai_status_stale_title">Scene changed or expired. Analyze again.</string>
     <string name="ai_locked_preserved">User locks preserved: %1$s</string>
     <string name="ai_edited_preserved">Manual edits preserved: %1$s</string>
     <string name="ai_open_settings_hint">Configure Cloud AI Model</string>
@@ -188,10 +188,15 @@
     <string name="ai_settings_key_status_empty">No API Key stored</string>
     <string name="ai_settings_clear_key">Clear Key</string>
     <string name="ai_settings_timeout_label">Request Timeout: %1$d s</string>
-    <string name="ai_settings_test_connection">Test Connection</string>
+    <string name="ai_settings_test_connection">Test vision with built-in image</string>
     <string name="ai_settings_save">Save</string>
     <string name="ai_settings_saved">Cloud AI model configuration saved.</string>
     <string name="ai_settings_key_cleared">Stored API Key cleared.</string>
     <string name="ai_settings_test_success">Connection verified (%1$d ms)</string>
     <string name="ai_settings_test_failed">Connection failed</string>
+    <string name="ai_submitted">Submitted · checking camera</string>
+    <string name="ai_partial">Partially applied</string>
+    <string name="ai_motion_limit">Exposure limits may cause blur or dark areas. Add light or steady the camera.</string>
+    <string name="ai_color_limit">Color calibration unavailable. Using automatic white balance.</string>
+    <string name="ai_limit">Camera limits reached. Check exposure and focus.</string>
 </resources>

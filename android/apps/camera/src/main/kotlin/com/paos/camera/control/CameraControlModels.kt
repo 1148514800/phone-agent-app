@@ -7,6 +7,7 @@ import com.paos.camera.model.LongRangeInfo
 import com.paos.camera.model.RationalInfo
 import com.paos.camera.model.RectInfo
 import kotlinx.serialization.Serializable
+import com.paos.camera.ai.UserParameterEpochs
 
 @Serializable
 enum class ShootingMode {
@@ -88,6 +89,7 @@ data class FocusControlState(
     val targetFocusDistanceDiopters: Float? = null,
     val tapPoint: NormalizedPoint? = null,
     val subjectBox: NormalizedRect? = null,
+    val sourceAspect: Float? = null,
     val tapTriggerNonce: Long = 0L
 )
 
@@ -312,6 +314,7 @@ enum class AiWhiteBalanceStrategy {
  */
 @Serializable
 data class AiPhotographyPolicy(
+    val exposureGoal: ExposureGoal? = null,
     val exposurePreference: AiExposurePreference? = null,
     val preferredShutterNs: Long? = null,
     val preferredIso: Int? = null,
@@ -320,6 +323,7 @@ data class AiPhotographyPolicy(
     val preferredFocusDiopters: Float? = null,
     val focusPoint: NormalizedPoint? = null,
     val focusSubjectBox: NormalizedRect? = null,
+    val sourceAspect: Float? = null,
     val wbStrategy: AiWhiteBalanceStrategy? = null,
     val wbPreset: WhiteBalancePreset? = null,
     val preferredApproximateKelvin: Int? = null,
@@ -336,3 +340,26 @@ data class AiPolicyApplicationResult(
     val userEditedAfterStartSkipped: List<String> = emptyList(),
     val unsupportedSkipped: List<String> = emptyList()
 )
+
+internal fun CameraControlState.restoreUnedited(
+    current: CameraControlState, before: UserParameterEpochs, after: UserParameterEpochs
+): CameraControlState {
+    val s = after.shutterEpoch != before.shutterEpoch
+    val i = after.isoEpoch != before.isoEpoch
+    val ev = after.evEpoch != before.evEpoch
+    val f = after.focusEpoch != before.focusEpoch
+    val wb = after.whiteBalanceEpoch != before.whiteBalanceEpoch
+    val live = current.exposure
+    return copy(
+        shootingMode = if (s || i || ev || f || wb) current.shootingMode else shootingMode,
+        exposure = exposure.copy(
+            shutterMode = if (s) live.shutterMode else exposure.shutterMode,
+            targetShutterNs = if (s) live.targetShutterNs else exposure.targetShutterNs,
+            isoMode = if (i) live.isoMode else exposure.isoMode,
+            targetIso = if (i) live.targetIso else exposure.targetIso,
+            aeLocked = if (s && i) live.aeLocked else exposure.aeLocked,
+            evCompensationSteps = if (ev) live.evCompensationSteps else exposure.evCompensationSteps),
+        focus = if (f) current.focus else focus,
+        whiteBalance = if (wb) current.whiteBalance else whiteBalance
+    )
+}

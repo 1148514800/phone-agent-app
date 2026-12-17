@@ -321,3 +321,10 @@ Entry Criteria:
 - Stateless **MCP Adapter** exposing permitted tools to desktop MCP clients while preserving Gateway permissions, approval rules, and idempotency keys.
 - Mac Keychain / Secure Enclave private key backing, optional QR/mDNS assisted pairing UX, and additional Desktop/Phone capability providers.
 - Optional local on-device `ModelProvider` / hybrid routing and additional offline first-party APPs (Finance, Fitness).
+
+## PAOS AI Camera 0.4 (`v0.4.0`, code 5) — Manual photography review pending
+
+- Implemented goal-driven AI, joint shutter and ISO selection from AE telemetry, subject metering, relative AWB adjustments, per-parameter undo and hardware confirmation. Single-frame uploads remain user-triggered. AI cannot change lenses or zoom.
+- Built and tested with PAOS JVM regression, the isolated Android emulator and Xiaomi 15 Pro Camera2 using a simulated strategy. A real cloud model processed synthetic charts only. The provisional 768 px default had a median of 2396 ms across three chart requests.
+- **PENDING** Six matched AUTO/AI photo pairs, subjective evaluation and live camera-to-hardware cloud latency. Scope ends at 0.4.
+- [Implementation and verification](AI_CAMERA_0_4_REPORT.md) · [Latency](AI_CAMERA_0_4_LATENCY.md) · [Photo evaluation](AI_CAMERA_0_4_PHOTO_EVALUATION.md)

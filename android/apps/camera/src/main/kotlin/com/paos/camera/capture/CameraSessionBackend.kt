@@ -100,7 +100,7 @@ interface CameraSessionBackend {
         isFrontFacing: Boolean,
         zoomRatio: Float,
         activePhysicalCameraId: String?,
-        latestTelemetry: CaptureResultSnapshot?,
+        analysisId: Long,
         maxLongEdgePx: Int = AnalysisFrameProcessor.DEFAULT_MAX_LONG_EDGE_PX,
         jpegQuality: Int = AnalysisFrameProcessor.DEFAULT_JPEG_QUALITY,
         onComplete: (Result<CapturedAnalysisFrame>) -> Unit
@@ -167,20 +167,63 @@ class RealCamera2Backend(
         val isFrontFacing: Boolean,
         val zoomRatio: Float,
         val activePhysicalCameraId: String?,
-        val fallbackTelemetry: CaptureResultSnapshot?,
+        val analysisId: Long,
         val maxLongEdgePx: Int,
         val jpegQuality: Int,
         val requestedAtNano: Long,
         val onComplete: (Result<CapturedAnalysisFrame>) -> Unit
-    )
+    ) {
+        var result: CaptureResultSnapshot? = null
+        val frames = linkedMapOf<Long, AnalysisPixels>()
+    }
+
+    private data class AnalysisPixels(val data: ByteArray, val w: Int, val h: Int, val fp: SceneFingerprint,
+        val nano: Long, val wall: Long)
+
+    // Both callbacks run on the camera handler. Pair by SENSOR_TIMESTAMP in either arrival order.
+    private fun matchAnalysis(p: PendingAnalysisCapture) {
+        val metadata = p.result ?: return
+        val timestamp = metadata.sensorTimestampNs ?: return
+        val pixels = p.frames[timestamp] ?: return
+        synchronized(lumaLock) {
+            if (pendingAnalysisCapture !== p) return
+            pendingAnalysisCapture = null
+        }
+        p.frames.clear()
+        java.util.concurrent.ForkJoinPool.commonPool().execute {
+            p.onComplete(runCatching {
+                check(latestGeneration.get() == p.sessionGeneration)
+                val jpeg = AnalysisFrameProcessor.encodeNv21(pixels.data, pixels.w, pixels.h, pixels.fp,
+                    p.sensorOrientation, p.displayRotationDegrees, p.isFrontFacing, p.maxLongEdgePx, p.jpegQuality)
+                CapturedAnalysisFrame(jpeg.jpegBytes, jpeg.imageWidth, jpeg.imageHeight, pixels.w, pixels.h,
+                    jpeg.jpegQuality, p.sessionGeneration, p.cameraId, metadata.activePhysicalCameraId,
+                    metadata.zoomRatio ?: p.zoomRatio, p.sensorOrientation, p.displayRotationDegrees,
+                    p.isFrontFacing, timestamp, pixels.wall, metadata, pixels.fp,
+                    (pixels.nano - p.requestedAtNano) / 1_000_000, (System.nanoTime() - pixels.nano) / 1_000_000,
+                    analysisId = p.analysisId)
+            })
+        }
+    }
 
     private data class PendingFingerprintCapture(
         val sessionGeneration: Long,
         val sensorOrientation: Int,
         val displayRotationDegrees: Int,
         val isFrontFacing: Boolean,
-        val onComplete: (SceneFingerprint?) -> Unit
+        val onComplete: (SceneFingerprint?) -> Unit,
+        var timestamp: Long? = null,
+        val frames: MutableMap<Long, SceneFingerprint> = linkedMapOf()
     )
+
+    // Image and result callbacks share the worker handler but may arrive in either order.
+    private fun matchFingerprint(p: PendingFingerprintCapture) {
+        val fp = p.frames[p.timestamp ?: return] ?: return
+        synchronized(lumaLock) {
+            if (pendingFingerprintCapture !== p) return
+            pendingFingerprintCapture = null
+        }
+        p.onComplete(fp)
+    }
 
     private val appContext = context.applicationContext
     private val cameraManager: CameraManager =
@@ -385,7 +428,7 @@ class RealCamera2Backend(
             }
 
             // Phase 0.3: Full-aspect-ratio preview-resolution YUV_420_888 ImageReader shared cleanly by:
-            // (1) on-demand single-shot AI full-frame capture (1024px Q82 upright JPEG, zero session rebuild!)
+            // (1) on-demand single-shot AI full-frame capture (768px Q82 upright JPEG, zero session rebuild!)
             // (2) fast <0.3ms live 16x12 scene fingerprint check before applying async AI strategy
             // (3) zero-allocation 64-byte strided luma feedback correlated by SENSOR_TIMESTAMP!
             val analysisYuvSize = AnalysisFrameProcessor.selectAnalysisYuvSize(raw, previewSize)
@@ -399,7 +442,8 @@ class RealCamera2Backend(
                     ).apply {
                         setOnImageAvailableListener({ reader ->
                             val img = try {
-                                reader.acquireLatestImage()
+                                if (pendingAnalysisCapture != null || pendingFingerprintCapture != null)
+                                    reader.acquireNextImage() else reader.acquireLatestImage()
                             } catch (_: Throwable) {
                                 null
                             } ?: return@setOnImageAvailableListener
@@ -408,73 +452,24 @@ class RealCamera2Backend(
                                 val frameTsNs = img.timestamp
                                 val yPlane = img.planes[0]
 
-                                // 1. Serve pending explicit user-triggered AI full-frame capture first
-                                val pendingAnalysis = synchronized(lumaLock) {
-                                    val req = pendingAnalysisCapture
-                                    if (req != null && req.sessionGeneration == sessionGen) {
-                                        pendingAnalysisCapture = null
-                                        req
-                                    } else {
-                                        null
+                                val pending = synchronized(lumaLock) { pendingAnalysisCapture }
+                                if (pending != null && pending.sessionGeneration == sessionGen && frameTsNs > 0 &&
+                                    (pending.result == null || pending.result?.sensorTimestampNs == frameTsNs)) {
+                                    val nano = System.nanoTime()
+                                    val fp = AnalysisFrameProcessor.computeSceneFingerprintFromYPlane(
+                                        yPlane.buffer, img.width, img.height, yPlane.rowStride, yPlane.pixelStride,
+                                        pending.sensorOrientation, pending.displayRotationDegrees, pending.isFrontFacing)
+                                    if (fp != null) {
+                                        if (pending.frames.size >= 3) pending.frames.remove(pending.frames.keys.first())
+                                        pending.frames[frameTsNs] = AnalysisPixels(AnalysisFrameProcessor.yuv420888ToNv21(img),
+                                            img.width, img.height, fp, nano, System.currentTimeMillis())
+                                        matchAnalysis(pending)
                                     }
-                                }
-                                if (pendingAnalysis != null) {
-                                    val tFrameReady = System.nanoTime()
-                                    val frameCaptureMs = ((tFrameReady - pendingAnalysis.requestedAtNano) / 1_000_000L).coerceAtLeast(0L)
-                                    val processed = runCatching {
-                                        AnalysisFrameProcessor.encodeUprightJpegFromYuvImage(
-                                            image = img,
-                                            sensorOrientation = pendingAnalysis.sensorOrientation,
-                                            displayRotationDegrees = pendingAnalysis.displayRotationDegrees,
-                                            isFrontFacing = pendingAnalysis.isFrontFacing,
-                                            maxLongEdgePx = pendingAnalysis.maxLongEdgePx,
-                                            jpegQuality = pendingAnalysis.jpegQuality
-                                        )
-                                    }
-                                    val processingMs = ((System.nanoTime() - tFrameReady) / 1_000_000L).coerceAtLeast(0L)
-                                    processed.fold(
-                                        onSuccess = { jpg ->
-                                            pendingAnalysis.onComplete(
-                                                Result.success(
-                                                    CapturedAnalysisFrame(
-                                                        jpegBytes = jpg.jpegBytes,
-                                                        imageWidth = jpg.imageWidth,
-                                                        imageHeight = jpg.imageHeight,
-                                                        sourceWidth = jpg.sourceWidth,
-                                                        sourceHeight = jpg.sourceHeight,
-                                                        jpegQuality = jpg.jpegQuality,
-                                                        sessionGeneration = pendingAnalysis.sessionGeneration,
-                                                        cameraId = pendingAnalysis.cameraId,
-                                                        activePhysicalCameraId = pendingAnalysis.activePhysicalCameraId,
-                                                        zoomRatio = pendingAnalysis.zoomRatio,
-                                                        sensorOrientation = pendingAnalysis.sensorOrientation,
-                                                        displayRotationDegrees = pendingAnalysis.displayRotationDegrees,
-                                                        isFrontFacing = pendingAnalysis.isFrontFacing,
-                                                        sensorTimestampNs = frameTsNs,
-                                                        capturedAtMs = System.currentTimeMillis(),
-                                                        telemetrySnapshot = pendingAnalysis.fallbackTelemetry,
-                                                        sceneFingerprint = jpg.sceneFingerprint,
-                                                        frameCaptureMs = frameCaptureMs,
-                                                        imageProcessingMs = processingMs
-                                                    )
-                                                )
-                                            )
-                                        },
-                                        onFailure = { err ->
-                                            pendingAnalysis.onComplete(Result.failure(err))
-                                        }
-                                    )
                                 }
 
                                 // 2. Serve pending lightweight live scene-fingerprint check (<0.3ms, zero Bitmap!)
                                 val pendingFp = synchronized(lumaLock) {
-                                    val req = pendingFingerprintCapture
-                                    if (req != null && req.sessionGeneration == sessionGen) {
-                                        pendingFingerprintCapture = null
-                                        req
-                                    } else {
-                                        null
-                                    }
+                                    pendingFingerprintCapture?.takeIf { it.sessionGeneration == sessionGen }
                                 }
                                 if (pendingFp != null) {
                                     val fp = runCatching {
@@ -489,7 +484,12 @@ class RealCamera2Backend(
                                             isFrontFacing = pendingFp.isFrontFacing
                                         )
                                     }.getOrNull()
-                                    pendingFp.onComplete(fp)
+                                    if (fp != null && frameTsNs > 0) {
+                                        val frames = pendingFp.frames
+                                        if (frames.size >= 4) frames.remove(frames.keys.first())
+                                        frames[frameTsNs] = fp
+                                        matchFingerprint(pendingFp)
+                                    }
                                 }
 
                                 // 3. Zero-allocation 64-byte center-weighted luma sample tagged with frame SENSOR_TIMESTAMP
@@ -728,6 +728,7 @@ class RealCamera2Backend(
             set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             setTag(PreviewRequestTag(sessionGen, requestVersion))
         }
+        lastTelemetryEmitMs.set(0L)
         session.setRepeatingRequest(
             reqBuilder.build(),
             object : CameraCaptureSession.CaptureCallback() {
@@ -739,6 +740,7 @@ class RealCamera2Backend(
                     if (latestGeneration.get() != sessionGen) return
                     val tag = request.tag as? PreviewRequestTag
                     val reqVer = tag?.requestVersion ?: requestVersion
+                    if (reqVer != activeRequestVersion) return
                     val now = System.currentTimeMillis()
                     val prev = lastTelemetryEmitMs.get()
                     // Emit immediately on a brand-new requestVersion transition, otherwise throttle to ~5Hz
@@ -899,7 +901,7 @@ class RealCamera2Backend(
         isFrontFacing: Boolean,
         zoomRatio: Float,
         activePhysicalCameraId: String?,
-        latestTelemetry: CaptureResultSnapshot?,
+        analysisId: Long,
         maxLongEdgePx: Int,
         jpegQuality: Int,
         onComplete: (Result<CapturedAnalysisFrame>) -> Unit
@@ -944,7 +946,7 @@ class RealCamera2Backend(
                 isFrontFacing = isFrontFacing,
                 zoomRatio = zoomRatio,
                 activePhysicalCameraId = activePhysicalCameraId,
-                fallbackTelemetry = latestTelemetry,
+                analysisId = analysisId,
                 maxLongEdgePx = maxLongEdgePx,
                 jpegQuality = jpegQuality,
                 requestedAtNano = requestedAtNano,
@@ -977,7 +979,16 @@ class RealCamera2Backend(
                     applyResolvedParams(this, params, raw)
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                 }
-                session.capture(reqBuilder.build(), null, handler)
+                reqBuilder.setTag(analysisId)
+                val version = activeRequestVersion
+                session.capture(reqBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                        if (request.tag != analysisId || latestGeneration.get() != sessionGeneration ||
+                            synchronized(lumaLock) { pendingAnalysisCapture !== pending }) return
+                        pending.result = extractCaptureSnapshot(result, version)
+                        matchAnalysis(pending)
+                    }
+                }, handler)
             } catch (t: Throwable) {
                 val cleared = synchronized(lumaLock) {
                     if (pendingAnalysisCapture === pending) {
@@ -1066,7 +1077,13 @@ class RealCamera2Backend(
                     applyResolvedParams(this, params, raw)
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
                 }
-                session.capture(reqBuilder.build(), null, handler)
+                session.capture(reqBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest,
+                        result: TotalCaptureResult) {
+                        pending.timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP)
+                        matchFingerprint(pending)
+                    }
+                }, handler)
             } catch (_: Throwable) {
                 val cleared = synchronized(lumaLock) {
                     if (pendingFingerprintCapture === pending) {

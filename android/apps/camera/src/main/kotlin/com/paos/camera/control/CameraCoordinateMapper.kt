@@ -164,6 +164,7 @@ object CameraCoordinateMapper {
      */
     fun imageNormalizedBoxToMeteringRect(
         subjectBox: NormalizedRect,
+        sourceAspect: Float? = null,
         activeArray: RectInfo,
         sensorOrientation: Int,
         displayRotationDegrees: Int,
@@ -198,10 +199,16 @@ object CameraCoordinateMapper {
             scalerCropRegion = scalerCropRegion
         )
 
-        val rawLeft = (coordFrame.left + minSx * coordFrame.width).roundToInt()
-        val rawRight = (coordFrame.left + maxSx * coordFrame.width).roundToInt()
-        val rawTop = (coordFrame.top + minSy * coordFrame.height).roundToInt()
-        val rawBottom = (coordFrame.top + maxSy * coordFrame.height).roundToInt()
+        // Camera2 center-crops each stream to its own aspect after the zoom crop.
+        val aspect = sourceAspect?.takeIf { it > 0f } ?: (coordFrame.width.toFloat() / coordFrame.height)
+        val w = min(coordFrame.width.toFloat(), coordFrame.height * aspect)
+        val h = min(coordFrame.height.toFloat(), coordFrame.width / aspect)
+        val x = coordFrame.left + (coordFrame.width - w) / 2
+        val y = coordFrame.top + (coordFrame.height - h) / 2
+        val rawLeft = (x + minSx * w).roundToInt()
+        val rawRight = (x + maxSx * w).roundToInt()
+        val rawTop = (y + minSy * h).roundToInt()
+        val rawBottom = (y + maxSy * h).roundToInt()
 
         // Ensure non-degenerate minimum metering area even for tiny subject boxes
         val minSpan = 64

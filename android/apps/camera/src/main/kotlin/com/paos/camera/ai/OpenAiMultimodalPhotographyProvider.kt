@@ -41,7 +41,7 @@ class OpenAiMultimodalPhotographyProvider(
 
     private val json = Json {
         ignoreUnknownKeys = true
-        isLenient = true
+        isLenient = false
     }
 
     override fun analyzeScene(
@@ -63,6 +63,7 @@ class OpenAiMultimodalPhotographyProvider(
         val imageBase64 = Base64.getEncoder().encodeToString(request.jpegBytes)
         val payloadJson = buildJsonObject {
             put("model", request.credentials.modelName.trim())
+            if (request.credentials.modelName.trim() == "deepseek-v4.1-flash") put("thinking", buildJsonObject { put("type", "disabled") })
             put("temperature", 0.1)
             put("max_tokens", 2048)
             put("stream", false)
@@ -124,13 +125,23 @@ class OpenAiMultimodalPhotographyProvider(
 
         val probePayload = buildJsonObject {
             put("model", credentials.modelName.trim())
+            if (credentials.modelName.trim() == "deepseek-v4.1-flash") put("thinking", buildJsonObject { put("type", "disabled") })
             put("temperature", 0.0)
-            put("max_tokens", 16)
+            put("max_tokens", 2048)
             put("stream", false)
             put("messages", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "user")
-                    put("content", "Reply with exactly OK.")
+                    put("content", buildJsonArray {
+                        add(buildJsonObject {
+                            put("type", "text")
+                            put("text", "Name the two colors left to right. Reply with two English words only.")
+                        })
+                        add(buildJsonObject {
+                            put("type", "image_url")
+                            put("image_url", buildJsonObject { put("url", "data:image/png;base64,$TEST_CHART") })
+                        })
+                    })
                 })
             })
         }.toString().toByteArray(StandardCharsets.UTF_8)
@@ -144,6 +155,9 @@ class OpenAiMultimodalPhotographyProvider(
         val totalMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
         return result.fold(
             onSuccess = { raw ->
+                val answer = raw.rawModelText.lowercase().replace(Regex("[^a-z]+"), " ").trim()
+                if (answer != "red blue") return ConnectionTestResult(false, raw.httpStatusCode, totalMs,
+                    "Vision test failed: incorrect chart colors.")
                 ConnectionTestResult(
                     success = true,
                     httpStatusCode = raw.httpStatusCode,
@@ -194,7 +208,7 @@ class OpenAiMultimodalPhotographyProvider(
             }
             conn = connection
             unregisterCancel = cancelSignal.registerHook {
-                runCatching { connection.disconnect() }
+                java.util.concurrent.ForkJoinPool.commonPool().execute { runCatching { connection.disconnect() } }
             }
 
             if (cancelSignal.isCancelled) {
@@ -304,12 +318,14 @@ class OpenAiMultimodalPhotographyProvider(
         val modelReturned = root["model"]?.jsonPrimitive?.contentOrNull
         val choices = root["choices"] as? JsonArray
             ?: return Result.failure(IOException("Cloud response missing 'choices' array."))
+        if (choices.size != 1) return Result.failure(IOException("Expected one response."))
         val firstChoice = choices.firstOrNull() as? JsonObject
             ?: return Result.failure(IOException("Cloud response returned empty 'choices'."))
         val finishReason = firstChoice["finish_reason"]?.jsonPrimitive?.contentOrNull?.lowercase()
         if (finishReason == "length") {
             return Result.failure(IOException("Cloud model output was truncated (finish_reason=length)."))
         }
+        if (finishReason != null && finishReason != "stop") return Result.failure(IOException("Incomplete model response."))
         val message = firstChoice["message"] as? JsonObject
             ?: return Result.failure(IOException("Cloud response missing 'choices[0].message'."))
         val contentElem = message["content"]
@@ -362,6 +378,8 @@ class OpenAiMultimodalPhotographyProvider(
     }
 
     companion object {
+        private const val TEST_CHART = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAIAAABMXPacAAABjUlEQVR4nO3RwQnAABCEwOu/6aSIPIYlgn8F77mbRvs/o/0N8AkNWEb7G+ATGjCN9jfAJzRgGe1vgE9owDTa3wCf0IBltL8BPqEB02h/A3xCA5bR/gb4hAZMo/0N8AkNWEb7G+ATGjCN9jfAJzRgGe1vgE9owDTa3wCf0IBltL8BPqEB02h/A3xCA5bR/gb4hAZMo/0N8AkNWEb7G+ATGjCN9jfAJzRgGe1vgE9owDTa3wCf0IBltL8BPqEB02h/A3xCA5bR/gb4hAZMo/0N8AkNWEb7G+ATGjCN9jfAJzRgGe1vgE9owDTa3wCf0IBltL8BPqEB02h/A3xCA5bR/gb4hAZMo/0N8AkNWEb7G+ATGjCN9jfAJzRgGe1vgE9owDTa3wCf0IBltL8BPqEB02h/A3xCA5bR/gb4hAZMo/0N8AkNWEb7G+ATGjCN9jfAJzRgGe1vgE9owDTa3wCf0IBltL8BPqEB02h/A3xCA5bR/gb4hAZMo/0N8AkNWEb7G+ATGjCN9jfAJ/x6wAtcqMOygwgKqgAAAABJRU5ErkJggg=="
+
         fun normalizeBaseUrl(raw: String): String? {
             val trimmed = raw.trim().trimEnd('/')
             if (trimmed.isEmpty()) return null

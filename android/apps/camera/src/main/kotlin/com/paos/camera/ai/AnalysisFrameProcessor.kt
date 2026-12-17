@@ -27,7 +27,7 @@ data class ProcessedAnalysisJpeg(
 )
 
 /**
- * Full-frame, uncropped, strictly in-memory YUV_420_888 -> upright 1024px JPEG Q82 processor
+ * Full-frame, uncropped, strictly in-memory YUV_420_888 -> upright 768px JPEG Q82 processor
  * and fast zero-allocation luma/scene-fingerprint sampler (Phase 0.3 Section 4).
  *
  * Guarantees:
@@ -38,7 +38,7 @@ data class ProcessedAnalysisJpeg(
  */
 object AnalysisFrameProcessor {
 
-    const val DEFAULT_MAX_LONG_EDGE_PX = 1024
+    const val DEFAULT_MAX_LONG_EDGE_PX = 768
     const val DEFAULT_JPEG_QUALITY = 82
 
     /**
@@ -57,7 +57,7 @@ object AnalysisFrameProcessor {
         }
         val pool = sameAspect.ifEmpty { raw.yuv420888Sizes }
 
-        // Prefer full-frame preview-scale YUV with longest edge in [960, 1440] (ideal for 1024px AI upload
+        // Prefer full-frame preview-scale YUV with longest edge in [960, 1440] (downsample for 768px AI upload
         // without slow multi-megapixel YUV decode overhead)
         val ideal = pool.filter { max(it.width, it.height) in 960..1440 }
         if (ideal.isNotEmpty()) {
@@ -153,11 +153,8 @@ object AnalysisFrameProcessor {
                 val px = (sx * (width - 1)).roundToInt().coerceIn(0, width - 1)
                 val py = (sy * (height - 1)).roundToInt().coerceAtLeast(0).coerceAtMost(height - 1)
                 val idx = py * rowStride + px * pixelStride
-                val luma = if (idx in 0 until limit) {
-                    (yBuf.get(idx).toInt() and 0xFF) / 255f
-                } else {
-                    0f
-                }
+                if (idx !in 0 until limit) return null
+                val luma = (yBuf.get(idx).toInt() and 0xFF) / 255f
                 cells.add(luma)
                 sum += luma
             }
@@ -199,7 +196,13 @@ object AnalysisFrameProcessor {
             isFrontFacing = isFrontFacing
         )
 
-        val nv21 = yuv420888ToNv21(image)
+        return encodeNv21(yuv420888ToNv21(image), srcW, srcH, fingerprint, sensorOrientation,
+            displayRotationDegrees, isFrontFacing, maxLongEdgePx, jpegQuality)
+    }
+
+    internal fun encodeNv21(nv21: ByteArray, srcW: Int, srcH: Int, fingerprint: SceneFingerprint?,
+        sensorOrientation: Int, displayRotationDegrees: Int, isFrontFacing: Boolean,
+        maxLongEdgePx: Int, jpegQuality: Int): ProcessedAnalysisJpeg {
         val rawJpegOut = ByteArrayOutputStream(srcW * srcH / 4)
         val yuvImg = YuvImage(nv21, ImageFormat.NV21, srcW, srcH, null)
         yuvImg.compressToJpeg(Rect(0, 0, srcW, srcH), 92, rawJpegOut)
@@ -275,7 +278,7 @@ object AnalysisFrameProcessor {
      * Stride-safe YUV_420_888 -> NV21 conversion handling arbitrary rowStride & pixelStride
      * across Qualcomm / MediaTek / Exynos / Android Emulator Camera2 HALs.
      */
-    private fun yuv420888ToNv21(image: Image): ByteArray {
+    internal fun yuv420888ToNv21(image: Image): ByteArray {
         val width = image.width
         val height = image.height
         val ySize = width * height

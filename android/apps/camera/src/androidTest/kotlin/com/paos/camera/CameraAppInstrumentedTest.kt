@@ -340,6 +340,13 @@ class CameraAppInstrumentedTest {
             emitTelemetry(sessionGeneration, params, cb, requestVersion)
         }
 
+        @Volatile var deferTelemetry = false
+        fun deliverTelemetry(offset: Long = 0, focused: Boolean = true) {
+            deferTelemetry = false
+            emitTelemetry(lastSessionGen.get(), lastParams.get()!!, lastCallbacks!!,
+                lastRequestVersion.get() + offset, focused)
+        }
+
         fun injectTelemetry(snapshot: CaptureResultSnapshot) {
             val cb = lastCallbacks ?: return
             cb.onPreviewTelemetry(lastSessionGen.get(), snapshot)
@@ -354,8 +361,9 @@ class CameraAppInstrumentedTest {
             sessionGen: Long,
             params: ResolvedCameraRequestParams,
             cb: CameraSessionCallbacks,
-            requestVersion: Long
+            requestVersion: Long, focused: Boolean = true
         ) {
+            if (deferTelemetry) return
             cb.onPreviewTelemetry(
                 sessionGen,
                 CaptureResultSnapshot(
@@ -363,8 +371,10 @@ class CameraAppInstrumentedTest {
                     sensorExposureTimeNs = params.sensorExposureTimeNs ?: 10_000_000L,
                     sensorSensitivityIso = params.sensorSensitivityIso ?: 100,
                     lensFocusDistanceDiopters = params.lensFocusDistanceDiopters ?: 1.5f,
+                    aeMode = if (params.aeMode == 0) "OFF" else "ON",
+                    aeExposureCompensation = params.aeExposureCompensation,
                     aeState = "CONVERGED",
-                    afState = "PASSIVE_FOCUSED",
+                    afState = if (focused) "PASSIVE_FOCUSED" else "ACTIVE_SCAN",
                     awbMode = if (params.colorCorrectionGainsRgbg != null) "OFF" else "AUTO",
                     awbState = "CONVERGED",
                     awbLock = params.awbLock,
@@ -396,6 +406,8 @@ class CameraAppInstrumentedTest {
                     sensorExposureTimeNs = params.sensorExposureTimeNs ?: 8_000_000L,
                     sensorSensitivityIso = params.sensorSensitivityIso ?: 125,
                     lensFocusDistanceDiopters = params.lensFocusDistanceDiopters ?: 2.0f,
+                    aeMode = if (params.aeMode == 0) "OFF" else "ON",
+                    aeExposureCompensation = params.aeExposureCompensation,
                     aeState = "CONVERGED",
                     afState = "FOCUSED_LOCKED",
                     awbState = "CONVERGED",
@@ -448,12 +460,13 @@ class CameraAppInstrumentedTest {
             isFrontFacing: Boolean,
             zoomRatio: Float,
             activePhysicalCameraId: String?,
-            latestTelemetry: CaptureResultSnapshot?,
+            analysisId: Long,
             maxLongEdgePx: Int,
             jpegQuality: Int,
             onComplete: (Result<CapturedAnalysisFrame>) -> Unit
         ) {
             analysisCaptureCount.incrementAndGet()
+            val timestamp = System.nanoTime()
             onComplete(
                 Result.success(
                     CapturedAnalysisFrame(
@@ -470,9 +483,10 @@ class CameraAppInstrumentedTest {
                         sensorOrientation = sensorOrientation,
                         displayRotationDegrees = displayRotationDegrees,
                         isFrontFacing = isFrontFacing,
-                        sensorTimestampNs = System.nanoTime(),
+                        analysisId = analysisId,
+                        sensorTimestampNs = timestamp,
                         capturedAtMs = System.currentTimeMillis(),
-                        telemetrySnapshot = latestTelemetry,
+                        telemetrySnapshot = CaptureResultSnapshot(sensorTimestampNs = timestamp, timestampIso = "test"),
                         sceneFingerprint = capturedAnalysisFingerprint,
                         frameCaptureMs = 18L,
                         imageProcessingMs = 22L
@@ -1245,31 +1259,41 @@ class CameraAppInstrumentedTest {
             composeRule.waitUntil(5_000L) {
                 controller.uiState.value.aiAnalysis.userIntent == "Freeze walking subject"
             }
+            backend.deferTelemetry = true
             composeRule.onNodeWithTag("btn_ai_analyze").performSemanticsAction(SemanticsActions.OnClick)
-
+            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.SUBMITTED }
+            backend.deliverTelemetry(offset = -1)
+            assertEquals(AiAnalysisStatus.SUBMITTED, controller.uiState.value.aiAnalysis.status)
+            backend.deliverTelemetry(focused = false)
+            assertEquals(AiAnalysisStatus.SUBMITTED, controller.uiState.value.aiAnalysis.status)
+            backend.deliverTelemetry()
             composeRule.waitUntil(5_000L) {
                 controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED
             }
             assertTrue("Intent must be forwarded to cloud prompt", receivedContext.get().contains("Freeze walking subject"))
             assertEquals("AI analysis frame MUST NOT be saved to gallery", 0, gallerySaveCount.get())
             assertEquals(ShootingMode.PRO, controller.uiState.value.controlState.shootingMode)
-            assertEquals(2_000_000L, controller.uiState.value.controlState.exposure.targetShutterNs)
-            assertEquals(400, controller.uiState.value.controlState.exposure.targetIso)
+            val request = controller.uiState.value.resolvedParams!!
+            assertTrue(request.sensorExposureTimeNs!! < 10_000_000L)
+            assertEquals(ParamControlMode.AUTO, controller.uiState.value.controlState.exposure.isoMode)
+            assertEquals(1e9, request.sensorExposureTimeNs!!.toDouble() * request.sensorSensitivityIso!!, 1e7)
             assertNotNull("AI subject box should be mapped to focus state", controller.uiState.value.controlState.focus.subjectBox)
             assertNotNull("AI timings must be recorded", controller.uiState.value.aiAnalysis.timings)
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("text_ai_rationale").assertIsDisplayed()
-            composeRule.onNodeWithTag("text_ai_timings").assertIsDisplayed()
+            composeRule.onNodeWithTag("text_ai_timings").assertDoesNotExist()
 
+            assertEquals(1, controller.uiState.value.recentAiTimings.size)
             // One-tap Undo AI restores exact pre-AI AUTO state!
             composeRule.onNodeWithTag("btn_ai_undo").performClick()
             composeRule.waitUntil(5_000L) { controller.uiState.value.controlState.shootingMode == ShootingMode.AUTO }
             assertEquals(ShootingMode.AUTO, controller.uiState.value.controlState.shootingMode)
             assertFalse(controller.uiState.value.aiAnalysis.canUndoAi)
 
-            // Re-run AI Analyze and verify Restore AUTO resets all 4 params cleanly
-            composeRule.onNodeWithTag("btn_ai_analyze").performClick()
-            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED }
+            // Re-run after undo using the same action, independent of IME resize.
+            composeRule.onNodeWithTag("btn_ai_analyze").performSemanticsAction(SemanticsActions.OnClick)
+            composeRule.waitUntil(5_000L) { !controller.uiState.value.aiAnalysis.isInFlight }
+            assertEquals(AiAnalysisStatus.APPLIED, controller.uiState.value.aiAnalysis.status)
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("btn_ai_restore_auto").performClick()
             composeRule.waitUntil(5_000L) {
@@ -1335,24 +1359,32 @@ class CameraAppInstrumentedTest {
             assertTrue("Cloud AI should start promptly", aiStarted.await(3, TimeUnit.SECONDS))
             assertTrue(controller.uiState.value.aiAnalysis.isInFlight)
 
-            // 1. Normal photo capture MUST work immediately without being blocked by in-flight AI!
+            // Hold a real still callback across the cloud response.
+            backend.holdCaptureCallback = true
             controller.capturePhoto(0)
-            composeRule.waitUntil(5_000L) { gallerySaveCount.get() == 1 && !controller.uiState.value.isCapturing }
+            assertTrue(controller.uiState.value.isCapturing)
 
             // 2. User manually adjusts White Balance to 3800K WHILE AI is in flight!
             controller.setWhiteBalanceApproximateKelvin(3800)
 
-            // Now let cloud AI finish -> locked Shutter (4ms) AND mid-flight edited WB (3800K) MUST be preserved, while ISO 640 applies!
+            // Now let cloud AI finish -> locked Shutter (4ms) AND mid-flight edited WB (3800K) MUST be preserved, while ISO remains adaptive.
             allowAiFinish.countDown()
-            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED }
+            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLYING }
+            assertFalse(controller.uiState.value.aiAnalysis.canUndoAi)
+            backend.releaseHeldCapture()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.PARTIAL }
+            assertEquals(1, gallerySaveCount.get())
 
             val st = controller.uiState.value
             assertEquals("User LOCKED shutter must stay 4ms", 4_000_000L, st.controlState.exposure.targetShutterNs)
             assertEquals(ParamControlMode.LOCKED, st.controlState.exposure.shutterMode)
             assertEquals("User mid-flight edited WB must stay 3800K", 3800, st.controlState.whiteBalance.targetApproximateKelvin)
-            assertEquals("Unlocked & unedited ISO should be applied by AI", 640, st.controlState.exposure.targetIso)
+            assertEquals(ParamControlMode.AUTO, st.controlState.exposure.isoMode)
             assertTrue("shutter" in st.aiAnalysis.lastApplicationResult!!.lockedOverridesSkipped)
             assertTrue("whiteBalance" in st.aiAnalysis.userEditedAfterStartSkipped)
+            controller.setIso(320)
+            controller.undoLastAiAdjustment()
+            assertEquals(320, controller.uiState.value.controlState.exposure.targetIso)
         } finally {
             allowAiFinish.countDown()
             controller.shutdown()
@@ -1404,7 +1436,8 @@ class CameraAppInstrumentedTest {
             controller.confirmApplyStaleAiStrategy()
             composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED }
             assertEquals(ShootingMode.PRO, controller.uiState.value.controlState.shootingMode)
-            assertEquals(800, controller.uiState.value.controlState.exposure.targetIso)
+            assertEquals(ParamControlMode.AUTO, controller.uiState.value.controlState.exposure.isoMode)
+            assertTrue(controller.uiState.value.resolvedParams!!.sensorExposureTimeNs!! < 10_000_000L)
         } finally {
             controller.shutdown()
         }

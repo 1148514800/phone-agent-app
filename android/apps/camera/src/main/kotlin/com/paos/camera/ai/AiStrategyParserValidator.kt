@@ -1,5 +1,6 @@
 package com.paos.camera.ai
 
+import com.paos.camera.control.ExposureGoal
 import com.paos.camera.control.ActiveLensBounds
 import com.paos.camera.control.AiExposurePreference
 import com.paos.camera.control.AiFocusTarget
@@ -88,6 +89,12 @@ object AiStrategyParserValidator {
             }
         }
 
+        // subjectBox is the only structured field. Accept no nested alternative policies.
+        if (rootObj.any { (key, value) ->
+                if (key == "subjectBox" && value is JsonObject) value.values.any { it !is JsonPrimitive }
+                else value !is JsonPrimitive
+            }) return Result.failure(IllegalArgumentException("Unexpected nested strategy."))
+
         val warnings = mutableListOf<String>()
 
         // 2. Required concise scene description & rationale
@@ -165,43 +172,15 @@ object AiStrategyParserValidator {
             }
         }
 
-        when (shutterPref) {
-            AiShutterPreference.AUTO, AiShutterPreference.BALANCED -> Unit
-            AiShutterPreference.FAST_FREEZE -> {
-                mappedShutterNs = clampShutter(2_000_000L, bounds, warnings) // 1/500s
-            }
-            AiShutterPreference.SLOW_BRIGHT -> {
-                mappedShutterNs = clampShutter(33_333_333L, bounds, warnings) // 1/30s
-            }
-            AiShutterPreference.LONG_EXPOSURE -> {
-                mappedShutterNs = clampShutter(500_000_000L, bounds, warnings) // 0.5s
-            }
-            AiShutterPreference.TARGET_NS -> {
-                if (preferredShutterNsRaw == null) {
-                    return Result.failure(IllegalArgumentException("shutterPreference=TARGET_NS requires 'preferredShutterNs'."))
-                }
-                mappedShutterNs = clampShutter(preferredShutterNsRaw, bounds, warnings)
-            }
-        }
-
-        when (isoPref) {
-            AiIsoPreference.AUTO, AiIsoPreference.BALANCED -> Unit
-            AiIsoPreference.LOW_NOISE -> {
-                val target = bounds?.isoSensitivityRange?.min?.coerceAtLeast(50)?.coerceAtMost(100) ?: 100
-                mappedIso = clampIso(target, bounds, warnings)
-            }
-            AiIsoPreference.HIGH_SENSITIVITY -> {
-                val maxAnalog = bounds?.maxAnalogSensitivity ?: 1600
-                val target = minOf(maxAnalog, 1600)
-                mappedIso = clampIso(target, bounds, warnings)
-            }
-            AiIsoPreference.TARGET_ISO -> {
-                if (preferredIsoRaw == null) {
-                    return Result.failure(IllegalArgumentException("isoPreference=TARGET_ISO requires 'preferredIso'."))
-                }
-                mappedIso = clampIso(preferredIsoRaw, bounds, warnings)
-            }
-        }
+        val limit = readOptionalLong(rootObj, "maxShutterNs").getOrElse { return Result.failure(it) }
+        if (limit != null && limit !in 1..60_000_000_000L)
+            return Result.failure(IllegalArgumentException("Invalid shutter limit"))
+        if (shutterPref == AiShutterPreference.TARGET_NS)
+            mappedShutterNs = clampShutter(preferredShutterNsRaw
+                ?: return Result.failure(IllegalArgumentException("Missing shutter target")), bounds, warnings)
+        if (isoPref == AiIsoPreference.TARGET_ISO)
+            mappedIso = clampIso(preferredIsoRaw
+                ?: return Result.failure(IllegalArgumentException("Missing ISO target")), bounds, warnings)
 
         val mappedExposurePref = when (exposureStrategy) {
             AiExposureStrategyType.AUTO_BALANCED -> AiExposurePreference.BALANCED
@@ -234,10 +213,10 @@ object AiStrategyParserValidator {
                 }
             }
             AiFocusStrategyType.INFINITY_LANDSCAPE -> {
-                mappedFocusTarget = AiFocusTarget.INFINITY
+                mappedFocusTarget = AiFocusTarget.AUTO
             }
             AiFocusStrategyType.MACRO_CLOSEUP -> {
-                mappedFocusTarget = AiFocusTarget.MACRO
+                mappedFocusTarget = AiFocusTarget.AUTO
             }
         }
 
@@ -259,6 +238,7 @@ object AiStrategyParserValidator {
         }
 
         val policy = AiPhotographyPolicy(
+            exposureGoal = ExposureGoal(shutterPref, isoPref, limit),
             exposurePreference = mappedExposurePref,
             preferredShutterNs = mappedShutterNs,
             preferredIso = mappedIso,
@@ -329,55 +309,36 @@ object AiStrategyParserValidator {
             .trim()
         if (withoutThink.isEmpty()) return null
 
-        // 2. Prefer explicit ```json ... ``` fenced block if present
-        val fenceRegex = Regex("```(?:json)?\\s*\\n?([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
-        val fencedMatches = fenceRegex.findAll(withoutThink).toList()
-        for (match in fencedMatches.asReversed()) {
-            val candidate = findLastBalancedJsonObject(match.groupValues[1])
-            if (candidate != null) return candidate
-        }
-
-        // 3. Otherwise scan balanced top-level { ... } objects (last to first)
-        return findLastBalancedJsonObject(withoutThink)
-    }
-
-    private fun findLastBalancedJsonObject(text: String): String? {
-        val candidates = mutableListOf<String>()
-        var depth = 0
-        var startIdx = -1
-        var inString = false
-        var escaped = false
-
-        for (i in text.indices) {
-            val c = text[i]
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else if (c == '\\') {
-                    escaped = true
-                } else if (c == '"') {
-                    inString = false
-                }
-                continue
-            }
-            when (c) {
-                '"' -> inString = true
-                '{' -> {
-                    if (depth == 0) startIdx = i
-                    depth++
-                }
+        val body = withoutThink.replace(Regex("^```(?:json)?", RegexOption.IGNORE_CASE), "")
+            .removeSuffix("```").trim()
+        if (!body.startsWith("{") || !body.endsWith("}")) return null
+        // JSON tree readers silently overwrite duplicate keys. Reject ambiguity at every depth.
+        val keys = mutableListOf<MutableSet<String>>()
+        var i = 0
+        while (i < body.length) {
+            when (body[i++]) {
+                '{' -> keys.add(mutableSetOf())
                 '}' -> {
-                    if (depth > 0) {
-                        depth--
-                        if (depth == 0 && startIdx >= 0) {
-                            candidates.add(text.substring(startIdx, i + 1))
-                            startIdx = -1
-                        }
+                    if (keys.isEmpty()) return null
+                    keys.removeAt(keys.lastIndex)
+                    if (keys.isEmpty() && i != body.length) return null
+                }
+                '"' -> {
+                    val start = i - 1
+                    while (i < body.length && body[i] != '"') {
+                        if (body[i++] == '\\') i++
+                    }
+                    if (i >= body.length) return null
+                    val token = body.substring(start, ++i)
+                    while (i < body.length && body[i].isWhitespace()) i++
+                    if (body.getOrNull(i) == ':') {
+                        val key = runCatching { (strictJson.parseToJsonElement(token) as JsonPrimitive).content }.getOrNull()
+                        if (key == null || keys.lastOrNull()?.add(key) != true) return null
                     }
                 }
             }
         }
-        return candidates.lastOrNull()
+        return body.takeIf { keys.isEmpty() }
     }
 
     private fun readNonBlankString(obj: JsonObject, key: String): String? {

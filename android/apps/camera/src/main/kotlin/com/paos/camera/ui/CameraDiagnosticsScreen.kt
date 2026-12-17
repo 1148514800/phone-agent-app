@@ -54,6 +54,8 @@ import com.paos.camera.scanner.CameraReportExporter
 @Composable
 fun CameraDiagnosticsScreen(
     report: CameraDeviceReport?,
+    analysis: com.paos.camera.ai.AiAnalysisState? = null,
+    recentTimings: List<com.paos.camera.ai.AiAnalysisTimings> = emptyList(),
     onBack: () -> Unit,
     onRescan: () -> Unit,
     onOpenLanguagePicker: () -> Unit
@@ -125,6 +127,23 @@ fun CameraDiagnosticsScreen(
                     )
                 }
             } else {
+                if (recentTimings.isNotEmpty()) item {
+                    fun stats(values: List<Long>) = com.paos.camera.ai.LatencyPercentiles.compute(values).run {
+                        "$p50Ms / $p90Ms / $maxMs ms"
+                    }
+                    Text("AI · n=${recentTimings.size} · P50 / P90 / MAX\n" +
+                        "E2E  " + stats(recentTimings.map { it.totalEndToEndMs }) +
+                        "\nHTTP  " + stats(recentTimings.map { it.uploadAndNetworkMs + it.cloudResponseMs }) +
+                        "\nLocal  " + stats(recentTimings.map { it.totalEndToEndMs - it.uploadAndNetworkMs - it.cloudResponseMs }))
+                }
+                analysis?.timings?.let { times ->
+                    item {
+                        Text("AI ${analysis.uploadedDimensions.orEmpty()} · ${analysis.uploadedByteCount ?: 0} B\n" +
+                            times.compactSummary() + "\n" + analysis.lastApplicationResult?.appliedChanges.orEmpty().joinToString() +
+                            "\n" + analysis.lastApplicationResult?.unsupportedSkipped.orEmpty().joinToString(),
+                            modifier = Modifier.testTag("text_ai_timings"))
+                    }
+                }
                 // 1. Device info card
                 item {
                     Card(

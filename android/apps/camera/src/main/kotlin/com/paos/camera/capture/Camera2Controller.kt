@@ -23,10 +23,14 @@ import com.paos.camera.ai.SceneFingerprint
 import com.paos.camera.ai.SceneValidityEvaluator
 import com.paos.camera.ai.UserParameterEpochs
 import com.paos.camera.control.AiFocusTarget
+import com.paos.camera.control.restoreUnedited
 import com.paos.camera.control.AiPhotographyPolicy
 import com.paos.camera.control.AiPolicyApplicationResult
 import com.paos.camera.control.CameraControlEngine
 import com.paos.camera.control.CameraControlState
+import com.paos.camera.control.ExposureControlState
+import com.paos.camera.control.FocusControlState
+import com.paos.camera.control.WhiteBalanceControlState
 import com.paos.camera.control.CameraCoordinateMapper
 import com.paos.camera.control.ControlVerificationSnapshot
 import com.paos.camera.control.LocalExposureFeedbackSolver
@@ -55,6 +59,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import com.paos.camera.ai.SceneValidityStatus
+import com.paos.camera.control.ParamVerificationStatus
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.time.Instant
 import java.util.concurrent.CancellationException
@@ -92,7 +101,8 @@ data class CameraUiState(
     val lastRequestError: String? = null,
     val errorMessage: String? = null,
     val cloudModelConfig: CloudModelConfig = CloudModelConfig(),
-    val aiAnalysis: AiAnalysisState = AiAnalysisState()
+    val aiAnalysis: AiAnalysisState = AiAnalysisState(),
+    val recentAiTimings: List<AiAnalysisTimings> = emptyList()
 ) {
     val selectedCamera: CameraUnitReport?
         get() = availableCameras.firstOrNull { it.cameraId == selectedCameraId }
@@ -145,7 +155,8 @@ class Camera2Controller(
      */
     private val controlMutationLock = Any()
     private val openLock = Any()
-    private val aiLock = Any()
+    private var undoEpochs = UserParameterEpochs()
+    private val stillSequence = AtomicLong()
     private val scanInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private var userEpochs = UserParameterEpochs()
@@ -205,10 +216,15 @@ class Camera2Controller(
     }
 
     fun updateDisplayRotationDegrees(degrees: Int) {
-        lastDisplayRotationDegrees = ((degrees % 360) + 360) % 360
+        val rotation = ((degrees % 360) + 360) % 360
+        if (rotation != lastDisplayRotationDegrees) {
+            cancelAiSceneAnalysis()
+            lastDisplayRotationDegrees = rotation
+        }
     }
 
     fun onPermissionChanged(granted: Boolean, deniedExplicitly: Boolean = false) {
+        if (!granted) cancelAiSceneAnalysis()
         _uiState.update { prev ->
             prev.copy(
                 hasCameraPermission = granted,
@@ -331,6 +347,7 @@ class Camera2Controller(
     }
 
     fun onSurfaceDestroyed() {
+        cancelAiSceneAnalysis()
         synchronized(openLock) {
             attachedSurfaceTexture = null
             activeOpenedCameraId = null
@@ -383,7 +400,7 @@ class Camera2Controller(
                     latestTelemetry = null,
                     errorMessage = null,
                     isCapturing = false,
-                    aiAnalysis = it.aiAnalysis.copy(canUndoAi = false, pendingStaleStrategy = null)
+                    aiAnalysis = AiAnalysisState(userIntent = it.aiAnalysis.userIntent)
                 )
             }
         }
@@ -413,6 +430,7 @@ class Camera2Controller(
             val unit = state.selectedCamera ?: return
             val raw = rawCharacteristicsById[unit.cameraId] ?: return
             val target = state.controlState.availableLensTargets.firstOrNull { it.targetId == targetId } ?: return
+            invalidateLensState()
 
             resetExposureFeedbackStateLocked()
             bumpUserEpochsLocked()
@@ -434,12 +452,23 @@ class Camera2Controller(
         }
     }
 
+    private fun invalidateLensState() {
+        cancelAiSceneAnalysis()
+        preAiControlSnapshot = null
+        lastAutoBaselineTelemetry = null
+        lastAutoWbTransform3x3 = null
+        lastAutoWbGainsRgbg = null
+        resetExposureFeedbackStateLocked()
+        _uiState.update { it.copy(aiAnalysis = AiAnalysisState(userIntent = it.aiAnalysis.userIntent)) }
+    }
+
     fun setZoomRatio(ratio: Float) {
         synchronized(controlMutationLock) {
             val state = _uiState.value
             if (state.isCapturing) return
             val bounds = state.controlState.activeBounds ?: return
             val clamped = ratio.coerceIn(bounds.zoomRatioRange.min, bounds.zoomRatioRange.max)
+            if (clamped != state.controlState.requestedZoomRatio) invalidateLensState()
             val nearestTarget = state.controlState.availableLensTargets.minByOrNull { kotlin.math.abs(it.zoomRatio - clamped) }
             bumpUserEpochsLocked()
             val updated = state.controlState.copy(
@@ -458,26 +487,12 @@ class Camera2Controller(
             val cur = state.controlState
             if (cur.shootingMode == mode) return
             val updated = if (mode == ShootingMode.AUTO) {
+                cancelAiSceneAnalysis()
                 resetExposureFeedbackStateLocked()
                 bumpUserEpochsLocked(shutter = true, iso = true, ev = true, focus = true, wb = true)
                 preAiControlSnapshot = null
-                _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(canUndoAi = false)) }
-                cur.copy(
-                    shootingMode = ShootingMode.AUTO,
-                    exposure = cur.exposure.copy(
-                        shutterMode = ParamControlMode.AUTO,
-                        isoMode = ParamControlMode.AUTO,
-                        aeLocked = false,
-                        evCompensationSteps = 0
-                    ),
-                    focus = cur.focus.copy(mode = ParamControlMode.AUTO, targetFocusDistanceDiopters = null, subjectBox = null),
-                    whiteBalance = cur.whiteBalance.copy(
-                        mode = ParamControlMode.AUTO,
-                        lockSource = WhiteBalanceLockSource.NONE,
-                        preset = WhiteBalancePreset.AUTO
-                    ),
-                    lastAiRationale = null
-                )
+                _uiState.update { it.copy(aiAnalysis = AiAnalysisState(userIntent = it.aiAnalysis.userIntent)) }
+                cur.automaticParameters().copy(shootingMode = ShootingMode.AUTO)
             } else {
                 bumpUserEpochsLocked()
                 val bounds = cur.activeBounds
@@ -713,7 +728,7 @@ class Camera2Controller(
 
     fun tapToFocus(normalizedX: Float, normalizedY: Float, displayRotationDegrees: Int) {
         synchronized(controlMutationLock) {
-            lastDisplayRotationDegrees = displayRotationDegrees
+            updateDisplayRotationDegrees(displayRotationDegrees)
             val state = _uiState.value
             val bounds = state.controlState.activeBounds ?: return
             if (!bounds.supportsTapToFocus) return
@@ -854,41 +869,22 @@ class Camera2Controller(
         }
     }
 
+    private fun CameraControlState.automaticParameters() = copy(
+        exposure = ExposureControlState(), focus = FocusControlState(),
+        whiteBalance = WhiteBalanceControlState(), lastAiRationale = null
+    )
+
     /** One-tap restore all 4 parameters (Exposure/ISO, Focus, WB, EV) back to AUTO while staying in current mode. */
     fun resetAllParametersToAuto() {
+        cancelAiSceneAnalysis()
         synchronized(controlMutationLock) {
             resetExposureFeedbackStateLocked()
             bumpUserEpochsLocked(shutter = true, iso = true, ev = true, focus = true, wb = true)
             preAiControlSnapshot = null
             pendingAiVerifyRequestVersion = 0L
             val cur = _uiState.value.controlState
-            applyControlStateUpdateLocked(
-                cur.copy(
-                    exposure = cur.exposure.copy(
-                        shutterMode = ParamControlMode.AUTO,
-                        targetShutterNs = null,
-                        isoMode = ParamControlMode.AUTO,
-                        targetIso = null,
-                        evCompensationSteps = 0,
-                        aeLocked = false
-                    ),
-                    focus = cur.focus.copy(
-                        mode = ParamControlMode.AUTO,
-                        targetFocusDistanceDiopters = null,
-                        tapPoint = null,
-                        subjectBox = null
-                    ),
-                    whiteBalance = cur.whiteBalance.copy(
-                        mode = ParamControlMode.AUTO,
-                        lockSource = WhiteBalanceLockSource.NONE,
-                        preset = WhiteBalancePreset.AUTO,
-                        targetApproximateKelvin = null
-                    ),
-                    lastAiRationale = null
-                ),
-                triggerTapAf = false
-            )
-            _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(canUndoAi = false, pendingStaleStrategy = null)) }
+            applyControlStateUpdateLocked(cur.automaticParameters(), triggerTapAf = false)
+            _uiState.update { it.copy(aiAnalysis = AiAnalysisState(userIntent = it.aiAnalysis.userIntent)) }
         }
     }
 
@@ -898,7 +894,6 @@ class Camera2Controller(
      */
     fun applyAiPhotographyPolicy(
         policy: AiPhotographyPolicy,
-        forbidLensAndZoomChanges: Boolean = false
     ): AiPolicyApplicationResult? {
         synchronized(controlMutationLock) {
             val state = _uiState.value
@@ -911,8 +906,8 @@ class Camera2Controller(
                 unit = unit,
                 raw = raw,
                 baselineTelemetry = lastAutoBaselineTelemetry ?: state.latestTelemetry,
-                forbidLensAndZoomChanges = forbidLensAndZoomChanges
             )
+            undoEpochs = userEpochs
             preAiControlSnapshot = preSnapshot
             resetExposureFeedbackStateLocked()
             applyControlStateUpdateLocked(
@@ -1012,6 +1007,7 @@ class Camera2Controller(
      * NEVER blocks normal viewfinder or still photo shutter!
      */
     fun startAiSceneAnalysis() {
+        cancelAiSceneAnalysis()
         val snapshotState = _uiState.value
         if (!snapshotState.hasCameraPermission || !isForeground || snapshotState.previewState != CameraPreviewState.PREVIEWING) {
             _uiState.update {
@@ -1044,11 +1040,10 @@ class Camera2Controller(
         val startedEpochs = synchronized(controlMutationLock) { userEpochs }
         val userIntent = snapshotState.aiAnalysis.userIntent
         val startControlState = snapshotState.controlState
-        val startTelemetry = snapshotState.latestTelemetry
         val startDisplayRot = lastDisplayRotationDegrees
         val totalStartNano = System.nanoTime()
 
-        synchronized(aiLock) {
+        synchronized(controlMutationLock) {
             activeAiCancelSignal?.cancel()
             activeAiCancelSignal = cancelSignal
             activeAiAnalysisId = analysisId
@@ -1059,6 +1054,8 @@ class Camera2Controller(
                 aiAnalysis = prev.aiAnalysis.copy(
                     status = AiAnalysisStatus.CAPTURING_FRAME,
                     analysisId = analysisId,
+                    timings = null, latestStrategy = null, lastApplicationResult = null,
+                    uploadedDimensions = null, uploadedByteCount = null,
                     errorMessage = null,
                     sceneValidity = null,
                     pendingStaleStrategy = null
@@ -1070,11 +1067,7 @@ class Camera2Controller(
             try {
                 // Stage 1 & 2: Capture single full-frame preview-resolution upright JPEG + 16x12 fingerprint in memory
                 val frameResult = suspendCancellableCoroutine<Result<CapturedAnalysisFrame>> { cont ->
-                    val unregister = cancelSignal.registerHook {
-                        if (cont.isActive) {
-                            cont.resume(Result.failure(CancellationException("AI analysis cancelled during frame capture.")))
-                        }
-                    }
+                    val unregister = cancelSignal.registerHook { cont.cancel() }
                     backend.captureAnalysisFrame(
                         sessionGeneration = myGen,
                         sensorOrientation = cam.sensorOrientation,
@@ -1082,7 +1075,7 @@ class Camera2Controller(
                         isFrontFacing = cam.lensFacing == "FRONT",
                         zoomRatio = startControlState.requestedZoomRatio,
                         activePhysicalCameraId = startControlState.activePhysicalCameraId,
-                        latestTelemetry = startTelemetry
+                        analysisId = analysisId
                     ) { res ->
                         unregister()
                         if (cont.isActive) cont.resume(res)
@@ -1096,6 +1089,14 @@ class Camera2Controller(
 
                 val capturedFrame = frameResult.getOrElse { err ->
                     failAiIfCurrent(analysisId, err.message ?: "Failed to capture preview frame.")
+                    return@launch
+                }
+
+                val exact = capturedFrame.telemetrySnapshot
+                if (capturedFrame.analysisId != analysisId || capturedFrame.sessionGeneration != myGen ||
+                    capturedFrame.cameraId != cam.cameraId || capturedFrame.sensorTimestampNs == null ||
+                    exact?.sensorTimestampNs != capturedFrame.sensorTimestampNs || capturedFrame.sceneFingerprint == null) {
+                    failAiIfCurrent(analysisId, "Analysis frame could not be verified.")
                     return@launch
                 }
 
@@ -1120,7 +1121,7 @@ class Camera2Controller(
                 val userContext = AiPhotographyPromptBuilder.buildUserContextText(
                     userIntent = userIntent,
                     controlState = startControlState,
-                    telemetry = capturedFrame.telemetrySnapshot ?: startTelemetry,
+                    telemetry = exact,
                     bounds = startControlState.activeBounds,
                     cameraId = capturedFrame.cameraId,
                     activePhysicalCameraId = capturedFrame.activePhysicalCameraId,
@@ -1158,7 +1159,7 @@ class Camera2Controller(
                 val parsedStrategy = AiStrategyParserValidator.parseAndValidate(rawCloud.rawModelText, liveBounds)
                 val parseMs = ((System.nanoTime() - tParseStart) / 1_000_000L).coerceAtLeast(0L)
 
-                val strategy = parsedStrategy.getOrElse { err ->
+                val parsed = parsedStrategy.getOrElse { err ->
                     failAiIfCurrent(analysisId, err.message ?: "Invalid AI strategy response.")
                     return@launch
                 }
@@ -1168,93 +1169,112 @@ class Camera2Controller(
                     return@launch
                 }
 
-                // Stage 6 (Pre-Apply Scene Validity): Grab fresh <1ms live 16x12 fingerprint & verify scene consistency!
-                val liveFingerprint = suspendCancellableCoroutine<SceneFingerprint?> { cont ->
-                    val unregister = cancelSignal.registerHook {
-                        if (cont.isActive) cont.resume(null)
-                    }
-                    backend.captureLiveSceneFingerprint(
-                        sessionGeneration = myGen,
-                        sensorOrientation = cam.sensorOrientation,
-                        displayRotationDegrees = lastDisplayRotationDegrees,
-                        isFrontFacing = cam.lensFacing == "FRONT"
-                    ) { fp ->
-                        unregister()
-                        if (cont.isActive) cont.resume(fp)
-                    }
+                val strategy = parsed.copy(policy = parsed.policy.copy(
+                    sourceAspect = capturedFrame.sourceWidth.toFloat() / capturedFrame.sourceHeight))
+                _uiState.update { prev ->
+                    if (prev.aiAnalysis.analysisId != analysisId) prev else
+                        prev.copy(aiAnalysis = prev.aiAnalysis.copy(status = AiAnalysisStatus.APPLYING))
                 }
+                // Re-sample after a concurrent still, including one started during fingerprint acquisition.
+                while (isAnalysisStillCurrent(analysisId, myGen)) {
+                    withTimeout(25_000L) {
+                        uiState.first { !it.isCapturing || it.aiAnalysis.analysisId != analysisId }
+                    }
+                    val sequence = stillSequence.get()
+                    if (!isAnalysisStillCurrent(analysisId, myGen)) return@launch
+                    val liveFingerprint = suspendCancellableCoroutine<SceneFingerprint?> { cont ->
+                        val unregister = cancelSignal.registerHook {
+                            cont.cancel()
+                        }
+                        backend.captureLiveSceneFingerprint(
+                            sessionGeneration = myGen,
+                            sensorOrientation = cam.sensorOrientation,
+                            displayRotationDegrees = lastDisplayRotationDegrees,
+                            isFrontFacing = cam.lensFacing == "FRONT"
+                        ) { fp ->
+                            unregister()
+                            if (cont.isActive) cont.resume(fp)
+                        }
+                    }
 
-                if (cancelSignal.isCancelled || !isAnalysisStillCurrent(analysisId, myGen)) {
-                    markAiCancelledIfCurrent(analysisId)
-                    return@launch
-                }
+                    if (cancelSignal.isCancelled || !isAnalysisStillCurrent(analysisId, myGen)) {
+                        markAiCancelledIfCurrent(analysisId)
+                        return@launch
+                    }
 
-                val stateNow = _uiState.value
-                val validity = SceneValidityEvaluator.evaluate(
-                    captured = capturedFrame,
-                    currentSessionGeneration = sessionGeneration.get(),
-                    currentCameraId = stateNow.selectedCameraId,
-                    currentPhysicalCameraId = stateNow.controlState.activePhysicalCameraId,
-                    currentZoomRatio = stateNow.controlState.requestedZoomRatio,
-                    currentDisplayRotationDegrees = lastDisplayRotationDegrees,
-                    liveFingerprint = liveFingerprint,
-                    nowMs = System.currentTimeMillis()
-                )
-
-                val preApplyTotalMs = ((System.nanoTime() - totalStartNano) / 1_000_000L).coerceAtLeast(0L)
-                val partialTimings = AiAnalysisTimings(
-                    frameCaptureMs = capturedFrame.frameCaptureMs,
-                    imageProcessingMs = capturedFrame.imageProcessingMs,
-                    uploadAndNetworkMs = rawCloud.uploadAndNetworkMs,
-                    cloudResponseMs = rawCloud.cloudResponseMs,
-                    strategyParseMs = parseMs,
-                    parameterApplyVerifyMs = null,
-                    totalEndToEndMs = preApplyTotalMs
-                )
-
-                if (!validity.isValid) {
-                    // Scene/lens/zoom/orientation/time changed -> DO NOT auto-apply; ask user to Re-analyze or Apply Anyway!
-                    val pendingStale = PendingStaleAiStrategy(
-                        analysisId = analysisId,
-                        sessionGeneration = myGen,
-                        cameraId = capturedFrame.cameraId,
-                        startedAtUserEpochs = startedEpochs,
-                        strategy = strategy,
-                        timings = partialTimings,
-                        validity = validity
+                    val stateNow = _uiState.value
+                    if (stateNow.isCapturing || sequence != stillSequence.get()) continue
+                    val validity = SceneValidityEvaluator.evaluate(
+                        captured = capturedFrame,
+                        currentSessionGeneration = sessionGeneration.get(),
+                        currentCameraId = stateNow.selectedCameraId,
+                        currentPhysicalCameraId = stateNow.latestTelemetry?.activePhysicalCameraId,
+                        currentZoomRatio = stateNow.controlState.requestedZoomRatio,
+                        currentDisplayRotationDegrees = lastDisplayRotationDegrees,
+                        liveFingerprint = liveFingerprint,
+                        nowMs = System.currentTimeMillis()
                     )
-                    _uiState.update { prev ->
-                        if (prev.aiAnalysis.analysisId != analysisId) return@update prev
-                        prev.copy(
-                            aiAnalysis = prev.aiAnalysis.copy(
-                                status = AiAnalysisStatus.STALE_AWAITING_CONFIRM,
-                                latestStrategy = strategy,
-                                timings = partialTimings,
-                                sceneValidity = validity,
-                                pendingStaleStrategy = pendingStale,
-                                errorMessage = null
-                            )
-                        )
-                    }
-                    return@launch
-                }
 
-                // Stage 7: Scene valid -> auto-apply immediately under unified controlMutationLock!
-                applyValidatedCloudStrategy(
-                    analysisId = analysisId,
-                    expectedSessionGen = myGen,
-                    startedAtEpochs = startedEpochs,
-                    strategy = strategy,
-                    partialTimings = partialTimings,
-                    validity = validity,
-                    totalStartNano = totalStartNano
-                )
+                    val preApplyTotalMs = ((System.nanoTime() - totalStartNano) / 1_000_000L).coerceAtLeast(0L)
+                    val partialTimings = AiAnalysisTimings(
+                        frameCaptureMs = capturedFrame.frameCaptureMs,
+                        imageProcessingMs = capturedFrame.imageProcessingMs,
+                        uploadAndNetworkMs = rawCloud.uploadAndNetworkMs,
+                        cloudResponseMs = rawCloud.cloudResponseMs,
+                        strategyParseMs = parseMs,
+                        parameterApplyVerifyMs = null,
+                        totalEndToEndMs = preApplyTotalMs
+                    )
+
+                    if (!validity.isValid) {
+                        // Scene/lens/zoom/orientation/time changed -> DO NOT auto-apply; ask user to Re-analyze or Apply Anyway!
+                        val pendingStale = PendingStaleAiStrategy(
+                            analysisId = analysisId,
+                            sessionGeneration = myGen,
+                            cameraId = capturedFrame.cameraId,
+                            capturedAtMs = capturedFrame.capturedAtMs,
+                            physicalId = capturedFrame.activePhysicalCameraId,
+                            zoom = capturedFrame.zoomRatio,
+                            rotation = capturedFrame.displayRotationDegrees,
+                            startedAtUserEpochs = startedEpochs,
+                            strategy = strategy,
+                            timings = partialTimings,
+                            validity = validity
+                        )
+                        _uiState.update { prev ->
+                            if (prev.aiAnalysis.analysisId != analysisId) return@update prev
+                            prev.copy(
+                                aiAnalysis = prev.aiAnalysis.copy(
+                                    status = AiAnalysisStatus.STALE_AWAITING_CONFIRM,
+                                    latestStrategy = strategy,
+                                    timings = partialTimings,
+                                    sceneValidity = validity,
+                                    pendingStaleStrategy = pendingStale.takeIf { validity.status == SceneValidityStatus.STALE_SCENE_CHANGED },
+                                    errorMessage = null
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+
+                    // Stage 7: Scene valid -> auto-apply immediately under unified controlMutationLock!
+                    if (applyValidatedCloudStrategy(
+                        expectedStill = sequence,
+                        analysisId = analysisId,
+                        expectedSessionGen = myGen,
+                        startedAtEpochs = startedEpochs,
+                        strategy = strategy,
+                        partialTimings = partialTimings,
+                        validity = validity,
+                        totalStartNano = totalStartNano
+                    )) break
+                }
             } catch (ce: CancellationException) {
                 markAiCancelledIfCurrent(analysisId)
             } catch (t: Throwable) {
                 failAiIfCurrent(analysisId, t.message ?: "Unexpected AI photography error.")
             } finally {
-                synchronized(aiLock) {
+                synchronized(controlMutationLock) {
                     if (activeAiAnalysisId == analysisId && activeAiCancelSignal === cancelSignal) {
                         activeAiCancelSignal = null
                     }
@@ -1274,13 +1294,19 @@ class Camera2Controller(
     fun confirmApplyStaleAiStrategy() {
         val pending = _uiState.value.aiAnalysis.pendingStaleStrategy ?: return
         val curGen = sessionGeneration.get()
-        if (!isForeground || curGen != pending.sessionGeneration || _uiState.value.selectedCameraId != pending.cameraId) {
+        val state = _uiState.value
+        if (!isForeground || curGen != pending.sessionGeneration || state.selectedCameraId != pending.cameraId ||
+            state.latestTelemetry?.activePhysicalCameraId != pending.physicalId ||
+            kotlin.math.abs(state.controlState.requestedZoomRatio - pending.zoom) > SceneValidityEvaluator.MAX_ZOOM_DRIFT ||
+            lastDisplayRotationDegrees != pending.rotation ||
+            System.currentTimeMillis() - pending.capturedAtMs !in 0L..SceneValidityEvaluator.MAX_STRATEGY_AGE_MS) {
             _uiState.update {
+                if (it.aiAnalysis.analysisId != pending.analysisId) return@update it
                 it.copy(
                     aiAnalysis = it.aiAnalysis.copy(
                         status = AiAnalysisStatus.FAILED,
                         pendingStaleStrategy = null,
-                        errorMessage = "Camera session changed; please re-analyze."
+                        errorMessage = "Strategy expired. Please re-analyze."
                     )
                 )
             }
@@ -1302,7 +1328,9 @@ class Camera2Controller(
      */
     fun undoLastAiAdjustment() {
         synchronized(controlMutationLock) {
-            val snapshot = preAiControlSnapshot ?: return
+            val original = preAiControlSnapshot ?: return
+            val now = _uiState.value.controlState
+            val snapshot = original.restoreUnedited(now, undoEpochs, userEpochs)
             val state = _uiState.value
             val unit = state.selectedCamera ?: return
             val raw = rawCharacteristicsById[unit.cameraId] ?: return
@@ -1340,19 +1368,19 @@ class Camera2Controller(
         strategy: AiSceneStrategyResponse,
         partialTimings: AiAnalysisTimings,
         validity: com.paos.camera.ai.SceneValidityResult,
-        totalStartNano: Long
-    ) {
+        totalStartNano: Long,
+        expectedStill: Long = stillSequence.get()
+    ): Boolean {
         synchronized(controlMutationLock) {
-            if (!isForeground || sessionGeneration.get() != expectedSessionGen) {
-                markAiCancelledIfCurrent(analysisId)
-                return
-            }
-            val currentId = synchronized(aiLock) { activeAiAnalysisId }
-            if (currentId != analysisId) return
-
+            if (!isAnalysisStillCurrent(analysisId, expectedSessionGen)) return true
             val state = _uiState.value
-            val unit = state.selectedCamera ?: return
-            val raw = rawCharacteristicsById[unit.cameraId] ?: return
+            if (state.isCapturing || expectedStill != stillSequence.get()) return false
+            if (state.previewState != CameraPreviewState.PREVIEWING) {
+                failAiIfCurrent(analysisId, "Preview unavailable")
+                return true
+            }
+            val unit = state.selectedCamera ?: return true
+            val raw = rawCharacteristicsById[unit.cameraId] ?: return true
 
             // Identify any parameters manually edited by the user AFTER this AI analysis began!
             val modifiedByUser = buildSet {
@@ -1370,10 +1398,10 @@ class Camera2Controller(
                 unit = unit,
                 raw = raw,
                 baselineTelemetry = lastAutoBaselineTelemetry ?: state.latestTelemetry,
-                forbidLensAndZoomChanges = true, // Phase 0.3 HARD RULE: AI NEVER switches lens or zoom!
                 userModifiedSinceStart = modifiedByUser
             )
 
+            undoEpochs = userEpochs
             preAiControlSnapshot = preSnapshot
             resetExposureFeedbackStateLocked()
 
@@ -1381,49 +1409,43 @@ class Camera2Controller(
             val triggerTapAf = strategy.policy.focusTarget == AiFocusTarget.TAP_POINT &&
                 "focus" !in appRes.lockedOverridesSkipped &&
                 "focus" !in appRes.userEditedAfterStartSkipped
-            val submittedReqVer = applyControlStateUpdateLocked(appRes.updatedState, triggerTapAf = triggerTapAf)
-
-            val applySubmitMs = ((System.nanoTime() - tApplySubmit) / 1_000_000L).coerceAtLeast(0L)
-            val totalNowMs = ((System.nanoTime() - totalStartNano) / 1_000_000L).coerceAtLeast(0L)
-            val timingsAfterApply = partialTimings.copy(
-                parameterApplyVerifyMs = applySubmitMs,
-                totalEndToEndMs = totalNowMs
-            )
-            pendingAiVerifyRequestVersion = submittedReqVer
             pendingAiApplyStartNano = tApplySubmit
             pendingAiAnalysisStartNano = totalStartNano
-
+            pendingAiVerifyRequestVersion = requestVersionCounter.get() + 1
             _uiState.update { prev ->
-                prev.copy(
-                    aiAnalysis = prev.aiAnalysis.copy(
-                        status = AiAnalysisStatus.APPLIED,
-                        analysisId = analysisId,
-                        latestStrategy = strategy,
-                        lastApplicationResult = appRes,
-                        userEditedAfterStartSkipped = appRes.userEditedAfterStartSkipped,
-                        timings = timingsAfterApply,
-                        sceneValidity = validity,
-                        pendingStaleStrategy = null,
-                        canUndoAi = true,
-                        errorMessage = null
-                    )
-                )
+                prev.copy(aiAnalysis = prev.aiAnalysis.copy(
+                    status = AiAnalysisStatus.SUBMITTED, latestStrategy = strategy,
+                    lastApplicationResult = appRes, userEditedAfterStartSkipped = appRes.userEditedAfterStartSkipped,
+                    timings = partialTimings, sceneValidity = validity, pendingStaleStrategy = null,
+                    canUndoAi = true, errorMessage = null))
             }
+            applyControlStateUpdateLocked(appRes.updatedState, triggerTapAf, forceSubmit = true)
+            scope.launch {
+                delay(3500)
+                synchronized(controlMutationLock) {
+                    if (activeAiAnalysisId == analysisId && pendingAiVerifyRequestVersion > 0) {
+                        pendingAiVerifyRequestVersion = 0
+                        failAiIfCurrent(analysisId, "Camera did not confirm the request.")
+                    }
+                }
+            }
+            return true
         }
     }
 
     private fun isAnalysisStillCurrent(analysisId: Long, expectedGen: Long): Boolean {
-        val currentId = synchronized(aiLock) { activeAiAnalysisId }
+        val currentId = synchronized(controlMutationLock) { activeAiAnalysisId }
         return isForeground && currentId == analysisId && sessionGeneration.get() == expectedGen
     }
 
     private fun cancelInFlightAiInternal(markCancelledUi: Boolean, clearPendingStale: Boolean) {
         val signalToCancel: CancelSignal?
-        synchronized(aiLock) {
+        synchronized(controlMutationLock) {
             signalToCancel = activeAiCancelSignal
             activeAiCancelSignal = null
             // Advance activeAiAnalysisId so any late response from the cancelled request is ignored
             activeAiAnalysisId = aiAnalysisIdCounter.incrementAndGet()
+            pendingAiVerifyRequestVersion = 0L
         }
         signalToCancel?.cancel()
         if (markCancelledUi || clearPendingStale) {
@@ -1437,6 +1459,7 @@ class Camera2Controller(
                 prev.copy(
                     aiAnalysis = prev.aiAnalysis.copy(
                         status = nextStatus,
+                        analysisId = activeAiAnalysisId,
                         pendingStaleStrategy = if (clearPendingStale) null else prev.aiAnalysis.pendingStaleStrategy
                     )
                 )
@@ -1478,6 +1501,10 @@ class Camera2Controller(
         focus: Boolean = false,
         wb: Boolean = false
     ) {
+        if (pendingAiVerifyRequestVersion != 0L) {
+            pendingAiVerifyRequestVersion = 0L
+            _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(status = AiAnalysisStatus.PARTIAL)) }
+        }
         userEpochs = userEpochs.copy(
             globalEpoch = userEpochs.globalEpoch + 1L,
             shutterEpoch = if (shutter) userEpochs.shutterEpoch + 1L else userEpochs.shutterEpoch,
@@ -1497,7 +1524,7 @@ class Camera2Controller(
         }
     }
 
-    fun capturePhoto(deviceRotationDegrees: Int) {
+    fun capturePhoto(deviceRotationDegrees: Int): Unit = synchronized(controlMutationLock) {
         val state = _uiState.value
         if (!state.hasCameraPermission || state.isCapturing) return
         if (state.previewState != CameraPreviewState.PREVIEWING) return
@@ -1510,6 +1537,7 @@ class Camera2Controller(
             deviceRotationDegrees = deviceRotationDegrees,
             isFrontFacing = cam.lensFacing == "FRONT"
         )
+        stillSequence.incrementAndGet()
         // Freeze immutable capture-time snapshot (Section 6: never verify capture against later mutated UI state!)
         val captureControlSnapshot = state.controlState
         val resolvedCaptureParams = CameraControlEngine.resolveRequestParams(
@@ -1675,7 +1703,7 @@ class Camera2Controller(
         feedbackSolvedIso = null
     }
 
-    private fun applyControlStateUpdateLocked(nextControl: CameraControlState, triggerTapAf: Boolean): Long {
+    private fun applyControlStateUpdateLocked(nextControl: CameraControlState, triggerTapAf: Boolean, forceSubmit: Boolean = false): Long {
         val state = _uiState.value
         val unit = state.selectedCamera
         val raw = unit?.let { rawCharacteristicsById[it.cameraId] }
@@ -1695,7 +1723,7 @@ class Camera2Controller(
             lastAutoWbGainsRgbg = lastAutoWbGainsRgbg
         )
         // Skip redundant HAL submission when effective resolved parameters are unchanged and not a tap-AF trigger
-        val needsSubmit = triggerTapAf || resolved != state.resolvedParams
+        val needsSubmit = forceSubmit || triggerTapAf || resolved != state.resolvedParams
         val nextReqVersion = if (needsSubmit) requestVersionCounter.incrementAndGet() else requestVersionCounter.get()
 
         // Section 6: Never validate newly submitted parameters against an OLD CaptureResult!
@@ -1734,6 +1762,28 @@ class Camera2Controller(
             }
         }
         return nextReqVersion
+    }
+
+    private fun verifiedAiStatus(state: CameraUiState, actual: CaptureResultSnapshot,
+        verification: ControlVerificationSnapshot): AiAnalysisStatus? {
+        val checks = listOf(verification.shutter, verification.iso, verification.evCompensation,
+            verification.focus, verification.whiteBalance)
+        val elapsed = (System.nanoTime() - pendingAiApplyStartNano) / 1_000_000
+        val unconfirmed = checks.any { it.status != ParamVerificationStatus.APPLIED &&
+            it.status != ParamVerificationStatus.AUTO_MANAGED } ||
+            actual.sensorExposureTimeNs == null || actual.sensorSensitivityIso == null ||
+            (state.resolvedParams?.aeMode == 0 && actual.aeMode != "OFF") ||
+            (state.resolvedParams?.aeMode != 0 && (actual.aeMode in listOf(null, "OFF") ||
+                actual.aeState in listOf("SEARCHING", "PRECAPTURE", "INACTIVE"))) ||
+            (state.resolvedParams?.awbMode == 1 && (actual.awbMode != "AUTO" || actual.awbState == "SEARCHING")) ||
+            (state.resolvedParams?.awbMode == 0 && (actual.awbMode != "OFF" ||
+                actual.colorCorrectionTransform3x3?.size != 9 || state.resolvedParams.colorCorrectionTransformMatrix3x3
+                    ?.zip(actual.colorCorrectionTransform3x3)?.any { (a, b) -> kotlin.math.abs(a - b) > 0.05f } != false)) ||
+            (state.resolvedParams?.afMode != 0 && actual.afState !in listOf("PASSIVE_FOCUSED", "FOCUSED_LOCKED"))
+        if (unconfirmed && elapsed < 1600) return null
+        val applied = state.aiAnalysis.lastApplicationResult
+        return if (unconfirmed || !applied?.unsupportedSkipped.isNullOrEmpty() ||
+            !applied?.userEditedAfterStartSkipped.isNullOrEmpty()) AiAnalysisStatus.PARTIAL else AiAnalysisStatus.APPLIED
     }
 
     private fun openSelectedCameraIfReady() {
@@ -1815,6 +1865,12 @@ class Camera2Controller(
 
                 override fun onRequestUpdateFailed(sessionGeneration: Long, requestVersion: Long, message: String) {
                     if (sessionGeneration != this@Camera2Controller.sessionGeneration.get()) return
+                    synchronized(controlMutationLock) {
+                        if (requestVersion > 0 && requestVersion == pendingAiVerifyRequestVersion) {
+                            pendingAiVerifyRequestVersion = 0
+                            failAiIfCurrent(activeAiAnalysisId, message)
+                        }
+                    }
                     val activeReqVer = requestVersionCounter.get()
                     if (requestVersion > 0L && requestVersion < activeReqVer) return
                     _uiState.update { prev ->
@@ -1847,14 +1903,16 @@ class Camera2Controller(
                         val curRaw = curUnit?.let { rawCharacteristicsById[it.cameraId] }
                         val expectedReqVer = requestVersionCounter.get()
 
+                        if (snapshot.requestVersion > 0L && snapshot.requestVersion < expectedReqVer) return
                         // Track latest converged Auto AE baseline and real hardware AWB transform/gains
                         if (curState.resolvedParams?.exposureLinkageMode == "AUTO_AE" &&
+                            snapshot.aeMode != "OFF" && snapshot.aeState !in listOf("SEARCHING", "PRECAPTURE", "INACTIVE") &&
                             snapshot.sensorExposureTimeNs != null &&
                             snapshot.sensorSensitivityIso != null
                         ) {
                             lastAutoBaselineTelemetry = snapshot
                         }
-                        if (snapshot.awbMode != "OFF") {
+                        if (snapshot.awbMode == "AUTO") {
                             snapshot.colorCorrectionTransform3x3?.takeIf { it.size == 9 }?.let {
                                 lastAutoWbTransform3x3 = it
                             }
@@ -1863,24 +1921,9 @@ class Camera2Controller(
                             }
                         }
 
-                        // Drop stale telemetry frames (produced by an earlier requestVersion) for verification/feedback
-                        val isStaleFrame = snapshot.requestVersion > 0L && snapshot.requestVersion < expectedReqVer
-                        if (isStaleFrame) {
-                            return
-                        }
-
-                        // Finalize AI parameter apply -> hardware CaptureResult verification latency when matching frame arrives!
-                        var finalizedAiVerifyPair: Pair<Long, Long>? = null
-                        if (pendingAiVerifyRequestVersion > 0L &&
-                            (snapshot.requestVersion == 0L || snapshot.requestVersion >= pendingAiVerifyRequestVersion)
-                        ) {
-                            val nowNano = System.nanoTime()
-                            val verifyMs = ((nowNano - pendingAiApplyStartNano) / 1_000_000L).coerceAtLeast(0L)
-                            val totalMs = ((nowNano - pendingAiAnalysisStartNano) / 1_000_000L).coerceAtLeast(verifyMs)
-                            pendingAiVerifyRequestVersion = 0L
-                            finalizedAiVerifyPair = verifyMs to totalMs
-                        }
-
+                        val verifying = pendingAiVerifyRequestVersion > 0 &&
+                            snapshot.requestVersion == pendingAiVerifyRequestVersion &&
+                            curState.aiAnalysis.status == AiAnalysisStatus.SUBMITTED
                         // Dynamic physical-lens bounds re-validation when logical camera switches physical lens!
                         var updatedControl = curState.controlState
                         var updatedResolved = curState.resolvedParams
@@ -1922,7 +1965,7 @@ class Camera2Controller(
                         val luma01 = snapshot.measuredLuma01
                         val boundsNow = updatedControl.activeBounds
                         if (!triggeredSubmission &&
-                            !curState.isCapturing &&
+                            !verifying && !curState.isCapturing &&
                             curState.previewState == CameraPreviewState.PREVIEWING &&
                             curUnit != null &&
                             curRaw != null &&
@@ -2002,28 +2045,30 @@ class Camera2Controller(
                             }
                         }
 
+                        val verified = if (verifying && liveVerification != null && !triggeredSubmission)
+                            verifiedAiStatus(curState, snapshot, liveVerification) else null
+                        val confirmedTiming = if (verified != null) {
+                            pendingAiVerifyRequestVersion = 0
+                            val now = System.nanoTime()
+                            curState.aiAnalysis.timings?.copy(
+                                parameterApplyVerifyMs = (now - pendingAiApplyStartNano) / 1_000_000,
+                                totalEndToEndMs = (now - pendingAiAnalysisStartNano) / 1_000_000)
+                        } else null
                         _uiState.update { prev ->
                             if (sessionGeneration != this@Camera2Controller.sessionGeneration.get()) return@update prev
                             if (requestVersionCounter.get() != activeExpectedVer) return@update prev.copy(latestTelemetry = snapshot)
-                            val nextAi = finalizedAiVerifyPair?.let { (verifyMs, totalMs) ->
-                                val prevTimings = prev.aiAnalysis.timings
-                                if (prevTimings != null) {
-                                    prev.aiAnalysis.copy(
-                                        timings = prevTimings.copy(
-                                            parameterApplyVerifyMs = verifyMs,
-                                            totalEndToEndMs = maxOf(prevTimings.totalEndToEndMs, totalMs)
-                                        )
-                                    )
-                                } else {
-                                    prev.aiAnalysis
-                                }
-                            } ?: prev.aiAnalysis
+                            val nextAi = if (verified != null && prev.aiAnalysis.analysisId == curState.aiAnalysis.analysisId)
+                                prev.aiAnalysis.copy(status = verified, timings = confirmedTiming)
+                            else prev.aiAnalysis
                             prev.copy(
                                 controlState = updatedControl,
                                 resolvedParams = updatedResolved,
                                 liveVerification = liveVerification,
                                 latestTelemetry = snapshot,
                                 aiAnalysis = nextAi,
+                                recentAiTimings = if (confirmedTiming != null && nextAi.sceneValidity?.isValid == true &&
+                                    prev.aiAnalysis.analysisId == curState.aiAnalysis.analysisId)
+                                    (prev.recentAiTimings + confirmedTiming).takeLast(32) else prev.recentAiTimings,
                                 lastRequestError = null
                             )
                         }

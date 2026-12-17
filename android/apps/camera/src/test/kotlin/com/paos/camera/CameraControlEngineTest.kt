@@ -572,7 +572,7 @@ class CameraControlEngineTest {
             preferredShutterNs = 500_000_000L, // AI wants 0.5s — MUST BE REJECTED (user locked shutter!)
             preferredIso = 800,                // Unlocked — MUST APPLY!
             focusTarget = AiFocusTarget.INFINITY, // AI wants infinity — MUST BE REJECTED (user locked focus!)
-            wbStrategy = AiWhiteBalanceStrategy.WARM, // Unlocked — MUST APPLY (~6500K)!
+            wbStrategy = AiWhiteBalanceStrategy.WARM, // No AWB matrix supplied, retain automatic color.
             exposurePreference = AiExposurePreference.LONG_EXPOSURE,
             rationale = "Night scene suggestion"
         )
@@ -588,8 +588,8 @@ class CameraControlEngineTest {
         // Unlocked AI suggestions applied cleanly
         assertEquals(ParamControlMode.MANUAL, res.updatedState.exposure.isoMode)
         assertEquals(800, res.updatedState.exposure.targetIso)
-        assertEquals(ParamControlMode.MANUAL, res.updatedState.whiteBalance.mode)
-        assertEquals(6500, res.updatedState.whiteBalance.targetApproximateKelvin)
+        assertEquals(ParamControlMode.AUTO, res.updatedState.whiteBalance.mode)
+        assertNull(res.updatedState.whiteBalance.targetApproximateKelvin)
     }
 
     @Test
@@ -953,7 +953,7 @@ class CameraControlEngineTest {
     }
 
     @Test
-    fun c20_aiPolicyLensSwitchReclampsAgainstTargetLensWithoutUnlockingUserLockedParams() {
+    fun c20_aiPolicyCannotChangeLensZoomOrUserLocks() {
         val report = scanTestDevice()
         val unit = report.cameras.first { it.cameraId == "0" }
         val raw = rearLogicalRaw()
@@ -976,6 +976,7 @@ class CameraControlEngineTest {
 
         val aiPolicy = AiPhotographyPolicy(
             preferredLensRole = InferredLensRole.TELEPHOTO,
+            preferredZoomRatio = 5f,
             preferredIso = 400,
             wbStrategy = AiWhiteBalanceStrategy.COOL,
             focusTarget = AiFocusTarget.TAP_POINT,
@@ -986,7 +987,11 @@ class CameraControlEngineTest {
         assertTrue("iso" in res.lockedOverridesSkipped)
         assertTrue("whiteBalance" in res.lockedOverridesSkipped)
         assertEquals(ParamControlMode.LOCKED, res.updatedState.exposure.isoMode)
-        assertEquals(1119, res.updatedState.exposure.targetIso)
+        assertTrue("lensSwitchForbidden" in res.unsupportedSkipped)
+        assertTrue("zoomChangeForbidden" in res.unsupportedSkipped)
+        assertEquals(userState.requestedZoomRatio, res.updatedState.requestedZoomRatio)
+        assertEquals(boundsMain, res.updatedState.activeBounds)
+        assertEquals(2000, res.updatedState.exposure.targetIso)
         assertEquals(ParamControlMode.LOCKED, res.updatedState.whiteBalance.mode)
         assertEquals(WhiteBalanceLockSource.MANUAL_CC, res.updatedState.whiteBalance.lockSource)
         assertEquals(3600, res.updatedState.whiteBalance.targetApproximateKelvin)

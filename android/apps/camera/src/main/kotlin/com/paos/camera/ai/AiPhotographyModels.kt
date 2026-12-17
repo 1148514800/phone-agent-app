@@ -73,7 +73,8 @@ data class CapturedAnalysisFrame(
     val telemetrySnapshot: CaptureResultSnapshot?,
     val sceneFingerprint: SceneFingerprint?,
     val frameCaptureMs: Long,
-    val imageProcessingMs: Long
+    val imageProcessingMs: Long,
+    val analysisId: Long = 0
 ) {
     val byteCount: Int get() = jpegBytes.size
 }
@@ -220,6 +221,7 @@ enum class SceneValidityStatus {
     STALE_SESSION_OR_LENS_CHANGED,
     STALE_ZOOM_CHANGED,
     STALE_ORIENTATION_CHANGED,
+    UNVERIFIABLE,
     STALE_EXPIRED,
     STALE_SCENE_CHANGED
 }
@@ -241,6 +243,8 @@ enum class AiAnalysisStatus {
     CAPTURING_FRAME,
     UPLOADING_AND_ANALYZING,
     APPLYING,
+    SUBMITTED,
+    PARTIAL,
     APPLIED,
     STALE_AWAITING_CONFIRM,
     CANCELLED,
@@ -251,6 +255,10 @@ data class PendingStaleAiStrategy(
     val analysisId: Long,
     val sessionGeneration: Long,
     val cameraId: String,
+    val capturedAtMs: Long,
+    val physicalId: String?,
+    val zoom: Float,
+    val rotation: Int,
     val startedAtUserEpochs: UserParameterEpochs,
     val strategy: AiSceneStrategyResponse,
     val timings: AiAnalysisTimings,
@@ -278,7 +286,7 @@ data class AiAnalysisState(
     val isInFlight: Boolean
         get() = status == AiAnalysisStatus.CAPTURING_FRAME ||
             status == AiAnalysisStatus.UPLOADING_AND_ANALYZING ||
-            status == AiAnalysisStatus.APPLYING
+            status == AiAnalysisStatus.APPLYING || status == AiAnalysisStatus.SUBMITTED
 }
 
 data class ConnectionTestResult(

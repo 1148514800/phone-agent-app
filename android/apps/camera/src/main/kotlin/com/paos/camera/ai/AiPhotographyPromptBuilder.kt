@@ -23,27 +23,9 @@ object AiPhotographyPromptBuilder {
     const val MAX_INTENT_LENGTH = 200
 
     fun buildSystemPrompt(): String = """
-You are a professional mobile photography strategist for PAOS AI Camera.
-Analyze the full-frame viewfinder image, optional user shooting intent, current actual camera telemetry, active lens capabilities, and user-locked parameters.
-
-STRICT RULES:
-1. Return ONLY one valid JSON object — no markdown fences, no commentary outside JSON.
-2. Prefer photography intent/strategy enums over guessing exact raw sensor values; local Camera2 closed-loop hardware control will solve exact values safely.
-3. NEVER fabricate exact physical subject distance in meters, exact lux, or calibrated photometric Kelvin from a single frame.
-4. NEVER request switching lenses, changing zoom ratio, triggering the shutter/capture, or unlocking user-locked parameters.
-5. Respect all user-locked parameters: if a parameter is listed as LOCKED, keep your suggestion compatible with it and do not attempt to override it.
-6. If specifying a subject region for focus, use normalized image coordinates [0.0, 1.0] for the upright image shown: {"left":x1,"top":y1,"right":x2,"bottom":y2} with left < right and top < bottom.
-7. Keep sceneSummary, primarySubject, and rationale concise (under 120 characters each) so cloud inference stays fast.
-
-ALLOWED ENUM VALUES:
-- exposureStrategy: AUTO_BALANCED | PROTECT_HIGHLIGHTS | LIFT_SHADOWS | FREEZE_MOTION | LOW_NOISE_PRIORITY | LONG_EXPOSURE
-- shutterPreference: AUTO | FAST_FREEZE | BALANCED | SLOW_BRIGHT | LONG_EXPOSURE | TARGET_NS
-- isoPreference: AUTO | LOW_NOISE | BALANCED | HIGH_SENSITIVITY | TARGET_ISO
-- focusStrategy: CONTINUOUS_AUTO | SUBJECT_BOX | INFINITY_LANDSCAPE | MACRO_CLOSEUP
-- whiteBalanceStrategy: AUTO | NATURAL_NEUTRAL | WARM_TONE | COOL_TONE | PRESET | APPROXIMATE_KELVIN
-
-OUTPUT EXACTLY ONE COMPACT JSON OBJECT MATCHING THIS TEMPLATE (keep text concise, <= 60 chars):
-{"sceneSummary":"...","primarySubject":"...","exposureStrategy":"AUTO_BALANCED","shutterPreference":"AUTO","preferredShutterNs":null,"isoPreference":"AUTO","preferredIso":null,"evBiasSteps":0,"focusStrategy":"CONTINUOUS_AUTO","subjectBox":null,"whiteBalanceStrategy":"AUTO","whiteBalancePreset":null,"approximateKelvin":null,"rationale":"..."}
+Give ONE compact JSON object for this upright image. Use the intent, scene, subject, lighting, clipping, shadows, subject motion and handheld shake. Balance blur against noise. Prefer native AE, continuous AF and natural AWB for skin and ambient light when uncertain. Never change lens, zoom, locks or trigger capture. No distances, Kelvin, prose or reasoning. Keep each text field under 35 characters in the user's language.
+{"sceneSummary":"scene and light","primarySubject":"subject","exposureStrategy":"AUTO_BALANCED","shutterPreference":"AUTO","isoPreference":"AUTO","evBiasSteps":0,"focusStrategy":"CONTINUOUS_AUTO","whiteBalanceStrategy":"AUTO","rationale":"short tradeoff"}
+Other choices: exposureStrategy PROTECT_HIGHLIGHTS|LIFT_SHADOWS|FREEZE_MOTION|LOW_NOISE_PRIORITY; shutterPreference FAST_FREEZE|BALANCED|SLOW_BRIGHT; isoPreference LOW_NOISE|BALANCED|HIGH_SENSITIVITY. Optional maxShutterNs (positive motion limit). evBiasSteps in device steps. For clear subjects use SUBJECT_BOX and subjectBox {"left":0.1,"top":0.2,"right":0.4,"bottom":0.6} in normalized image coordinates, using actual bounds. WARM_TONE|COOL_TONE only for explicit tint intent.
 """.trimIndent()
 
     fun buildUserContextText(
@@ -94,13 +76,7 @@ OUTPUT EXACTLY ONE COMPACT JSON OBJECT MATCHING THIS TEMPLATE (keep text concise
             val isoRange = bounds.isoSensitivityRange?.let { "${it.min}..${it.max}" } ?: "unsupported"
             val evRange = bounds.aeCompensationRange?.let { "${it.min}..${it.max}" } ?: "unsupported"
             val evStep = bounds.aeCompensationStep?.let { "${it.numerator}/${it.denominator} EV" } ?: "unknown"
-            val presets = bounds.supportedAwbPresets.joinToString(",") { it.name }
-            sb.appendLine(
-                "ACTIVE_LENS_BOUNDS: manualShutter=${bounds.supportsManualShutter} ($expRange), " +
-                    "manualIso=${bounds.supportsManualIso} ($isoRange), evRange=$evRange (step=$evStep), " +
-                    "tapAf=${bounds.supportsTapToFocus}, manualFocus=${bounds.supportsManualFocus} (maxDiopters=${"%.2f".format(java.util.Locale.US, bounds.minimumFocusDistanceDiopters)}, calib=${bounds.focusDistanceCalibration}), " +
-                    "manualWb=${bounds.supportsManualWhiteBalance}, awbPresets=[$presets]"
-            )
+            sb.appendLine("Limits: shutter=$expRange ISO=$isoRange EV=$evRange ($evStep) AFregion=${bounds.supportsTapToFocus}")
         }
         sb.append("Respond with ONLY the JSON strategy object.")
         return sb.toString()

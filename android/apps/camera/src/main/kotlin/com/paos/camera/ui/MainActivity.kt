@@ -141,6 +141,8 @@ class MainActivity : AppCompatActivity() {
 
                 if (showDiagnostics) {
                     CameraDiagnosticsScreen(
+                        analysis = uiState.aiAnalysis,
+                        recentTimings = uiState.recentAiTimings,
                         report = uiState.deviceReport,
                         onBack = { showDiagnostics = false },
                         onRescan = { controller.scanCapabilities(autoOpenIfReady = false) },

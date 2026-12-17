@@ -44,6 +44,7 @@ import com.paos.camera.model.CaptureMetadataStatus
 import com.paos.camera.model.CaptureResultSnapshot
 import com.paos.camera.scanner.AndroidCameraCharacteristicsProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -220,6 +221,10 @@ class RealDeviceCamera2HardwareVerificationTest {
     @Test
     fun verifyRealHardwareProControlsAndLogicalMultiCamera() {
         Assume.assumeTrue("Skipping real hardware test on emulator", !isEmulator())
+        withCameraTestScreen("Local Camera2 hardware check") { verifyLocalHardware() }
+    }
+
+    private fun verifyLocalHardware() {
         val context: Context = ApplicationProvider.getApplicationContext()
         val hasCameraPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -275,7 +280,7 @@ class RealDeviceCamera2HardwareVerificationTest {
                       "whiteBalanceStrategy": "PRESET",
                       "whiteBalancePreset": "DAYLIGHT",
                       "approximateKelvin": null,
-                      "rationale": "Preserve locked shutter, set ISO 400 and DAYLIGHT WB."
+                      "rationale": "Preserve locked shutter, prefer ISO 400 and DAYLIGHT WB."
                     }
                 """.trimIndent()
                 return Result.success(CloudAnalysisRawResult(strategyJson, 200, 1L, 1L, "local-hw-probe"))
@@ -644,7 +649,7 @@ class RealDeviceCamera2HardwareVerificationTest {
                 assertTrue("Rear camera failed to reopen after Front", backReady)
             }
 
-            // Probe 10 (Phase 0.3): Real Xiaomi 15 Pro Full-Frame Preview YUV Analysis Capture + Live Scene Fingerprint + Lock Precedence + Undo
+            // Probe 10 (Phase 0.4): Real Xiaomi 15 Pro Full-Frame Preview YUV Analysis Capture + Live Scene Fingerprint + Lock Precedence + Undo
             controller.resetAllParametersToAuto()
             waitForFreshTelemetry(controller, settleMs = 800L, label = "PROBE10_PRE_AI") { it.aeMode != "OFF" }
             controller.setShootingMode(ShootingMode.PRO)
@@ -656,27 +661,31 @@ class RealDeviceCamera2HardwareVerificationTest {
             controller.startAiSceneAnalysis()
             val aiDone = waitUntil(timeoutMs = 10_000L) {
                 val st = controller.uiState.value.aiAnalysis.status
-                st == AiAnalysisStatus.APPLIED || st == AiAnalysisStatus.FAILED || st == AiAnalysisStatus.STALE_AWAITING_CONFIRM
+                st == AiAnalysisStatus.APPLIED || st == AiAnalysisStatus.PARTIAL || st == AiAnalysisStatus.FAILED || st == AiAnalysisStatus.STALE_AWAITING_CONFIRM
             }
-            assertTrue("Phase 0.3 AI analysis timed out on real hardware", aiDone)
+            assertTrue("Phase 0.4 AI analysis timed out on real hardware", aiDone)
             val aiState = controller.uiState.value.aiAnalysis
-            assertEquals("Expected APPLIED on static real scene, got ${aiState.status} (${aiState.errorMessage}, validity=${aiState.sceneValidity})", AiAnalysisStatus.APPLIED, aiState.status)
+            assertTrue("Expected verified result, got $aiState", aiState.status in setOf(AiAnalysisStatus.APPLIED, AiAnalysisStatus.PARTIAL))
+            assertNotNull(aiState.timings?.parameterApplyVerifyMs)
             assertNotNull("uploadedDimensions must be populated and preserved across telemetry updates", aiState.uploadedDimensions)
             assertEquals("AI analysis must NEVER save to gallery", galleryCountBeforeAi, capturedJpegs.size)
             val jpg = capturedAiJpegBytes.get()
             assertNotNull("Captured full-frame AI JPEG bytes missing", jpg)
-            assertTrue("AI JPEG must be valid SOI (FF D8) and > 5KB, got ${jpg!!.size}B", jpg.size > 5_000 && jpg[0] == 0xFF.toByte() && jpg[1] == 0xD8.toByte())
+            val dimensions = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(jpg!!, 0, jpg.size, dimensions)
+            assertTrue(dimensions.outWidth > 0 && dimensions.outHeight > 0)
+            assertEquals(768, maxOf(dimensions.outWidth, dimensions.outHeight))
             assertEquals("User LOCKED shutter must be preserved", 4_000_000L, controller.uiState.value.controlState.exposure.targetShutterNs)
-            assertEquals("AI ISO 400 should be applied", 400, controller.uiState.value.controlState.exposure.targetIso)
+            assertNull("ISO must remain adaptive", controller.uiState.value.controlState.exposure.targetIso)
             val p10Snap = waitForFreshTelemetry(controller, settleMs = 900L, label = "PROBE10_POST_AI") { t ->
                 t.sensorExposureTimeNs != null && abs(t.sensorExposureTimeNs - 4_000_000L) <= 400_000L &&
-                    t.sensorSensitivityIso != null && abs(t.sensorSensitivityIso - 400) <= 30 &&
+                    t.sensorSensitivityIso != null && t.sensorSensitivityIso > 0 &&
                     t.awbMode == "DAYLIGHT"
             }
             val finalTimings = controller.uiState.value.aiAnalysis.timings
             Log.i(
                 TAG,
-                "[PROBE10_PHASE03_AI_PIPELINE] dims=${aiState.uploadedDimensions} bytes=${jpg.size} " +
+                "[PROBE10_PHASE04_AI_PIPELINE] status=${aiState.status} af=${p10Snap.afState} dims=${aiState.uploadedDimensions} bytes=${jpg.size} " +
                     "timings=(${finalTimings?.compactSummary()}) validity=(${aiState.sceneValidity?.status}, " +
                     "mad=${aiState.sceneValidity?.lumaMad}, corr=${aiState.sceneValidity?.lumaCorrelation}) " +
                     "actual=(S:${p10Snap.sensorExposureTimeNs}ns, I:${p10Snap.sensorSensitivityIso}, awb=${p10Snap.awbMode})"
@@ -685,7 +694,7 @@ class RealDeviceCamera2HardwareVerificationTest {
             controller.undoLastAiAdjustment()
             assertFalse(controller.uiState.value.aiAnalysis.canUndoAi)
 
-            Log.i(TAG, "=== COMPLETE PHASE 0.3 REAL DEVICE VERIFICATION PASS (total in-memory JPEGs verified: ${capturedJpegs.size}, gallery untouched) ===")
+            Log.i(TAG, "=== COMPLETE PHASE 0.4 REAL DEVICE VERIFICATION PASS (total in-memory JPEGs verified: ${capturedJpegs.size}, gallery untouched) ===")
         } finally {
             controller.shutdown()
             Thread.sleep(300L)

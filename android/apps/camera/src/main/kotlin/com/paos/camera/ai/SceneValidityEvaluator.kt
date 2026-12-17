@@ -41,9 +41,7 @@ object SceneValidityEvaluator {
                 reason = "Camera session or active camera changed during AI analysis."
             )
         }
-        if (captured.activePhysicalCameraId != null &&
-            currentPhysicalCameraId != null &&
-            captured.activePhysicalCameraId != currentPhysicalCameraId
+        if (captured.activePhysicalCameraId != currentPhysicalCameraId
         ) {
             return SceneValidityResult(
                 status = SceneValidityStatus.STALE_SESSION_OR_LENS_CHANGED,
@@ -76,7 +74,9 @@ object SceneValidityEvaluator {
         }
 
         val capFp = captured.sceneFingerprint
-        if (capFp != null && liveFingerprint != null && capFp.cells.size == liveFingerprint.cells.size && capFp.cells.isNotEmpty()) {
+        fun usable(fp: SceneFingerprint) = fp.gridWidth == 16 && fp.gridHeight == 12 &&
+            fp.cells.size == 192 && fp.cells.all { it in 0f..1f } && fp.meanLuma in 0f..1f && fp.stdLuma.isFinite()
+        if (capFp != null && liveFingerprint != null && usable(capFp) && usable(liveFingerprint)) {
             val mad = computeMeanAbsoluteDiff(capFp.cells, liveFingerprint.cells)
             val corr = computeNormalizedCorrelation(capFp, liveFingerprint)
             val significantLumaShift = mad > MAX_LUMA_MAD
@@ -100,9 +100,9 @@ object SceneValidityEvaluator {
         }
 
         return SceneValidityResult(
-            status = SceneValidityStatus.VALID,
+            status = SceneValidityStatus.UNVERIFIABLE,
             elapsedMs = elapsedMs,
-            reason = "Session, lens, zoom, orientation, and time window valid."
+            reason = "Scene fingerprint unavailable. Analyze again."
         )
     }
 

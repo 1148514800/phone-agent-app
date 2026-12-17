@@ -182,7 +182,7 @@ if ! grep -q "android\.permission\.CAMERA" <<< "$CAMERA_PERMS"; then
   exit 1
 fi
 if ! grep -q "android\.permission\.INTERNET" <<< "$CAMERA_PERMS"; then
-  echo "ERROR: AI Camera 0.3 APK must request android.permission.INTERNET for user-triggered HTTPS cloud AI!" >&2
+  echo "ERROR: AI Camera 0.4 APK must request android.permission.INTERNET for user-triggered HTTPS cloud AI!" >&2
   exit 1
 fi
 if grep -qE "RECORD_AUDIO|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|READ_MEDIA_VISUAL_USER_SELECTED|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|QUERY_ALL_PACKAGES|ACCESSIBILITY" <<< "$CAMERA_PERMS"; then
@@ -830,7 +830,7 @@ run_instrument 1 com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test
 
 echo ""
 echo ""
-echo "=== [AI Camera 0.3] Deterministic Fake Camera Provider, Pro Mode, Cloud Multimodal AI Photography, Keystore, MediaStore & Lifecycle Suite ==="
+echo "=== [AI Camera 0.4] Deterministic Fake Camera Provider, Pro Mode, Cloud Multimodal AI Photography, Keystore, MediaStore & Lifecycle Suite ==="
 adb -s "$SERIAL" install -r "$CAMERA_APK"
 adb -s "$SERIAL" install -r "$CAMERA_TEST_APK"
 run_instrument 18 com.paos.camera.CameraAppInstrumentedTest

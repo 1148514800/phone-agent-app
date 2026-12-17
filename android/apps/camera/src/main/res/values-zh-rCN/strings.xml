@@ -169,10 +169,10 @@
     <string name="ai_status_capturing">正在采集完整预览帧…</string>
     <string name="ai_status_analyzing">正在上传并由云端 AI 分析…</string>
     <string name="ai_status_applying">正在应用 AI 摄影策略…</string>
-    <string name="ai_status_applied">AI 已调参</string>
+    <string name="ai_status_applied">AI 参数已生效</string>
     <string name="ai_status_cancelled">已取消 AI 分析。</string>
     <string name="ai_status_failed">AI 分析失败</string>
-    <string name="ai_status_stale_title">画面已变化 — 已暂停自动应用</string>
+    <string name="ai_status_stale_title">画面变化或策略过期，请重新分析</string>
     <string name="ai_locked_preserved">已保留用户锁定：%1$s</string>
     <string name="ai_edited_preserved">已保留手动修改：%1$s</string>
     <string name="ai_open_settings_hint">前往配置云端模型</string>
@@ -188,10 +188,15 @@
     <string name="ai_settings_key_status_empty">尚未保存 API Key</string>
     <string name="ai_settings_clear_key">清除 Key</string>
     <string name="ai_settings_timeout_label">请求超时：%1$d 秒</string>
-    <string name="ai_settings_test_connection">测试连接</string>
+    <string name="ai_settings_test_connection">用内置图片测试视觉模型</string>
     <string name="ai_settings_save">保存配置</string>
     <string name="ai_settings_saved">云端模型配置已保存。</string>
     <string name="ai_settings_key_cleared">已清除保存的 API Key。</string>
     <string name="ai_settings_test_success">连接测试成功（%1$d ms）</string>
     <string name="ai_settings_test_failed">连接测试失败</string>
+    <string name="ai_submitted">已提交，等待相机确认</string>
+    <string name="ai_partial">部分生效</string>
+    <string name="ai_motion_limit">曝光受限，可能模糊或偏暗。建议补光或持稳相机。</string>
+    <string name="ai_color_limit">缺少色彩校准数据，已保留自动白平衡。</string>
+    <string name="ai_limit">受相机限制，请检查曝光与对焦</string>
 </resources>

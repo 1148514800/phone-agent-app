@@ -306,7 +306,9 @@ class AiPhotographyPhase03Test {
             hitCount.incrementAndGet()
             receivedAuth.set(req.headers["authorization"])
             receivedBody.set(req.body)
-            LoopbackHttpResponse(200, openAiResp)
+            if (req.body.contains("data:image/png;base64,")) {
+                LoopbackHttpResponse(200, """{"choices":[{"message":{"content":"red blue"}}]}""")
+            } else LoopbackHttpResponse(200, openAiResp)
         }.use { server ->
             val provider = OpenAiMultimodalPhotographyProvider(allowLoopbackHttp = true)
             val creds = CloudModelCredentials(
@@ -342,7 +344,8 @@ class AiPhotographyPhase03Test {
             val validated = AiStrategyParserValidator.parseAndValidate(raw.rawModelText, sampleBounds()).getOrThrow()
             assertEquals(AiExposureStrategyType.FREEZE_MOTION, validated.exposureStrategy)
             assertEquals(AiFocusStrategyType.SUBJECT_BOX, validated.focusStrategy)
-            assertEquals(2_000_000L, validated.policy.preferredShutterNs)
+            assertNull(validated.policy.preferredShutterNs)
+            assertNotNull(validated.policy.exposureGoal)
             assertNull(validated.policy.preferredLensRole)
             assertNull(validated.policy.preferredZoomRatio)
         }
@@ -541,6 +544,8 @@ class AiPhotographyPhase03Test {
         val validRes = SceneValidityEvaluator.evaluate(frame, 7L, "0", "2", 1.02f, 0, sameFp, nowMs = 12_500L)
         assertEquals(SceneValidityStatus.VALID, validRes.status)
         assertTrue(validRes.isValid)
+        assertFalse(SceneValidityEvaluator.evaluate(frame, 7L, "0", "2", 1f, 0, null, 12_500L).isValid)
+        assertFalse(SceneValidityEvaluator.evaluate(frame.copy(sceneFingerprint = null), 7L, "0", "2", 1f, 0, sameFp, 12_500L).isValid)
 
         // 2. Session or lens changed -> STALE_SESSION_OR_LENS_CHANGED
         assertEquals(
@@ -617,7 +622,6 @@ class AiPhotographyPhase03Test {
             policy = policy,
             unit = unit,
             raw = raw,
-            forbidLensAndZoomChanges = true,
             userModifiedSinceStart = setOf("whiteBalance")
         )
 
@@ -705,6 +709,12 @@ class AiPhotographyPhase03Test {
               "rationale": "Protect bright screen highlights with low ISO.",
             }
         """.trimIndent()
+        val body = withThinkAndTrailingComma.substringAfter("</think>").trim()
+        for (bad in listOf(body + body, body + "{", body.dropLast(1),
+            body.replaceFirst("{", """{"alternative":{"isoPreference":"AUTO"},"""),
+            body.replaceFirst("{", """{"isoPreference":"AUTO","""))) {
+            assertTrue(AiStrategyParserValidator.parseAndValidate(bad, bounds).isFailure)
+        }
         val parsed = AiStrategyParserValidator.parseAndValidate(withThinkAndTrailingComma, bounds).getOrThrow()
         assertEquals(AiExposureStrategyType.PROTECT_HIGHLIGHTS, parsed.exposureStrategy)
         assertEquals(-2, parsed.evBiasSteps)

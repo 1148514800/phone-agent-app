@@ -476,7 +476,7 @@ fun CameraScreen(
                             keyboardController?.hide()
                             onStartAiAnalysis()
                         },
-                        onCancel = onCancelAiAnalysis
+                        onCancel = if (uiState.aiAnalysis.status == AiAnalysisStatus.SUBMITTED) onUndoAi else onCancelAiAnalysis
                     )
                 }
 
@@ -636,7 +636,6 @@ fun CameraScreen(
             AiPhotographyStatusCard(
                 aiState = uiState.aiAnalysis,
                 isModelConfigured = uiState.cloudModelConfig.isConfigured,
-                liveVerification = uiState.liveVerification,
                 onAnalyze = {
                     focusManager.clearFocus()
                     keyboardController?.hide()
@@ -668,7 +667,6 @@ fun CameraScreen(
 private fun AiPhotographyStatusCard(
     aiState: AiAnalysisState,
     isModelConfigured: Boolean,
-    liveVerification: ControlVerificationSnapshot?,
     onAnalyze: () -> Unit,
     onUndoAi: () -> Unit,
     onRestoreAuto: () -> Unit,
@@ -698,7 +696,7 @@ private fun AiPhotographyStatusCard(
             when (aiState.status) {
                 AiAnalysisStatus.CAPTURING_FRAME,
                 AiAnalysisStatus.UPLOADING_AND_ANALYZING,
-                AiAnalysisStatus.APPLYING -> {
+                AiAnalysisStatus.SUBMITTED, AiAnalysisStatus.APPLYING -> {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -712,6 +710,7 @@ private fun AiPhotographyStatusCard(
                             text = when (aiState.status) {
                                 AiAnalysisStatus.CAPTURING_FRAME -> stringResource(R.string.ai_status_capturing)
                                 AiAnalysisStatus.UPLOADING_AND_ANALYZING -> stringResource(R.string.ai_status_analyzing)
+                                AiAnalysisStatus.SUBMITTED -> stringResource(R.string.ai_submitted)
                                 else -> stringResource(R.string.ai_status_applying)
                             },
                             color = Color.White,
@@ -721,13 +720,13 @@ private fun AiPhotographyStatusCard(
                     }
                 }
 
-                AiAnalysisStatus.APPLIED -> {
+                AiAnalysisStatus.PARTIAL, AiAnalysisStatus.APPLIED -> {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = stringResource(R.string.ai_status_applied) +
+                            text = stringResource(if (aiState.status == AiAnalysisStatus.PARTIAL) R.string.ai_partial else R.string.ai_status_applied) +
                                 (aiState.latestStrategy?.primarySubject?.let { " • $it" } ?: ""),
                             color = Color(0xFF81D4FA),
                             style = MaterialTheme.typography.labelSmall,
@@ -755,17 +754,14 @@ private fun AiPhotographyStatusCard(
                             modifier = Modifier.testTag("text_ai_rationale")
                         )
                     }
-                    liveVerification?.let { ver ->
-                        Text(
-                            text = "S:${ver.shutter.actualDisplay}(${ver.shutter.status.name}) • " +
-                                "ISO:${ver.iso.actualDisplay}(${ver.iso.status.name}) • " +
-                                "F:${ver.focus.status.name} • WB:${ver.whiteBalance.status.name}",
-                            color = Color(0xFFB3E5FC),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("text_ai_verification")
-                        )
+                    val limits = aiState.lastApplicationResult?.unsupportedSkipped.orEmpty()
+                    if (limits.isNotEmpty()) {
+                        val hint = when {
+                            "motionLimit" in limits || "lockedExposure" in limits -> R.string.ai_motion_limit
+                            "nativeAWB" in limits -> R.string.ai_color_limit
+                            else -> R.string.ai_limit
+                        }
+                        Text(stringResource(hint), color = Color(0xFFFFD54F), style = MaterialTheme.typography.labelSmall)
                     }
                     val lockedSkipped = aiState.lastApplicationResult?.lockedOverridesSkipped.orEmpty()
                     if (lockedSkipped.isNotEmpty()) {
@@ -784,16 +780,6 @@ private fun AiPhotographyStatusCard(
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    aiState.timings?.let { t ->
-                        Text(
-                            text = t.compactSummary(),
-                            color = Color.White.copy(alpha = 0.78f),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("text_ai_timings")
                         )
                     }
                     Row(
@@ -848,15 +834,6 @@ private fun AiPhotographyStatusCard(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    aiState.sceneValidity?.reason?.let { reason ->
-                        Text(
-                            text = reason,
-                            color = Color.White.copy(alpha = 0.92f),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Surface(
                             onClick = onAnalyze,
@@ -872,7 +849,7 @@ private fun AiPhotographyStatusCard(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
-                        Surface(
+                        if (aiState.pendingStaleStrategy != null) Surface(
                             onClick = onApplyStale,
                             color = Color.White.copy(alpha = 0.18f),
                             shape = RoundedCornerShape(12.dp),
@@ -1021,7 +998,7 @@ private fun AiPhotographyInputBar(
                     .testTag("btn_ai_cancel")
             ) {
                 Text(
-                    text = stringResource(R.string.ai_cancel_btn),
+                    text = stringResource(if (aiState.status == AiAnalysisStatus.SUBMITTED) R.string.ai_undo_btn else R.string.ai_cancel_btn),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
                 )
