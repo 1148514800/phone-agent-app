@@ -9,7 +9,7 @@ cd "$PROJECT_DIR"
 
 # Install Qt 6 xcb runtime dependencies so PyInstaller bundles them into _internal/
 # (统信 UOS / Deepin / minimal Ubuntu often do not preinstall libxcb-cursor0).
-dnf install -y epel-release
+dnf install -y epel-release || true
 dnf install -y \
   libxkbcommon libxkbcommon-x11 libxcb libX11 libSM libICE \
   xcb-util xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil \
@@ -22,8 +22,9 @@ fi
 
 # Force uv's managed shared-library CPython 3.12 (manylinux's /opt/python is static and lacks libpython3.12.so)
 rm -rf .venv build dist
-uv sync --python 3.12 --python-preference only-managed --frozen
-uv run pyinstaller --noconfirm --clean packaging/novel_reader.spec
+uv python install 3.12
+uv sync --python 3.12 --managed-python --frozen
+.venv/bin/pyinstaller --noconfirm --clean packaging/novel_reader.spec
 
 # Ensure critical xcb/xkb helper shared libraries are present in _internal/
 for lib_pattern in \
