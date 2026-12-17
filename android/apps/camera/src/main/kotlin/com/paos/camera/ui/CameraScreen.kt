@@ -10,6 +10,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,8 +26,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -105,6 +122,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+private enum class AiPanel { DETAILS, CONTROLS }
+
 @Composable
 fun CameraScreen(
     uiState: CameraUiState,
@@ -170,6 +189,25 @@ fun CameraScreen(
     val selectedCamera = uiState.selectedCamera
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val ai = uiState.aiAnalysis
+    val resultVisible = ai.status == AiAnalysisStatus.APPLIED || ai.status == AiAnalysisStatus.PARTIAL
+    var panel by remember(ai.analysisId, resultVisible) { mutableStateOf<AiPanel?>(null) }
+    val hideControls = (resultVisible && panel != AiPanel.CONTROLS) || ai.status == AiAnalysisStatus.SUBMITTED
+    val safeBars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    fun togglePanel(next: AiPanel) {
+        focusManager.clearFocus()
+        panel = next.takeUnless { it == panel }
+    }
+    BackHandler(enabled = panel != null && !typing) { panel = null }
+    val view = LocalView.current
+    var wasPending by remember { mutableStateOf(false) }
+    LaunchedEffect(ai.status) {
+        if (wasPending && (ai.status == AiAnalysisStatus.APPLIED || ai.status == AiAnalysisStatus.PARTIAL || ai.waitingForFraming)) {
+            view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+        }
+        wasPending = ai.isInFlight
+    }
     val hasFrontAndRear = remember(uiState.availableCameras) {
         val facings = uiState.availableCameras.map { it.lensFacing }.toSet()
         "BACK" in facings && "FRONT" in facings
@@ -183,9 +221,17 @@ fun CameraScreen(
     ) {
         // 1. Live viewfinder surface with Tap-to-Focus gesture layer
         if (uiState.hasCameraPermission && uiState.previewState != CameraPreviewState.NO_CAMERA) {
+            val size = uiState.activePreviewSize
+            // Keep the full buffer between the two toolbars. Touch coordinates use this same rectangle.
+            val frame = if (resultVisible && size != null && size.height > 0 && size.width > 0) {
+                val landscape = displayRotation == Surface.ROTATION_90 || displayRotation == Surface.ROTATION_270
+                val aspect = size.width.toFloat() / size.height
+                Modifier.fillMaxSize().windowInsetsPadding(safeBars)
+                    .padding(top = 48.dp, bottom = 94.dp).wrapContentSize()
+                    .aspectRatio(if (landscape) aspect else 1f / aspect)
+            } else Modifier.fillMaxSize()
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
+                modifier = frame
                     .onSizeChanged { viewfinderSize = it }
                     .pointerInput(
                         uiState.controlState.activeBounds?.supportsTapToFocus,
@@ -247,7 +293,7 @@ fun CameraScreen(
                 }
 
                 // AI-identified subject focus region indicator (normalized box)
-                uiState.controlState.focus.subjectBox?.let { box ->
+                if (panel == AiPanel.DETAILS) uiState.controlState.focus.subjectBox?.let { box ->
                     if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
                         val density = LocalDensity.current
                         val leftPx = (box.left * viewfinderSize.width).roundToInt()
@@ -301,8 +347,30 @@ fun CameraScreen(
             else -> Unit
         }
 
-        // 3. Top photography HUD bar (Camera name, live real applied parameters, AUTO/PRO toggle, Diagnostics, Language)
-        Surface(
+        if (resultVisible) {
+            Row(
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .windowInsetsPadding(safeBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .height(48.dp).padding(horizontal = 8.dp).testTag("ai_result_toolbar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (ai.canUndoAi) IconButton(onClick = onUndoAi, modifier = Modifier.testTag("btn_ai_undo")) {
+                    Icon(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.ai_undo_btn), tint = Color.White)
+                }
+                TextButton(onClick = { togglePanel(AiPanel.DETAILS) }, modifier = Modifier.testTag("btn_ai_details")) {
+                    Text(stringResource(if (panel == AiPanel.DETAILS) R.string.ai_collapse else R.string.ai_details),
+                        color = Color(0xFF81D4FA), maxLines = 1)
+                }
+                TextButton(onClick = { togglePanel(AiPanel.CONTROLS) }, modifier = Modifier.testTag("btn_ai_controls")) {
+                    Text(stringResource(if (panel == AiPanel.CONTROLS) R.string.ai_collapse else R.string.ai_controls),
+                        color = Color.White, maxLines = 1)
+                }
+                TextButton(onClick = onResetAllAuto, modifier = Modifier.testTag("btn_ai_restore_auto")) {
+                    Text(stringResource(R.string.ai_restore_auto_btn), color = Color.White, maxLines = 1)
+                }
+            }
+        } else Surface(
             color = Color.Black.copy(alpha = 0.62f),
             modifier = Modifier
                 .fillMaxWidth()
@@ -423,30 +491,59 @@ fun CameraScreen(
             }
         }
 
-        // 4. Transient status toast banner (photo saved / save failed)
-        uiState.lastStatusBanner?.let { rawBanner ->
-            val bannerText = when {
-                rawBanner.startsWith("SAVED:") ->
-                    stringResource(R.string.status_photo_saved, rawBanner.removePrefix("SAVED:"))
-                rawBanner.startsWith("SAVE_FAILED:") ->
-                    stringResource(R.string.status_photo_save_failed, rawBanner.removePrefix("SAVE_FAILED:"))
-                else -> rawBanner
+        Column(
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
+                .padding(top = 68.dp, start = 12.dp, end = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // 4. Transient status toast banner (photo saved / save failed)
+            uiState.lastStatusBanner?.let { rawBanner ->
+                val bannerText = when {
+                    rawBanner.startsWith("SAVED:") ->
+                        when (uiState.lastPhotoAiStatus) {
+                            AiAnalysisStatus.CAPTURING_FRAME, AiAnalysisStatus.UPLOADING_AND_ANALYZING,
+                            AiAnalysisStatus.APPLYING, AiAnalysisStatus.STALE_AWAITING_CONFIRM -> stringResource(R.string.ai_saved_before)
+                            AiAnalysisStatus.SUBMITTED -> stringResource(R.string.ai_saved_pending)
+                            AiAnalysisStatus.APPLIED -> stringResource(R.string.ai_saved_ready)
+                            AiAnalysisStatus.PARTIAL -> stringResource(R.string.ai_saved_partial)
+                            else -> stringResource(R.string.status_photo_saved, rawBanner.removePrefix("SAVED:"))
+                        }
+                    rawBanner.startsWith("SAVE_FAILED:") ->
+                        stringResource(R.string.status_photo_save_failed, rawBanner.removePrefix("SAVE_FAILED:"))
+                    else -> rawBanner
+                }
+                val isError = rawBanner.startsWith("SAVE_FAILED:")
+                Surface(
+                    color = if (isError) Color(0xCC9A1C1C) else Color(0xCC1B5E20),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .testTag("banner_capture_status")
+                ) {
+                    Text(
+                        text = bannerText,
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
             }
-            val isError = rawBanner.startsWith("SAVE_FAILED:")
-            Surface(
-                color = if (isError) Color(0xCC9A1C1C) else Color(0xCC1B5E20),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 74.dp, start = 16.dp, end = 16.dp)
-                    .testTag("banner_capture_status")
-            ) {
-                Text(
-                    text = bannerText,
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+
+            if (uiState.hasCameraPermission && ai.status != AiAnalysisStatus.IDLE &&
+                (!resultVisible || panel == AiPanel.DETAILS)) {
+                AiPhotographyStatusCard(
+                    aiState = uiState.aiAnalysis,
+                    focusPending = uiState.resolvedParams?.afMode != 0 &&
+                        uiState.latestTelemetry?.afState !in listOf("PASSIVE_FOCUSED", "FOCUSED_LOCKED"),
+                    isModelConfigured = uiState.cloudModelConfig.isConfigured,
+                    onAnalyze = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        onStartAiAnalysis()
+                    },
+                    onApplyStale = onConfirmApplyStaleAi,
+                    onDismissStatus = if (resultVisible) ({ panel = null }) else onDismissAiStatus,
+                    onOpenSettings = onOpenAiSettings
                 )
             }
         }
@@ -457,16 +554,17 @@ fun CameraScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .imePadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .testTag("camera_dock")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (uiState.hasCameraPermission && uiState.previewState != CameraPreviewState.NO_CAMERA) {
+                if ((!resultVisible || panel == AiPanel.CONTROLS) && uiState.hasCameraPermission &&
+                    uiState.previewState != CameraPreviewState.NO_CAMERA) {
                     AiPhotographyInputBar(
                         aiState = uiState.aiAnalysis,
                         canStartAnalysis = uiState.previewState == CameraPreviewState.PREVIEWING,
@@ -480,7 +578,7 @@ fun CameraScreen(
                     )
                 }
 
-                if (uiState.controlState.shootingMode == ShootingMode.PRO && uiState.hasCameraPermission) {
+                if (!hideControls && !typing && uiState.controlState.shootingMode == ShootingMode.PRO && uiState.hasCameraPermission) {
                     ProControlPanel(
                         controlState = uiState.controlState,
                         resolvedParams = uiState.resolvedParams,
@@ -506,7 +604,7 @@ fun CameraScreen(
 
                 // Rear logical multi-camera optical lens selector (e.g. Ultra-Wide / Main / Telephoto via zoomRatio)
                 val lensTargets = uiState.controlState.availableLensTargets
-                if (lensTargets.size > 1) {
+                if (!hideControls && !typing && lensTargets.size > 1) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -532,7 +630,7 @@ fun CameraScreen(
                             )
                         }
                     }
-                } else if (uiState.availableCameras.size > 1) {
+                } else if (!hideControls && !typing && uiState.availableCameras.size > 1) {
                     // Fallback top-level Camera ID selector for non-logical multi-camera devices
                     Row(
                         modifier = Modifier
@@ -572,6 +670,12 @@ fun CameraScreen(
                         onClick = { if (uiState.lastCapturedPhoto != null) showCaptureDetail = true }
                     )
 
+                    val shutterAccent = when {
+                        ai.status == AiAnalysisStatus.APPLIED -> Color(0xFF57E5AE)
+                        ai.status == AiAnalysisStatus.PARTIAL -> Color(0xFFFFD166)
+                        ai.isInFlight -> Color(0xFF81D4FA)
+                        else -> Color.White
+                    }
                     val canCapture = uiState.hasCameraPermission &&
                         uiState.previewState == CameraPreviewState.PREVIEWING &&
                         !uiState.isCapturing
@@ -582,7 +686,7 @@ fun CameraScreen(
                             .clip(CircleShape)
                             .border(
                                 width = 4.dp,
-                                color = if (canCapture) Color.White else Color.Gray,
+                                color = if (canCapture) shutterAccent else Color.Gray,
                                 shape = CircleShape
                             )
                             .clickable(enabled = canCapture, onClick = onCapture)
@@ -599,8 +703,22 @@ fun CameraScreen(
                                 modifier = Modifier
                                     .size(58.dp)
                                     .clip(CircleShape)
-                                    .background(if (canCapture) Color.White else Color.DarkGray)
-                            )
+                                    .background(if (canCapture) shutterAccent else Color.DarkGray),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val label = when {
+                                    ai.waitingForFraming -> R.string.ai_frame_again
+                                    ai.status == AiAnalysisStatus.SUBMITTED -> R.string.ai_checking
+                                    ai.isInFlight -> R.string.ai_wait
+                                    ai.status == AiAnalysisStatus.APPLIED -> R.string.ai_ready
+                                    ai.status == AiAnalysisStatus.PARTIAL && ai.manuallyEdited -> R.string.ai_edited_short
+                                    ai.status == AiAnalysisStatus.PARTIAL -> R.string.ai_partial_short
+                                    else -> null
+                                }
+                                if (label != null) Text(stringResource(label), color = Color.Black,
+                                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("ai_shutter_status"))
+                            }
                         }
                     }
 
@@ -631,27 +749,6 @@ fun CameraScreen(
             }
         }
 
-        // 6. Floating AI Photography Status / Result / Stale Card below top HUD (top z-order so Undo/Restore/Apply are ALWAYS clickable!)
-        if (uiState.hasCameraPermission && uiState.aiAnalysis.status != AiAnalysisStatus.IDLE) {
-            AiPhotographyStatusCard(
-                aiState = uiState.aiAnalysis,
-                isModelConfigured = uiState.cloudModelConfig.isConfigured,
-                onAnalyze = {
-                    focusManager.clearFocus()
-                    keyboardController?.hide()
-                    onStartAiAnalysis()
-                },
-                onUndoAi = onUndoAi,
-                onRestoreAuto = onResetAllAuto,
-                onApplyStale = onConfirmApplyStaleAi,
-                onDismissStatus = onDismissAiStatus,
-                onOpenSettings = onOpenAiSettings,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 68.dp, start = 12.dp, end = 12.dp)
-            )
-        }
     }
 
     if (showCaptureDetail && uiState.lastCapturedPhoto != null) {
@@ -666,10 +763,9 @@ fun CameraScreen(
 @Composable
 private fun AiPhotographyStatusCard(
     aiState: AiAnalysisState,
+    focusPending: Boolean,
     isModelConfigured: Boolean,
     onAnalyze: () -> Unit,
-    onUndoAi: () -> Unit,
-    onRestoreAuto: () -> Unit,
     onApplyStale: () -> Unit,
     onDismissStatus: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -687,6 +783,7 @@ private fun AiPhotographyStatusCard(
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
         modifier = modifier
             .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite }
             .testTag("card_ai_status")
     ) {
         Column(
@@ -726,7 +823,12 @@ private fun AiPhotographyStatusCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = stringResource(if (aiState.status == AiAnalysisStatus.PARTIAL) R.string.ai_partial else R.string.ai_status_applied) +
+                            text = stringResource(when {
+                                aiState.manuallyEdited -> R.string.ai_manual_edit
+                                aiState.status == AiAnalysisStatus.APPLIED -> R.string.ai_status_applied
+                                focusPending -> R.string.ai_partial_focus
+                                else -> R.string.ai_partial
+                            }) +
                                 (aiState.latestStrategy?.primarySubject?.let { " • $it" } ?: ""),
                             color = Color(0xFF81D4FA),
                             style = MaterialTheme.typography.labelSmall,
@@ -782,41 +884,6 @@ private fun AiPhotographyStatusCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (aiState.canUndoAi) {
-                            Surface(
-                                onClick = onUndoAi,
-                                color = Color.White.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.testTag("btn_ai_undo")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(stringResource(R.string.ai_undo_btn), color = Color.White, style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                        Surface(
-                            onClick = onRestoreAuto,
-                            color = Color.White.copy(alpha = 0.18f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("btn_ai_restore_auto")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.ai_restore_auto_btn),
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
                 }
 
                 AiAnalysisStatus.STALE_AWAITING_CONFIRM -> {
@@ -827,7 +894,7 @@ private fun AiPhotographyStatusCard(
                     ) {
                         Icon(Icons.Default.WarningAmber, contentDescription = null, tint = Color(0xFFFFD54F), modifier = Modifier.size(16.dp))
                         Text(
-                            text = stringResource(R.string.ai_status_stale_title),
+                            text = stringResource(if (aiState.waitingForFraming) R.string.ai_reframe else R.string.ai_status_stale_title),
                             color = Color(0xFFFFD54F),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
@@ -940,6 +1007,7 @@ private fun AiPhotographyInputBar(
     onAnalyze: () -> Unit,
     onCancel: () -> Unit
 ) {
+    val focus = LocalFocusManager.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -974,6 +1042,8 @@ private fun AiPhotographyInputBar(
                 BasicTextField(
                     value = aiState.userIntent,
                     onValueChange = onIntentChange,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
                     singleLine = true,
                     textStyle = MaterialTheme.typography.labelMedium.copy(color = Color.White),
                     cursorBrush = SolidColor(Color(0xFF4FC3F7)),

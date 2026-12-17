@@ -281,10 +281,14 @@ data class AiAnalysisState(
     val uploadedByteCount: Int? = null,
     val uploadedDimensions: String? = null,
     val canUndoAi: Boolean = false,
+    val manuallyEdited: Boolean = false,
     val errorMessage: String? = null
 ) {
+    val waitingForFraming: Boolean
+        get() = status == AiAnalysisStatus.STALE_AWAITING_CONFIRM && pendingStaleStrategy != null
+
     val isInFlight: Boolean
-        get() = status == AiAnalysisStatus.CAPTURING_FRAME ||
+        get() = waitingForFraming || status == AiAnalysisStatus.CAPTURING_FRAME ||
             status == AiAnalysisStatus.UPLOADING_AND_ANALYZING ||
             status == AiAnalysisStatus.APPLYING || status == AiAnalysisStatus.SUBMITTED
 }

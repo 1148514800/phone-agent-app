@@ -285,7 +285,7 @@ class CameraAppInstrumentedTest {
         val analysisCaptureCount = AtomicInteger(0)
         var simulatedLuma01: Float? = null
         var capturedAnalysisFingerprint: SceneFingerprint = createTestFingerprint(0.30f, 0.35f)
-        var liveSceneFingerprint: SceneFingerprint = createTestFingerprint(0.30f, 0.35f)
+        @Volatile var liveSceneFingerprint: SceneFingerprint = createTestFingerprint(0.30f, 0.35f)
         private var lastCallbacks: CameraSessionCallbacks? = null
         private var currentCamId: String? = null
         private var heldCaptureInvoker: (() -> Unit)? = null
@@ -1262,6 +1262,7 @@ class CameraAppInstrumentedTest {
             backend.deferTelemetry = true
             composeRule.onNodeWithTag("btn_ai_analyze").performSemanticsAction(SemanticsActions.OnClick)
             composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.SUBMITTED }
+            composeRule.onNodeWithText(context.getString(R.string.ai_checking)).assertIsDisplayed()
             backend.deliverTelemetry(offset = -1)
             assertEquals(AiAnalysisStatus.SUBMITTED, controller.uiState.value.aiAnalysis.status)
             backend.deliverTelemetry(focused = false)
@@ -1280,9 +1281,30 @@ class CameraAppInstrumentedTest {
             assertNotNull("AI subject box should be mapped to focus state", controller.uiState.value.controlState.focus.subjectBox)
             assertNotNull("AI timings must be recorded", controller.uiState.value.aiAnalysis.timings)
             composeRule.waitForIdle()
+            fun compactView() {
+                for (tag in listOf("text_ai_rationale", "panel_pro_controls", "panel_ai_photography",
+                    "ai_subject_box_overlay", "text_live_telemetry")) {
+                    composeRule.onNodeWithTag(tag).assertDoesNotExist()
+                }
+                val preview = composeRule.onNodeWithTag("camera_preview_surface").fetchSemanticsNode().boundsInRoot
+                val toolbar = composeRule.onNodeWithTag("ai_result_toolbar").fetchSemanticsNode().boundsInRoot
+                val dock = composeRule.onNodeWithTag("camera_dock").fetchSemanticsNode().boundsInRoot
+                assertTrue("Preview must sit between toolbar and shutter: $preview $toolbar $dock",
+                    preview.height > 0 && preview.top >= toolbar.bottom && preview.bottom <= dock.top)
+                composeRule.onNodeWithTag("btn_shutter").assertIsDisplayed()
+            }
+            compactView()
+            composeRule.onNodeWithTag("btn_ai_details").performClick()
             composeRule.onNodeWithTag("text_ai_rationale").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn_ai_controls").performClick()
+            composeRule.onNodeWithTag("text_ai_rationale").assertDoesNotExist()
+            composeRule.onNodeWithTag("panel_pro_controls").assertIsDisplayed()
+            composeRule.onNodeWithTag("btn_ai_controls").performClick()
+            compactView()
+            assertEquals(request, controller.uiState.value.resolvedParams)
             composeRule.onNodeWithTag("text_ai_timings").assertDoesNotExist()
 
+            composeRule.onNodeWithText(context.getString(R.string.ai_ready)).assertIsDisplayed()
             assertEquals(1, controller.uiState.value.recentAiTimings.size)
             // One-tap Undo AI restores exact pre-AI AUTO state!
             composeRule.onNodeWithTag("btn_ai_undo").performClick()
@@ -1374,6 +1396,7 @@ class CameraAppInstrumentedTest {
             backend.releaseHeldCapture()
             composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.PARTIAL }
             assertEquals(1, gallerySaveCount.get())
+            assertEquals(AiAnalysisStatus.UPLOADING_AND_ANALYZING, controller.uiState.value.lastPhotoAiStatus)
 
             val st = controller.uiState.value
             assertEquals("User LOCKED shutter must stay 4ms", 4_000_000L, st.controlState.exposure.targetShutterNs)
@@ -1402,10 +1425,11 @@ class CameraAppInstrumentedTest {
             override fun saveJpeg(jpegBytes: ByteArray, displayName: String) =
                 Result.success(PhotoSaveResult("content://fake/16", displayName, jpegBytes.size))
         }
+        val requests = AtomicInteger()
         val fakeProvider = object : MultimodalPhotographyProvider {
             override val providerId = "fake-stale"
             override fun analyzeScene(request: CloudAnalysisRequest, cancelSignal: CancelSignal) =
-                Result.success(CloudAnalysisRawResult(validAiStrategyJson(preferredIso = 800), 200, 12L, 35L))
+                Result.success(CloudAnalysisRawResult(validAiStrategyJson(preferredIso = 800), 200, 12L, 35L)).also { requests.incrementAndGet() }
             override fun testConnection(credentials: CloudModelCredentials, cancelSignal: CancelSignal) =
                 ConnectionTestResult(true, 200, 10L, "OK")
         }
@@ -1432,6 +1456,18 @@ class CameraAppInstrumentedTest {
             assertEquals(SceneValidityStatus.STALE_SCENE_CHANGED, controller.uiState.value.aiAnalysis.sceneValidity?.status)
             assertEquals(ShootingMode.AUTO, controller.uiState.value.controlState.shootingMode)
 
+            // Lowering the phone and returning to the scene uses the same cloud result.
+            val away = backend.liveSceneFingerprint
+            backend.liveSceneFingerprint = backend.capturedAnalysisFingerprint
+            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED }
+            assertEquals(1, requests.get())
+            controller.setIso(250)
+            assertTrue(controller.uiState.value.aiAnalysis.manuallyEdited)
+            assertEquals(AiAnalysisStatus.PARTIAL, controller.uiState.value.aiAnalysis.status)
+            controller.undoLastAiAdjustment()
+            backend.liveSceneFingerprint = away
+            controller.startAiSceneAnalysis()
+            composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.waitingForFraming }
             // Explicit user confirmation applies the strategy safely
             controller.confirmApplyStaleAiStrategy()
             composeRule.waitUntil(5_000L) { controller.uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED }

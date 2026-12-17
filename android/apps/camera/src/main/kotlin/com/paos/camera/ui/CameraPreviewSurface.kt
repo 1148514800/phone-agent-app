@@ -6,6 +6,8 @@ import android.graphics.SurfaceTexture
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.paos.camera.model.SizeInfo
@@ -24,18 +26,20 @@ fun CameraPreviewTextureView(
     onSurfaceDestroyed: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val currentSize by rememberUpdatedState(previewSize)
+    val currentRotation by rememberUpdatedState(displayRotation)
     AndroidView(
         modifier = modifier,
         factory = { context ->
             TextureView(context).apply {
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                        configurePreviewTransform(this@apply, width, height, previewSize, displayRotation)
+                        configurePreviewTransform(this@apply, width, height, currentSize, currentRotation)
                         onSurfaceAvailable(surface)
                     }
 
                     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                        configurePreviewTransform(this@apply, width, height, previewSize, displayRotation)
+                        configurePreviewTransform(this@apply, width, height, currentSize, currentRotation)
                     }
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {

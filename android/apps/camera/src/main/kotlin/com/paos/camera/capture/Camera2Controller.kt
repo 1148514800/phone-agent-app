@@ -96,6 +96,7 @@ data class CameraUiState(
     val liveVerification: ControlVerificationSnapshot? = null,
     val latestTelemetry: CaptureResultSnapshot? = null,
     val lastCapturedPhoto: CapturedPhotoInfo? = null,
+    val lastPhotoAiStatus: AiAnalysisStatus = AiAnalysisStatus.IDLE,
     val lastCaptureVerification: ControlVerificationSnapshot? = null,
     val lastStatusBanner: String? = null,
     val lastRequestError: String? = null,
@@ -1054,7 +1055,7 @@ class Camera2Controller(
                 aiAnalysis = prev.aiAnalysis.copy(
                     status = AiAnalysisStatus.CAPTURING_FRAME,
                     analysisId = analysisId,
-                    timings = null, latestStrategy = null, lastApplicationResult = null,
+                    timings = null, latestStrategy = null, lastApplicationResult = null, manuallyEdited = false,
                     uploadedDimensions = null, uploadedByteCount = null,
                     errorMessage = null,
                     sceneValidity = null,
@@ -1176,10 +1177,12 @@ class Camera2Controller(
                         prev.copy(aiAnalysis = prev.aiAnalysis.copy(status = AiAnalysisStatus.APPLYING))
                 }
                 // Re-sample after a concurrent still, including one started during fingerprint acquisition.
+                // Only the local 16x12 fingerprint is sampled again, never the cloud request.
                 while (isAnalysisStillCurrent(analysisId, myGen)) {
                     withTimeout(25_000L) {
                         uiState.first { !it.isCapturing || it.aiAnalysis.analysisId != analysisId }
                     }
+                    if (!_uiState.value.aiAnalysis.awaitingSceneCheck()) return@launch
                     val sequence = stillSequence.get()
                     if (!isAnalysisStillCurrent(analysisId, myGen)) return@launch
                     val liveFingerprint = suspendCancellableCoroutine<SceneFingerprint?> { cont ->
@@ -1203,6 +1206,7 @@ class Camera2Controller(
                     }
 
                     val stateNow = _uiState.value
+                    if (!stateNow.aiAnalysis.awaitingSceneCheck()) return@launch
                     if (stateNow.isCapturing || sequence != stillSequence.get()) continue
                     val validity = SceneValidityEvaluator.evaluate(
                         captured = capturedFrame,
@@ -1227,7 +1231,8 @@ class Camera2Controller(
                     )
 
                     if (!validity.isValid) {
-                        // Scene/lens/zoom/orientation/time changed -> DO NOT auto-apply; ask user to Re-analyze or Apply Anyway!
+                        // A lowered phone can return to the same subject within the original time limit.
+                        val canResume = validity.status == SceneValidityStatus.STALE_SCENE_CHANGED
                         val pendingStale = PendingStaleAiStrategy(
                             analysisId = analysisId,
                             sessionGeneration = myGen,
@@ -1242,19 +1247,21 @@ class Camera2Controller(
                             validity = validity
                         )
                         _uiState.update { prev ->
-                            if (prev.aiAnalysis.analysisId != analysisId) return@update prev
+                            if (prev.aiAnalysis.analysisId != analysisId || !prev.aiAnalysis.awaitingSceneCheck()) return@update prev
                             prev.copy(
                                 aiAnalysis = prev.aiAnalysis.copy(
                                     status = AiAnalysisStatus.STALE_AWAITING_CONFIRM,
                                     latestStrategy = strategy,
                                     timings = partialTimings,
                                     sceneValidity = validity,
-                                    pendingStaleStrategy = pendingStale.takeIf { validity.status == SceneValidityStatus.STALE_SCENE_CHANGED },
+                                    pendingStaleStrategy = pendingStale.takeIf { canResume },
                                     errorMessage = null
                                 )
                             )
                         }
-                        return@launch
+                        if (!canResume) return@launch
+                        delay(350L)
+                        continue
                     }
 
                     // Stage 7: Scene valid -> auto-apply immediately under unified controlMutationLock!
@@ -1282,6 +1289,8 @@ class Camera2Controller(
             }
         }
     }
+
+    private fun AiAnalysisState.awaitingSceneCheck() = status == AiAnalysisStatus.APPLYING || waitingForFraming
 
     fun cancelAiSceneAnalysis() {
         cancelInFlightAiInternal(markCancelledUi = true, clearPendingStale = true)
@@ -1374,6 +1383,8 @@ class Camera2Controller(
         synchronized(controlMutationLock) {
             if (!isAnalysisStillCurrent(analysisId, expectedSessionGen)) return true
             val state = _uiState.value
+            // A local recheck and an explicit confirmation may finish at the same time.
+            if (!state.aiAnalysis.awaitingSceneCheck()) return true
             if (state.isCapturing || expectedStill != stillSequence.get()) return false
             if (state.previewState != CameraPreviewState.PREVIEWING) {
                 failAiIfCurrent(analysisId, "Preview unavailable")
@@ -1501,9 +1512,9 @@ class Camera2Controller(
         focus: Boolean = false,
         wb: Boolean = false
     ) {
-        if (pendingAiVerifyRequestVersion != 0L) {
+        if (pendingAiVerifyRequestVersion != 0L || _uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED) {
             pendingAiVerifyRequestVersion = 0L
-            _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(status = AiAnalysisStatus.PARTIAL)) }
+            _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(status = AiAnalysisStatus.PARTIAL, manuallyEdited = true)) }
         }
         userEpochs = userEpochs.copy(
             globalEpoch = userEpochs.globalEpoch + 1L,
@@ -1617,6 +1628,7 @@ class Camera2Controller(
                                             prev.previewState
                                         },
                                         lastCapturedPhoto = info,
+                                        lastPhotoAiStatus = state.aiAnalysis.status,
                                         lastCaptureVerification = captureVerification,
                                         lastStatusBanner = "SAVED:${photo.displayName}",
                                         errorMessage = null
@@ -1766,8 +1778,7 @@ class Camera2Controller(
 
     private fun verifiedAiStatus(state: CameraUiState, actual: CaptureResultSnapshot,
         verification: ControlVerificationSnapshot): AiAnalysisStatus? {
-        val checks = listOf(verification.shutter, verification.iso, verification.evCompensation,
-            verification.focus, verification.whiteBalance)
+        val checks = listOf(verification.shutter, verification.iso, verification.evCompensation, verification.whiteBalance)
         val elapsed = (System.nanoTime() - pendingAiApplyStartNano) / 1_000_000
         val unconfirmed = checks.any { it.status != ParamVerificationStatus.APPLIED &&
             it.status != ParamVerificationStatus.AUTO_MANAGED } ||
@@ -1778,11 +1789,14 @@ class Camera2Controller(
             (state.resolvedParams?.awbMode == 1 && (actual.awbMode != "AUTO" || actual.awbState == "SEARCHING")) ||
             (state.resolvedParams?.awbMode == 0 && (actual.awbMode != "OFF" ||
                 actual.colorCorrectionTransform3x3?.size != 9 || state.resolvedParams.colorCorrectionTransformMatrix3x3
-                    ?.zip(actual.colorCorrectionTransform3x3)?.any { (a, b) -> kotlin.math.abs(a - b) > 0.05f } != false)) ||
+                    ?.zip(actual.colorCorrectionTransform3x3)?.any { (a, b) -> kotlin.math.abs(a - b) > 0.05f } != false))
+        val focusPending = verification.focus.status !in listOf(ParamVerificationStatus.APPLIED, ParamVerificationStatus.AUTO_MANAGED) ||
             (state.resolvedParams?.afMode != 0 && actual.afState !in listOf("PASSIVE_FOCUSED", "FOCUSED_LOCKED"))
-        if (unconfirmed && elapsed < 1600) return null
+        // An explicit AF failure can be reported as partial without waiting for the scan timeout.
+        val unfocused = actual.afState == "NOT_FOCUSED_LOCKED" || actual.afState == "PASSIVE_UNFOCUSED"
+        if (elapsed < 1600 && (unconfirmed || (focusPending && !(unfocused && elapsed >= 300)))) return null
         val applied = state.aiAnalysis.lastApplicationResult
-        return if (unconfirmed || !applied?.unsupportedSkipped.isNullOrEmpty() ||
+        return if (unconfirmed || focusPending || !applied?.unsupportedSkipped.isNullOrEmpty() ||
             !applied?.userEditedAfterStartSkipped.isNullOrEmpty()) AiAnalysisStatus.PARTIAL else AiAnalysisStatus.APPLIED
     }
 

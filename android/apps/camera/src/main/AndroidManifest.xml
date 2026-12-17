@@ -25,6 +25,7 @@
 
         <activity
             android:name=".ui.MainActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:configChanges="keyboardHidden|screenLayout|smallestScreenSize">
             <intent-filter>

@@ -729,6 +729,7 @@ class RealCamera2Backend(
             setTag(PreviewRequestTag(sessionGen, requestVersion))
         }
         lastTelemetryEmitMs.set(0L)
+        val submittedAt = android.os.SystemClock.elapsedRealtime()
         session.setRepeatingRequest(
             reqBuilder.build(),
             object : CameraCaptureSession.CaptureCallback() {
@@ -743,8 +744,12 @@ class RealCamera2Backend(
                     if (reqVer != activeRequestVersion) return
                     val now = System.currentTimeMillis()
                     val prev = lastTelemetryEmitMs.get()
-                    // Emit immediately on a brand-new requestVersion transition, otherwise throttle to ~5Hz
-                    val minInterval = if (params.requiresLumaFeedback) 180L else 220L
+                    // Catch early AF/AE convergence, then return to the normal preview rate.
+                    val minInterval = when {
+                        android.os.SystemClock.elapsedRealtime() - submittedAt < 500 -> 65L
+                        params.requiresLumaFeedback -> 180L
+                        else -> 220L
+                    }
                     if (now - prev >= minInterval && lastTelemetryEmitMs.compareAndSet(prev, now)) {
                         val resultTsNs = runCatching { result.get(CaptureResult.SENSOR_TIMESTAMP) }.getOrNull()
                         val matchedLuma = if (params.requiresLumaFeedback) {
