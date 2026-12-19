@@ -2,6 +2,10 @@ package com.paos.camera.capture
 
 import android.graphics.SurfaceTexture
 import com.paos.camera.BuildConfig
+import com.paos.camera.agent.CameraTasks
+import com.paos.camera.agent.Phase
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.paos.camera.ai.AiAnalysisState
 import com.paos.camera.ai.AiAnalysisStatus
 import com.paos.camera.ai.AiAnalysisTimings
@@ -82,6 +86,8 @@ enum class CameraPreviewState {
 }
 
 data class CameraUiState(
+    val taskId: String? = null,
+    val queuedTask: Boolean = false,
     val hasCameraPermission: Boolean = false,
     val permissionDeniedOnce: Boolean = false,
     val previewState: CameraPreviewState = CameraPreviewState.PERMISSION_REQUIRED,
@@ -125,7 +131,8 @@ class Camera2Controller(
     private val appVersion: String = BuildConfig.VERSION_NAME,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val aiModelConfigRepository: AiCameraModelConfigRepository = InMemoryAiCameraModelConfigStore(),
-    private val multimodalProvider: MultimodalPhotographyProvider = OpenAiMultimodalPhotographyProvider()
+    private val multimodalProvider: MultimodalPhotographyProvider = OpenAiMultimodalPhotographyProvider(),
+    private val tasks: CameraTasks? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
@@ -169,6 +176,19 @@ class Camera2Controller(
     private var pendingAiAnalysisStartNano: Long = 0L
 
     init {
+        tasks?.let { store ->
+            store.onClosed = ::detachTask
+            scope.launch {
+                uiState.map { it.taskId to it.aiAnalysis.status }.distinctUntilChanged().collect { (id, status) ->
+                    if (id != null) store.transition(id, when (status) {
+                        AiAnalysisStatus.CAPTURING_FRAME, AiAnalysisStatus.UPLOADING_AND_ANALYZING,
+                        AiAnalysisStatus.APPLYING, AiAnalysisStatus.SUBMITTED -> Phase.ANALYZING
+                        AiAnalysisStatus.APPLIED, AiAnalysisStatus.PARTIAL -> Phase.WAITING_CAPTURE
+                        else -> Phase.WAITING_ANALYSIS // Analysis errors allow retry or ordinary capture.
+                    })
+                }
+            }
+        }
         scope.launch {
             aiModelConfigRepository.configFlow.collect { cfg ->
                 _uiState.update { it.copy(cloudModelConfig = cfg) }
@@ -308,8 +328,61 @@ class Camera2Controller(
         }
     }
 
+    private var expiryJob: kotlinx.coroutines.Job? = null
+
+    private fun detachTask(id: String) {
+        synchronized(controlMutationLock) {
+            if (uiState.value.taskId != id) return
+            expiryJob?.cancel()
+            expiryJob = null
+            cancelAiSceneAnalysis()
+            _uiState.update { it.copy(taskId = null, aiAnalysis = it.aiAnalysis.copy(userIntent = "")) }
+        }
+        scope.launch {
+            val pending = tasks?.next() != null
+            _uiState.update { it.copy(queuedTask = pending && it.taskId == null) }
+        }
+    }
+
+    fun cancelCurrentTask() {
+        val id = uiState.value.taskId ?: return
+        scope.launch { tasks?.transition(id, Phase.CANCELLED) }
+    }
+
+    fun takeNextTask(explicit: Boolean = true) {
+        val store = tasks ?: return
+        scope.launch {
+            store.claim { task ->
+                synchronized(controlMutationLock) {
+                    val state = uiState.value
+                    if (!isForeground || state.taskId != null) return@claim false
+                    if (state.isCapturing || state.aiAnalysis.isInFlight ||
+                        (!explicit && state.aiAnalysis.userIntent.isNotBlank())) {
+                        _uiState.update { it.copy(queuedTask = true) }
+                        return@claim false
+                    }
+                    cancelAiSceneAnalysis()
+                    preAiControlSnapshot = null
+                    _uiState.update { it.copy(taskId = task.id, queuedTask = false,
+                        aiAnalysis = AiAnalysisState(userIntent = task.intent)) }
+                    val id = task.id
+                    val expires = task.expires
+                    expiryJob = scope.launch {
+                        do {
+                            delay((expires - System.currentTimeMillis()).coerceAtLeast(1))
+                        } while (store.next()?.id == id)
+                        detachTask(id)
+                    }
+                    true
+                }
+            }
+            if (store.next() == null) _uiState.update { it.copy(queuedTask = false) }
+        }
+    }
+
     fun onForegroundStarted() {
         isForeground = true
+        takeNextTask(explicit = false)
         val state = _uiState.value
         if (state.deviceReport == null) {
             scanCapabilities(autoOpenIfReady = true)
@@ -1007,7 +1080,7 @@ class Camera2Controller(
      * Strictly single-flight: cancels any prior in-flight request; NEVER triggers automatically;
      * NEVER blocks normal viewfinder or still photo shutter!
      */
-    fun startAiSceneAnalysis() {
+    fun startAiSceneAnalysis(): Unit = synchronized(controlMutationLock) {
         cancelAiSceneAnalysis()
         val snapshotState = _uiState.value
         if (!snapshotState.hasCameraPermission || !isForeground || snapshotState.previewState != CameraPreviewState.PREVIEWING) {
@@ -1537,7 +1610,7 @@ class Camera2Controller(
 
     fun capturePhoto(deviceRotationDegrees: Int): Unit = synchronized(controlMutationLock) {
         val state = _uiState.value
-        if (!state.hasCameraPermission || state.isCapturing) return
+        if (!isForeground || !state.hasCameraPermission || state.isCapturing) return
         if (state.previewState != CameraPreviewState.PREVIEWING) return
         val cam = state.selectedCamera ?: return
         val raw = rawCharacteristicsById[cam.cameraId] ?: RawCameraCharacteristics(cam.cameraId)
@@ -1548,6 +1621,7 @@ class Camera2Controller(
             deviceRotationDegrees = deviceRotationDegrees,
             isFrontFacing = cam.lensFacing == "FRONT"
         )
+        val takenAt = Instant.now().toString()
         stillSequence.incrementAndGet()
         // Freeze immutable capture-time snapshot (Section 6: never verify capture against later mutated UI state!)
         val captureControlSnapshot = state.controlState
@@ -1585,6 +1659,7 @@ class Camera2Controller(
             scope.launch {
                 // Section 6: Drop stale capture callback if session changed (camera switched / backgrounded)!
                 if (captureSnapshot.sessionGeneration != sessionGeneration.get()) return@launch
+                if (captureResult.isFailure) state.taskId?.let { tasks?.transition(it, Phase.FAILED) }
                 captureResult.fold(
                     onSuccess = { output ->
                         // Section 8 #2 + Phase 0.2.1 Section 6:
@@ -1602,7 +1677,7 @@ class Camera2Controller(
                             }
                         )
                         val saved = photoSaver.saveJpeg(output.jpegBytes)
-                        if (captureSnapshot.sessionGeneration != sessionGeneration.get()) return@launch
+                        if (saved.isFailure) state.taskId?.let { tasks?.transition(it, Phase.FAILED) }
                         saved.fold(
                             onSuccess = { photo ->
                                 val info = CapturedPhotoInfo(
@@ -1612,12 +1687,15 @@ class Camera2Controller(
                                     height = output.height,
                                     jpegOrientation = output.jpegOrientation,
                                     cameraId = captureSnapshot.cameraId,
-                                    capturedAtIso = Instant.now().toString(),
+                                    capturedAtIso = takenAt,
                                     captureMetadata = output.captureMetadata,
                                     captureMetadataStatus = output.captureMetadataStatus,
                                     sensorTimestampNs = output.sensorTimestampNs,
                                     verificationSummary = captureVerification.compactSummary()
                                 )
+                                state.taskId?.let { id ->
+                                    tasks?.transition(id, Phase.COMPLETED, info, state.aiAnalysis.status, state.aiAnalysis.manuallyEdited)
+                                }
                                 _uiState.update { prev ->
                                     if (captureSnapshot.sessionGeneration != sessionGeneration.get()) return@update prev
                                     prev.copy(

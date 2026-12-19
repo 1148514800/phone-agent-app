@@ -162,6 +162,21 @@ data class SessionErrorNotice(
     val detail: String? = null
 )
 
+// A prepare receipt confirms only the handoff. Do not let a generated summary
+// turn it into a claim that the user has finished the action in the target app.
+internal fun List<ToolExecutionRecord>.pendingHandoff() = lastOrNull()?.takeIf {
+    it.deviceId == com.paos.gateway.TrustedAppIdentity.LOCAL_DEVICE_ID &&
+        it.aapToolName.endsWith(".prepare") && !it.outcomeUncertain &&
+        it.status in setOf("SUCCESS", "REPLAYED", "SUCCESS_EGRESS_DENIED") &&
+        it.verifiedBusinessFields["status"] == "PENDING_HANDOFF" && it.businessObjectId != null
+}
+
+internal fun ToolExecutionRecord.handoffMessage(zh: Boolean): String {
+    val reference = if (cloudEgressBlocked) "" else " ($businessObjectId)"
+    return if (zh) "$appName 已准备好任务$reference，请打开应用继续。任务尚未完成。"
+        else "$appName prepared the task$reference. Open the app to finish it."
+}
+
 data class ChatUiMessage(
     val id: String = UUID.randomUUID().toString(),
     val isUser: Boolean,
@@ -1922,7 +1937,8 @@ class AgentSessionController(
 
             val finalMsg: ChatUiMessage = when (result.finalState) {
                 RunState.COMPLETED -> {
-                    val reply = result.assistantMessage.orEmpty()
+                    val reply = result.toolRecords.pendingHandoff()?.handoffMessage(isZhLocaleProvider())
+                        ?: result.assistantMessage.orEmpty()
                     val isPartiallyCompleted = result.verificationStatus == GoalVerificationStatus.PARTIALLY_COMPLETED.name
                     if (memoryPayload.usedMemories.isNotEmpty()) {
                         runCatching {

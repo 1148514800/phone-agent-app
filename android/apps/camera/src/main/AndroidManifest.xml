@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- PAOS AI Camera 0.3 requests ONLY CAMERA, INTERNET (for user-triggered cloud multimodal analysis over HTTPS),
+    <!-- PAOS AI Camera 0.5 requests ONLY CAMERA, INTERNET (for user-triggered cloud multimodal analysis over HTTPS),
          and API <= 28 WRITE_EXTERNAL_STORAGE.
          ZERO RECORD_AUDIO, READ_MEDIA_*, LOCATION, QUERY_ALL_PACKAGES, or Accessibility permissions. -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -23,6 +23,13 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.NoActionBar"
         android:usesCleartextTraffic="false">
+
+        <service android:name=".agent.CameraAgentService" android:exported="true"
+            android:permission="com.paos.permission.BIND_AGENT_APP">
+            <intent-filter>
+                <action android:name="com.paos.action.AAP_SERVICE" />
+            </intent-filter>
+        </service>
 
         <activity
             android:name=".ui.MainActivity"

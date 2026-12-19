@@ -144,6 +144,7 @@ import com.paos.phoneagent.security.TransientApiKeyDraftStore
 import com.paos.phoneagent.service.PhoneNetworkForegroundService
 import com.paos.phoneagent.session.AgentSessionController
 import com.paos.phoneagent.session.ChatUiMessage
+import com.paos.phoneagent.session.pendingHandoff
 import com.paos.phoneagent.session.LiveToolStepUi
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
@@ -1625,6 +1626,23 @@ private fun ChatBubbleItem(
                 toolRecords = msg.toolRecords,
                 isLive = false
             )
+        }
+
+        if (!msg.isUser && !msg.isStreaming) msg.toolRecords.pendingHandoff()?.let { handoff ->
+            val apps by (context.applicationContext as PhoneAgentApplication).gateway.apps.collectAsState()
+            val target = apps.singleOrNull {
+                it.status == AppConnectionStatus.CONNECTED && it.appId == handoff.appId &&
+                    it.identity.grantScopeKey == handoff.targetGrantScopeKey
+            }
+            if (target != null) {
+                OutlinedButton(
+                    modifier = Modifier.testTag("open_handoff_" + target.appId),
+                    onClick = {
+                        val launch = context.packageManager.getLaunchIntentForPackage(target.packageName)
+                        if (launch != null) runCatching { context.startActivity(launch) }
+                    }
+                ) { Text(stringResource(R.string.apps_btn_open_app) + " · " + target.appName) }
+            }
         }
 
         // Hide empty streaming placeholder bubble while waiting for first text chunk if live tools are already shown

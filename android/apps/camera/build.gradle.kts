@@ -1,6 +1,7 @@
 import java.util.Properties
 
 plugins {
+    alias(libs.plugins.ksp)
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
@@ -35,8 +36,10 @@ android {
         applicationId = "com.paos.camera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.4.0"
+        versionCode = 6
+        versionName = "0.5.0"
+        val pin = signingProps.getProperty("paos.certSha256", "")
+        buildConfigField("String", "PAOS_CERT_SHA256", "\"$pin\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -85,6 +88,10 @@ android {
 }
 
 dependencies {
+    implementation(project(":android:agent-sdk"))
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
     implementation(project(":android:app-locale"))
 
     implementation(libs.kotlinx.coroutines.android)

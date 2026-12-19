@@ -215,4 +215,7 @@
     <string name="ai_details">AI details</string>
     <string name="ai_controls">Controls</string>
     <string name="ai_collapse">Hide</string>
+    <string name="photo_task">Assistant task · %1$s</string>
+    <string name="cancel_task">Cancel task</string>
+    <string name="take_task">Take next task</string>
 </resources>

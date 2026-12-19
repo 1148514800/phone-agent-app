@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -146,6 +147,8 @@ fun CameraScreen(
     onAiIntentChange: (String) -> Unit = {},
     onStartAiAnalysis: () -> Unit = {},
     onCancelAiAnalysis: () -> Unit = {},
+    onCancelTask: () -> Unit = {},
+    onTakeTask: () -> Unit = {},
     onUndoAi: () -> Unit = {},
     onConfirmApplyStaleAi: () -> Unit = {},
     onDismissAiStatus: () -> Unit = {},
@@ -565,6 +568,19 @@ fun CameraScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (!typing && (uiState.taskId != null || uiState.queuedTask)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        uiState.taskId?.let { id ->
+                            Text(stringResource(R.string.photo_task, id.take(8)), color = Color.White,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        }
+                        val active = uiState.taskId != null
+                        TextButton(onClick = if (active) onCancelTask else onTakeTask,
+                            enabled = !uiState.isCapturing && (active || !ai.isInFlight)) {
+                            Text(stringResource(if (active) R.string.cancel_task else R.string.take_task))
+                        }
+                    }
+                }
                 if ((!resultVisible || panel == AiPanel.CONTROLS) && uiState.hasCameraPermission &&
                     uiState.previewState != CameraPreviewState.NO_CAMERA) {
                     AiPhotographyInputBar(
@@ -678,6 +694,7 @@ fun CameraScreen(
                         ai.isInFlight -> Color(0xFF81D4FA)
                         else -> Color.White
                     }
+                    val shutterLabel = stringResource(R.string.action_shutter)
                     val canCapture = uiState.hasCameraPermission &&
                         uiState.previewState == CameraPreviewState.PREVIEWING &&
                         !uiState.isCapturing
@@ -692,6 +709,7 @@ fun CameraScreen(
                                 shape = CircleShape
                             )
                             .clickable(enabled = canCapture, onClick = onCapture)
+                            .semantics { contentDescription = shutterLabel }
                             .testTag("btn_shutter")
                     ) {
                         if (uiState.isCapturing) {

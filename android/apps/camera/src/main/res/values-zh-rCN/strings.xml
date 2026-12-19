@@ -215,4 +215,7 @@
     <string name="ai_details">AI 详情</string>
     <string name="ai_controls">调参</string>
     <string name="ai_collapse">收起</string>
+    <string name="photo_task">助手任务 · %1$s</string>
+    <string name="cancel_task">取消任务</string>
+    <string name="take_task">接手下一任务</string>
 </resources>

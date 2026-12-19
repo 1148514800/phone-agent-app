@@ -328,3 +328,9 @@ Entry Criteria:
 - Built and tested with PAOS JVM regression, the isolated Android emulator and Xiaomi 15 Pro Camera2 using a simulated strategy. A real cloud model processed synthetic charts only. The provisional 768 px default had a median of 2396 ms across three chart requests.
 - **PENDING** Six matched AUTO/AI photo pairs, subjective evaluation and live camera-to-hardware cloud latency. Scope ends at 0.4.
 - [Implementation and verification](AI_CAMERA_0_4_REPORT.md) · [Latency](AI_CAMERA_0_4_LATENCY.md) · [Photo evaluation](AI_CAMERA_0_4_PHOTO_EVALUATION.md)
+
+## PAOS AI Camera 0.5 (`v0.5.0`, code 6) — Phone Agent handoff
+
+- Added five discovered AAP tools, explicit read/write grants, transactional replay, a persistent queue and a bilingual foreground handoff. Camera keeps its own model settings and requires user actions for upload and capture.
+- Verified emulator Camera2 JPEG storage, task metadata and authorized Notes round-trip with deterministic model responses. Xiaomi 15 Pro passed foreground discovery, task preparation, handoff, lookup and cancellation after warming the apps.
+- **PENDING** Unassisted HyperOS cold start, live model planning, real-scene shutter and Notes workflow on the phone. See [scope and limitations](AI_CAMERA_0_5_REPORT.md).

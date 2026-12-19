@@ -15,7 +15,7 @@ import com.paos.camera.scanner.AndroidCameraCharacteristicsProvider
 import com.paos.camera.scanner.CameraCharacteristicsProvider
 
 /**
- * Independent PAOS AI Camera Application (com.paos.camera, v0.4.0).
+ * Independent PAOS AI Camera Application (com.paos.camera, v0.5.0).
  * Holds replaceable camera and cloud AI dependencies so Android Instrumented Tests can inject
  * deterministic Fakes or loopback HTTP providers without touching real hardware or user credentials.
  */
@@ -31,11 +31,14 @@ class CameraApplication : Application() {
         AiCameraModelConfigStore(this)
     }
 
+    val tasks by lazy { com.paos.camera.agent.CameraTasks(this) }
+
     private val defaultController: Camera2Controller by lazy {
         Camera2Controller(
             characteristicsProvider = AndroidCameraCharacteristicsProvider(this),
             backend = RealCamera2Backend(this),
             photoSaver = MediaStorePhotoSaver(this),
+            tasks = tasks,
             aiModelConfigRepository = defaultModelConfigStore,
             multimodalProvider = OpenAiMultimodalPhotographyProvider(allowLoopbackHttp = false)
         )

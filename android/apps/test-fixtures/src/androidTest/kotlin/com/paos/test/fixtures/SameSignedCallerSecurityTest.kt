@@ -29,11 +29,16 @@ import org.junit.runner.RunWith
 class SameSignedCallerSecurityTest {
 
     @Test
-    fun sameSignedNonGatewayAppIsRejectedByNotesAgentService() = runBlocking {
+    fun sameSignedNonGatewayAppIsRejectedByNotesAgentService() = reject("notes", "Notes", "create")
+
+    @Test
+    fun sameSignedNonGatewayAppIsRejectedByCameraAgentService() = reject("camera", "Camera", "prepare")
+
+    private fun reject(app: String, service: String, action: String) = runBlocking {
         val context: Context = ApplicationProvider.getApplicationContext()
         val transport = BinderAapTransport(
             context = context,
-            componentName = ComponentName("com.paos.notes", "com.paos.notes.agent.NotesAgentService"),
+            componentName = ComponentName("com.paos.$app", "com.paos.$app.agent.${service}AgentService"),
             pinnedCertSha256 = BuildConfig.PAOS_CERT_SHA256.takeIf { it.isNotBlank() }
         )
         try {
@@ -42,21 +47,22 @@ class SameSignedCallerSecurityTest {
                 method = "tools/call",
                 params = buildJsonObject {
                     put("protocolVersion", "0.1")
-                    put("name", "notes.create")
+                    put("name", "$app.$action")
                     put("idempotencyKey", "attack-idem-0001")
                     put("arguments", buildJsonObject {
-                        put("title", "Bypass Attempt")
-                        put("content", "Should be rejected even with same signing key")
+                        if (app == "camera") put("intent", "test") else {
+                            put("title", "Bypass Attempt")
+                            put("content", "Should be rejected even with same signing key")
+                        }
                     })
                 }
             )
-            // Even if the rogue same-signed caller self-claims notes.write & notes.read,
-            // NotesAgentService MUST reject it because package != com.paos.phoneagent!
+            // Self-declared grants cannot replace the verified Gateway package identity.
             val rawResp = transport.sendRaw(
                 requestJson = req,
                 caller = CallerContext(
                     callerId = "forged-gateway",
-                    grantedPermissions = setOf("notes.write", "notes.read")
+                    grantedPermissions = setOf("$app.write", "$app.read")
                 )
             )
             val env = AapCodec.parseResponse(rawResp)

@@ -3,6 +3,13 @@ package com.paos.camera
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import com.paos.camera.agent.CameraTasks
+import com.paos.protocol.CallerContext
+import com.paos.protocol.CanonicalJson
+import com.paos.protocol.ToolExecutionContext
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -1508,8 +1515,10 @@ class CameraAppInstrumentedTest {
             CloudModelConfig("https://api.example.com/v1", "vision-v1", 20, true),
             initialApiKey = "sk-test-cancel-key"
         )
+        val db = "cancel-test-" + System.nanoTime()
+        val store = CameraTasks(context, db)
         val controller = Camera2Controller(
-            fakeCharacteristicsProvider(), backend, saver,
+            fakeCharacteristicsProvider(), backend, saver, tasks = store,
             aiModelConfigRepository = cfgStore,
             multimodalProvider = fakeProvider
         ).apply { setRequiresSurfaceTextureForTests(false) }
@@ -1528,6 +1537,27 @@ class CameraAppInstrumentedTest {
             Thread.sleep(200L)
             assertEquals("Cancelled AI must NEVER mutate shootingMode", ShootingMode.AUTO, controller.uiState.value.controlState.shootingMode)
 
+            // AAP cancellation must abort only the analysis attached to this task.
+            val caller = CallerContext("fixture", setOf("camera.write"))
+            fun write(name: String, k: String, v: String) = runBlocking {
+                val args = buildJsonObject { put(k, v) }
+                store.write(ToolExecutionContext(caller, name, args, name, CanonicalJson.sha256Hex(args)))
+            }
+            write("camera.prepare", "intent", "night lights")
+            controller.takeNextTask()
+            composeRule.waitUntil(5000) { controller.uiState.value.taskId != null }
+            assertEquals("night lights", controller.uiState.value.aiAnalysis.userIntent)
+            val task = controller.uiState.value.taskId!!
+            entered.set(CountDownLatch(1))
+            release.set(CountDownLatch(1))
+            observedCancelled.set(false)
+            controller.startAiSceneAnalysis()
+            assertTrue(entered.get().await(3, TimeUnit.SECONDS))
+            write("camera.cancel_task", "taskId", task)
+            assertTrue(observedCancelled.get())
+            assertEquals(null, controller.uiState.value.taskId)
+            assertEquals("", controller.uiState.value.aiAnalysis.userIntent)
+
             // 2. Background ON_STOP cancels in-flight AI and blocks late auto-apply
             entered.set(CountDownLatch(1))
             release.set(CountDownLatch(1))
@@ -1542,6 +1572,8 @@ class CameraAppInstrumentedTest {
         } finally {
             release.get().countDown()
             controller.shutdown()
+            store.close()
+            context.deleteDatabase(db)
         }
     }
 

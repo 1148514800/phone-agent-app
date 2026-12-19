@@ -222,6 +222,8 @@ class MainActivity : AppCompatActivity() {
                         onAiIntentChange = controller::updateAiUserIntent,
                         onStartAiAnalysis = controller::startAiSceneAnalysis,
                         onCancelAiAnalysis = controller::cancelAiSceneAnalysis,
+                        onCancelTask = controller::cancelCurrentTask,
+                        onTakeTask = { controller.takeNextTask() },
                         onUndoAi = controller::undoLastAiAdjustment,
                         onConfirmApplyStaleAi = controller::confirmApplyStaleAiStrategy,
                         onDismissAiStatus = controller::dismissAiResult,
