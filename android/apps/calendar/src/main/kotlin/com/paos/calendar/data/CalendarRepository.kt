@@ -14,8 +14,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import java.util.UUID
 
 data class IdempotentWriteResult(
@@ -48,6 +53,36 @@ class CalendarRepository(private val database: CalendarDatabase) {
     private val eventDao = database.eventDao()
     private val idempotencyDao = database.idempotencyDao()
     private val writeMutex = Mutex()
+
+    fun observeCount(): Flow<Int> = eventDao.observeCount()
+
+    fun observeEvent(id: String): Flow<CalendarEventEntity?> = eventDao.observeEvent(id)
+
+    // Every insert and update passes validateEventInterval. The maximum duration
+    // lets SQLite seek into the start-time index instead of scanning the entire past.
+    private val maxDurationMs = Duration.ofDays(CalendarTimeUtils.MAX_EVENT_DURATION_DAYS).toMillis()
+
+    fun observeDay(date: LocalDate, zone: ZoneId): Flow<List<CalendarEventEntity>> {
+        val start = date.startMs(zone)
+        return eventDao.observeDay(start - maxDurationMs, start, date.plusDays(1).startMs(zone))
+    }
+
+    // Use local midnights, including 23/25-hour days. Only the grid needs dots.
+    fun observeMarkedDates(first: LocalDate, last: LocalDate, zone: ZoneId): Flow<Set<LocalDate>> {
+        val start = first.startMs(zone)
+        val end = last.plusDays(1).startMs(zone)
+        return eventDao.observeSpans(start - maxDurationMs, start, end).map { spans ->
+            buildSet {
+                for (span in spans) {
+                    addAll(CalendarTimeUtils.spannedLocalDates(
+                        maxOf(start, span.startEpochMs), minOf(end, span.endEpochMs), zone
+                    ))
+                }
+            }
+        }.flowOn(Dispatchers.Default)
+    }
+
+    private fun LocalDate.startMs(zone: ZoneId) = atStartOfDay(zone).toInstant().toEpochMilli()
 
     fun observeAllEvents(): Flow<List<CalendarEventEntity>> = eventDao.observeAll()
 

@@ -8,7 +8,7 @@
     <string name="notes_cd_create">新建笔记</string>
     <string name="notes_cd_back">返回</string>
     <string name="notes_empty_title">暂无笔记</string>
-    <string name="notes_empty_hint">点击右下角 + 手动新建笔记，或通过手机 Agent 调用 notes.create 创建。</string>
+    <string name="notes_empty_hint">点“新建笔记”，留住这一刻的灵感。</string>
     <string name="notes_detail_title">笔记详情</string>
     <string name="notes_detail_id_format">编号：%1$s</string>
     <string name="notes_detail_created_format">创建时间：%1$s</string>

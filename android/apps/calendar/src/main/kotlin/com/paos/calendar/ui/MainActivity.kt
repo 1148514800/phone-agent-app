@@ -43,7 +43,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,12 +56,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.lightColorScheme
+import com.paos.locale.PaosDesign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -76,6 +77,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -107,22 +111,12 @@ import java.time.format.FormatStyle
 import java.time.format.TextStyle
 import java.util.Locale
 
-private val CalendarColorScheme = lightColorScheme(
-    primary = Color(0xFF0F766E),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFCCFBF1),
-    onPrimaryContainer = Color(0xFF134E4A),
-    secondary = Color(0xFF1D4ED8),
-    surface = Color(0xFFF6FAF9),
-    surfaceVariant = Color(0xFFE6F0EE)
-)
-
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as CalendarApplication
         setContent {
-            MaterialTheme(colorScheme = CalendarColorScheme) {
+            PaosDesign {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                     CalendarHomeScreen(repository = app.repository)
                 }
@@ -134,7 +128,7 @@ class MainActivity : AppCompatActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalendarHomeScreen(repository: CalendarRepository) {
-    val events by repository.observeAllEvents().collectAsState(initial = emptyList())
+    val eventCount by remember(repository) { repository.observeCount() }.collectAsState(initial = 0)
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val locale: Locale = remember(configuration) {
@@ -165,21 +159,20 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
     val selectedDate = remember(selectedDateIso) { LocalDate.parse(selectedDateIso) }
     val displayedMonth = remember(displayedMonthIso) { YearMonth.parse(displayedMonthIso) }
 
-    // Map every event onto every local date it touches (including cross-midnight events)
-    val eventsByDate: Map<LocalDate, List<CalendarEventEntity>> = remember(events, deviceZone) {
-        val map = LinkedHashMap<LocalDate, MutableList<CalendarEventEntity>>()
-        for (ev in events) {
-            val spanned = CalendarTimeUtils.spannedLocalDates(ev.startEpochMs, ev.endEpochMs, deviceZone)
-            for (d in spanned) {
-                map.getOrPut(d) { mutableListOf() }.add(ev)
-            }
-        }
-        map
+    val weeks = remember(displayedMonth) { buildMonthGridWeeks(displayedMonth) }
+    val markedDates = key(displayedMonth, deviceZone) {
+        remember(repository) {
+            repository.observeMarkedDates(weeks.first().first(), weeks.last().last(), deviceZone)
+        }.collectAsState(initial = emptySet()).value
     }
-
-    val selectedDayEvents = eventsByDate[selectedDate].orEmpty()
-    val activeDetailEvent = remember(detailEventId, events) {
-        detailEventId?.let { id -> events.firstOrNull { it.eventId == id } }
+    val selectedDayEvents = key(selectedDate, deviceZone) {
+        remember(repository) { repository.observeDay(selectedDate, deviceZone) }
+            .collectAsState(initial = emptyList()).value
+    }
+    val activeDetailEvent = detailEventId?.let { id ->
+        key(id) {
+            remember(repository) { repository.observeEvent(id) }.collectAsState(initial = null).value
+        }
     }
 
     Scaffold(
@@ -193,7 +186,7 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                             modifier = Modifier.testTag("txt_calendar_title")
                         )
                         Text(
-                            text = pluralStringResource(R.plurals.calendar_subtitle_count, events.size, events.size),
+                            text = pluralStringResource(R.plurals.calendar_subtitle_count, eventCount, eventCount),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("txt_calendar_subtitle")
@@ -225,16 +218,16 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
+            ExtendedFloatingActionButton(
                 onClick = {
                     editorMode = EventEditorState.forNewEvent(selectedDate, deviceZone)
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("fab_new_event")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.calendar_cd_new_event))
-            }
+                modifier = Modifier.testTag("fab_new_event"),
+                icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                text = { Text(stringResource(R.string.calendar_cd_new_event)) }
+            )
         }
     ) { innerPadding ->
         LazyColumn(
@@ -252,7 +245,8 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                     displayedMonth = displayedMonth,
                     selectedDate = selectedDate,
                     today = today,
-                    eventsByDate = eventsByDate,
+                    weeks = weeks,
+                    markedDates = markedDates,
                     locale = locale,
                     onPrevMonth = { displayedMonthIso = displayedMonth.minusMonths(1).toString() },
                     onNextMonth = { displayedMonthIso = displayedMonth.plusMonths(1).toString() },
@@ -293,7 +287,7 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth().testTag("card_empty_day"),
-                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)
                     ) {
                         Text(
                             text = stringResource(R.string.calendar_selected_day_empty),
@@ -364,7 +358,7 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                             pendingDeleteEvent = null
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C)),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("btn_confirm_delete_event")
                 ) {
                     Text(stringResource(R.string.calendar_btn_delete))
@@ -412,13 +406,13 @@ private fun MonthCalendarCard(
     displayedMonth: YearMonth,
     selectedDate: LocalDate,
     today: LocalDate,
-    eventsByDate: Map<LocalDate, List<CalendarEventEntity>>,
+    weeks: List<List<LocalDate>>,
+    markedDates: Set<LocalDate>,
     locale: Locale,
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onSelectDate: (LocalDate) -> Unit
 ) {
-    val weeks = remember(displayedMonth) { buildMonthGridWeeks(displayedMonth) }
     val weekdays = remember {
         listOf(
             DayOfWeek.MONDAY,
@@ -433,8 +427,8 @@ private fun MonthCalendarCard(
 
     Card(
         modifier = Modifier.fillMaxWidth().testTag("card_month_grid"),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -490,7 +484,7 @@ private fun MonthCalendarCard(
                         val inCurrentMonth = YearMonth.from(date) == displayedMonth
                         val isToday = date == today
                         val isSelected = date == selectedDate
-                        val hasEvents = !eventsByDate[date].isNullOrEmpty()
+                        val hasEvents = date in markedDates
 
                         val bgColor = when {
                             isSelected -> MaterialTheme.colorScheme.primary
@@ -500,13 +494,18 @@ private fun MonthCalendarCard(
                         val textColor = when {
                             isSelected -> MaterialTheme.colorScheme.onPrimary
                             isToday -> MaterialTheme.colorScheme.onPrimaryContainer
-                            inCurrentMonth -> Color(0xFF0F172A)
-                            else -> Color(0xFF94A3B8)
+                            inCurrentMonth -> MaterialTheme.colorScheme.onSurface
+                            else -> MaterialTheme.colorScheme.outline
                         }
 
+                        val dateDescription = remember(date, locale) { formatLocalizedFullDate(date, locale) }
                         Column(
                             modifier = Modifier
                                 .weight(1f)
+                                .semantics {
+                                    selected = isSelected
+                                    contentDescription = dateDescription
+                                }
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { onSelectDate(date) }
                                 .padding(vertical = 4.dp)
@@ -516,7 +515,7 @@ private fun MonthCalendarCard(
                             Box(
                                 modifier = Modifier
                                     .size(32.dp)
-                                    .clip(CircleShape)
+                                    .clip(RoundedCornerShape(11.dp))
                                     .background(bgColor),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -587,8 +586,8 @@ private fun CalendarEventCard(
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .testTag("card_event_${event.eventId}"),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
@@ -608,18 +607,18 @@ private fun CalendarEventCard(
                     Spacer(Modifier.width(6.dp))
                     BadgeChip(
                         text = stringResource(R.string.calendar_badge_cross_day),
-                        bg = Color(0xFFFEF3C7),
-                        fg = Color(0xFF92400E)
+                        bg = MaterialTheme.colorScheme.tertiaryContainer,
+                        fg = MaterialTheme.colorScheme.onTertiaryContainer
                     )
                 }
                 IconButton(
                     onClick = onRequestDelete,
-                    modifier = Modifier.size(32.dp).testTag("btn_delete_event_${event.eventId}")
+                    modifier = Modifier.size(48.dp).testTag("btn_delete_event_${event.eventId}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = stringResource(R.string.calendar_cd_delete_event),
-                        tint = Color(0xFFB91C1C),
+                        tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -644,8 +643,8 @@ private fun CalendarEventCard(
                 if (event.timeZone != deviceZone.id) {
                     BadgeChip(
                         text = stringResource(R.string.calendar_badge_timezone, event.timeZone),
-                        bg = Color(0xFFE0E7FF),
-                        fg = Color(0xFF1E3A8A)
+                        bg = MaterialTheme.colorScheme.primaryContainer,
+                        fg = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
@@ -761,7 +760,7 @@ private fun EventDetailDialog(
                     onClick = onRequestDelete,
                     modifier = Modifier.testTag("btn_detail_delete_event")
                 ) {
-                    Text(stringResource(R.string.calendar_btn_delete), color = Color(0xFFB91C1C))
+                    Text(stringResource(R.string.calendar_btn_delete), color = MaterialTheme.colorScheme.error)
                 }
                 Button(
                     onClick = onEdit,
@@ -1115,8 +1114,8 @@ private fun EventEditorDialog(
                 if (detectedConflicts.isNotEmpty()) {
                     Card(
                         modifier = Modifier.fillMaxWidth().testTag("card_conflict_warning"),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7ED)),
-                        border = BorderStroke(1.dp, Color(0xFFFDBA74))
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary)
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
@@ -1129,20 +1128,20 @@ private fun EventEditorDialog(
                                 Icon(
                                     Icons.Default.WarningAmber,
                                     contentDescription = null,
-                                    tint = Color(0xFFC2410C),
+                                    tint = MaterialTheme.colorScheme.tertiary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
                                     text = stringResource(R.string.calendar_conflict_warning_title),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF9A3412)
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
                                 )
                             }
                             Text(
                                 text = stringResource(R.string.calendar_conflict_warning_body),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF9A3412)
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
                             detectedConflicts.take(3).forEach { conflict ->
                                 val cStart = Instant.ofEpochMilli(conflict.startEpochMs).atZone(initialState.zoneId)
@@ -1156,7 +1155,7 @@ private fun EventEditorDialog(
                                     text = stringResource(R.string.calendar_conflict_item_format, conflict.title, rangeStr),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
-                                    color = Color(0xFF7C2D12)
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
                                 )
                             }
                         }
@@ -1169,7 +1168,7 @@ private fun EventEditorDialog(
                 Button(
                     onClick = { submit(allowOverlap = true) },
                     enabled = !saving,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC2410C)),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
                     modifier = Modifier.testTag("btn_allow_overlap_save")
                 ) {
                     Text(stringResource(R.string.calendar_btn_save_allow_overlap))

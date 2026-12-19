@@ -21,7 +21,7 @@
         <item quantity="other">已配对 %1$d 台设备</item>
     </plurals>
     <string name="topbar_subtitle_devices_format">%1$s • 服务%2$s</string>
-    <string name="topbar_subtitle_settings">语言、模型 API、隐私与高级诊断</string>
+    <string name="topbar_subtitle_settings">语言、外观、AI 与隐私</string>
     <string name="cd_new_chat">新建聊天</string>
     <string name="cd_rescan_apps">重新扫描应用</string>
     <string name="cd_back">返回</string>
@@ -81,11 +81,11 @@
     <string name="device_type_mac">Mac 桌面端</string>
 
     <!-- Chat Screen -->
-    <string name="chat_banner_configure_model">请先前往“设置”配置云端模型 API 后再开始对话。</string>
+    <string name="chat_banner_configure_model">要和 AI 聊天，先在设置中选择模型。</string>
     <string name="chat_banner_cloud_notice">聊天消息将发送至 %1$s（%2$s），本地应用数据默认禁止上传云端。</string>
-    <string name="chat_welcome_title">PAOS 个人助手</string>
+    <string name="chat_welcome_title">今天想做点什么？</string>
     <string name="chat_welcome_body">你可以直接提问，或让我协同操作已授权的 PAOS 应用（如笔记、待办）与已配对设备。所有写入操作均须先经你明确确认。</string>
-    <string name="chat_input_placeholder">向 PAOS 助手提问…</string>
+    <string name="chat_input_placeholder">问个问题，或说说要做的事…</string>
     <string name="chat_tool_section_header">工具调用（本地网关已校验）</string>
     <string name="chat_pending_write_warning">执行结果未知（%1$s • key=%2$s）。为避免重复写入，新的写入操作已暂停，请先处理。</string>
     <string name="chat_btn_safe_retry">安全重试</string>
@@ -585,11 +585,11 @@
     <string name="routing_mode_local_readonly_note">提示：端侧本地模型当前仅支持经过验证的只读工具调用；写操作需经用户审批并使用具备相应能力的模型执行。</string>
 
     <!-- Chat Home Dashboard -->
-    <string name="home_status_line">状态：%1$s · 模式：%2$s</string>
+    <string name="home_status_line">%1$s  ·  %2$s</string>
     <string name="home_cd_refresh">刷新首页摘要</string>
     <string name="home_no_apps_chip">发现可用应用</string>
     <string name="home_chip_configure_model">配置 AI 模型</string>
-    <string name="home_card_todos_title">今日待办</string>
+    <string name="home_card_todos_title">待办清单</string>
     <string name="home_card_todos_empty">当前没有待完成事项。</string>
     <string name="home_card_todos_count">%1$d 项待完成</string>
     <string name="home_card_calendar_title">今日日程</string>
@@ -598,21 +598,21 @@
     <string name="home_card_notes_title">最近笔记</string>
     <string name="home_card_notes_empty">暂无笔记。</string>
     <string name="home_card_notes_count">共 %1$d 篇</string>
-    <string name="home_card_loading">正在通过 AAP 读取…</string>
-    <string name="home_card_not_installed">应用未安装或未连接。</string>
-    <string name="home_card_permission_needed">尚未授予该应用的只读权限。</string>
+    <string name="home_card_loading">正在读取…</string>
+    <string name="home_card_not_installed">还没连接，去应用页检查一下。</string>
+    <string name="home_card_permission_needed">允许读取后，这里就会显示摘要。</string>
     <string name="home_card_unavailable">暂时无法读取。</string>
     <string name="home_btn_authorize">去授权</string>
-    <string name="home_examples_title">试试这样问 PAOS</string>
+    <string name="home_examples_title">点选填入，确认后再发送</string>
     <string name="home_example_prompt_todo">我还有哪些未完成的待办事项？</string>
-    <string name="home_example_prompt_calendar">我今天下午有什么安排吗？</string>
+    <string name="home_example_prompt_calendar">我今天有哪些日程？</string>
     <string name="home_example_prompt_notes">查看我最近的笔记</string>
     <string name="home_example_prompt_summary">总结一下我今天的待办和日程</string>
     <string name="chat_btn_safe_retry_read">安全重试</string>
 
     <!-- Apps Center & Detail -->
     <string name="apps_center_overview_title">已连接 %1$d 个应用 · 共 %2$d 项能力</string>
-    <string name="apps_center_overview_hint">PAOS 会自动发现本机已安装且通过签名校验的 AAP 能力应用。</string>
+    <string name="apps_center_overview_hint">点开应用，分别设置查看、修改和上传权限。</string>
     <string name="apps_card_meta_summary">只读 %1$d · 写入 %2$d · %3$s · 调用 %4$d 次</string>
     <string name="apps_auth_full">已完整授权</string>
     <string name="apps_auth_partial">部分授权</string>
@@ -684,22 +684,22 @@
     <string name="perm_center_btn_purge_legacy">清理已失效的旧授权</string>
 
     <!-- First-Launch Onboarding -->
-    <string name="onboarding_title">PAOS 初始引导（%1$d/%2$d）</string>
+    <string name="onboarding_title">快速设置  %1$d / %2$d</string>
     <string name="onboarding_btn_skip">跳过</string>
     <string name="onboarding_btn_back">上一步</string>
     <string name="onboarding_btn_next">下一步</string>
     <string name="onboarding_btn_enter_chat">进入 PAOS</string>
     <string name="onboarding_btn_configure_model_now">前往配置 AI 模型</string>
-    <string name="onboarding_step1_title">选择应用语言</string>
-    <string name="onboarding_step1_desc">你可以随时在设置中切换跟随系统、简体中文或 English。</string>
-    <string name="onboarding_step2_title">欢迎使用 PAOS</string>
-    <string name="onboarding_step2_desc">隐私优先的手机个人智能体系统：各业务应用独立运行，通过显式授权开放能力。</string>
-    <string name="onboarding_feature_apps">• 自动发现独立安装的笔记、待办、日历及未来更多 AAP 应用。</string>
-    <string name="onboarding_feature_hybrid">• 支持端侧本地模型、云端大模型与确定性本地规则协同。</string>
-    <string name="onboarding_feature_security">• 所有写操作均需人工确认，云端数据传输按应用和供应商独立授权。</string>
+    <string name="onboarding_step1_title">你想用哪种语言？</string>
+    <string name="onboarding_step1_desc">随时可以在设置中更改。</string>
+    <string name="onboarding_step2_title">让 PAOS 帮你打理日常</string>
+    <string name="onboarding_step2_desc">试着问“今天有什么安排？”或“帮我记一条笔记”。</string>
+    <string name="onboarding_feature_apps">• 连接手机上的笔记、待办和日历。</string>
+    <string name="onboarding_feature_hybrid">• 可以在手机上运行模型，也可以连接云端服务。</string>
+    <string name="onboarding_feature_security">• 默认会在修改数据前询问你。哪些应用可以把数据发给哪家云服务，由你决定。</string>
     <string name="onboarding_default_deny_note">隐私承诺：完成引导不会默认扩大任何应用权限、云端传输、记忆或远程设备授权。</string>
-    <string name="onboarding_step3_title">发现已安装的业务应用</string>
-    <string name="onboarding_step3_desc">PAOS 正在扫描手机上已安装并通过签名校验的 AAP 应用。</string>
+    <string name="onboarding_step3_title">连接手机上的应用</string>
+    <string name="onboarding_step3_desc">这里只列出已通过身份验证的兼容应用。</string>
     <string name="onboarding_apps_empty">暂未检测到已安装的 PAOS 应用。请先安装笔记、待办或日历应用后点击重新扫描。</string>
     <string name="onboarding_step4_title">选择 AI 运行方式（可选）</string>
     <string name="onboarding_step4_desc">你可以先跳过模型配置，稍后随时在设置中导入本地模型或配置云端 API。</string>
@@ -713,9 +713,9 @@
     <string name="onboarding_summary_model_local">端侧本地模型已就绪。</string>
     <string name="onboarding_summary_model_cloud">云端模型已配置就绪。</string>
     <string name="onboarding_summary_model_later">暂未配置 AI 模型——你可以随时在「设置」中导入本地模型或填写云端 API Key。</string>
-    <string name="home_onboarding_card_title">首次使用引导</string>
-    <string name="home_onboarding_card_desc">快速选择语言、查看已安装的 PAOS 业务应用，并按需选择本地或云端 AI 模式（可随时跳过）。</string>
-    <string name="home_onboarding_btn_start">开始引导</string>
+    <string name="home_onboarding_card_title">第一次用 PAOS？</string>
+    <string name="home_onboarding_card_desc">选好语言、连接应用，模型可以稍后设置。</string>
+    <string name="home_onboarding_btn_start">带我了解</string>
     <string name="settings_credential_uncertain_warning">云端凭证持久化失败，当前状态不确定，已自动禁用云端访问以保障安全。请重新输入 API Key 并保存以恢复。</string>
 
     <!-- Collapsible Categories, Dedicated Delete Permissions & Simple Mode -->
@@ -860,4 +860,9 @@
     <string name="session_notice_checkpoint_save_failed">任务检查点保存失败。为防止重复写入，后续步骤已安全暂停。</string>
     <string name="session_notice_checkpoint_unavailable">该任务检查点已被删除、脱敏清理或不再可用。</string>
     <string name="session_notice_checkpoint_resume_blocked">恢复任务被安全校验拦截（%1$s），请核对授权或重新发起任务。</string>
+    <string name="shortcut_todos">查看待办</string>
+    <string name="shortcut_calendar">今天的日程</string>
+    <string name="shortcut_notes">最近笔记</string>
+    <string name="shortcut_summary">总结今天</string>
+    <string name="home_connect_hint">连接应用，在这里查看待办、日程和笔记。</string>
 </resources>

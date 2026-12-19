@@ -283,7 +283,7 @@ private fun ShutterControls(
         )
     }
 
-    if (!supported || expRange == null) {
+    if (!supported) {
         Text(stringResource(R.string.pro_unsupported_on_lens), color = Color(0xFFEF9A9A), style = MaterialTheme.typography.bodySmall)
         return
     }
@@ -342,7 +342,7 @@ private fun IsoControls(
         )
     }
 
-    if (!supported || isoRange == null) {
+    if (!supported) {
         Text(stringResource(R.string.pro_unsupported_on_lens), color = Color(0xFFEF9A9A), style = MaterialTheme.typography.bodySmall)
         return
     }
@@ -391,7 +391,7 @@ private fun FocusControls(
         lockTag = "btn_focus_lock"
     )
 
-    if (!supported || bounds == null) {
+    if (!supported) {
         Text(
             text = stringResource(R.string.pro_fixed_focus_hint),
             color = Color(0xFFEF9A9A),

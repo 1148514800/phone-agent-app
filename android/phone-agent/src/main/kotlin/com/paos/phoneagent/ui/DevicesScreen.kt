@@ -47,7 +47,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -151,7 +150,7 @@ fun DevicesTabScreen(
                         Box(
                             modifier = Modifier
                                 .background(
-                                    if (serverRunning) Color(0xFFDCFCE7) else Color(0xFFF1F5F9),
+                                    if (serverRunning) paosSuccessContainerColor() else paosSubtleContainerColor(),
                                     RoundedCornerShape(8.dp)
                                 )
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -160,7 +159,7 @@ fun DevicesTabScreen(
                                 text = stringResource(if (serverRunning) R.string.devices_server_on else R.string.devices_server_off),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (serverRunning) Color(0xFF15803D) else Color(0xFF475569)
+                                color = if (serverRunning) paosSuccessContentColor() else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -269,12 +268,12 @@ fun DevicesTabScreen(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF6FF))
+                    colors = CardDefaults.cardColors(containerColor = paosInfoContainerColor())
                 ) {
                     Text(
                         text = statusBanner!!,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF1E40AF),
+                        color = paosInfoContentColor(),
                         modifier = Modifier.padding(12.dp)
                     )
                 }
@@ -378,13 +377,13 @@ fun DevicesTabScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF0F172A), RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.onSurface, RoundedCornerShape(6.dp))
                             .horizontalScroll(rememberScrollState())
                             .padding(8.dp)
                     ) {
                         Text(
                             bundleJson,
-                            color = Color(0xFFE2E8F0),
+                            color = paosSubtleContainerColor(),
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.labelSmall
                         )
@@ -464,7 +463,7 @@ fun DevicesTabScreen(
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.bodySmall
                         )
-                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))) {
+                        Card(colors = CardDefaults.cardColors(containerColor = paosWarningContainerColor())) {
                             Text(
                                 text = stringResource(
                                     R.string.devices_pair_sha256_box,
@@ -472,7 +471,7 @@ fun DevicesTabScreen(
                                 ),
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF92400E),
+                                color = paosWarningContentColor(),
                                 modifier = Modifier.padding(10.dp)
                             )
                         }
@@ -549,9 +548,9 @@ private fun PairedDeviceCard(
 ) {
     val providerFp = modelState.config?.computeFingerprint()
     val statusColor = when {
-        remoteSnapshot?.reachable == true || connectionStatus == "ONLINE" -> Color(0xFF15803D)
-        connectionStatus == "OFFLINE" -> Color(0xFFB45309)
-        else -> Color(0xFF1D4ED8)
+        remoteSnapshot?.reachable == true || connectionStatus == "ONLINE" -> paosSuccessContentColor()
+        connectionStatus == "OFFLINE" -> paosWarningContentColor()
+        else -> paosInfoContentColor()
     }
 
     Card(
@@ -631,7 +630,7 @@ private fun PairedDeviceCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFFF8FAFC), RoundedCornerShape(8.dp))
+                            .background(paosSubtleContainerColor(), RoundedCornerShape(8.dp))
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -697,7 +696,7 @@ private fun PairedDeviceCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFFF8FAFC), RoundedCornerShape(8.dp))
+                        .background(paosSubtleContainerColor(), RoundedCornerShape(8.dp))
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -827,7 +826,7 @@ private fun PairedDeviceCard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 OutlinedButton(
                     onClick = onUnpair,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB91C1C)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = paosDangerContentColor()),
                     modifier = Modifier.testTag("btn_unpair_${peer.deviceId}")
                 ) {
                     Icon(Icons.Default.DeleteForever, contentDescription = null)

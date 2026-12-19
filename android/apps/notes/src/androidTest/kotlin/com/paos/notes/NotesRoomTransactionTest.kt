@@ -1,6 +1,9 @@
 package com.paos.notes
 
+import android.content.Context
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import java.util.UUID
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.paos.notes.agent.NotesToolsFactory
 import com.paos.notes.data.NotesDatabase
@@ -10,6 +13,7 @@ import com.paos.protocol.AapErrorType
 import com.paos.protocol.CallerContext
 import com.paos.protocol.InMemoryAapTransport
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -29,6 +33,47 @@ class NotesRoomTransactionTest {
 
     private lateinit var db: NotesDatabase
     private lateinit var repository: NotesRepository
+
+    @Test
+    fun previewsAreBoundedWhileDetailsRetainFullText() = runBlocking {
+        val body = "笔记".repeat(200)
+        val note = repository.createNoteManual("Preview", body)
+        assertEquals(body.take(160), repository.observePreviews().first().single().preview)
+        assertEquals(body, repository.observeNote(note.noteId).first()?.content)
+        repository.deleteNoteManual(note.noteId)
+        assertTrue(repository.observePreviews().first().isEmpty())
+        assertEquals(null, repository.observeNote(note.noteId).first())
+    }
+
+    @Test
+    fun versionOneUpgradeKeepsNotesAndWriteReceipts() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "migration-${UUID.randomUUID()}.db"
+        try {
+            context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { old ->
+                old.execSQL("""CREATE TABLE notes (
+                    noteId TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL,
+                    createdAtEpochMs INTEGER NOT NULL, createdAtIso TEXT NOT NULL, updatedAtIso TEXT NOT NULL)""")
+                old.execSQL("""CREATE TABLE idempotency_records (
+                    callerId TEXT NOT NULL, toolName TEXT NOT NULL, idempotencyKey TEXT NOT NULL,
+                    requestHash TEXT NOT NULL, responseJson TEXT NOT NULL, createdAtEpochMs INTEGER NOT NULL,
+                    PRIMARY KEY(callerId, toolName, idempotencyKey))""")
+                old.execSQL("INSERT INTO notes VALUES ('n', 'title', 'full text', 1, 'a', 'b')")
+                old.execSQL("INSERT INTO idempotency_records VALUES ('c', 't', 'k', 'h', '{}', 1)")
+                old.version = 1
+            }
+            val upgraded = Room.databaseBuilder(context, NotesDatabase::class.java, name)
+                .addMigrations(NotesDatabase.MIGRATION_1_2).build()
+            try {
+                assertEquals("full text", upgraded.noteDao().getById("n")?.content)
+                assertEquals("h", upgraded.idempotencyDao().find("c", "t", "k")?.requestHash)
+            } finally {
+                upgraded.close()
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
 
     @Before
     fun setUp() {

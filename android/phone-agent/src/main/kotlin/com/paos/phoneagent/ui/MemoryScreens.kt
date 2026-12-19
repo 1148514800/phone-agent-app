@@ -56,7 +56,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -186,12 +185,12 @@ fun MemoryManagementScreen(
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth().testTag("card_memory_error"),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2))
+                        colors = CardDefaults.cardColors(containerColor = paosDangerContainerColor())
                     ) {
                         Text(
                             text = actionError ?: cryptoError.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF991B1B),
+                            color = paosDangerContentColor(),
                             modifier = Modifier.padding(12.dp)
                         )
                     }
@@ -242,7 +241,7 @@ fun MemoryManagementScreen(
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth().testTag("card_memory_empty"),
-                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                        colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
                     ) {
                         Column(
                             modifier = Modifier.padding(18.dp),
@@ -594,7 +593,7 @@ private fun MemoryEditorDialog(
                 Text(
                     text = stringResource(R.string.memory_secret_policy_note),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF92400E)
+                    color = paosWarningContentColor()
                 )
             }
         },
@@ -768,7 +767,7 @@ private fun MemoryDetailDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(
                     onClick = onDelete,
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFB91C1C)),
+                    colors = ButtonDefaults.textButtonColors(contentColor = paosDangerContentColor()),
                     modifier = Modifier.testTag("btn_memory_delete")
                 ) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -798,7 +797,7 @@ fun UsedMemoriesInlineCard(
         modifier = Modifier
             .fillMaxWidth(0.92f)
             .padding(bottom = 4.dp)
-            .background(Color(0xFFF0FDF4), RoundedCornerShape(10.dp))
+            .background(paosSuccessContainerColor(), RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag("card_used_memories"),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -815,7 +814,7 @@ fun UsedMemoriesInlineCard(
                 Icon(
                     Icons.Default.Bookmark,
                     contentDescription = null,
-                    tint = Color(0xFF15803D),
+                    tint = paosSuccessContentColor(),
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
@@ -826,13 +825,13 @@ fun UsedMemoriesInlineCard(
                     },
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF166534)
+                    color = paosSuccessContentColor()
                 )
             }
             Icon(
                 imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                 contentDescription = null,
-                tint = Color(0xFF15803D),
+                tint = paosSuccessContentColor(),
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -842,7 +841,7 @@ fun UsedMemoriesInlineCard(
                 Text(
                     text = if (simpleMode) "• ${ref.subject}" else "• [${ref.category}] ${ref.subject} (r${ref.revision})",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF14532D)
+                    color = paosSuccessContentColor()
                 )
             }
         }
@@ -888,7 +887,7 @@ fun MemoryCandidateConfirmDialog(
                 )
                 if (topConflict != null) {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7)),
+                        colors = CardDefaults.cardColors(containerColor = paosWarningContainerColor()),
                         modifier = Modifier.fillMaxWidth().testTag("card_memory_conflict")
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -896,7 +895,7 @@ fun MemoryCandidateConfirmDialog(
                                 text = stringResource(R.string.memory_conflict_banner_title),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF92400E)
+                                color = paosWarningContentColor()
                             )
                             Text(
                                 text = stringResource(
@@ -906,7 +905,7 @@ fun MemoryCandidateConfirmDialog(
                                     topConflict.existingMemory.content
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF78350F)
+                                color = paosWarningContentColor()
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1015,7 +1014,7 @@ fun MemoryCloudEgressDialog(
                 )
                 pending.memories.forEach { mem ->
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC)),
+                        colors = CardDefaults.cardColors(containerColor = paosSubtleContainerColor()),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(8.dp)) {

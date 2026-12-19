@@ -27,7 +27,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -101,7 +100,7 @@ fun CollapsibleToolStepsCard(
                 text = headerText,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF1E3A8A),
+                color = paosInfoContentColor(),
                 modifier = Modifier.weight(1f)
             )
             Icon(
@@ -109,7 +108,7 @@ fun CollapsibleToolStepsCard(
                 contentDescription = stringResource(
                     if (expanded) R.string.chat_tools_collapse else R.string.chat_tools_expand
                 ),
-                tint = Color(0xFF1E3A8A),
+                tint = paosInfoContentColor(),
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -164,7 +163,7 @@ private fun ToolStepRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFFF1F5F9), RoundedCornerShape(8.dp))
+            .background(paosSubtleContainerColor(), RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -193,14 +192,15 @@ private fun ToolStepRow(
     }
 }
 
+@Composable
 private fun statusBadgeColor(status: String, outcomeUncertain: Boolean, cloudEgressBlocked: Boolean): Color = when {
-    outcomeUncertain || status == "OUTCOME_UNKNOWN" || status == "TIMEOUT_OUTCOME_UNKNOWN" -> Color(0xFFC2410C)
-    status == "BUSINESS_REJECTED" -> Color(0xFFB45309)
-    status == "SUCCESS_EGRESS_DENIED" -> Color(0xFF15803D)
-    cloudEgressBlocked || status == "CLOUD_EGRESS_DENIED" -> Color(0xFFB45309)
-    status == "SUCCESS" || status == "REPLAYED" -> Color(0xFF15803D)
-    status in setOf("PREPARED", "WAITING_APPROVAL", "EXECUTING", "WAITING_EGRESS") -> Color(0xFF1D4ED8)
-    else -> Color(0xFFB91C1C)
+    outcomeUncertain || status == "OUTCOME_UNKNOWN" || status == "TIMEOUT_OUTCOME_UNKNOWN" -> paosWarningContentColor()
+    status == "BUSINESS_REJECTED" -> paosWarningContentColor()
+    status == "SUCCESS_EGRESS_DENIED" -> paosSuccessContentColor()
+    cloudEgressBlocked || status == "CLOUD_EGRESS_DENIED" -> paosWarningContentColor()
+    status == "SUCCESS" || status == "REPLAYED" -> paosSuccessContentColor()
+    status in setOf("PREPARED", "WAITING_APPROVAL", "EXECUTING", "WAITING_EGRESS") -> paosInfoContentColor()
+    else -> paosDangerContentColor()
 }
 
 @Composable
@@ -273,7 +273,7 @@ fun ChatHistoryDialog(
                                     }
                                     .testTag("item_conv_${conv.conversationId}"),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isSelected) Color(0xFFDBEAFE) else Color(0xFFF8FAFC)
+                                containerColor = if (isSelected) paosInfoContainerColor() else paosSubtleContainerColor()
                             )
                         ) {
                             Row(
@@ -318,7 +318,7 @@ fun ChatHistoryDialog(
                                     Icon(
                                         Icons.Default.Delete,
                                         contentDescription = stringResource(R.string.cd_delete_conversation),
-                                        tint = Color(0xFFB91C1C),
+                                        tint = paosDangerContentColor(),
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -338,7 +338,7 @@ fun ChatHistoryDialog(
             if (conversations.isNotEmpty()) {
                 TextButton(
                     onClick = { showClearConfirm = true },
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFB91C1C)),
+                    colors = ButtonDefaults.textButtonColors(contentColor = paosDangerContentColor()),
                     modifier = Modifier.testTag("btn_history_clear_all")
                 ) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -397,7 +397,7 @@ fun ChatHistoryDialog(
                         showClearConfirm = false
                         onDismiss()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C)),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
                     modifier = Modifier.testTag("btn_confirm_clear_history")
                 ) {
                     Text(stringResource(R.string.history_btn_delete))

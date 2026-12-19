@@ -47,22 +47,22 @@ class DeterministicLocalMemoryRetriever : MemoryRetriever {
 
         val boundedLimit = maxResults.coerceIn(1, MemoryRetriever.HARD_MAX_RESULTS)
         val queryTokens = tokenize(cleanQuery)
-        if (queryTokens.allTokens.isEmpty()) return emptyList()
+        if (queryTokens.strongTokens.isEmpty() && queryTokens.cjkChars.isEmpty()) return emptyList()
 
-        val scored = mutableListOf<RetrievedMemory>()
+        val queryLower = cleanQuery.lowercase()
+        val scored = ArrayList<RetrievedMemory>(boundedLimit)
         for (entry in candidates) {
             if (!entry.isActiveAt(nowEpochMs)) continue
             if (categoryFilter != null && entry.category != categoryFilter) continue
 
             val subjectTokens = tokenize(entry.subject)
-            val tagTokens = tokenize(entry.tags.joinToString(" "))
+            val tagTokens = if (entry.tags.isEmpty()) EMPTY_TOKENS else tokenize(entry.tags.joinToString(" "))
             val contentTokens = tokenize(entry.content)
 
             var score = 0.0
             val matched = LinkedHashSet<String>()
 
             // Direct phrase containment bonuses (case-insensitive)
-            val queryLower = cleanQuery.lowercase()
             val subjectLower = entry.subject.trim().lowercase()
             if (subjectLower.length >= 2 && (queryLower.contains(subjectLower) || subjectLower.contains(queryLower))) {
                 score += 6.0
@@ -120,22 +120,16 @@ class DeterministicLocalMemoryRetriever : MemoryRetriever {
             val ageDays = ((nowEpochMs - entry.updatedAtEpochMs).coerceAtLeast(0L)) / 86_400_000.0
             val recencyBoost = 0.5 / (1.0 + min(ageDays, 365.0) / 30.0)
 
-            scored.add(
-                RetrievedMemory(
-                    entry = entry,
-                    score = score + recencyBoost,
-                    matchedTerms = matched
-                )
-            )
+            // The result limit is at most eight. Insert after ties to preserve stable ordering.
+            val hit = RetrievedMemory(entry = entry, score = score + recencyBoost, matchedTerms = matched)
+            if (scored.size == boundedLimit) {
+                if (RANKING.compare(hit, scored.last()) >= 0) continue
+                scored.removeAt(scored.lastIndex)
+            }
+            val index = scored.indexOfFirst { RANKING.compare(hit, it) < 0 }
+            scored.add(if (index < 0) scored.size else index, hit)
         }
-
         return scored
-            .sortedWith(
-                compareByDescending<RetrievedMemory> { it.score }
-                    .thenByDescending { it.entry.updatedAtEpochMs }
-                    .thenBy { it.entry.memoryId }
-            )
-            .take(boundedLimit)
     }
 
     internal data class TokenBag(
@@ -146,6 +140,11 @@ class DeterministicLocalMemoryRetriever : MemoryRetriever {
     }
 
     companion object {
+        private val EMPTY_TOKENS = TokenBag(emptySet(), emptySet())
+        private val RANKING = compareByDescending<RetrievedMemory> { it.score }
+            .thenByDescending { it.entry.updatedAtEpochMs }
+            .thenBy { it.entry.memoryId }
+
         private const val MIN_RELEVANCE_SCORE = 1.1
 
         private val EN_STOP_WORDS = setOf(
@@ -188,16 +187,15 @@ class DeterministicLocalMemoryRetriever : MemoryRetriever {
 
             for (m in HAN_RUN_REGEX.findAll(text)) {
                 val run = m.value
-                val meaningfulChars = run.map { it.toString() }.filter { it !in ZH_STOP_CHARS }
-                cjkChars.addAll(meaningfulChars)
-                if (run.length >= 2) {
-                    // Add all contiguous 2-char bigrams (skipping pure stop-word pairs)
-                    for (i in 0 until run.length - 1) {
-                        val bi = run.substring(i, i + 2)
-                        if (bi[0].toString() !in ZH_STOP_CHARS || bi[1].toString() !in ZH_STOP_CHARS) {
-                            strong.add(bi)
-                        }
-                    }
+                var previousMeaningful = false
+                for (i in run.indices) {
+                    val ch = run[i].toString()
+                    val meaningful = ch !in ZH_STOP_CHARS
+                    if (meaningful) cjkChars.add(ch)
+                    if (i > 0 && (meaningful || previousMeaningful)) strong.add(run.substring(i - 1, i + 1))
+                    previousMeaningful = meaningful
+                }
+                if (run.length >= 3) {
                     // Add 3-char trigrams for richer Chinese compound nouns
                     for (i in 0 until run.length - 2) {
                         strong.add(run.substring(i, i + 3))

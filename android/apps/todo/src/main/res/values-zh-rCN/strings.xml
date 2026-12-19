@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PAOS 待办</string>
-    <string name="todo_subtitle">离线私密存储 • AAP v0.1 (paos.todo)</string>
+    <string name="todo_subtitle">保存在这台设备上</string>
     <string name="todo_cd_new">新建待办</string>
     <string name="todo_cd_completed">已完成</string>
     <string name="todo_cd_mark_complete">标记为已完成</string>
@@ -11,7 +11,7 @@
     <string name="todo_filter_all">全部 (%1$d)</string>
     <string name="todo_filter_pending">待完成 (%1$d)</string>
     <string name="todo_filter_completed">已完成 (%1$d)</string>
-    <string name="todo_empty_all">暂无待办事项。\n点击右下角 + 添加待办，或授权手机 Agent 自动创建。</string>
+    <string name="todo_empty_all">从一件小事开始吧。\n点“新建待办”添加第一项。</string>
     <string name="todo_empty_filtered">当前筛选条件下暂无待办。</string>
     <string name="todo_priority_low">低</string>
     <string name="todo_priority_normal">普通</string>

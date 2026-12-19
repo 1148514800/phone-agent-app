@@ -107,7 +107,7 @@ class NetworkCoreTest {
     }
 
     @Test
-    fun `file identity and file stores persist with 0600 permissions`() {
+    fun `file identity and file stores persist across reopen`() {
         val tempDir = Files.createTempDirectory("paos-net-test-").toFile()
         try {
             val idDir = tempDir.resolve("identity")
@@ -116,11 +116,6 @@ class NetworkCoreTest {
             assertEquals(km1.identity.deviceId, km2.identity.deviceId)
             assertEquals(km1.identity.certSha256, km2.identity.certSha256)
 
-            val p12Perms = PosixFilePermissions.toString(Files.getPosixFilePermissions(idDir.resolve("device-keystore.p12").toPath()))
-            val passPerms = PosixFilePermissions.toString(Files.getPosixFilePermissions(idDir.resolve("keystore.pass").toPath()))
-            assertEquals("rw-------", p12Perms)
-            assertEquals("rw-------", passPerms)
-
             val trustFile = tempDir.resolve("pairing/trusted.json")
             val trust1 = FileDeviceTrustStore(trustFile)
             val peer = DeviceCertificateGenerator.createEphemeralIdentity("phone-9", "Phone", DeviceType.ANDROID_PHONE)
@@ -128,7 +123,23 @@ class NetworkCoreTest {
             trust1.pairPeer(peer)
             val trust2 = FileDeviceTrustStore(trustFile)
             assertNotNull(trust2.findByDeviceId("phone-9"))
-            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(trustFile.toPath())))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `private identity and trust files use 0600 on POSIX file systems`() {
+        val tempDir = Files.createTempDirectory("paos-mode-test-").toFile()
+        try {
+            org.junit.Assume.assumeTrue(Files.getFileStore(tempDir.toPath()).supportsFileAttributeView("posix"))
+            val idDir = tempDir.resolve("identity")
+            val identity = DeviceCertificateGenerator.loadOrCreateFileIdentity(idDir, "Mac Dev", DeviceType.MAC_DESKTOP)
+            val trustFile = tempDir.resolve("pairing/trusted.json")
+            FileDeviceTrustStore(trustFile).pairPeer(identity.toPairingBundle("https://127.0.0.1:9443").toTrustedPeer())
+            for (file in listOf(idDir.resolve("device-keystore.p12"), idDir.resolve("keystore.pass"), trustFile)) {
+                assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file.toPath())))
+            }
         } finally {
             tempDir.deleteRecursively()
         }

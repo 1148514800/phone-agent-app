@@ -16,8 +16,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import com.paos.locale.PaosDesign
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -64,7 +63,7 @@ class MainActivity : AppCompatActivity() {
         val app = application as CameraApplication
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            PaosDesign(dark = true) {
                 val controller = app.cameraController
                 val uiState by controller.uiState.collectAsState()
                 val lifecycleOwner = LocalLifecycleOwner.current
@@ -280,10 +279,6 @@ class MainActivity : AppCompatActivity() {
         ) != PackageManager.PERMISSION_GRANTED
     }
 
-    @Suppress("DEPRECATION")
-    private fun currentDisplayRotation(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        display?.rotation ?: Surface.ROTATION_0
-    } else {
-        windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
-    }
+    private fun currentDisplayRotation(): Int =
+        window.decorView.display?.rotation ?: Surface.ROTATION_0
 }

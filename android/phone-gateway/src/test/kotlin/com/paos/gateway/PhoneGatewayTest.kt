@@ -33,6 +33,27 @@ import org.junit.Test
 
 class PhoneGatewayTest {
 
+    @Test
+    fun concurrentDashboardCallsKeepEveryHistoryEntry() {
+        val store = InMemoryCallHistoryStore(maxEntries = 100)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val jobs = (1..100).map { id ->
+                pool.submit {
+                    store.record(CallHistoryEntry(
+                        id.toString(), "2026-01-01T00:00:00Z", "paos.notes", "notes.list",
+                        success = true, durationMs = 1
+                    ))
+                }
+            }
+            jobs.forEach { it.get() }
+            assertEquals(100, store.history.value.distinctBy { it.id }.size)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+
     private fun endpointFor(
         pkg: String,
         cert: String,

@@ -10,6 +10,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.selected
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -1112,8 +1114,9 @@ private fun ModeTogglePill(
 ) {
     Surface(
         color = if (selected) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(24.dp),
         modifier = Modifier
+            .semantics { this.selected = selected }
             .clickable(onClick = onClick)
             .testTag(tag)
     ) {
@@ -1122,7 +1125,7 @@ private fun ModeTogglePill(
             color = if (selected) Color.Black else Color.White,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
         )
     }
 }
@@ -1133,16 +1136,23 @@ private fun RecentPhotoThumbnail(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    var bitmap by remember(photo?.uriString) { mutableStateOf<ImageBitmap?>(null) }
+    val thumbnailPx = with(LocalDensity.current) { 54.dp.roundToPx() }
+    var bitmap by remember(photo?.uriString, thumbnailPx) { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(photo?.uriString) {
+    LaunchedEffect(photo?.uriString, thumbnailPx) {
         bitmap = if (photo == null) {
             null
         } else {
             withContext(Dispatchers.IO) {
                 runCatching {
                     val uri = Uri.parse(photo.uriString)
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                    // The capture result already contains the JPEG dimensions.
+                    val shortEdge = minOf(photo.width, photo.height)
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = if (shortEdge > 0) {
+                            Integer.highestOneBit((shortEdge / thumbnailPx).coerceAtLeast(1))
+                        } else 8
+                    }
                     context.contentResolver.openInputStream(uri)?.use { stream ->
                         BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
                     }
@@ -1195,22 +1205,22 @@ private fun PermissionOverlayCard(
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            color = Color(0xFF1A1C1E),
-            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.extraLarge,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("card_camera_permission")
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.CameraAlt,
                     contentDescription = null,
-                    tint = Color(0xFF90CAF9),
-                    modifier = Modifier.size(40.dp)
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(52.dp)
                 )
                 Text(
                     text = stringResource(R.string.perm_camera_title),
@@ -1289,7 +1299,7 @@ private fun ErrorOverlayCard(
                 .testTag("card_camera_error")
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {

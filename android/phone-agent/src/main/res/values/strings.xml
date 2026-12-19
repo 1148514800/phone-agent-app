@@ -23,7 +23,7 @@
         <item quantity="other">%1$d paired devices</item>
     </plurals>
     <string name="topbar_subtitle_devices_format">%1$s • Server %2$s</string>
-    <string name="topbar_subtitle_settings">Language, Model API, Privacy &amp; Diagnostics</string>
+    <string name="topbar_subtitle_settings">Language, appearance, AI and privacy</string>
     <string name="cd_new_chat">New Chat</string>
     <string name="cd_rescan_apps">Rescan Apps</string>
     <string name="cd_back">Back</string>
@@ -83,11 +83,11 @@
     <string name="device_type_mac">Mac Desktop</string>
 
     <!-- Chat Screen -->
-    <string name="chat_banner_configure_model">Configure a cloud Model API in Settings to start chatting.</string>
+    <string name="chat_banner_configure_model">Choose a model in Settings to chat with AI.</string>
     <string name="chat_banner_cloud_notice">Chat messages are sent to %1$s (%2$s). Local app data upload is disabled by default.</string>
-    <string name="chat_welcome_title">PAOS Personal Agent</string>
+    <string name="chat_welcome_title">What’s on your mind?</string>
     <string name="chat_welcome_body">Ask a general question or ask me to work with your connected PAOS apps (such as Notes and Todo) and paired devices. Write actions always require your explicit confirmation first.</string>
-    <string name="chat_input_placeholder">Ask PAOS Agent…</string>
+    <string name="chat_input_placeholder">Ask a question or describe a task…</string>
     <string name="chat_tool_section_header">Tool Call (Verified by Local Gateway)</string>
     <string name="chat_pending_write_warning">Outcome Unknown (%1$s • key=%2$s). New writes are paused until resolved to prevent duplicate execution.</string>
     <string name="chat_btn_safe_retry">Safe Retry</string>
@@ -588,11 +588,11 @@
     <string name="routing_mode_local_readonly_note">Note: The on-device model currently supports verified read-only tool calls. Write actions require user approval with a capable model.</string>
 
     <!-- Chat Home Dashboard -->
-    <string name="home_status_line">Status: %1$s · Mode: %2$s</string>
+    <string name="home_status_line">%1$s  ·  %2$s</string>
     <string name="home_cd_refresh">Refresh home summaries</string>
     <string name="home_no_apps_chip">Discover APPs</string>
     <string name="home_chip_configure_model">Configure AI Model</string>
-    <string name="home_card_todos_title">Today\'s Todos</string>
+    <string name="home_card_todos_title">Open tasks</string>
     <string name="home_card_todos_empty">No pending todos right now.</string>
     <string name="home_card_todos_count">%1$d pending</string>
     <string name="home_card_calendar_title">Today\'s Schedule</string>
@@ -601,21 +601,21 @@
     <string name="home_card_notes_title">Recent Notes</string>
     <string name="home_card_notes_empty">No notes yet.</string>
     <string name="home_card_notes_count">%1$d total</string>
-    <string name="home_card_loading">Loading via AAP…</string>
-    <string name="home_card_not_installed">APP not installed or disconnected.</string>
-    <string name="home_card_permission_needed">Read permission not granted yet.</string>
+    <string name="home_card_loading">Loading…</string>
+    <string name="home_card_not_installed">Not connected. Check your apps.</string>
+    <string name="home_card_permission_needed">Allow read access to see a preview.</string>
     <string name="home_card_unavailable">Temporarily unavailable.</string>
     <string name="home_btn_authorize">Authorize</string>
-    <string name="home_examples_title">Try asking PAOS</string>
+    <string name="home_examples_title">Pick a suggestion, then edit or send</string>
     <string name="home_example_prompt_todo">What pending todos do I have?</string>
-    <string name="home_example_prompt_calendar">What is on my schedule this afternoon?</string>
+    <string name="home_example_prompt_calendar">What is on my calendar today?</string>
     <string name="home_example_prompt_notes">List my recent notes</string>
     <string name="home_example_prompt_summary">Summarize my todos and schedule today</string>
     <string name="chat_btn_safe_retry_read">Safe Retry</string>
 
     <!-- Apps Center & Detail -->
     <string name="apps_center_overview_title">%1$d connected APPs · %2$d capabilities</string>
-    <string name="apps_center_overview_hint">PAOS dynamically discovers any signed AAP-compatible APP installed on this device.</string>
+    <string name="apps_center_overview_hint">Open an app to manage read, write and cloud access.</string>
     <string name="apps_card_meta_summary">%1$d read · %2$d write · %3$s · %4$d calls</string>
     <string name="apps_auth_full">Authorized</string>
     <string name="apps_auth_partial">Partially Authorized</string>
@@ -687,22 +687,22 @@
     <string name="perm_center_btn_purge_legacy">Clean Invalidated Legacy Grants</string>
 
     <!-- First-Launch Onboarding -->
-    <string name="onboarding_title">PAOS Setup (%1$d/%2$d)</string>
+    <string name="onboarding_title">Quick setup  %1$d / %2$d</string>
     <string name="onboarding_btn_skip">Skip</string>
     <string name="onboarding_btn_back">Back</string>
     <string name="onboarding_btn_next">Next</string>
     <string name="onboarding_btn_enter_chat">Enter PAOS</string>
     <string name="onboarding_btn_configure_model_now">Configure AI Model Now</string>
-    <string name="onboarding_step1_title">Choose Your Language</string>
-    <string name="onboarding_step1_desc">You can switch between Follow System, English, and Simplified Chinese at any time.</string>
-    <string name="onboarding_step2_title">Welcome to PAOS</string>
-    <string name="onboarding_step2_desc">A privacy-first Personal Agent OS where standalone APPs expose capabilities through explicit permissions.</string>
-    <string name="onboarding_feature_apps">• Connects independently installed Notes, Todo, Calendar, and future AAP APPs.</string>
-    <string name="onboarding_feature_hybrid">• Supports On-Device AI, Cloud AI, and Deterministic Local Rules.</string>
-    <string name="onboarding_feature_security">• Every write action requires approval; cloud data egress is opt-in per APP and provider.</string>
+    <string name="onboarding_step1_title">Choose your language</string>
+    <string name="onboarding_step1_desc">You can change this in Settings anytime.</string>
+    <string name="onboarding_step2_title">Meet your assistant</string>
+    <string name="onboarding_step2_desc">Try asking about your day or saving a note.</string>
+    <string name="onboarding_feature_apps">• Connect Notes, Todo and Calendar on this phone.</string>
+    <string name="onboarding_feature_hybrid">• Run AI on your phone or connect a cloud service.</string>
+    <string name="onboarding_feature_security">• By default, PAOS asks before making changes. You choose which apps can share data with each cloud service.</string>
     <string name="onboarding_default_deny_note">Privacy Guarantee: Completing setup never grants default APP, cloud egress, memory, or remote device permissions.</string>
-    <string name="onboarding_step3_title">Discover Installed APPs</string>
-    <string name="onboarding_step3_desc">PAOS scans for verified AAP APPs installed on your phone.</string>
+    <string name="onboarding_step3_title">Connect your apps</string>
+    <string name="onboarding_step3_desc">Only verified compatible apps appear here.</string>
     <string name="onboarding_apps_empty">No PAOS APPs detected yet. Install Notes, Todo, or Calendar and tap Rescan.</string>
     <string name="onboarding_step4_title">Choose AI Mode (Optional)</string>
     <string name="onboarding_step4_desc">You can skip model setup for now and configure a local or cloud model later in Settings.</string>
@@ -716,9 +716,9 @@
     <string name="onboarding_summary_model_local">On-device local model is ready.</string>
     <string name="onboarding_summary_model_cloud">Cloud model is configured.</string>
     <string name="onboarding_summary_model_later">No AI model configured yet — you can import a local model or add a cloud API key anytime in Settings.</string>
-    <string name="home_onboarding_card_title">First-Time Setup Guide</string>
-    <string name="home_onboarding_card_desc">Set your language, check installed PAOS APPs, and optionally choose Local or Cloud AI mode. You can skip anytime.</string>
-    <string name="home_onboarding_btn_start">Start Setup</string>
+    <string name="home_onboarding_card_title">New to PAOS?</string>
+    <string name="home_onboarding_card_desc">Choose a language and connect apps. AI setup is optional.</string>
+    <string name="home_onboarding_btn_start">Show me around</string>
     <string name="settings_credential_uncertain_warning">Cloud credential persistence failed and state is uncertain. Cloud access has been disabled for safety — please re-enter your API Key and save again to restore.</string>
 
     <!-- Collapsible Categories, Dedicated Delete Permissions & Simple Mode -->
@@ -863,4 +863,9 @@
     <string name="session_notice_checkpoint_save_failed">Could not safely save task checkpoint. Remaining write steps were paused to prevent duplicate operations.</string>
     <string name="session_notice_checkpoint_unavailable">This saved task checkpoint was deleted, redacted, or is no longer available.</string>
     <string name="session_notice_checkpoint_resume_blocked">Task resume was blocked by safety verification (%1$s). Review permissions or start a fresh task.</string>
+    <string name="shortcut_todos">Open tasks</string>
+    <string name="shortcut_calendar">My calendar</string>
+    <string name="shortcut_notes">Recent notes</string>
+    <string name="shortcut_summary">Daily recap</string>
+    <string name="home_connect_hint">Connect apps to preview your day here.</string>
 </resources>

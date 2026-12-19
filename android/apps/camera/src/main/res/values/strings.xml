@@ -15,7 +15,7 @@
 
     <!-- Permission & status states -->
     <string name="perm_camera_title">Camera Access Required</string>
-    <string name="perm_camera_rationale">PAOS AI Camera uses Android Camera2 locally for live preview, JPEG capture, and hardware diagnostics. Images are ONLY sent to your configured cloud AI endpoint when you explicitly tap AI Analyze.</string>
+    <string name="perm_camera_rationale">Allow camera access to preview and take photos. Only tapping AI analysis sends a single frame to your configured cloud model.</string>
     <string name="perm_camera_grant_btn">Grant Camera Permission</string>
     <string name="perm_camera_denied_hint">Camera permission was denied. Grant permission in system settings or tap below to retry.</string>
     <string name="perm_open_settings">Open App Settings</string>
@@ -41,7 +41,7 @@
     <string name="lens_unknown">Camera</string>
     <string name="camera_id_badge">ID %1$s</string>
     <string name="camera_header_summary">%1$s (ID %2$s) • %3$s</string>
-    <string name="auto_3a_badge">Auto 3A (v0.1)</string>
+    <string name="auto_3a_badge">Auto settings</string>
 
     <!-- Capture metadata dialog -->
     <string name="capture_detail_title">Last Captured Photo</string>

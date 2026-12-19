@@ -9,7 +9,7 @@
     <string name="notes_cd_create">Create Note</string>
     <string name="notes_cd_back">Back</string>
     <string name="notes_empty_title">No notes yet</string>
-    <string name="notes_empty_hint">Tap + to create a note manually, or invoke notes.create from Phone Agent.</string>
+    <string name="notes_empty_hint">Tap + to save an idea, a list or a moment from today.</string>
     <string name="notes_detail_title">Note Details</string>
     <string name="notes_detail_id_format">ID: %1$s</string>
     <string name="notes_detail_created_format">Created: %1$s</string>

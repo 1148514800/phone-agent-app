@@ -35,6 +35,10 @@ class NotesRepository(private val database: NotesDatabase) {
     private val noteDao = database.noteDao()
     private val idempotencyDao = database.idempotencyDao()
 
+    fun observePreviews(): Flow<List<NotePreview>> = noteDao.observePreviews()
+
+    fun observeNote(noteId: String): Flow<NoteEntity?> = noteDao.observeNote(noteId)
+
     fun observeAllNotes(): Flow<List<NoteEntity>> = noteDao.observeAll()
 
     suspend fun createNoteManual(title: String, content: String): NoteEntity {

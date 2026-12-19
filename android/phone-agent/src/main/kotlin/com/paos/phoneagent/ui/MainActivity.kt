@@ -3,6 +3,7 @@ package com.paos.phoneagent.ui
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
@@ -78,10 +79,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -116,14 +115,11 @@ import com.paos.agent.core.ModelErrorType
 import com.paos.agent.core.ModelRequestOrigin
 import com.paos.agent.core.ModelRoutingMode
 import com.paos.agent.core.RunState
-import com.paos.agent.core.ToolExecutionRecord
 import com.paos.gateway.AndroidDeviceIdentityStore
 import com.paos.gateway.AppConnectionStatus
 import com.paos.gateway.DiscoveredApp
 import com.paos.gateway.PhoneGateway
 import com.paos.gateway.PhoneNetworkServer
-import com.paos.gateway.RejectedEndpoint
-import com.paos.gateway.TrustedAppIdentity
 import com.paos.locale.AppLocaleManager
 import com.paos.locale.LanguageSelectorRadioGroup
 import com.paos.memory.MemoryLifecycleManager
@@ -294,8 +290,10 @@ private fun PhoneAgentAppRoot(
         proactiveTasks.isNotEmpty() ||
         memoryEntries.isNotEmpty() ||
         conversations.isNotEmpty()
-    if (!onboardingCompleted && hasExistingUserState) {
-        onboardingStore.autoCompleteIfUpgradedUser(true)
+    LaunchedEffect(onboardingStore, onboardingCompleted, hasExistingUserState) {
+        if (!onboardingCompleted && hasExistingUserState) {
+            withContext(Dispatchers.IO) { onboardingStore.autoCompleteIfUpgradedUser(true) }
+        }
     }
 
     // 5 Official 1st-Level Tabs (Phase 3.8 Section 4): 0=Chat, 1=Apps, 2=Tasks, 3=Memory, 4=Settings
@@ -344,6 +342,20 @@ private fun PhoneAgentAppRoot(
     }
 
     val selectedDetailApp = detailAppId?.let { id -> apps.firstOrNull { it.appId == id } }
+
+    BackHandler(
+        enabled = forceShowOnboarding || showDebugConsole || showPermissionCenter ||
+            showDevicesScreen || selectedDetailApp != null || selectedTab != 0
+    ) {
+        when {
+            forceShowOnboarding -> forceShowOnboarding = false
+            showDebugConsole -> showDebugConsole = false
+            showPermissionCenter -> showPermissionCenter = false
+            showDevicesScreen -> showDevicesScreen = false
+            selectedDetailApp != null -> detailAppId = null
+            else -> selectedTab = 0
+        }
+    }
 
     if (forceShowOnboarding) {
         OnboardingScreen(
@@ -448,7 +460,9 @@ private fun PhoneAgentAppRoot(
             app = selectedDetailApp,
             appGrants = grants[selectedDetailApp.identity.grantScopeKey].orEmpty(),
             egressGrants = egressGrants,
-            recentCalls = callHistory.filter { it.appId == selectedDetailApp.appId },
+            recentCalls = remember(callHistory, selectedDetailApp.appId) {
+                callHistory.filter { it.appId == selectedDetailApp.appId }
+            },
             modelState = modelState,
             onRescan = { triggerRescan() },
             onBack = { detailAppId = null }
@@ -517,6 +531,8 @@ private fun PhoneAgentAppRoot(
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.testTag("txt_topbar_subtitle")
                                 )
                             }
@@ -581,7 +597,7 @@ private fun PhoneAgentAppRoot(
                 )
             },
             bottomBar = {
-                NavigationBar {
+                NavigationBar(containerColor = paosCardContainerColor(), tonalElevation = 0.dp) {
                     NavigationBarItem(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
@@ -763,7 +779,7 @@ private fun PhoneAgentAppRoot(
                 Text(
                     titleText,
                     fontWeight = FontWeight.Bold,
-                    color = if (isDestructive) Color(0xFFB91C1C) else MaterialTheme.colorScheme.onSurface
+                    color = if (isDestructive) paosDangerContentColor() else MaterialTheme.colorScheme.onSurface
                 )
             },
             text = {
@@ -781,7 +797,7 @@ private fun PhoneAgentAppRoot(
                         Text(
                             stringResource(R.string.approval_caller_label, callerDisplay),
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF1E3A8A)
+                            color = paosInfoContentColor()
                         )
                         Text(
                             stringResource(R.string.approval_target_label, req.trustRef.displayOrigin(req.aapToolName)),
@@ -799,13 +815,13 @@ private fun PhoneAgentAppRoot(
                             stringResource(R.string.approval_risk_write, req.trustRef.appName)
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isDestructive) Color(0xFFB91C1C) else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isDestructive) paosDangerContentColor() else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (isRemote) {
                         Text(
                             text = stringResource(R.string.approval_remote_notice),
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF92400E)
+                            color = paosWarningContentColor()
                         )
                     }
                     if (simpleMode) {
@@ -823,7 +839,7 @@ private fun PhoneAgentAppRoot(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFFF1F5F9), RoundedCornerShape(6.dp))
+                                .background(paosSubtleContainerColor(), RoundedCornerShape(6.dp))
                                 .padding(8.dp)
                         ) {
                             Text(argsPretty, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
@@ -879,7 +895,7 @@ private fun PhoneAgentAppRoot(
                             LocalizedStatusFormatter.dataClassificationLabel(req.classification)
                         ),
                         fontWeight = FontWeight.SemiBold,
-                        color = if (req.classification == DataClassification.SENSITIVE) Color(0xFFB91C1C) else MaterialTheme.colorScheme.onSurface
+                        color = if (req.classification == DataClassification.SENSITIVE) paosDangerContentColor() else MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         stringResource(R.string.cross_egress_fields_label, req.outputFieldKeys.joinToString()),
@@ -890,7 +906,7 @@ private fun PhoneAgentAppRoot(
                             stringResource(R.string.cross_egress_sensitive_warning),
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFB91C1C)
+                            color = paosDangerContentColor()
                         )
                     }
                     Text(
@@ -1016,7 +1032,7 @@ private fun ChatHomeTab(
                 } else {
                     Card(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
+                        colors = CardDefaults.cardColors(containerColor = paosWarningContainerColor())
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -1026,7 +1042,7 @@ private fun ChatHomeTab(
                             Text(
                                 text = stringResource(R.string.chat_banner_local_missing),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF92400E),
+                                color = paosWarningContentColor(),
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(onClick = onOpenSettings, modifier = Modifier.testTag("btn_chat_go_settings")) {
@@ -1036,10 +1052,13 @@ private fun ChatHomeTab(
                     }
                 }
             }
+            !modelState.isReady && !simpleMode && messages.isEmpty() && !localModelStatus.isInstalled -> {
+                // The home header includes the setup action when no model is available.
+            }
             !modelState.isReady -> {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
+                    colors = CardDefaults.cardColors(containerColor = paosWarningContainerColor())
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -1049,7 +1068,7 @@ private fun ChatHomeTab(
                         Text(
                             text = stringResource(R.string.chat_banner_configure_model),
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF92400E),
+                            color = paosWarningContentColor(),
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = onOpenSettings, modifier = Modifier.testTag("btn_chat_go_settings")) {
@@ -1216,7 +1235,7 @@ private fun ChatHomeTab(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFFDBEAFE))
+                    .background(paosInfoContainerColor())
                     .padding(horizontal = 14.dp, vertical = 6.dp)
                     .testTag("banner_chat_bg_task"),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1225,7 +1244,7 @@ private fun ChatHomeTab(
                 Text(
                     text = stringResource(R.string.chat_banner_bg_task_running, activeBg.label),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF1E3A8A),
+                    color = paosInfoContentColor(),
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
@@ -1241,7 +1260,7 @@ private fun ChatHomeTab(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFFF1F5F9))
+                    .background(paosSubtleContainerColor())
                     .padding(horizontal = 14.dp, vertical = 6.dp)
                     .testTag("banner_readonly_history"),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1250,7 +1269,7 @@ private fun ChatHomeTab(
                 Text(
                     text = stringResource(R.string.history_readonly_banner),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF334155),
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
@@ -1341,14 +1360,14 @@ private fun ChatHomeTab(
         if (retry != null && !isRunning) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).testTag("card_pending_write"),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7ED))
+                colors = CardDefaults.cardColors(containerColor = paosWarningContainerColor())
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = stringResource(R.string.chat_pending_write_warning, retry.aapToolName, retry.idempotencyKey),
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFF9A3412)
+                        color = paosWarningContentColor()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
@@ -1369,7 +1388,7 @@ private fun ChatHomeTab(
         } else if (restored != null && !isRunning) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).testTag("card_restored_write"),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7ED))
+                colors = CardDefaults.cardColors(containerColor = paosWarningContainerColor())
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(10.dp),
@@ -1384,7 +1403,7 @@ private fun ChatHomeTab(
                             restored.appName
                         ),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF9A3412),
+                        color = paosWarningContentColor(),
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
@@ -1402,7 +1421,7 @@ private fun ChatHomeTab(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFFE0E7FF))
+                    .background(paosInfoContainerColor())
                     .padding(horizontal = 14.dp, vertical = 8.dp)
                     .testTag("bar_run_status"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1414,16 +1433,16 @@ private fun ChatHomeTab(
                     Text(
                         text = LocalizedStatusFormatter.runStateLabel(runStatus.state),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF1E3A8A)
+                        color = paosInfoContentColor()
                     )
                 }
                 TextButton(
                     onClick = { sessionController.stopActiveRun() },
                     modifier = Modifier.testTag("btn_stop_run")
                 ) {
-                    Icon(Icons.Default.Stop, contentDescription = null, tint = Color(0xFFB91C1C))
+                    Icon(Icons.Default.Stop, contentDescription = null, tint = paosDangerContentColor())
                     Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.chat_btn_stop_generation), color = Color(0xFFB91C1C))
+                    Text(stringResource(R.string.chat_btn_stop_generation), color = paosDangerContentColor())
                 }
             }
         } else if (lastErrorNotice != null || lastError != null) {
@@ -1459,7 +1478,8 @@ private fun ChatHomeTab(
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    placeholder = { Text(stringResource(R.string.chat_input_placeholder)) },
+                    placeholder = { Text(stringResource(R.string.chat_input_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    shape = MaterialTheme.shapes.large,
                     maxLines = 4,
                     enabled = !isRunning,
                     modifier = Modifier.weight(1f).testTag("input_chat_message")
@@ -1471,7 +1491,7 @@ private fun ChatHomeTab(
                             containerColor = Color(0xFFDC2626),
                             contentColor = Color.White
                         ),
-                        modifier = Modifier.testTag("btn_stop_composer")
+                        modifier = Modifier.size(48.dp).testTag("btn_stop_composer")
                     ) {
                         Icon(
                             Icons.Default.Stop,
@@ -1487,7 +1507,7 @@ private fun ChatHomeTab(
                             sessionController.sendMessage(toSend)
                         },
                         enabled = inputText.isNotBlank(),
-                        modifier = Modifier.testTag("btn_send_chat")
+                        modifier = Modifier.size(48.dp).testTag("btn_send_chat")
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.Send,
@@ -1509,7 +1529,10 @@ private fun ChatHomeTab(
             modifier = Modifier.testTag("dialog_egress"),
             title = { Text(stringResource(R.string.cloud_egress_title), fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(stringResource(R.string.cloud_egress_source_label, req.trustRef.displayOrigin(req.aapToolName)))
                     Text(stringResource(R.string.cloud_egress_provider_label, req.providerName, req.endpointHost))
                     Text(
@@ -1524,7 +1547,7 @@ private fun ChatHomeTab(
                             stringResource(R.string.cloud_egress_sensitive_warning),
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFB91C1C)
+                            color = paosDangerContentColor()
                         )
                     }
                     Text(req.outputPreviewSummary, style = MaterialTheme.typography.bodySmall)
@@ -1617,8 +1640,10 @@ private fun ChatBubbleItem(
 
         Card(
             modifier = Modifier
-                .fillMaxWidth(if (msg.isUser) 0.82f else 0.92f)
+                .fillMaxWidth(if (msg.isUser) 0.82f else 0.96f)
                 .then(if (msg.isStreaming) Modifier.testTag("bubble_streaming_assistant") else Modifier),
+            shape = if (msg.isUser) RoundedCornerShape(20.dp, 20.dp, 5.dp, 20.dp)
+                else RoundedCornerShape(20.dp, 20.dp, 20.dp, 5.dp),
             colors = CardDefaults.cardColors(
                 containerColor = when {
                     msg.isUser -> MaterialTheme.colorScheme.primary
@@ -1636,16 +1661,16 @@ private fun ChatBubbleItem(
                 ) {
                     val srcTarget = msg.modelSourceTarget
                     val srcBg = when (srcTarget) {
-                        ExecutionRouteTarget.LOCAL_RULE -> Color(0xFFF1F5F9)
-                        ExecutionRouteTarget.LOCAL_LLM -> Color(0xFFECFDF5)
-                        ExecutionRouteTarget.CLOUD_LLM -> Color(0xFFEFF6FF)
-                        ExecutionRouteTarget.BLOCKED -> Color(0xFFFEF2F2)
+                        ExecutionRouteTarget.LOCAL_RULE -> paosSubtleContainerColor()
+                        ExecutionRouteTarget.LOCAL_LLM -> paosSuccessContainerColor()
+                        ExecutionRouteTarget.CLOUD_LLM -> paosInfoContainerColor()
+                        ExecutionRouteTarget.BLOCKED -> paosDangerContainerColor()
                     }
                     val srcFg = when (srcTarget) {
-                        ExecutionRouteTarget.LOCAL_RULE -> Color(0xFF334155)
-                        ExecutionRouteTarget.LOCAL_LLM -> Color(0xFF047857)
-                        ExecutionRouteTarget.CLOUD_LLM -> Color(0xFF1D4ED8)
-                        ExecutionRouteTarget.BLOCKED -> Color(0xFFB91C1C)
+                        ExecutionRouteTarget.LOCAL_RULE -> MaterialTheme.colorScheme.onSurface
+                        ExecutionRouteTarget.LOCAL_LLM -> paosSuccessContentColor()
+                        ExecutionRouteTarget.CLOUD_LLM -> paosInfoContentColor()
+                        ExecutionRouteTarget.BLOCKED -> paosDangerContentColor()
                     }
                     val srcLabel = buildString {
                         append(LocalizedStatusFormatter.routingTargetLabel(srcTarget))
@@ -1710,7 +1735,7 @@ private fun ChatBubbleItem(
                             Text(
                                 text = stringResource(badgeRes),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (msg.isCancelled || msg.isInterrupted) Color(0xFFB45309) else MaterialTheme.colorScheme.primary,
+                                color = if (msg.isCancelled || msg.isInterrupted) paosWarningContentColor() else MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Medium
                             )
                         } else {
@@ -2100,7 +2125,7 @@ private fun SettingsTab(
                         Text(
                             text = stringResource(R.string.settings_endpoint_changed_warning),
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFB45309)
+                            color = paosWarningContentColor()
                         )
                     }
                     OutlinedTextField(
@@ -2164,7 +2189,7 @@ private fun SettingsTab(
                         Text(
                             text = saveFeedback!!,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (saveIsError) MaterialTheme.colorScheme.error else Color(0xFF15803D),
+                            color = if (saveIsError) MaterialTheme.colorScheme.error else paosSuccessContentColor(),
                             modifier = Modifier.testTag("txt_save_feedback")
                         )
                     }
@@ -2250,7 +2275,7 @@ private fun SettingsTab(
                         Card(
                             modifier = Modifier.fillMaxWidth().testTag("card_connection_report"),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (report.fullyReady) Color(0xFFF0FDF4) else Color(0xFFFEF2F2)
+                                containerColor = if (report.fullyReady) paosSuccessContainerColor() else paosDangerContainerColor()
                             )
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2574,7 +2599,7 @@ private fun CapabilityStatusRow(label: String, ok: Boolean) {
         Icon(
             imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
             contentDescription = null,
-            tint = if (ok) Color(0xFF15803D) else Color(0xFFB91C1C),
+            tint = if (ok) paosSuccessContentColor() else paosDangerContentColor(),
             modifier = Modifier.size(16.dp)
         )
         Text(
@@ -2585,7 +2610,7 @@ private fun CapabilityStatusRow(label: String, ok: Boolean) {
             ),
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
-            color = if (ok) Color(0xFF166534) else Color(0xFF991B1B)
+            color = if (ok) paosSuccessContentColor() else paosDangerContentColor()
         )
     }
 }

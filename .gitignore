@@ -5,6 +5,7 @@
 # Android / Gradle local configuration & build outputs
 local.properties
 .gradle/
+.kotlin/
 build/
 **/build/
 *.apk

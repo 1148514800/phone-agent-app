@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,13 +28,12 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.lightColorScheme
+import com.paos.locale.PaosDesign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,12 +55,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,29 +66,24 @@ import com.paos.locale.AppLocaleManager
 import com.paos.locale.LanguagePickerDialog
 import com.paos.notes.NotesApplication
 import com.paos.notes.R
-import com.paos.notes.agent.NotesToolsFactory
+import androidx.activity.compose.BackHandler
+import com.paos.locale.EmptySheet
+import androidx.compose.runtime.key
+import com.paos.notes.data.NotePreview
 import com.paos.notes.data.NoteEntity
 import com.paos.notes.data.NotesRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val NotesColorScheme = lightColorScheme(
-    primary = Color(0xFF1F5A4B),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFD2EFE6),
-    onPrimaryContainer = Color(0xFF0A2E25),
-    secondary = Color(0xFF47635B),
-    surface = Color(0xFFF8FAF9),
-    surfaceVariant = Color(0xFFE7EFEC)
-)
+private data class DeleteTarget(val noteId: String, val title: String)
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val repo = (application as NotesApplication).repository
         setContent {
-            MaterialTheme(colorScheme = NotesColorScheme) {
+            PaosDesign {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                     NotesAppScreen(repository = repo)
                 }
@@ -102,19 +95,23 @@ class MainActivity : AppCompatActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NotesAppScreen(repository: NotesRepository) {
-    val notes by repository.observeAllNotes().collectAsState(initial = emptyList())
+    val notes by remember(repository) { repository.observePreviews() }.collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     var selectedNoteId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingDeleteNote by remember { mutableStateOf<NoteEntity?>(null) }
+    var pendingDeleteNote by remember { mutableStateOf<DeleteTarget?>(null) }
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var currentLang by remember { mutableStateOf(AppLocaleManager.currentOption()) }
 
-    val selectedNote = notes.firstOrNull { it.noteId == selectedNoteId }
+    val selectedNote = selectedNoteId?.let { id ->
+        key(id) {
+            remember(repository, id) { repository.observeNote(id) }.collectAsState(initial = null).value
+        }
+    }
 
-    val confirmDeleteNote = { target: NoteEntity ->
+    val confirmDeleteNote = { target: DeleteTarget ->
         scope.launch {
             withContext(Dispatchers.IO) {
                 repository.deleteNoteManual(target.noteId)
@@ -127,10 +124,11 @@ private fun NotesAppScreen(repository: NotesRepository) {
     }
 
     if (selectedNote != null) {
+        BackHandler { selectedNoteId = null }
         NoteDetailScreen(
             note = selectedNote,
             onBack = { selectedNoteId = null },
-            onRequestDelete = { pendingDeleteNote = selectedNote }
+            onRequestDelete = { pendingDeleteNote = DeleteTarget(selectedNote.noteId, selectedNote.title) }
         )
         pendingDeleteNote?.let { target ->
             DeleteNoteConfirmDialog(
@@ -154,7 +152,7 @@ private fun NotesAppScreen(repository: NotesRepository) {
                         )
                         val countLabel = pluralStringResource(R.plurals.notes_count, notes.size, notes.size)
                         Text(
-                            text = stringResource(R.string.notes_subtitle_format, NotesToolsFactory.APP_ID, countLabel),
+                            text = countLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -180,12 +178,14 @@ private fun NotesAppScreen(repository: NotesRepository) {
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
+            ExtendedFloatingActionButton(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 onClick = { showCreateDialog = true },
-                modifier = Modifier.testTag("fab_new_note")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.notes_cd_create))
-            }
+                modifier = Modifier.testTag("fab_new_note"),
+                icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                text = { Text(stringResource(R.string.notes_cd_create)) }
+            )
         }
     ) { innerPadding ->
         if (notes.isEmpty()) {
@@ -196,21 +196,21 @@ private fun NotesAppScreen(repository: NotesRepository) {
                     .padding(32.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 72.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    EmptySheet(Icons.Outlined.Description)
                     Text(
                         text = stringResource(R.string.notes_empty_title),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.testTag("txt_notes_empty")
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = stringResource(R.string.notes_empty_hint),
+                        textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -229,7 +229,7 @@ private fun NotesAppScreen(repository: NotesRepository) {
                     NoteCard(
                         note = note,
                         onClick = { selectedNoteId = note.noteId },
-                        onRequestDelete = { pendingDeleteNote = note }
+                        onRequestDelete = { pendingDeleteNote = DeleteTarget(note.noteId, note.title) }
                     )
                 }
                 item { Spacer(Modifier.height(80.dp)) }
@@ -290,7 +290,7 @@ private fun NotesAppScreen(repository: NotesRepository) {
 
 @Composable
 private fun NoteCard(
-    note: NoteEntity,
+    note: NotePreview,
     onClick: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
@@ -302,8 +302,8 @@ private fun NoteCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -321,20 +321,20 @@ private fun NoteCard(
                 )
                 IconButton(
                     onClick = onRequestDelete,
-                    modifier = Modifier.size(32.dp).testTag("btn_delete_note_${note.noteId}")
+                    modifier = Modifier.size(48.dp).testTag("btn_delete_note_${note.noteId}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = stringResource(R.string.notes_cd_delete),
-                        tint = Color(0xFFB91C1C),
+                        tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
-            if (note.content.isNotBlank()) {
+            if (note.preview.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = note.content,
+                    text = note.preview,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -350,12 +350,6 @@ private fun NoteCard(
                     text = formattedCreated,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = note.noteId.take(8),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
@@ -393,7 +387,7 @@ private fun NoteDetailScreen(
                         Icon(
                             Icons.Default.Delete,
                             contentDescription = stringResource(R.string.notes_cd_delete),
-                            tint = Color(0xFFB91C1C)
+                            tint = MaterialTheme.colorScheme.error
                         )
                     }
                 }
@@ -415,15 +409,6 @@ private fun NoteDetailScreen(
                 fontWeight = FontWeight.Bold
             )
             Spacer(Modifier.height(8.dp))
-            AssistChip(
-                onClick = {},
-                label = {
-                    Text(
-                        stringResource(R.string.notes_detail_id_format, note.noteId),
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-            )
             Spacer(Modifier.height(4.dp))
             Text(
                 text = stringResource(R.string.notes_detail_created_format, formattedCreated),
@@ -433,7 +418,7 @@ private fun NoteDetailScreen(
             Spacer(Modifier.height(16.dp))
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)
             ) {
                 Text(
                     text = note.content.ifBlank { stringResource(R.string.notes_empty_body) },
@@ -501,7 +486,7 @@ private fun CreateNoteDialog(
 
 @Composable
 private fun DeleteNoteConfirmDialog(
-    note: NoteEntity,
+    note: DeleteTarget,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -513,7 +498,7 @@ private fun DeleteNoteConfirmDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C)),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                 modifier = Modifier.testTag("btn_confirm_delete_note")
             ) {
                 Text(stringResource(R.string.notes_btn_delete))

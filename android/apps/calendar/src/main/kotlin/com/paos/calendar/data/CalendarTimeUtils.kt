@@ -220,5 +220,7 @@ object CalendarTimeUtils {
      * in [displayZone].
      */
     fun isCrossDay(startEpochMs: Long, endEpochMs: Long, displayZone: ZoneId): Boolean =
-        spannedLocalDates(startEpochMs, endEpochMs, displayZone).size > 1
+        endEpochMs > startEpochMs &&
+            Instant.ofEpochMilli(startEpochMs).atZone(displayZone).toLocalDate() <
+            Instant.ofEpochMilli(endEpochMs - 1L).atZone(displayZone).toLocalDate()
 }

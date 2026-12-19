@@ -6,8 +6,28 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+data class EventSpan(val startEpochMs: Long, val endEpochMs: Long)
+
 @Dao
 interface CalendarEventDao {
+    @Query("SELECT COUNT(*) FROM calendar_events")
+    fun observeCount(): Flow<Int>
+
+    @Query(
+        "SELECT startEpochMs, endEpochMs FROM calendar_events " +
+            "WHERE startEpochMs >= :earliest AND startEpochMs < :end AND endEpochMs > :start"
+    )
+    fun observeSpans(earliest: Long, start: Long, end: Long): Flow<List<EventSpan>>
+
+    @Query(
+        "SELECT * FROM calendar_events WHERE startEpochMs >= :earliest AND startEpochMs < :end AND endEpochMs > :start " +
+            "ORDER BY startEpochMs, endEpochMs, eventId"
+    )
+    fun observeDay(earliest: Long, start: Long, end: Long): Flow<List<CalendarEventEntity>>
+
+    @Query("SELECT * FROM calendar_events WHERE eventId = :id")
+    fun observeEvent(id: String): Flow<CalendarEventEntity?>
+
     @Query("SELECT * FROM calendar_events ORDER BY startEpochMs ASC, endEpochMs ASC, eventId ASC")
     fun observeAll(): Flow<List<CalendarEventEntity>>
 

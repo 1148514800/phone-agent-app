@@ -53,7 +53,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -140,8 +139,11 @@ fun AppsCenterTab(
     val context = LocalContext.current
     val simpleMode = LocalSimpleMode.current
     val providerCfg = modelState.config
-    val providerFp = providerCfg?.computeFingerprint()
+    val providerFp = remember(providerCfg) { providerCfg?.computeFingerprint() }
     val permissions = LocalPermissions.current
+
+    val callCounts = remember(callHistory) { callHistory.groupingBy { it.appId }.eachCount() }
+    val connected = remember(apps) { apps.filter { it.status == AppConnectionStatus.CONNECTED } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("screen_apps"),
@@ -151,8 +153,8 @@ fun AppsCenterTab(
 
         // Summary Header Card
         item {
-            val connectedCount = apps.count { it.status == AppConnectionStatus.CONNECTED }
-            val totalTools = apps.filter { it.status == AppConnectionStatus.CONNECTED }.sumOf { it.tools.size }
+            val connectedCount = connected.size
+            val totalTools = connected.sumOf { it.tools.size }
             Card(
                 modifier = Modifier.fillMaxWidth().testTag("card_apps_overview"),
                 colors = CardDefaults.cardColors(containerColor = paosInfoContainerColor())
@@ -219,9 +221,7 @@ fun AppsCenterTab(
                 appGrants.isNotEmpty() -> R.string.apps_auth_partial
                 else -> R.string.apps_auth_none
             }
-            val recentAppCalls = remember(callHistory, app.appId) {
-                callHistory.count { it.appId == app.appId }
-            }
+            val recentAppCalls = callCounts[app.appId] ?: 0
             var expanded by rememberSaveable(app.identity.grantScopeKey) { mutableStateOf(false) }
 
             Card(
@@ -530,7 +530,7 @@ fun AppDetailScreen(
     val readTools = remember(app.tools) { app.tools.filter { it.sideEffect == SideEffect.READ_ONLY } }
     val writeTools = remember(app.tools) { app.tools.filter { it.sideEffect != SideEffect.READ_ONLY } }
     val providerCfg = modelState.config
-    val providerFp = providerCfg?.computeFingerprint()
+    val providerFp = remember(providerCfg) { providerCfg?.computeFingerprint() }
 
     Scaffold(
         modifier = Modifier.fillMaxSize().testTag("screen_app_detail"),

@@ -3,6 +3,7 @@ package com.paos.phoneagent
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -175,9 +176,13 @@ class Phase38ProductizationAndSecurityE2eTest {
         composeRule.waitUntil(8_000L) {
             composeRule.onAllNodesWithTag("chat_home_dashboard").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("card_home_status").assertIsDisplayed()
-        composeRule.onNodeWithTag("card_home_todos").assertIsDisplayed()
-        composeRule.onNodeWithTag("card_home_calendar").assertIsDisplayed()
+        composeRule.onNodeWithTag("card_home_status").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_home_prompt_0").performScrollTo().performClick()
+        composeRule.onNodeWithTag("input_chat_message")
+            .assertTextContains(composeRule.activity.getString(R.string.home_example_prompt_todo))
+        assertTrue(app.sessionController.messages.value.isEmpty())
+        composeRule.onNodeWithTag("card_home_todos").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("card_home_calendar").performScrollTo().assertIsDisplayed()
 
         // 2. Apps Center -> Expand Notes Card -> APP Detail -> Expand Raw Schema
         composeRule.onNodeWithTag("tab_apps").performClick()

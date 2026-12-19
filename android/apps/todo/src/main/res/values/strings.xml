@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PAOS Todo</string>
-    <string name="todo_subtitle">Offline private storage • AAP v0.1 (paos.todo)</string>
+    <string name="todo_subtitle">Saved on this device</string>
     <string name="todo_cd_new">New Todo</string>
     <string name="todo_cd_completed">Completed</string>
     <string name="todo_cd_mark_complete">Mark Completed</string>
@@ -11,7 +11,7 @@
     <string name="todo_filter_all">All (%1$d)</string>
     <string name="todo_filter_pending">Pending (%1$d)</string>
     <string name="todo_filter_completed">Completed (%1$d)</string>
-    <string name="todo_empty_all">No todos yet.\nTap + to add one, or authorize PAOS Phone Agent.</string>
+    <string name="todo_empty_all">Start small. Tap + to add your first task.</string>
     <string name="todo_empty_filtered">No tasks match this filter.</string>
     <string name="todo_priority_low">Low</string>
     <string name="todo_priority_normal">Normal</string>

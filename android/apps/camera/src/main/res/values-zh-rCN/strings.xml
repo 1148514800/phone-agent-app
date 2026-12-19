@@ -15,7 +15,7 @@
 
     <!-- 权限与状态 -->
     <string name="perm_camera_title">需要相机权限</string>
-    <string name="perm_camera_rationale">PAOS AI 相机在本地使用 Android Camera2 实现实时取景、JPEG 拍照与硬件能力诊断。仅在您主动点击“AI 分析”时才会向您配置的云端模型上传单帧图像。</string>
+    <string name="perm_camera_rationale">允许使用相机后就能取景和拍照。只有点“AI 分析”时，才会把一张画面发送给你设置的云端模型。</string>
     <string name="perm_camera_grant_btn">授予相机权限</string>
     <string name="perm_camera_denied_hint">相机权限已被拒绝。请前往系统设置开启权限，或点击下方按钮重试。</string>
     <string name="perm_open_settings">前往应用设置</string>
@@ -41,7 +41,7 @@
     <string name="lens_unknown">镜头</string>
     <string name="camera_id_badge">ID %1$s</string>
     <string name="camera_header_summary">%1$s（ID %2$s）• %3$s</string>
-    <string name="auto_3a_badge">自动 3A（v0.1）</string>
+    <string name="auto_3a_badge">自动调节</string>
 
     <!-- 拍摄元数据弹窗 -->
     <string name="capture_detail_title">最近拍摄照片</string>

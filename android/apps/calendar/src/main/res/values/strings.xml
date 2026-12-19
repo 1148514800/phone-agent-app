@@ -52,8 +52,8 @@
     <string name="calendar_conflict_item_format">• %1$s (%2$s)</string>
 
     <plurals name="calendar_subtitle_count">
-        <item quantity="one">%1$d event • AAP v0.1</item>
-        <item quantity="other">%1$d events • AAP v0.1</item>
+        <item quantity="one">%1$d event</item>
+        <item quantity="other">%1$d events</item>
     </plurals>
     <plurals name="calendar_day_event_count">
         <item quantity="one">%1$d event</item>

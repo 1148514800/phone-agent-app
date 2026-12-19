@@ -52,7 +52,7 @@
     <string name="calendar_conflict_item_format">• %1$s（%2$s）</string>
 
     <plurals name="calendar_subtitle_count">
-        <item quantity="other">%1$d 条日程 • AAP v0.1</item>
+        <item quantity="other">%1$d 条日程</item>
     </plurals>
     <plurals name="calendar_day_event_count">
         <item quantity="other">%1$d 条日程</item>

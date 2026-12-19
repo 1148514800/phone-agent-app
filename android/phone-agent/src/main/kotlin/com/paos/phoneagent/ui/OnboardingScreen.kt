@@ -1,5 +1,6 @@
 package com.paos.phoneagent.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +87,7 @@ fun OnboardingScreen(
     var currentLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
     var selectedModeChoice by rememberSaveable { mutableStateOf("SKIP") }
     val totalSteps = 5
+    BackHandler(enabled = step > 0) { step-- }
 
     Scaffold(
         modifier = Modifier.fillMaxSize().testTag("screen_onboarding"),
@@ -106,6 +110,7 @@ fun OnboardingScreen(
             )
         }
     ) { innerPadding ->
+        val stepScroll = key(step) { rememberScrollState() }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -116,7 +121,7 @@ fun OnboardingScreen(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(stepScroll),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 LinearProgressIndicator(
@@ -380,14 +385,14 @@ fun OnboardingScreen(
                 if (step < totalSteps - 1) {
                     Button(
                         onClick = { step += 1 },
-                        modifier = Modifier.testTag("btn_onboarding_next")
+                        modifier = Modifier.weight(1f).padding(start = 12.dp).testTag("btn_onboarding_next")
                     ) {
                         Text(stringResource(R.string.onboarding_btn_next))
                     }
                 } else {
                     Button(
                         onClick = onFinishToChat,
-                        modifier = Modifier.testTag("btn_onboarding_finish")
+                        modifier = Modifier.weight(1f).padding(start = 12.dp).testTag("btn_onboarding_finish")
                     ) {
                         Text(stringResource(R.string.onboarding_btn_enter_chat))
                     }
@@ -403,18 +408,18 @@ private fun OnboardingStepHeader(
     title: String,
     subtitle: String
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        icon()
-        Column {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primaryContainer) {
+            Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) { icon() }
         }
+        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

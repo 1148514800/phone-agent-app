@@ -212,10 +212,12 @@ class InMemoryCallHistoryStore(private val maxEntries: Int = 100) : CallHistoryS
     private val _history = MutableStateFlow<List<CallHistoryEntry>>(emptyList())
     override val history: StateFlow<List<CallHistoryEntry>> = _history.asStateFlow()
 
+    @Synchronized
     override fun record(entry: CallHistoryEntry) {
         _history.value = (listOf(entry) + _history.value).take(maxEntries)
     }
 
+    @Synchronized
     override fun clear() {
         _history.value = emptyList()
     }
@@ -238,12 +240,14 @@ class SharedPrefsCallHistoryStore(
 
     override val history: StateFlow<List<CallHistoryEntry>> = _history.asStateFlow()
 
+    @Synchronized
     override fun record(entry: CallHistoryEntry) {
         val updated = (listOf(entry) + _history.value).take(maxEntries)
         _history.value = updated
         prefs.edit().putString(KEY_ENTRIES, json.encodeToString(updated)).apply()
     }
 
+    @Synchronized
     override fun clear() {
         _history.value = emptyList()
         prefs.edit().remove(KEY_ENTRIES).apply()

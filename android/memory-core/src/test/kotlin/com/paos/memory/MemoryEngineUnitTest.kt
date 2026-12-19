@@ -11,6 +11,24 @@ import org.junit.Test
 class MemoryEngineUnitTest {
 
     @Test
+    fun boundedRetrievalPreservesStableTiesAndLateHigherScores() {
+        val rows = (30 downTo 10).map { id ->
+            MemoryEntry("$id", MemoryCategory.HABIT, "coffee", "tea",
+                sourceType = MemorySourceType.USER_MANUAL, createdAtEpochMs = 1, updatedAtEpochMs = 1)
+        }
+        val better = rows.first().copy(memoryId = "99", tags = listOf("coffee"))
+        val duplicate = rows.last().copy(content = "water")
+        val hits = DeterministicLocalMemoryRetriever().retrieve(
+            "coffee", rows + duplicate + better + better.copy(status = MemoryStatus.DISABLED),
+            maxResults = 100, nowEpochMs = 2
+        )
+        assertEquals(listOf("99", "10", "10", "11", "12", "13", "14", "15"), hits.map { it.entry.memoryId })
+        assertEquals("tea", hits[1].entry.content)
+        assertEquals("water", hits[2].entry.content)
+    }
+
+
+    @Test
     fun crudAndRevisionConflictAndOldGrantInvalidation() = runBlocking {
         val repo = InMemoryMemoryRepository()
         val mgr = MemoryLifecycleManager(repo)

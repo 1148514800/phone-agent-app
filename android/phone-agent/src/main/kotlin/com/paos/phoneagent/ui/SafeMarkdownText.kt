@@ -139,7 +139,12 @@ object SafeMarkdownParser {
     private fun splitTableRow(line: String): List<String> =
         line.trim().trim('|').split('|').map { it.trim() }
 
-    fun parseInline(text: String, codeBg: Color): AnnotatedString = buildAnnotatedString {
+    fun parseInline(text: String, codeBg: Color): AnnotatedString {
+        if ('`' !in text && "**" !in text) return AnnotatedString(text)
+        return buildAnnotatedString { appendInline(text, codeBg) }
+    }
+
+    private fun AnnotatedString.Builder.appendInline(text: String, codeBg: Color) {
         var idx = 0
         while (idx < text.length) {
             if (text.startsWith("**", idx)) {
@@ -180,7 +185,7 @@ fun SafeMarkdownText(
     modifier: Modifier = Modifier
 ) {
     val blocks = remember(markdown) { SafeMarkdownParser.parse(markdown) }
-    val inlineCodeBg = Color(0xFFE2E8F0)
+    val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHigh
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEach { block ->
@@ -192,7 +197,7 @@ fun SafeMarkdownText(
                         else -> MaterialTheme.typography.bodyMedium
                     }
                     Text(
-                        text = SafeMarkdownParser.parseInline(block.text, inlineCodeBg),
+                        text = remember(block.text, inlineCodeBg) { SafeMarkdownParser.parseInline(block.text, inlineCodeBg) },
                         style = style,
                         fontWeight = FontWeight.Bold,
                         color = textColor
@@ -210,7 +215,7 @@ fun SafeMarkdownText(
                             color = textColor
                         )
                         Text(
-                            text = SafeMarkdownParser.parseInline(block.text, inlineCodeBg),
+                            text = remember(block.text, inlineCodeBg) { SafeMarkdownParser.parseInline(block.text, inlineCodeBg) },
                             style = MaterialTheme.typography.bodyMedium,
                             color = textColor,
                             modifier = Modifier.weight(1f)
@@ -245,12 +250,12 @@ fun SafeMarkdownText(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(6.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFFF1F5F9))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -286,7 +291,7 @@ fun SafeMarkdownText(
                 }
                 is MarkdownBlock.Paragraph -> {
                     Text(
-                        text = SafeMarkdownParser.parseInline(block.text, inlineCodeBg),
+                        text = remember(block.text, inlineCodeBg) { SafeMarkdownParser.parseInline(block.text, inlineCodeBg) },
                         style = MaterialTheme.typography.bodyMedium,
                         color = textColor
                     )

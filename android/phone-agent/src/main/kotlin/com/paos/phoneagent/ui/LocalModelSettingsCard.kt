@@ -18,7 +18,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,7 +29,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -141,11 +139,11 @@ fun LocalModelSettingsCard(
         status.state == LocalModelState.GENERATING
 
     val stateColor = when (status.state) {
-        LocalModelState.READY -> Color(0xFF15803D)
-        LocalModelState.GENERATING, LocalModelState.LOADING, LocalModelState.IMPORTING -> Color(0xFF1D4ED8)
-        LocalModelState.INCOMPATIBLE, LocalModelState.FAILED -> Color(0xFFB91C1C)
-        LocalModelState.INSTALLED -> Color(0xFF0F766E)
-        LocalModelState.NOT_INSTALLED -> Color(0xFF64748B)
+        LocalModelState.READY -> paosSuccessContentColor()
+        LocalModelState.GENERATING, LocalModelState.LOADING, LocalModelState.IMPORTING -> paosInfoContentColor()
+        LocalModelState.INCOMPATIBLE, LocalModelState.FAILED -> paosDangerContentColor()
+        LocalModelState.INSTALLED -> paosSuccessContentColor()
+        LocalModelState.NOT_INSTALLED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Card(
@@ -213,7 +211,7 @@ fun LocalModelSettingsCard(
                 Text(
                     text = stringResource(R.string.local_model_importing_progress, pct),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF1D4ED8)
+                    color = paosInfoContentColor()
                 )
             } else if (status.state == LocalModelState.LOADING || status.state == LocalModelState.GENERATING) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -234,7 +232,7 @@ fun LocalModelSettingsCard(
                 Text(
                     text = stringResource(R.string.local_model_metrics_summary, loadStr, ttftStr, speedStr, pssStr),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF334155),
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.testTag("txt_local_model_metrics")
                 )
             }
@@ -249,14 +247,14 @@ fun LocalModelSettingsCard(
                         status.config.maxContextTokens
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFB45309),
+                    color = paosWarningContentColor(),
                     modifier = Modifier.testTag("txt_local_model_reload_required")
                 )
             } else if (status.state == LocalModelState.FAILED) {
                 Text(
                     text = stringResource(R.string.local_model_load_failed_retry),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFB91C1C),
+                    color = paosDangerContentColor(),
                     modifier = Modifier.testTag("txt_local_model_retry_hint")
                 )
             }
@@ -353,7 +351,7 @@ fun LocalModelSettingsCard(
                 Text(
                     text = errToShow,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isErr) Color(0xFFB91C1C) else Color(0xFF15803D),
+                    color = if (isErr) paosDangerContentColor() else paosSuccessContentColor(),
                     modifier = Modifier.testTag("txt_local_model_feedback")
                 )
             }

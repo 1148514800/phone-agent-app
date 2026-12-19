@@ -4,7 +4,6 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -80,7 +79,6 @@ import com.paos.phoneagent.proactive.RuleTaskKind
 import com.paos.phoneagent.proactive.ScheduleType
 import com.paos.phoneagent.proactive.ScheduledTask
 import com.paos.phoneagent.proactive.ScheduledTaskPolicy
-import com.paos.phoneagent.proactive.ScheduledTaskRun
 import com.paos.phoneagent.proactive.TaskAuthorizationConfig
 import com.paos.phoneagent.proactive.TaskRunStatus
 import com.paos.phoneagent.security.ModelConfigState
@@ -366,7 +364,7 @@ fun TasksTabScreen(
 
         if (!hasNotifPermission) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF6FF)),
+                colors = CardDefaults.cardColors(containerColor = paosInfoContainerColor()),
                 modifier = Modifier.fillMaxWidth().testTag("banner_notif_permission")
             ) {
                 Row(
@@ -377,7 +375,7 @@ fun TasksTabScreen(
                     Text(
                         text = stringResource(R.string.proactive_notif_perm_missing),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF1E3A8A),
+                        color = paosInfoContentColor(),
                         modifier = Modifier.weight(1f)
                     )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -395,7 +393,7 @@ fun TasksTabScreen(
         val currentBg = activeRun
         if (currentBg != null && currentBg.kind != CoordinatedRunKind.MANUAL_CHAT) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFDBEAFE)),
+                colors = CardDefaults.cardColors(containerColor = paosInfoContainerColor()),
                 modifier = Modifier.fillMaxWidth().testTag("banner_tasks_active_run")
             ) {
                 Row(
@@ -407,7 +405,7 @@ fun TasksTabScreen(
                         text = stringResource(R.string.chat_banner_bg_task_running, currentBg.label),
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFF1E3A8A),
+                        color = paosInfoContentColor(),
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
@@ -422,7 +420,7 @@ fun TasksTabScreen(
 
         if (!lastError.isNullOrBlank()) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEE2E2)),
+                colors = CardDefaults.cardColors(containerColor = paosDangerContainerColor()),
                 modifier = Modifier.fillMaxWidth().testTag("banner_tasks_error")
             ) {
                 Row(
@@ -433,7 +431,7 @@ fun TasksTabScreen(
                     Text(
                         text = lastError.orEmpty(),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF991B1B),
+                        color = paosDangerContentColor(),
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = { engine.clearError() }) {
@@ -576,7 +574,7 @@ private fun ScheduledTaskCard(
     } ?: stringResource(R.string.proactive_next_run_none)
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
         modifier = Modifier.fillMaxWidth().testTag("card_task_${task.taskId}")
     ) {
         Column(
@@ -598,7 +596,7 @@ private fun ScheduledTaskCard(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Surface(
-                            color = if (task.taskType == ProactiveTaskType.RULE) Color(0xFFECFDF5) else Color(0xFFEFF6FF),
+                            color = if (task.taskType == ProactiveTaskType.RULE) paosSuccessContainerColor() else paosInfoContainerColor(),
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
@@ -606,16 +604,16 @@ private fun ScheduledTaskCard(
                                     if (task.taskType == ProactiveTaskType.RULE) R.string.proactive_type_rule else R.string.proactive_type_ai
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (task.taskType == ProactiveTaskType.RULE) Color(0xFF065F46) else Color(0xFF1E40AF),
+                                color = if (task.taskType == ProactiveTaskType.RULE) paosSuccessContentColor() else paosInfoContentColor(),
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                         if (needsAuth) {
-                            Surface(color = Color(0xFFFEF3C7), shape = RoundedCornerShape(6.dp)) {
+                            Surface(color = paosWarningContainerColor(), shape = RoundedCornerShape(6.dp)) {
                                 Text(
                                     text = stringResource(R.string.proactive_needs_auth_badge),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF92400E),
+                                    color = paosWarningContentColor(),
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -682,7 +680,7 @@ private fun ScheduledTaskCard(
                         Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.proactive_btn_edit), modifier = Modifier.size(18.dp))
                     }
                     IconButton(onClick = onDelete, modifier = Modifier.testTag("btn_task_delete_${task.taskId}")) {
-                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.proactive_btn_delete), tint = Color(0xFFB91C1C), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.proactive_btn_delete), tint = paosDangerContentColor(), modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -973,7 +971,7 @@ private fun TaskEditorDialog(
                     Text(
                         text = stringResource(R.string.proactive_no_eligible_tools),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFB45309)
+                        color = paosWarningContentColor()
                     )
                 } else {
                     eligibleTools.forEach { tool ->
@@ -1009,7 +1007,7 @@ private fun TaskEditorDialog(
                     Text(
                         text = stringResource(R.string.proactive_scope_sensitive_note),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF92400E)
+                        color = paosWarningContentColor()
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -1121,7 +1119,7 @@ private fun TaskAuthorizationReviewDialog(
                     style = MaterialTheme.typography.bodySmall
                 )
                 if (draft.taskType == ProactiveTaskType.RULE) {
-                    Text(stringResource(R.string.proactive_auth_row_cloud_no), style = MaterialTheme.typography.bodySmall, color = Color(0xFF065F46))
+                    Text(stringResource(R.string.proactive_auth_row_cloud_no), style = MaterialTheme.typography.bodySmall, color = paosSuccessContentColor())
                 } else {
                     val cfg = modelState.config
                     Text(
@@ -1131,7 +1129,7 @@ private fun TaskAuthorizationReviewDialog(
                             cfg?.modelId ?: "-"
                         ),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF1E40AF)
+                        color = paosInfoContentColor()
                     )
                 }
                 Text(stringResource(R.string.proactive_auth_row_data, cloudDataSummary), style = MaterialTheme.typography.bodySmall)
@@ -1145,7 +1143,7 @@ private fun TaskAuthorizationReviewDialog(
                 Text(
                     text = stringResource(R.string.proactive_auth_security_note),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF92400E)
+                    color = paosWarningContentColor()
                 )
             }
         },
@@ -1211,7 +1209,7 @@ private fun TaskRunHistoryDialog(
                         val isHighlighted = run.occurrenceId == highlightedOccurrenceId
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isHighlighted) Color(0xFFDBEAFE) else Color(0xFFF8FAFC)
+                                containerColor = if (isHighlighted) paosInfoContainerColor() else paosSubtleContainerColor()
                             ),
                             modifier = Modifier.fillMaxWidth().testTag("item_run_${run.occurrenceId}")
                         ) {
@@ -1261,20 +1259,20 @@ private fun TaskRunHistoryDialog(
                                     Text(
                                         text = stringResource(R.string.proactive_run_error_code, run.errorCode),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFB91C1C)
+                                        color = paosDangerContentColor()
                                     )
                                 }
                                 if (run.notificationStatus == NotificationDeliveryStatus.PERMISSION_DENIED) {
                                     Text(
                                         text = stringResource(R.string.proactive_run_notif_denied),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF92400E)
+                                        color = paosWarningContentColor()
                                     )
                                 } else if (run.notificationStatus == NotificationDeliveryStatus.SUPPRESSED_BY_POLICY) {
                                     Text(
                                         text = stringResource(R.string.proactive_run_notif_suppressed),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF92400E)
+                                        color = paosWarningContentColor()
                                     )
                                 }
                                 if (run.toolRecords.isNotEmpty()) {
@@ -1338,9 +1336,10 @@ private fun localizedRunStatus(status: TaskRunStatus): String = when (status) {
     TaskRunStatus.NEEDS_AUTHORIZATION -> stringResource(R.string.proactive_status_needs_auth)
 }
 
+@Composable
 private fun runStatusColor(status: TaskRunStatus): Color = when (status) {
-    TaskRunStatus.COMPLETED -> Color(0xFF15803D)
-    TaskRunStatus.RUNNING, TaskRunStatus.SCHEDULED -> Color(0xFF1D4ED8)
-    TaskRunStatus.PARTIAL, TaskRunStatus.NEEDS_AUTHORIZATION, TaskRunStatus.MISSED, TaskRunStatus.SKIPPED -> Color(0xFFB45309)
-    TaskRunStatus.FAILED, TaskRunStatus.CANCELLED, TaskRunStatus.INTERRUPTED -> Color(0xFFB91C1C)
+    TaskRunStatus.COMPLETED -> paosSuccessContentColor()
+    TaskRunStatus.RUNNING, TaskRunStatus.SCHEDULED -> paosInfoContentColor()
+    TaskRunStatus.PARTIAL, TaskRunStatus.NEEDS_AUTHORIZATION, TaskRunStatus.MISSED, TaskRunStatus.SKIPPED -> paosWarningContentColor()
+    TaskRunStatus.FAILED, TaskRunStatus.CANCELLED, TaskRunStatus.INTERRUPTED -> paosDangerContentColor()
 }

@@ -14,6 +14,8 @@ import com.paos.protocol.DataClassification
 import com.paos.protocol.InMemoryAapTransport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import java.time.LocalDate
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.boolean
@@ -50,6 +52,32 @@ class CalendarRoomAndToolsTest {
 
     private lateinit var db: CalendarDatabase
     private lateinit var repo: CalendarRepository
+
+    @Test
+    fun dayAndMonthViewsUseLocalMidnightsAcrossDaylightSaving() = runBlocking {
+        val zone = ZoneId.of("America/New_York")
+        val date = LocalDate.of(2026, 3, 8)
+        val start = date.atStartOfDay(zone).toInstant()
+        val end = date.plusDays(1).atStartOfDay(zone).toInstant()
+        repo.createEventManual("Before", startInstant = start.minusSeconds(3600), endInstant = start, zoneId = zone)
+        repo.createEventManual("Today", startInstant = start, endInstant = end, zoneId = zone)
+        repo.createEventManual("After", startInstant = end, endInstant = end.plusSeconds(3600), zoneId = zone)
+        assertEquals(3, repo.observeCount().first())
+        assertEquals(listOf("Today"), repo.observeDay(date, zone).first().map { it.title })
+        assertEquals(setOf(date), repo.observeMarkedDates(date, date, zone).first())
+    }
+
+    @Test
+    fun longestOverlappingEventStillMarksTheLastVisibleDay() = runBlocking {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val day = LocalDate.of(2026, 5, 2)
+        val end = day.atStartOfDay(zone).toInstant().plusSeconds(1)
+        val start = end.minusSeconds(31L * 86400)
+        repo.createEventManual("Long", startInstant = start, endInstant = end, zoneId = zone)
+        assertEquals("Long", repo.observeDay(day, zone).first().single().title)
+        assertEquals(setOf(day), repo.observeMarkedDates(day, day, zone).first())
+        assertTrue(repo.observeDay(day.plusDays(1), zone).first().isEmpty())
+    }
 
     @Before
     fun setUp() {

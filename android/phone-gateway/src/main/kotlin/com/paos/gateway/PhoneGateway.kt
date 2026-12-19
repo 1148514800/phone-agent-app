@@ -12,6 +12,7 @@ import com.paos.protocol.ToolsListResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -481,11 +482,11 @@ class PhoneGateway(
     }
 
     private fun markAppUnavailable(identity: TrustedAppIdentity, reason: String) {
-        _apps.value = _apps.value.map { app ->
-            if (app.identity == identity) {
-                app.copy(status = AppConnectionStatus.UNAVAILABLE, statusDetail = reason)
-            } else {
-                app
+        _apps.update { current ->
+            current.map { app ->
+                if (app.identity == identity) {
+                    app.copy(status = AppConnectionStatus.UNAVAILABLE, statusDetail = reason)
+                } else app
             }
         }
     }
