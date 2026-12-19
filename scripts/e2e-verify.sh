@@ -183,7 +183,7 @@ if ! grep -q "android\.permission\.CAMERA" <<< "$CAMERA_PERMS"; then
   exit 1
 fi
 if ! grep -q "android\.permission\.INTERNET" <<< "$CAMERA_PERMS"; then
-  echo "ERROR: AI Camera 0.5 APK must request android.permission.INTERNET for user-triggered HTTPS cloud AI!" >&2
+  echo "ERROR: AI Camera 0.6 APK must request android.permission.INTERNET for user-triggered HTTPS cloud AI!" >&2
   exit 1
 fi
 if grep -qE "RECORD_AUDIO|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|READ_MEDIA_VISUAL_USER_SELECTED|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|QUERY_ALL_PACKAGES|ACCESSIBILITY" <<< "$CAMERA_PERMS"; then
@@ -831,15 +831,20 @@ run_instrument 1 com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test
 
 echo ""
 echo ""
-echo "=== [AI Camera 0.5] Deterministic Fake Camera Provider, Pro Mode, Cloud Multimodal AI Photography, Keystore, MediaStore & Lifecycle Suite ==="
+echo "=== [AI Camera 0.6] Deterministic Fake Camera Provider, Pro Mode, Cloud Multimodal AI Photography, Keystore, MediaStore & Lifecycle Suite ==="
 adb -s "$SERIAL" install -r "$CAMERA_APK"
 adb -s "$SERIAL" install -r "$CAMERA_TEST_APK"
 run_instrument 18 com.paos.camera.CameraAppInstrumentedTest
 run_instrument 1 com.paos.camera.CameraTasksTest
 adb -s "$SERIAL" shell pm grant com.paos.camera android.permission.CAMERA
 run_instrument 1 com.paos.phoneagent.CameraHandoffTest -e cameraEmulatorCapture yes
+adb -s "$SERIAL" shell am force-stop com.paos.camera
 adb -s "$SERIAL" shell pm clear com.paos.phoneagent >/dev/null
+adb -s "$SERIAL" shell am start -W -n com.paos.phoneagent/.ui.MainActivity >/dev/null
 run_instrument 1 com.paos.phoneagent.CameraChatTest
+# Instrumentation kills the previous grant provider. Start this fixture in a fresh camera process.
+adb -s "$SERIAL" shell am force-stop com.paos.camera
+run_instrument 1 com.paos.phoneagent.CameraLiveTest -e cameraAcceptance hardware
 adb -s "$SERIAL" install -r "$FIXTURES_APK"
 adb -s "$SERIAL" install -r "$FIXTURES_TEST_APK"
 run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByCameraAgentService

@@ -37,6 +37,7 @@ import com.paos.locale.LanguagePickerDialog
 
 class MainActivity : AppCompatActivity() {
 
+    private val cameraOwner = Any()
     private var orientationListener: OrientationEventListener? = null
     private val deviceRotationDegrees = mutableIntStateOf(0)
 
@@ -115,11 +116,16 @@ class MainActivity : AppCompatActivity() {
                                 orientationListener?.enable()
                                 val granted = hasCameraPermission()
                                 controller.onPermissionChanged(granted = granted, deniedExplicitly = false)
-                                controller.onForegroundStarted()
+                                val handoff = "com.paos.taskId"
+                                val trusted = callingPackage == "com.paos.phoneagent" &&
+                                    packageManager.checkSignatures(packageName, "com.paos.phoneagent") == PackageManager.SIGNATURE_MATCH
+                                val requested = if (!intent.hasExtra(handoff)) null
+                                    else if (trusted) intent.getStringExtra(handoff).orEmpty() else ""
+                                controller.onForegroundStarted(requested, cameraOwner)
                             }
                             Lifecycle.Event.ON_STOP -> {
                                 orientationListener?.disable()
-                                controller.onForegroundStopped()
+                                controller.onForegroundStopped(cameraOwner)
                             }
                             else -> Unit
                         }
@@ -178,10 +184,10 @@ class MainActivity : AppCompatActivity() {
                             startActivity(intent)
                         },
                         onSurfaceAvailable = { surfaceTexture ->
-                            controller.onSurfaceAvailable(surfaceTexture)
+                            controller.onSurfaceAvailable(surfaceTexture, cameraOwner)
                         },
                         onSurfaceDestroyed = {
-                            controller.onSurfaceDestroyed()
+                            controller.onSurfaceDestroyed(cameraOwner)
                         },
                         onSelectCamera = { cameraId ->
                             controller.selectCamera(cameraId)

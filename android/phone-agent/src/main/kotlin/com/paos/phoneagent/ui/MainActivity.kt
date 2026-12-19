@@ -300,6 +300,7 @@ private fun PhoneAgentAppRoot(
     // 5 Official 1st-Level Tabs (Phase 3.8 Section 4): 0=Chat, 1=Apps, 2=Tasks, 3=Memory, 4=Settings
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var isScanning by remember { mutableStateOf(false) }
+    var lastScanMs by remember { mutableStateOf(0L) }
     var forceShowOnboarding by rememberSaveable { mutableStateOf(false) }
     var showDebugConsole by rememberSaveable { mutableStateOf(false) }
     var showPermissionCenter by rememberSaveable { mutableStateOf(false) }
@@ -331,15 +332,26 @@ private fun PhoneAgentAppRoot(
         if (isScanning) return
         isScanning = true
         scope.launch {
-            withContext(Dispatchers.IO) { gateway.rescanApps() }
-            isScanning = false
+            try {
+                withContext(Dispatchers.IO) { gateway.rescanApps() }
+            } finally {
+                lastScanMs = android.os.SystemClock.elapsedRealtime()
+                isScanning = false
+            }
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (apps.isEmpty()) {
-            triggerRescan()
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                // Returning from a vendor wake dialog must not immediately open it again.
+                (lastScanMs == 0L || android.os.SystemClock.elapsedRealtime() - lastScanMs > 30_000L) &&
+                (gateway.apps.value.isEmpty() || gateway.apps.value.any { it.status == AppConnectionStatus.DISCONNECTED ||
+                    it.status == AppConnectionStatus.UNAVAILABLE })) triggerRescan()
         }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
 
     val selectedDetailApp = detailAppId?.let { id -> apps.firstOrNull { it.appId == id } }
@@ -1639,7 +1651,12 @@ private fun ChatBubbleItem(
                     modifier = Modifier.testTag("open_handoff_" + target.appId),
                     onClick = {
                         val launch = context.packageManager.getLaunchIntentForPackage(target.packageName)
-                        if (launch != null) runCatching { context.startActivity(launch) }
+                        if (launch != null && context is android.app.Activity) {
+                            launch.flags = 0
+                            launch.putExtra("com.paos.taskId", handoff.businessObjectId)
+                            runCatching { context.startActivityForResult(launch, 4106) }
+                                .onFailure { android.widget.Toast.makeText(context, it.javaClass.simpleName, android.widget.Toast.LENGTH_SHORT).show() }
+                        }
                     }
                 ) { Text(stringResource(R.string.apps_btn_open_app) + " · " + target.appName) }
             }

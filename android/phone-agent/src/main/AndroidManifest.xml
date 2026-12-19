@@ -82,5 +82,7 @@
                 android:name="autoStoreLocales"
                 android:value="true" />
         </service>
+        <provider android:name=".GrantCheckProvider" android:authorities="com.paos.phoneagent.grants"
+            android:exported="true" />
     </application>
 </manifest>

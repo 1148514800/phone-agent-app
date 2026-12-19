@@ -164,15 +164,18 @@ data class SessionErrorNotice(
 
 // A prepare receipt confirms only the handoff. Do not let a generated summary
 // turn it into a claim that the user has finished the action in the target app.
-internal fun List<ToolExecutionRecord>.pendingHandoff() = lastOrNull()?.takeIf {
+internal fun List<ToolExecutionRecord>.pendingHandoff() = lastOrNull { it.sideEffect != com.paos.protocol.SideEffect.READ_ONLY }?.takeIf {
     it.deviceId == com.paos.gateway.TrustedAppIdentity.LOCAL_DEVICE_ID &&
-        it.aapToolName.endsWith(".prepare") && !it.outcomeUncertain &&
+        !it.outcomeUncertain &&
         it.status in setOf("SUCCESS", "REPLAYED", "SUCCESS_EGRESS_DENIED") &&
-        it.verifiedBusinessFields["status"] == "PENDING_HANDOFF" && it.businessObjectId != null
+        it.verifiedBusinessFields["status"] in setOf("PENDING_HANDOFF", "WAITING_FOREGROUND") && it.businessObjectId != null
 }
 
 internal fun ToolExecutionRecord.handoffMessage(zh: Boolean): String {
     val reference = if (cloudEgressBlocked) "" else " ($businessObjectId)"
+    if (verifiedBusinessFields["status"] == "WAITING_FOREGROUND")
+        return if (zh) "$appName 已收到任务$reference 的请求，请打开应用查看执行和验证结果。"
+        else "$appName received the request for task$reference. Open the app to check execution and verification."
     return if (zh) "$appName 已准备好任务$reference，请打开应用继续。任务尚未完成。"
         else "$appName prepared the task$reference. Open the app to finish it."
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.paos.camera.agent.CameraTasks
 import com.paos.camera.agent.Phase
+import com.paos.camera.agent.CommandStatus
 import com.paos.camera.ai.AiAnalysisStatus
 import com.paos.camera.model.CapturedPhotoInfo
 import com.paos.protocol.*
@@ -26,6 +27,9 @@ class CameraTasksTest {
             return ToolExecutionContext(CallerContext(owner, setOf("camera.write")),
                 if (id == null) "camera.prepare" else "camera.cancel_task", args, key, CanonicalJson.sha256Hex(args))
         }
+        fun analyze(key: String, id: String) = request(key, id).copy(toolName = "camera.analyze_scene")
+        suspend fun CameraTasks.status(id: String) = result(id, owner).getValue("commands")
+            .jsonArray.single().jsonObject.getValue("commandStatus").jsonPrimitive.content
         val photo = CapturedPhotoInfo("private-uri", "saved.jpg", 64, 48, 0, "0", "2026-01-01T00:00:00Z")
         fun ToolExecutionOutcome.id() = output.getValue("taskId").jsonPrimitive.content
         try {
@@ -33,7 +37,15 @@ class CameraTasksTest {
                 val writes = List(5) { async { store.write(request("one")) } }.awaitAll()
                 assertEquals(1, writes.count { !it.replayed })
                 val id = writes.first().id()
+                val cmd = analyze("analyze", id)
+                val receipt = store.write(cmd, "instance")
+                assertEquals(receipt.output, store.write(cmd, "instance").output)
+                val queued = store.pending(id)!!
+                assertNull(store.advance(queued, CommandStatus.EXECUTING, "s0"))
                 store.claim { it.id == id && it.intent == "private night" }
+                val waiting = store.advance(queued, CommandStatus.WAITING_AUTHORIZATION, "s0")!!
+                assertNull(store.advance(waiting, CommandStatus.EXECUTING, "s1"))
+                assertNull(store.advance(queued, CommandStatus.EXECUTING, "s0"))
                 store.transition(id, Phase.ANALYZING)
                 store.write(request("two"))
                 assertEquals(id, store.next()!!.id)
@@ -42,6 +54,7 @@ class CameraTasksTest {
             }
             CameraTasks(app, name) { time }.use { store ->
                 assertEquals(Phase.WAITING_ANALYSIS, store.next()!!.phase)
+                assertEquals("CANCELLED", store.status(first))
                 assertEquals(first, store.write(request("one")).id())
                 assertTrue(runCatching { store.result(first, "other") }.exceptionOrNull() is AapException)
                 store.write(request("cancel", first))
@@ -60,7 +73,13 @@ class CameraTasksTest {
                 store.transition(failed, Phase.FAILED)
                 assertEquals(JsonPrimitive("FAILED"), store.result(failed, owner)["status"])
                 val expired = store.write(request("expiry")).id()
+                store.write(analyze("late", expired), "instance")
+                store.claim(expired) { true }
+                val running = store.advance(store.pending(expired)!!, CommandStatus.EXECUTING, "s2")!!
+                val verifying = store.advance(running, CommandStatus.VERIFYING, "s2")!!
                 time += 1800000L
+                assertNull(store.advance(verifying, CommandStatus.APPLIED, "s2"))
+                assertEquals("EXPIRED", store.status(expired))
                 assertNull(store.next())
                 assertEquals(JsonPrimitive("EXPIRED"), store.result(expired, owner)["status"])
             }

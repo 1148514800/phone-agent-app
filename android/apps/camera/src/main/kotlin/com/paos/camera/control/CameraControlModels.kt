@@ -272,6 +272,8 @@ data class ControlVerificationSnapshot(
     val submissionError: String? = null,
     val verifiedAtIso: String
 ) {
+    fun compactSummaryWithEv() = compactSummary() + " EV:" + evCompensation.status.name
+
     fun compactSummary(): String =
         "S:${shutter.status.name} I:${iso.status.name} F:${focus.status.name} WB:${whiteBalance.status.name} Lens:${lensSwitchMode.name}"
 }

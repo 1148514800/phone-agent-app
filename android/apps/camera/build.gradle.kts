@@ -36,8 +36,8 @@ android {
         applicationId = "com.paos.camera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.5.0"
+        versionCode = 7
+        versionName = "0.6.0"
         val pin = signingProps.getProperty("paos.certSha256", "")
         buildConfigField("String", "PAOS_CERT_SHA256", "\"$pin\"")
 

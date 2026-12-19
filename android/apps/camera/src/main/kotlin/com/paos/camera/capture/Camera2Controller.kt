@@ -2,7 +2,10 @@ package com.paos.camera.capture
 
 import android.graphics.SurfaceTexture
 import com.paos.camera.BuildConfig
-import com.paos.camera.agent.CameraTasks
+import com.paos.camera.agent.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.serialization.json.*
+import java.util.UUID
 import com.paos.camera.agent.Phase
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -88,6 +91,8 @@ enum class CameraPreviewState {
 data class CameraUiState(
     val taskId: String? = null,
     val queuedTask: Boolean = false,
+    val command: PhotoCommand? = null,
+    val handoffRejected: Boolean = false,
     val hasCameraPermission: Boolean = false,
     val permissionDeniedOnce: Boolean = false,
     val previewState: CameraPreviewState = CameraPreviewState.PERMISSION_REQUIRED,
@@ -175,16 +180,49 @@ class Camera2Controller(
     private var pendingAiApplyStartNano: Long = 0L
     private var pendingAiAnalysisStartNano: Long = 0L
 
+    private val commandWake = Channel<Unit>(Channel.CONFLATED)
+    private val analysisConfirmations = Channel<String>(Channel.CONFLATED)
+    private val processId = UUID.randomUUID()
+    private var taskBaseline: Pair<CameraControlState, UserParameterEpochs>? = null
+    @Volatile private var taskExpires = 0L
+    @Volatile private var foregroundTarget: String? = null
+    private var commandVersion = 0L
+
     init {
         tasks?.let { store ->
             store.onClosed = ::detachTask
+            store.onQueued = { commandWake.trySend(Unit) }
             scope.launch {
-                uiState.map { it.taskId to it.aiAnalysis.status }.distinctUntilChanged().collect { (id, status) ->
+                uiState.map { Triple(it.taskId, it.previewState, it.aiAnalysis.isInFlight) }.distinctUntilChanged().collect {
+                    commandWake.trySend(Unit)
+                }
+            }
+            scope.launch {
+                for (wake in commandWake) {
+                    val state = uiState.value
+                    val id = state.taskId ?: continue
+                    if (foregroundTarget?.let { it != id } == true) continue
+                    if (!isForeground || state.previewState != CameraPreviewState.PREVIEWING || state.aiAnalysis.isInFlight) continue
+                    val cmd = store.pending(id) ?: continue
+                    val generation = sessionGeneration.get()
+                    try {
+                        executeCommand(store, cmd, generation)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: IllegalArgumentException) {
+                        store.failCommand(cmd, "$processId/$generation")
+                    }
+                    commandWake.trySend(Unit)
+                }
+            }
+            scope.launch {
+                uiState.map { Triple(it.taskId, it.aiAnalysis.status, it.command?.status) }.distinctUntilChanged().collect { (id, status, command) ->
                     if (id != null) store.transition(id, when (status) {
                         AiAnalysisStatus.CAPTURING_FRAME, AiAnalysisStatus.UPLOADING_AND_ANALYZING,
                         AiAnalysisStatus.APPLYING, AiAnalysisStatus.SUBMITTED -> Phase.ANALYZING
                         AiAnalysisStatus.APPLIED, AiAnalysisStatus.PARTIAL -> Phase.WAITING_CAPTURE
-                        else -> Phase.WAITING_ANALYSIS // Analysis errors allow retry or ordinary capture.
+                        else -> if (command in setOf(CommandStatus.APPLIED, CommandStatus.PARTIAL))
+                            Phase.WAITING_CAPTURE else Phase.WAITING_ANALYSIS
                     })
                 }
             }
@@ -216,6 +254,12 @@ class Camera2Controller(
 
     @Volatile
     private var lastAutoBaselineTelemetry: CaptureResultSnapshot? = null
+    @Volatile private var baselineNs = 0L
+    @Volatile private var telemetryNs = 0L
+    private fun freshBaseline() = lastAutoBaselineTelemetry?.takeIf { System.nanoTime() - baselineNs < 2_000_000_000L }
+    private fun liveBaseline(state: CameraUiState) = freshBaseline() ?: state.latestTelemetry?.takeIf {
+        System.nanoTime() - telemetryNs < 2_000_000_000L
+    }
 
     @Volatile
     private var lastAutoWbTransform3x3: List<Float>? = null
@@ -328,6 +372,193 @@ class Camera2Controller(
         }
     }
 
+    private fun protectedTaskFields(): Set<String> {
+        val (base, start) = taskBaseline ?: return emptySet()
+        return buildSet {
+            if (base.exposure.shutterMode != ParamControlMode.AUTO || start.shutterEpoch != userEpochs.shutterEpoch) add("shutter")
+            if (base.exposure.isoMode != ParamControlMode.AUTO || start.isoEpoch != userEpochs.isoEpoch) add("iso")
+            if (base.exposure.evCompensationSteps != 0 || start.evEpoch != userEpochs.evEpoch) add("ev")
+            if (base.focus != FocusControlState() || start.focusEpoch != userEpochs.focusEpoch) add("focus")
+            if (base.whiteBalance != WhiteBalanceControlState() || start.whiteBalanceEpoch != userEpochs.whiteBalanceEpoch) add("whiteBalance")
+        }
+    }
+
+    private fun agentAdjustment(state: CameraUiState, args: JsonObject): Adjustment? {
+        val cur = state.controlState
+        val b = cur.activeBounds ?: return null
+        val protected = protectedTaskFields()
+        val goal = args["goal"]?.jsonPrimitive?.content?.let(Goal::valueOf)
+            ?: return parameters(cur, args, state.latestTelemetry, protected)
+        val unit = state.selectedCamera ?: return null
+        val policy = goal.policy(b)
+        val result = CameraControlEngine.applyAiPolicy(cur, policy, unit, rawCharacteristicsById[unit.cameraId] ?: return null,
+            liveBaseline(state), protected)
+        val blocked = (result.lockedOverridesSkipped + result.userEditedAfterStartSkipped).toMutableSet()
+        if (goal != Goal.NATURAL_COLOR && cur.exposure.aeLocked) blocked.add("ev")
+        val fields = when (goal) {
+            Goal.NATURAL_COLOR -> setOf("whiteBalance")
+            Goal.FREEZE_MOTION, Goal.REDUCE_NOISE -> setOf("iso", "shutter")
+            else -> setOf("iso", "shutter", "ev")
+        }
+        val warnings = result.unsupportedSkipped.toMutableList()
+        if (goal in listOf(Goal.LIFT_SHADOWS, Goal.PROTECT_HIGHLIGHTS) && policy.evBiasSteps == 0) warnings.add("ev:unsupported")
+        return Adjustment(result.updatedState, fields - blocked.map { if (it == "evBias") "ev" else it }.toSet(), warnings + blocked.map { "$it:locked" })
+    }
+
+    private suspend fun executeCommand(store: CameraTasks, original: PhotoCommand, gen: Long) {
+        val session = "$processId/$gen"
+        var cmd = original
+        val args = Json.parseToJsonElement(cmd.args).jsonObject
+        val label = args.filterKeys { it != "taskId" && it != "intent" }.entries.joinToString(" ") {
+            it.key + "=" + it.value.jsonPrimitive.content
+        }
+        fun current() = isForeground && sessionGeneration.get() == gen && uiState.value.taskId == cmd.taskId &&
+            foregroundTarget.let { it == null || it == cmd.taskId } &&
+            System.currentTimeMillis() < taskExpires && uiState.value.hasCameraPermission
+        suspend fun move(status: CommandStatus, detail: String = ""): Boolean {
+            cmd = store.advance(cmd, status, session, detail) ?: return false
+            _uiState.update {
+                if (it.taskId != cmd.taskId) it else it.copy(command = cmd.copy(args = label))
+            }
+            return true
+        }
+        if (!current()) {
+            move(if (System.currentTimeMillis() >= taskExpires) CommandStatus.EXPIRED else CommandStatus.CANCELLED)
+            return
+        }
+        if (!store.authorized(cmd)) {
+            move(CommandStatus.CANCELLED, "permission")
+            return
+        }
+        if (cmd.analysis) {
+            if (!move(CommandStatus.WAITING_AUTHORIZATION)) return
+            synchronized(controlMutationLock) {
+                if (current()) args["intent"]?.jsonPrimitive?.content?.let(::updateAiUserIntent)
+            }
+            // Only the foreground Analyze button can supply this exact command ID.
+            while (current()) {
+                val confirmed = kotlinx.coroutines.withTimeoutOrNull(1000) { analysisConfirmations.receive() }
+                if (!store.authorized(cmd)) {
+                    move(CommandStatus.CANCELLED, "permission")
+                    return
+                }
+                if (confirmed == cmd.commandId) break
+            }
+            if (!current()) {
+                move(CommandStatus.CANCELLED)
+                return
+            }
+            if (!move(CommandStatus.EXECUTING)) return
+            val version = synchronized(controlMutationLock) {
+                if (current() && !uiState.value.aiAnalysis.isInFlight &&
+                    uiState.value.previewState == CameraPreviewState.PREVIEWING) {
+                    beginAnalysis(cmd)
+                    uiState.value.aiAnalysis.analysisId
+                } else null
+            }
+            if (version == null) {
+                move(CommandStatus.CANCELLED)
+                return
+            }
+            while (current()) {
+                val ai = uiState.value.aiAnalysis
+                if (ai.analysisId != version || !store.authorized(cmd)) {
+                    if (ai.analysisId == version) cancelAiSceneAnalysis()
+                    break
+                }
+                if (ai.status == AiAnalysisStatus.SUBMITTED && cmd.status != CommandStatus.VERIFYING)
+                    if (!move(CommandStatus.VERIFYING)) return
+                if (!ai.isInFlight) {
+                    move(when (ai.status) {
+                        AiAnalysisStatus.APPLIED -> CommandStatus.APPLIED
+                        AiAnalysisStatus.PARTIAL -> CommandStatus.PARTIAL
+                        AiAnalysisStatus.FAILED -> CommandStatus.FAILED
+                        else -> CommandStatus.CANCELLED
+                    }, ai.status.name)
+                    return
+                }
+                delay(150)
+            }
+            move(CommandStatus.CANCELLED)
+            return
+        }
+        if (!move(CommandStatus.EXECUTING)) return
+        val start = System.nanoTime()
+        while (current() && (uiState.value.latestTelemetry == null ||
+                "goal" in args && freshBaseline() == null) && System.nanoTime() - start < 1_500_000_000L) delay(50)
+        if (!current() || !store.authorized(cmd)) {
+            move(CommandStatus.CANCELLED, "permission")
+            return
+        }
+        val adjustment = synchronized(controlMutationLock) {
+            val state = uiState.value
+            if (!current() || state.previewState != CameraPreviewState.PREVIEWING || state.aiAnalysis.isInFlight) null
+            else agentAdjustment(state, args)?.also { change ->
+                if (change.requested.isNotEmpty()) {
+                    undoEpochs = userEpochs
+                    preAiControlSnapshot = state.controlState
+                    resetExposureFeedbackStateLocked()
+                    commandVersion = applyControlStateUpdateLocked(change.state, false, forceSubmit = true)
+                    _uiState.update { it.copy(aiAnalysis = AiAnalysisState(userIntent = it.aiAnalysis.userIntent, canUndoAi = true)) }
+                }
+            }
+        }
+        if (adjustment == null || adjustment.requested.isEmpty()) {
+            move(CommandStatus.FAILED, adjustment?.skipped?.joinToString() ?: "unavailable")
+            return
+        }
+        val version = commandVersion
+        try {
+            if (!move(CommandStatus.VERIFYING)) return
+            val until = System.nanoTime() + 3_500_000_000L
+            var checked = emptyList<String>()
+            while (current() && System.nanoTime() < until) {
+                val state = uiState.value
+                if (requestVersionCounter.get() != version || state.lastRequestError != null) break
+                if (!store.authorized(cmd)) {
+                    synchronized(controlMutationLock) {
+                        if (current() && requestVersionCounter.get() == version) restoreLastAdjustment(userUndo = false)
+                    }
+                    move(CommandStatus.CANCELLED, "permission")
+                    return
+                }
+                val v = state.liveVerification
+                val m = state.latestTelemetry
+                if (m?.requestVersion == version && v?.requestVersion == version && v.captureMetadataAvailable &&
+                    v.submissionState == RequestSubmissionState.CONFIRMED) {
+                    checked = listOf(v.iso, v.shutter, v.focus, v.whiteBalance, v.evCompensation).filter {
+                        it.parameter in adjustment.requested && (it.status == ParamVerificationStatus.APPLIED ||
+                            it.status == ParamVerificationStatus.AUTO_MANAGED && when (it.parameter) {
+                                "focus" -> m.afState in setOf("PASSIVE_FOCUSED", "FOCUSED_LOCKED")
+                                "whiteBalance" -> m.awbMode == "AUTO" && m.awbState != "SEARCHING"
+                                "iso" -> m.sensorSensitivityIso != null && m.aeState != "SEARCHING"
+                                "shutter" -> m.sensorExposureTimeNs != null && m.aeState != "SEARCHING"
+                                else -> false
+                            })
+                    }.map { it.parameter + "=" + it.actualDisplay }
+                    if (checked.size == adjustment.requested.size) break
+                }
+                delay(125)
+            }
+            val outcome = when {
+                !current() || requestVersionCounter.get() != version -> CommandStatus.CANCELLED
+                checked.isEmpty() -> CommandStatus.FAILED
+                checked.size < adjustment.requested.size || adjustment.skipped.isNotEmpty() -> CommandStatus.PARTIAL
+                else -> CommandStatus.APPLIED
+            }
+            if (outcome == CommandStatus.CANCELLED || outcome == CommandStatus.FAILED) {
+                synchronized(controlMutationLock) {
+                    if (uiState.value.taskId == cmd.taskId && commandVersion == version &&
+                        requestVersionCounter.get() == version) restoreLastAdjustment(userUndo = false)
+                }
+            }
+            val unverified = adjustment.requested - checked.map { it.substringBefore('=') }.toSet()
+            move(outcome, (checked + adjustment.skipped + unverified.map { "$it:unverified" }).joinToString())
+        } finally {
+            synchronized(controlMutationLock) { if (commandVersion == version) commandVersion = 0 }
+        }
+    }
+
     private var expiryJob: kotlinx.coroutines.Job? = null
 
     private fun detachTask(id: String) {
@@ -336,7 +567,8 @@ class Camera2Controller(
             expiryJob?.cancel()
             expiryJob = null
             cancelAiSceneAnalysis()
-            _uiState.update { it.copy(taskId = null, aiAnalysis = it.aiAnalysis.copy(userIntent = "")) }
+            restoreTaskControls()
+            _uiState.update { it.copy(taskId = null, command = null, aiAnalysis = AiAnalysisState()) }
         }
         scope.launch {
             val pending = tasks?.next() != null
@@ -349,21 +581,42 @@ class Camera2Controller(
         scope.launch { tasks?.transition(id, Phase.CANCELLED) }
     }
 
-    fun takeNextTask(explicit: Boolean = true) {
+    private fun restoreTaskControls() {
+        val (base, epochs) = taskBaseline ?: return
+        taskBaseline = null
+        commandVersion = 0L
+        preAiControlSnapshot = null
+        val cur = uiState.value.controlState
+        val restored = base.restoreUnedited(cur, epochs, userEpochs)
+        resetExposureFeedbackStateLocked()
+        val next = cur.copy(shootingMode = restored.shootingMode, exposure = restored.exposure,
+            focus = restored.focus, whiteBalance = restored.whiteBalance, lastAiRationale = null)
+        applyControlStateUpdateLocked(cur.activeBounds?.let { CameraControlEngine.clampStateToBounds(next, it) } ?: next, false)
+    }
+
+    fun takeNextTask(explicit: Boolean = true, requested: String? = null) {
         val store = tasks ?: return
+        val owner = foregroundOwner
         scope.launch {
-            store.claim { task ->
+            val accepted = store.claim(requested) { task ->
                 synchronized(controlMutationLock) {
                     val state = uiState.value
-                    if (!isForeground || state.taskId != null) return@claim false
+                    if (owner !== foregroundOwner) return@claim false
+                    if (!explicit && task.phase == Phase.PENDING_HANDOFF) return@claim false
+                    if (!isForeground || state.taskId == task.id || state.taskId != null && requested == null) return@claim false
                     if (state.isCapturing || state.aiAnalysis.isInFlight ||
                         (!explicit && state.aiAnalysis.userIntent.isNotBlank())) {
                         _uiState.update { it.copy(queuedTask = true) }
                         return@claim false
                     }
                     cancelAiSceneAnalysis()
-                    preAiControlSnapshot = null
-                    _uiState.update { it.copy(taskId = task.id, queuedTask = false,
+                    expiryJob?.cancel()
+                    restoreTaskControls()
+                    if (preAiControlSnapshot != null) undoLastAiAdjustment()
+                    foregroundTarget = task.id
+                    taskBaseline = uiState.value.controlState to userEpochs
+                    taskExpires = task.expires
+                    _uiState.update { it.copy(taskId = task.id, queuedTask = false, command = null, handoffRejected = false,
                         aiAnalysis = AiAnalysisState(userIntent = task.intent)) }
                     val id = task.id
                     val expires = task.expires
@@ -376,13 +629,25 @@ class Camera2Controller(
                     true
                 }
             }
-            if (store.next() == null) _uiState.update { it.copy(queuedTask = false) }
+            val next = store.next()
+            if (owner !== foregroundOwner) return@launch
+            _uiState.update { it.copy(queuedTask = next != null && it.taskId == null,
+                handoffRejected = requested != null && !accepted && it.taskId != requested) }
         }
     }
 
-    fun onForegroundStarted() {
+    // An old Activity can stop and destroy its TextureView after the next one has started.
+    @Volatile private var foregroundOwner: Any? = null
+    private var surfaceOwner: Any? = null
+
+    fun onForegroundStarted(requested: String? = null, owner: Any? = null) {
+        if (isForeground && foregroundOwner !== owner) onForegroundStopped(foregroundOwner)
+        if (surfaceOwner !== owner) attachedSurfaceTexture = null
+        foregroundOwner = owner
+        // Never run the previous queue while a different (or invalid) handoff is being resolved.
+        foregroundTarget = requested
         isForeground = true
-        takeNextTask(explicit = false)
+        takeNextTask(explicit = requested != null, requested = requested)
         val state = _uiState.value
         if (state.deviceReport == null) {
             scanCapabilities(autoOpenIfReady = true)
@@ -391,7 +656,11 @@ class Camera2Controller(
         }
     }
 
-    fun onForegroundStopped() {
+    fun onForegroundStopped(owner: Any? = null) {
+        if (owner !== foregroundOwner) return
+        isForeground = false
+        lastAutoBaselineTelemetry = null
+        telemetryNs = 0L
         cancelInFlightAiInternal(markCancelledUi = true, clearPendingStale = true)
         synchronized(openLock) {
             isForeground = false
@@ -413,14 +682,18 @@ class Camera2Controller(
         }
     }
 
-    fun onSurfaceAvailable(surfaceTexture: SurfaceTexture) {
+    fun onSurfaceAvailable(surfaceTexture: SurfaceTexture, owner: Any? = null) {
+        if (isForeground && owner !== foregroundOwner) return
+        surfaceOwner = owner
         attachedSurfaceTexture = surfaceTexture
         if (isForeground && _uiState.value.hasCameraPermission) {
             openSelectedCameraIfReady()
         }
     }
 
-    fun onSurfaceDestroyed() {
+    fun onSurfaceDestroyed(owner: Any? = null) {
+        if (owner !== surfaceOwner) return
+        surfaceOwner = null
         cancelAiSceneAnalysis()
         synchronized(openLock) {
             attachedSurfaceTexture = null
@@ -979,7 +1252,7 @@ class Camera2Controller(
                 policy = policy,
                 unit = unit,
                 raw = raw,
-                baselineTelemetry = lastAutoBaselineTelemetry ?: state.latestTelemetry,
+                baselineTelemetry = liveBaseline(state),
             )
             undoEpochs = userEpochs
             preAiControlSnapshot = preSnapshot
@@ -1080,7 +1353,19 @@ class Camera2Controller(
      * Strictly single-flight: cancels any prior in-flight request; NEVER triggers automatically;
      * NEVER blocks normal viewfinder or still photo shutter!
      */
-    fun startAiSceneAnalysis(): Unit = synchronized(controlMutationLock) {
+    fun startAiSceneAnalysis() {
+        val cmd = uiState.value.command
+        if (cmd?.analysis == true) {
+            if (cmd.status == CommandStatus.WAITING_AUTHORIZATION) {
+                if (isForeground) analysisConfirmations.trySend(cmd.commandId)
+                return
+            }
+            if (cmd.status == CommandStatus.EXECUTING || cmd.status == CommandStatus.VERIFYING) return
+        }
+        beginAnalysis()
+    }
+
+    private fun beginAnalysis(command: PhotoCommand? = null): Unit = synchronized(controlMutationLock) {
         cancelAiSceneAnalysis()
         val snapshotState = _uiState.value
         if (!snapshotState.hasCameraPermission || !isForeground || snapshotState.previewState != CameraPreviewState.PREVIEWING) {
@@ -1137,6 +1422,16 @@ class Camera2Controller(
             )
         }
 
+        val deadline = scope.launch {
+            delay(credentials.timeoutSeconds.coerceIn(1, 25) * 1000L)
+            synchronized(controlMutationLock) {
+                if (activeAiAnalysisId == analysisId && activeAiCancelSignal === cancelSignal) {
+                    failAiIfCurrent(analysisId, "Analysis deadline exceeded")
+                    activeAiAnalysisId = aiAnalysisIdCounter.incrementAndGet()
+                    cancelSignal.cancel()
+                }
+            }
+        }
         scope.launch {
             try {
                 // Stage 1 & 2: Capture single full-frame preview-resolution upright JPEG + 16x12 fingerprint in memory
@@ -1203,6 +1498,12 @@ class Camera2Controller(
                     imageWidth = capturedFrame.imageWidth,
                     imageHeight = capturedFrame.imageHeight
                 )
+                if (command != null && (tasks?.authorized(command) != true || uiState.value.taskId != command.taskId ||
+                        System.currentTimeMillis() >= taskExpires) ||
+                    cancelSignal.isCancelled || !isAnalysisStillCurrent(analysisId, myGen)) {
+                    markAiCancelledIfCurrent(analysisId)
+                    return@launch
+                }
                 val cloudResult = multimodalProvider.analyzeScene(
                     request = CloudAnalysisRequest(
                         credentials = credentials,
@@ -1354,6 +1655,7 @@ class Camera2Controller(
             } catch (t: Throwable) {
                 failAiIfCurrent(analysisId, t.message ?: "Unexpected AI photography error.")
             } finally {
+                deadline.cancel()
                 synchronized(controlMutationLock) {
                     if (activeAiAnalysisId == analysisId && activeAiCancelSignal === cancelSignal) {
                         activeAiCancelSignal = null
@@ -1408,7 +1710,9 @@ class Camera2Controller(
     /**
      * One-tap Undo of the most recent AI parameter adjustment, restoring the exact pre-AI [CameraControlState].
      */
-    fun undoLastAiAdjustment() {
+    fun undoLastAiAdjustment() = restoreLastAdjustment(userUndo = true)
+
+    private fun restoreLastAdjustment(userUndo: Boolean) {
         synchronized(controlMutationLock) {
             val original = preAiControlSnapshot ?: return
             val now = _uiState.value.controlState
@@ -1419,7 +1723,8 @@ class Camera2Controller(
             preAiControlSnapshot = null
             pendingAiVerifyRequestVersion = 0L
             resetExposureFeedbackStateLocked()
-            bumpUserEpochsLocked(shutter = true, iso = true, ev = true, focus = true, wb = true)
+            // A failed command rollback is not a user edit. It must not protect old Agent settings.
+            if (userUndo) bumpUserEpochsLocked(shutter = true, iso = true, ev = true, focus = true, wb = true)
             val liveBounds = CameraControlEngine.computeActiveLensBounds(unit, raw, state.controlState.activePhysicalCameraId)
             val restored = CameraControlEngine.clampStateToBounds(
                 snapshot.copy(
@@ -1468,6 +1773,7 @@ class Camera2Controller(
 
             // Identify any parameters manually edited by the user AFTER this AI analysis began!
             val modifiedByUser = buildSet {
+                if (state.command?.analysis == true) addAll(protectedTaskFields())
                 if (userEpochs.shutterEpoch > startedAtEpochs.shutterEpoch) add("shutter")
                 if (userEpochs.isoEpoch > startedAtEpochs.isoEpoch) add("iso")
                 if (userEpochs.evEpoch > startedAtEpochs.evEpoch) add("ev")
@@ -1481,7 +1787,7 @@ class Camera2Controller(
                 policy = strategy.policy,
                 unit = unit,
                 raw = raw,
-                baselineTelemetry = lastAutoBaselineTelemetry ?: state.latestTelemetry,
+                baselineTelemetry = liveBaseline(state),
                 userModifiedSinceStart = modifiedByUser
             )
 
@@ -1585,6 +1891,9 @@ class Camera2Controller(
         focus: Boolean = false,
         wb: Boolean = false
     ) {
+        if (uiState.value.command?.status in setOf(CommandStatus.APPLIED, CommandStatus.PARTIAL,
+                CommandStatus.CANCELLED, CommandStatus.FAILED, CommandStatus.EXPIRED))
+            _uiState.update { it.copy(command = null) }
         if (pendingAiVerifyRequestVersion != 0L || _uiState.value.aiAnalysis.status == AiAnalysisStatus.APPLIED) {
             pendingAiVerifyRequestVersion = 0L
             _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(status = AiAnalysisStatus.PARTIAL, manuallyEdited = true)) }
@@ -1629,7 +1938,7 @@ class Camera2Controller(
             state = captureControlSnapshot,
             raw = raw,
             unit = cam,
-            baselineAutoTelemetry = lastAutoBaselineTelemetry ?: state.latestTelemetry,
+            baselineAutoTelemetry = liveBaseline(state),
             displayRotationDegrees = lastDisplayRotationDegrees,
             feedbackSolvedShutterNs = feedbackSolvedShutterNs,
             feedbackSolvedIso = feedbackSolvedIso,
@@ -1694,7 +2003,7 @@ class Camera2Controller(
                                     verificationSummary = captureVerification.compactSummary()
                                 )
                                 state.taskId?.let { id ->
-                                    tasks?.transition(id, Phase.COMPLETED, info, state.aiAnalysis.status, state.aiAnalysis.manuallyEdited)
+                                    tasks?.transition(id, Phase.COMPLETED, info, state.aiAnalysis.status, state.aiAnalysis.manuallyEdited, captureVerification)
                                 }
                                 _uiState.update { prev ->
                                     if (captureSnapshot.sessionGeneration != sessionGeneration.get()) return@update prev
@@ -1805,7 +2114,7 @@ class Camera2Controller(
             state = nextControl,
             raw = raw,
             unit = unit,
-            baselineAutoTelemetry = lastAutoBaselineTelemetry ?: state.latestTelemetry,
+            baselineAutoTelemetry = liveBaseline(state),
             displayRotationDegrees = lastDisplayRotationDegrees,
             feedbackSolvedShutterNs = feedbackSolvedShutterNs,
             feedbackSolvedIso = feedbackSolvedIso,
@@ -1900,11 +2209,13 @@ class Camera2Controller(
             val jpegSize = cam.outputs?.recommendedStandardJpegSize ?: SizeInfo(1920, 1440)
             val previewSize = cam.outputs?.recommendedPreviewSize ?: SizeInfo(1280, 960)
             synchronized(controlMutationLock) { resetExposureFeedbackStateLocked() }
+            lastAutoBaselineTelemetry = null
+            telemetryNs = 0L
             val resolvedInitial = CameraControlEngine.resolveRequestParams(
                 state = state.controlState,
                 raw = raw,
                 unit = cam,
-                baselineAutoTelemetry = lastAutoBaselineTelemetry,
+                baselineAutoTelemetry = freshBaseline(),
                 displayRotationDegrees = lastDisplayRotationDegrees,
                 lastAutoWbTransform3x3 = lastAutoWbTransform3x3,
                 lastAutoWbGainsRgbg = lastAutoWbGainsRgbg
@@ -1996,12 +2307,14 @@ class Camera2Controller(
                         val expectedReqVer = requestVersionCounter.get()
 
                         if (snapshot.requestVersion > 0L && snapshot.requestVersion < expectedReqVer) return
+                        telemetryNs = System.nanoTime()
                         // Track latest converged Auto AE baseline and real hardware AWB transform/gains
                         if (curState.resolvedParams?.exposureLinkageMode == "AUTO_AE" &&
                             snapshot.aeMode != "OFF" && snapshot.aeState !in listOf("SEARCHING", "PRECAPTURE", "INACTIVE") &&
                             snapshot.sensorExposureTimeNs != null &&
                             snapshot.sensorSensitivityIso != null
                         ) {
+                            baselineNs = System.nanoTime()
                             lastAutoBaselineTelemetry = snapshot
                         }
                         if (snapshot.awbMode == "AUTO") {
@@ -2035,7 +2348,7 @@ class Camera2Controller(
                                 state = updatedControl,
                                 raw = curRaw,
                                 unit = curUnit,
-                                baselineAutoTelemetry = lastAutoBaselineTelemetry ?: snapshot,
+                                baselineAutoTelemetry = freshBaseline() ?: snapshot,
                                 displayRotationDegrees = lastDisplayRotationDegrees,
                                 feedbackSolvedShutterNs = feedbackSolvedShutterNs,
                                 feedbackSolvedIso = feedbackSolvedIso,
@@ -2057,7 +2370,7 @@ class Camera2Controller(
                         val luma01 = snapshot.measuredLuma01
                         val boundsNow = updatedControl.activeBounds
                         if (!triggeredSubmission &&
-                            !verifying && !curState.isCapturing &&
+                            !verifying && commandVersion == 0L && !curState.isCapturing &&
                             curState.previewState == CameraPreviewState.PREVIEWING &&
                             curUnit != null &&
                             curRaw != null &&
@@ -2100,7 +2413,7 @@ class Camera2Controller(
                                         state = updatedControl,
                                         raw = curRaw,
                                         unit = curUnit,
-                                        baselineAutoTelemetry = lastAutoBaselineTelemetry ?: snapshot,
+                                        baselineAutoTelemetry = freshBaseline() ?: snapshot,
                                         displayRotationDegrees = lastDisplayRotationDegrees,
                                         feedbackSolvedShutterNs = feedbackSolvedShutterNs,
                                         feedbackSolvedIso = feedbackSolvedIso,

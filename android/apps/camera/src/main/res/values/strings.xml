@@ -218,4 +218,31 @@
     <string name="photo_task">Assistant task · %1$s</string>
     <string name="cancel_task">Cancel task</string>
     <string name="take_task">Take next task</string>
+    <string name="bad_handoff">Task unavailable or busy</string>
+    <string name="scene_request">Scene analysis</string>
+    <string name="agent_locked">user control</string>
+    <string name="agent_unsupported">unsupported</string>
+    <string name="agent_denied">permission unavailable</string>
+    <string-array name="command_states">
+        <item>Waiting</item>
+        <item>Tap Analyze to upload one frame</item>
+        <item>Executing</item>
+        <item>Checking camera</item>
+        <item>Applied · ready</item>
+        <item>Partial · check settings</item>
+        <item>Failed</item>
+        <item>Cancelled</item>
+        <item>Expired</item>
+    </string-array>
+    <string-array name="agent_goals">
+        <item>Freeze motion</item>
+        <item>Reduce noise</item>
+        <item>Protect highlights</item>
+        <item>Lift shadows</item>
+        <item>Natural exposure</item>
+        <item>Natural color</item>
+    </string-array>
+    <string name="agent_unverified">unverified</string>
+    <string name="agent_motion_limit">Insufficient light to freeze motion</string>
+    <string name="agent_native">Using automatic exposure</string>
 </resources>

@@ -47,9 +47,12 @@ import com.paos.phoneagent.security.ModelConfigStore
 import com.paos.phoneagent.session.AgentSessionController
 import com.paos.phoneagent.session.MemoryCloudEgressDecision
 import com.paos.phoneagent.session.SharedUiInteractionCoordinator
+import com.paos.phoneagent.session.SessionNoticeCode
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -561,7 +564,15 @@ class Phase381MemoryPrivacyClosureTest {
                 assertTrue("Provider A is authorized for mProvA", serverA.containsMarkerAnywhere(providerAMarker))
 
                 // Switch to Provider B -> deny prompt -> Provider B MUST receive ZERO providerAMarker!
-                assertTrue(modelStore.saveConfig(cfgB, "sk-b-1").isSuccess)
+                suspend fun switchProvider(config: ModelProviderConfig, key: String) {
+                    val previous = controller.messages.value
+                    assertTrue(modelStore.saveConfig(config, key).isSuccess)
+                    // Wait for the collector to isolate the previous provider before testing the next turn.
+                    withTimeout(4_000) {
+                        controller.messages.first { it !== previous && it.singleOrNull()?.noticeCode == SessionNoticeCode.PROVIDER_CHANGED }
+                    }
+                }
+                switchProvider(cfgB, "sk-b-1")
                 controller.sendMessage("Review my marathon training target again")
                 controller.pendingMemoryEgress.awaitPrompt(4_000L)
                 controller.resolveMemoryEgress(MemoryCloudEgressDecision.DENY)
@@ -608,7 +619,7 @@ class Phase381MemoryPrivacyClosureTest {
                 assertTrue("Edited memory MUST NOT be sent by background task without re-authorization!", afterEditAllowed.isEmpty())
 
                 // 6.3: Deletion isolation — deleting memory blocks future retrieval & cloud egress while preserving user messages & unrelated turns!
-                assertTrue(modelStore.saveConfig(cfgA, "sk-a-2").isSuccess)
+                switchProvider(cfgA, "sk-a-2")
                 memMgr.grantForegroundCloudAccess(mDelete.memoryId, cfgA.computeFingerprint(), oneTimeOnly = false).getOrThrow()
 
                 controller.sendMessage("Tell me my piano practice schedule")

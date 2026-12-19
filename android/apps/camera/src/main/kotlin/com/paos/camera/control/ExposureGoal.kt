@@ -31,11 +31,12 @@ data class ExposureGoal(
             targetIso = current.targetIso.takeIf { keepI }, evCompensationSteps = ev
         )
         if (keepS && keepI) return auto
+        if (shutter == AiShutterPreference.AUTO && iso == AiIsoPreference.AUTO && maxShutterNs == null &&
+            policy.preferredIso == null && policy.preferredShutterNs == null) return auto
         val motion = shutter == AiShutterPreference.FAST_FREEZE ||
             policy.exposurePreference == AiExposurePreference.FREEZE_MOTION
         val quiet = iso == AiIsoPreference.LOW_NOISE || policy.exposurePreference == AiExposurePreference.LOW_NOISE ||
             shutter in listOf(AiShutterPreference.SLOW_BRIGHT, AiShutterPreference.LONG_EXPOSURE)
-        if (shutter == AiShutterPreference.AUTO && iso != AiIsoPreference.TARGET_ISO) return auto
         if (!motion && !quiet && maxShutterNs == null && policy.preferredShutterNs == null &&
             policy.preferredIso == null && iso != AiIsoPreference.HIGH_SENSITIVITY) return auto
         val sr = bounds.exposureTimeRangeNs
@@ -80,7 +81,7 @@ data class ExposureGoal(
             if (fixedS != null && (fixedS > limit || fixedS !in lo..hi)) warnings.add("lockedExposure")
             return auto
         }
-        if (shutter == AiShutterPreference.AUTO) {
+        if (shutter == AiShutterPreference.AUTO && maxShutterNs == null && !motion && policy.preferredShutterNs == null) {
             val target = (product / chosen).roundToInt().coerceIn(ir.min, ir.max)
             return auto.copy(isoMode = ParamControlMode.MANUAL, targetIso = target)
         }

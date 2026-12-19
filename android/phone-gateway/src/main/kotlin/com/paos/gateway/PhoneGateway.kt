@@ -9,6 +9,9 @@ import com.paos.protocol.AppDescribeResult
 import com.paos.protocol.CallerContext
 import com.paos.protocol.JsonSchemaValidator
 import com.paos.protocol.ToolsListResult
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,7 +75,7 @@ class PhoneGateway(
     val rejectedEndpoints: StateFlow<List<RejectedEndpoint>> = _rejectedEndpoints.asStateFlow()
 
     /** A policy veto can narrow a stored grant, never create one. Do not cache across calls or approvals. */
-    internal fun effectiveGrantsFor(identity: TrustedAppIdentity): Set<String> {
+    fun effectiveGrantsFor(identity: TrustedAppIdentity): Set<String> {
         if (permissionStore.loadFailed) return emptySet()
         return permissionStore.grantedFor(identity).filterTo(mutableSetOf()) { permission ->
             try {
@@ -96,11 +99,20 @@ class PhoneGateway(
             val discoveredApps = mutableListOf<DiscoveredApp>()
             val verifiedCandidates = mutableListOf<VerifiedCandidate>()
 
-            for (endpoint in discoveryResult.trustedEndpoints) {
-                val client = AapClient(endpoint.transport)
-                val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = emptySet())
-
-                val describeEnv = client.describe(caller, timeoutMs = timeoutMs)
+            // Overlap independent cold binds. Keep conflict resolution in discovery order,
+            // and leave wake activities serialized by the foreground host.
+            val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = emptySet())
+            val descriptions = discoveryResult.trustedEndpoints.chunked(4).flatMap { group ->
+                coroutineScope {
+                    group.map { endpoint ->
+                        async {
+                            val client = AapClient(endpoint.transport)
+                            Triple(endpoint, client, client.describe(caller, timeoutMs = timeoutMs))
+                        }
+                    }.awaitAll()
+                }
+            }
+            for ((endpoint, client, describeEnv) in descriptions) {
                 if (describeEnv.isError) {
                     val err = describeEnv.error
                     val status = if (err?.data?.errorType == AapErrorType.UNSUPPORTED_PROTOCOL_VERSION.name) {

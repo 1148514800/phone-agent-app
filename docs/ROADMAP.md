@@ -334,3 +334,10 @@ Entry Criteria:
 - Added five discovered AAP tools, explicit read/write grants, transactional replay, a persistent queue and a bilingual foreground handoff. Camera keeps its own model settings and requires user actions for upload and capture.
 - Verified emulator Camera2 JPEG storage, task metadata and authorized Notes round-trip with deterministic model responses. Xiaomi 15 Pro passed foreground discovery, task preparation, handoff, lookup and cancellation after warming the apps.
 - **PENDING** Unassisted HyperOS cold start, live model planning, real-scene shutter and Notes workflow on the phone. See [scope and limitations](AI_CAMERA_0_5_REPORT.md).
+
+## PAOS AI Camera 0.6 (`v0.6.0`, code 7) — Foreground Agent controls
+
+- Added task-bound parameter patches, adaptive exposure and color goals, and user-confirmed scene analysis through the existing SDK. Camera keeps its own model settings and manual shutter.
+- Verified exact handoff, permission revocation, command replay, preview verification and separate still/save outcomes. JVM regression passed with 326 executed and 20 skipped. The isolated emulator passed 28 selected tests including a saved JPEG and Notes round-trip.
+- On Xiaomi 15 Pro, the live assistant completed all five text flows after the provider recovered. ISO and highlight protection were applied. The shutter request and motion goal were partially verified. Scene analysis waited for user confirmation.
+- **PENDING** Unassisted HyperOS cold starts, real image upload, physical shutter, photo quality and live Notes approval. See [the 0.6 verification report](AI_CAMERA_0_6_REPORT.md).

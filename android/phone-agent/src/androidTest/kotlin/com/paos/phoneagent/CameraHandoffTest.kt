@@ -1,7 +1,8 @@
 package com.paos.phoneagent
 
 import android.os.Build
-import android.os.ParcelFileDescriptor
+import androidx.test.core.app.ActivityScenario
+import com.paos.phoneagent.ui.MainActivity
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -71,7 +72,7 @@ class CameraHandoffTest {
         val apps = gateway.rescanApps()
         val target = apps.single { it.appId == camera }
         assertEquals(target.statusDetail, AppConnectionStatus.CONNECTED, target.status)
-        assertEquals(5, target.tools.size)
+        assertEquals(8, target.tools.size)
         val denied = gateway.callTool(camera, "camera.prepare", intent, key())
         assertEquals(AapErrorType.PERMISSION_DENIED.name, denied.envelope.error?.data?.errorType)
         grants.grant(target.identity, "camera.read")
@@ -95,12 +96,25 @@ class CameraHandoffTest {
             val conflict = gateway.callTool(camera, "camera.prepare", buildJsonObject { put("intent", "other") }, record.idempotencyKey)
             assertEquals(AapErrorType.IDEMPOTENCY_CONFLICT.name, conflict.envelope.error?.data?.errorType)
             val launch = app.packageManager.getLaunchIntentForPackage(target.packageName)!!
-            val descriptor = ui.executeShellCommand("am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n " +
-                launch.component!!.flattenToString())
-            ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
-            withTimeout(12000) { while (status() != "WAITING_ANALYSIS") delay(200) }
-            if (emulatorCapture) {
-                captureAndRecord(args)
+            ActivityScenario.launch(MainActivity::class.java).use { host ->
+                launch.flags = 0
+                launch.putExtra("com.paos.taskId", id)
+                if (emulatorCapture) {
+                    // A valid ID alone must not authenticate a launch without an Android result caller.
+                    host.onActivity { it.startActivity(launch) }
+                    withTimeout(10000) {
+                        while (ui.rootInActiveWindow?.packageName != target.packageName ||
+                            call("camera.get_status")["preview"] != JsonPrimitive("PREVIEWING")) delay(150)
+                    }
+                    assertEquals("PENDING_HANDOFF", status())
+                    ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                    withTimeout(10000) {
+                        while (ui.rootInActiveWindow?.packageName != app.packageName) delay(150)
+                    }
+                }
+                host.onActivity { it.startActivityForResult(launch, 4106) }
+                withTimeout(12000) { while (status() != "WAITING_ANALYSIS") delay(200) }
+                if (emulatorCapture) captureAndRecord(args)
             }
         } finally {
             val cancelKey = key()
@@ -125,6 +139,8 @@ class CameraHandoffTest {
         }
         val saved = call("camera.get_task_result", args)
         assertEquals("IDLE", saved.getValue("aiStatus").jsonPrimitive.content)
+        assertEquals("SAVED", saved.getValue("saveStatus").jsonPrimitive.content)
+        assertTrue(saved.getValue("stillVerification").jsonPrimitive.content !in setOf("", "UNVERIFIED"))
         assertEquals("MATCHED_EXACT", saved.getValue("metadataStatus").jsonPrimitive.content)
         assertTrue(saved.containsKey("capturedAt") && saved.containsKey("photoId"))
         val notes = gateway.apps.value.single { it.appId == "paos.notes" }

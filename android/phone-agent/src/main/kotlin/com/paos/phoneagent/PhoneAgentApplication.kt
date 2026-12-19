@@ -314,10 +314,20 @@ class PhoneAgentApplication : Application() {
 
     suspend fun grantAllLocalPermissionsForAutonomousMode() = permissionCoordinator.autoGrant(discoveredApps())
 
-    suspend fun userSetLocalAppPermission(identity: TrustedAppIdentity, permission: String, granted: Boolean) =
-        permissionCoordinator.setLocal(identity, permission, granted)
+    private fun recordRevocation(identity: TrustedAppIdentity, permission: String) {
+        getSharedPreferences("grant_revocations", 0).edit()
+            .putLong("${identity.grantScopeKey}/$permission", System.currentTimeMillis()).apply()
+    }
 
-    suspend fun userRevokeAllLocalAppPermissions(identity: TrustedAppIdentity) = permissionCoordinator.revokeLocalApp(identity)
+    suspend fun userSetLocalAppPermission(identity: TrustedAppIdentity, permission: String, granted: Boolean): Result<Unit> {
+        if (!granted) recordRevocation(identity, permission)
+        return permissionCoordinator.setLocal(identity, permission, granted)
+    }
+
+    suspend fun userRevokeAllLocalAppPermissions(identity: TrustedAppIdentity): Result<Unit> {
+        recordRevocation(identity, "*")
+        return permissionCoordinator.revokeLocalApp(identity)
+    }
 
     suspend fun userSetCloudEgress(appGrantScopeKey: String, providerFingerprint: String, scope: CloudEgressDataScope, granted: Boolean) =
         permissionCoordinator.setCloud(appGrantScopeKey, providerFingerprint, scope, granted)

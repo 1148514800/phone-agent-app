@@ -218,4 +218,31 @@
     <string name="photo_task">助手任务 · %1$s</string>
     <string name="cancel_task">取消任务</string>
     <string name="take_task">接手下一任务</string>
+    <string name="bad_handoff">任务无效、已过期或相机正忙</string>
+    <string name="scene_request">场景分析</string>
+    <string name="agent_locked">用户设置或锁定</string>
+    <string name="agent_unsupported">硬件不支持</string>
+    <string name="agent_denied">未获授权</string>
+    <string-array name="command_states">
+        <item>等待接手</item>
+        <item>点击分析确认上传一帧</item>
+        <item>执行中</item>
+        <item>等待相机验证</item>
+        <item>已生效，可拍摄</item>
+        <item>部分生效，请检查</item>
+        <item>失败</item>
+        <item>已取消</item>
+        <item>已过期</item>
+    </string-array>
+    <string-array name="agent_goals">
+        <item>凝固运动</item>
+        <item>降低噪点</item>
+        <item>保护高光</item>
+        <item>提亮暗部</item>
+        <item>自然曝光</item>
+        <item>自然色彩</item>
+    </string-array>
+    <string name="agent_unverified">未确认</string>
+    <string name="agent_motion_limit">光线不足，无法凝固运动</string>
+    <string name="agent_native">已保留自动曝光</string>
 </resources>

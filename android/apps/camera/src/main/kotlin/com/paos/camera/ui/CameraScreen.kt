@@ -197,8 +197,9 @@ fun CameraScreen(
     val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val ai = uiState.aiAnalysis
     val resultVisible = ai.status == AiAnalysisStatus.APPLIED || ai.status == AiAnalysisStatus.PARTIAL
-    var panel by remember(ai.analysisId, resultVisible) { mutableStateOf<AiPanel?>(null) }
-    val hideControls = (resultVisible && panel != AiPanel.CONTROLS) || ai.status == AiAnalysisStatus.SUBMITTED
+    val localRequest = uiState.command?.analysis == false
+    var panel by remember(ai.analysisId, resultVisible, uiState.command?.commandId) { mutableStateOf<AiPanel?>(null) }
+    val hideControls = ((resultVisible || localRequest) && panel != AiPanel.CONTROLS) || ai.status == AiAnalysisStatus.SUBMITTED
     val safeBars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     fun togglePanel(next: AiPanel) {
         focusManager.clearFocus()
@@ -568,8 +569,42 @@ fun CameraScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (uiState.handoffRejected) Text(stringResource(R.string.bad_handoff), color = Color.Yellow)
                 if (!typing && (uiState.taskId != null || uiState.queuedTask)) {
+                    uiState.command?.let { cmd ->
+                        val status = androidx.compose.ui.res.stringArrayResource(R.array.command_states)[cmd.status.ordinal]
+                        val goal = com.paos.camera.agent.Goal.entries.find { "goal=" + it.name == cmd.args }
+                        val label = when {
+                            cmd.analysis -> stringResource(R.string.scene_request)
+                            goal != null -> androidx.compose.ui.res.stringArrayResource(R.array.agent_goals)[goal.ordinal]
+                            else -> cmd.args.replace(Regex("shutterNs=([0-9]+)")) {
+                                val ns = it.groupValues[1].toLong()
+                                if (ns < 1_000_000_000L) "1/${kotlin.math.round(1e9 / ns).toLong()}s" else "${ns / 1e9}s"
+                            }.replace("focusDiopters=", "D ")
+                                .replace("iso=", "ISO ").replace("ev=", "EV ").replace("kelvin=", "K ")
+                                .replace("autoFocus=true", "AF").replace("autoIso=true", "ISO AUTO")
+                                .replace("autoShutter=true", "S AUTO").replace("autoEv=true", "EV AUTO")
+                                .replace("whiteBalance=", "WB ")
+                        }
+                        val detail = cmd.detail.replace("locked", stringResource(R.string.agent_locked))
+                            .replace("unsupported", stringResource(R.string.agent_unsupported))
+                            .replace("permission", stringResource(R.string.agent_denied))
+                            .replace("unverified", stringResource(R.string.agent_unverified))
+                            .replace("motionLimit", stringResource(R.string.agent_motion_limit))
+                            .replace("nativeAE", stringResource(R.string.agent_native))
+                        Text("$status · $label $detail", color = Color.White, maxLines = 2,
+                            style = MaterialTheme.typography.bodySmall, overflow = TextOverflow.Ellipsis)
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (uiState.command != null && !resultVisible) {
+                            if (ai.canUndoAi) IconButton(onClick = onUndoAi) {
+                                Icon(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.ai_undo_btn), tint = Color.White)
+                            }
+                            if (localRequest) TextButton(onClick = { togglePanel(AiPanel.CONTROLS) }) {
+                                Text(stringResource(if (panel == AiPanel.CONTROLS) R.string.ai_collapse else R.string.ai_controls))
+                            }
+                            TextButton(onClick = onResetAllAuto) { Text("AUTO") }
+                        }
                         uiState.taskId?.let { id ->
                             Text(stringResource(R.string.photo_task, id.take(8)), color = Color.White,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -581,7 +616,7 @@ fun CameraScreen(
                         }
                     }
                 }
-                if ((!resultVisible || panel == AiPanel.CONTROLS) && uiState.hasCameraPermission &&
+                if (((!resultVisible && !localRequest) || panel == AiPanel.CONTROLS) && uiState.hasCameraPermission &&
                     uiState.previewState != CameraPreviewState.NO_CAMERA) {
                     AiPhotographyInputBar(
                         aiState = uiState.aiAnalysis,

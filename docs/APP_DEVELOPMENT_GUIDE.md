@@ -139,12 +139,25 @@ Before shipping a new PAOS APP, verify all four test layers:
 
 ## Foreground task handoff in AAP v0.1
 
-AI Camera 0.5 demonstrates an operation that requires the user to continue in another app. See [CameraToolsFactory](../android/apps/camera/src/main/kotlin/com/paos/camera/agent/CameraAgentService.kt) and [the task store](../android/apps/camera/src/main/kotlin/com/paos/camera/agent/CameraTasks.kt).
+AI Camera 0.6 demonstrates deferred work across apps. See [CameraToolsFactory](../android/apps/camera/src/main/kotlin/com/paos/camera/agent/CameraAgentService.kt), [the task store](../android/apps/camera/src/main/kotlin/com/paos/camera/agent/CameraTasks.kt) and [the grant check](../android/phone-agent/src/main/kotlin/com/paos/phoneagent/GrantCheckProvider.kt).
 
-1. Register the ordinary signed SDK service. Discovery reads descriptors. Status and capability queries must work without launching the activity, accessing sensors or contacting a model. Camera uses Camera2 characteristics only. AAP grants and Android runtime permissions are independent.
-2. Define a write named `<namespace>.prepare` with a strict input schema and caller-scoped idempotency. Persist the new task and original response together. Return an opaque `taskId`, `status=PENDING_HANDOFF` and expiry. Replay returns the original receipt. Read current state through a separate tool.
-3. For a successful final local prepare call, the assistant uses the verified receipt to show pending work. Its button resolves the connected app by both app ID and grant scope and uses its launcher. Never accept a component name, deep link or launch extras from generated text. This requires no changes to AgentRuntime.
-4. Keep private input inside the receiving app. Avoid echoing it in receipts, history, logging and error messages. Classify the result by the most sensitive returned field. For Camera the intent is private, the receipt is metadata and the saved photo measurements are private content.
-5. Claim the oldest eligible task in the foreground. Bind the task ID to the operation before starting it. Finalize only after durable success. Preserve terminal states against late callbacks, cancellation and replay. Use a separate authorized assistant call for downstream writes.
+1. Register the signed SDK service and describe tools in both languages. Use strict schemas, explicit units and narrow permissions. Discovery and status queries must work without opening a sensor or contacting a model. Keep Android runtime permissions separate.
+2. Persist each write and its receipt in one transaction. Scope idempotency to caller, tool, key and canonical arguments. Return an opaque `taskId` with `PENDING_HANDOFF` from prepare. Commands return `commandId`, `taskId`, expiry and `WAITING_FOREGROUND`. Replays return the original receipt. Query the result tool for current state.
+3. Build the chat action from verified local business fields on the last write. Resolve the app by ID and grant scope. Launch its package for result with the verified `com.paos.taskId` extra. The receiver checks Android's calling package, signature, live task and expiry. Reject invalid targets without consuming the queue. A manual launch can offer an explicit claim. Never take launch components or extras from model prose.
+4. Bind commands to the app instance, task and current camera session. Verify the caller's effective grants again at execution. The signed read-only grant check uses Binder identity, app instance and revocation time. Reject missing or stale authority even after regrant. Use the existing foreground connection path and respect vendor prompts.
+5. Keep intent and scene content private. Send opaque receipts and explicitly classified measurements. Exclude images, credentials and raw capture data from AAP. An analysis request still requires a user tap in Camera before sampling and uploading a single frame.
+6. Guard callbacks by session and request version. Preserve user edits and locks. Cancel unfinished work on expiry, cancellation and session loss. Report preview verification separately from exact still metadata and durable save. Only a successful save can complete a photo task. Require separate approval for a downstream Notes write.
 
-The isolated emulator tests in `CameraChatTest` and `CameraHandoffTest` exercise the chat button, Binder, foreground capture and Notes handoff. The latter requires both the Ranchu emulator and explicit `cameraEmulatorCapture=yes` instrumentation argument to perform a capture. See [verification scope](AI_CAMERA_0_5_REPORT.md).
+### Camera command contract
+
+| Tool | Required AAP grants | Inputs |
+| --- | --- | --- |
+| `camera.get_capabilities`, `camera.get_status`, `camera.get_task_result` | `camera.read` | Result takes a task ID |
+| `camera.prepare`, `camera.cancel_task` | `camera.write` | Intent or task ID |
+| `camera.set_parameters` | `camera.write`, `camera.control` | Task ID and a nonempty patch with `iso`, `shutterNs`, `ev` in stops, `focusDiopters`, `whiteBalance` or approximate `kelvin` |
+| `camera.apply_policy` | `camera.write`, `camera.control` | Task ID and one discovered `goal` enum |
+| `camera.analyze_scene` | `camera.write`, `camera.analyze` | Task ID and optional intent |
+
+Use `autoIso`, `autoShutter`, `autoEv` or `autoFocus` set to true for individual resets and `whiteBalance=AUTO` for AWB. Omitted fields keep their existing control modes. For example, 1/250 s is `shutterNs=4000000`. A reset conflicts with a target for the same parameter. Validate hardware bounds against the active lens in the foreground.
+
+Use the isolated emulator for `CameraTasksTest`, `CameraChatTest` and `CameraHandoffTest`. The last test requires Ranchu and explicit `cameraEmulatorCapture=yes` to take a test photo. `CameraLiveTest` requires a separate `cameraAcceptance=hardware` or `live` opt-in. The live mode uses the configured assistant provider and synthetic text only. Obtain permission before testing on a personal phone. See [verification scope](AI_CAMERA_0_6_REPORT.md).

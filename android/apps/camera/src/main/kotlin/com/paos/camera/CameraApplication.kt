@@ -15,7 +15,7 @@ import com.paos.camera.scanner.AndroidCameraCharacteristicsProvider
 import com.paos.camera.scanner.CameraCharacteristicsProvider
 
 /**
- * Independent PAOS AI Camera Application (com.paos.camera, v0.5.0).
+ * Independent PAOS AI Camera Application (com.paos.camera, v0.6.0).
  * Holds replaceable camera and cloud AI dependencies so Android Instrumented Tests can inject
  * deterministic Fakes or loopback HTTP providers without touching real hardware or user credentials.
  */

@@ -33,8 +33,12 @@ class CameraChatTest {
                 modelId = "fixture", timeoutMs = 15000, maxOutputTokens = 256, allowInsecureHttpForTests = true)
             check(app.modelConfigStore.saveConfig(cfg, "sk-test-fixture").isSuccess)
             runBlocking {
-                for (p in listOf("camera.read", "camera.write")) app.userSetLocalAppPermission(target.identity, p, true).getOrThrow()
+                for (p in listOf("camera.read", "camera.write", "camera.control", "camera.analyze")) app.userSetLocalAppPermission(target.identity, p, true).getOrThrow()
                 app.userSetCloudEgress(target.identity.grantScopeKey, cfg.computeFingerprint(), CloudEgressDataScope.APP_SUMMARY, true).getOrThrow()
+            }
+            val earlier = runBlocking {
+                gateway.callTool(target.appId, "camera.prepare", buildJsonObject { put("intent", "earlier") }, UUID.randomUUID().toString())
+                    .envelope.result!!.getValue("output").jsonObject.getValue("taskId")
             }
             app.sessionController.startNewChat()
             fun click(tag: String) {
@@ -50,14 +54,46 @@ class CameraChatTest {
             val args = buildJsonObject { put("taskId", id) }
             try {
                 check(id in msg.text && "already taken" !in msg.text)
+                val command = JsonObject(args + ("iso" to JsonPrimitive(200)))
+                runBlocking {
+                    suspend fun enqueue(tool: String, body: JsonObject) =
+                        gateway.callTool(target.appId, "camera.$tool", body, UUID.randomUUID().toString()).envelope
+                    check(enqueue("set_parameters", JsonObject(command + ("autoIso" to JsonPrimitive(true)))).isError)
+                    check(enqueue("set_parameters", JsonObject(args + ("iso" to JsonPrimitive(-1)))).isError)
+                    check(enqueue("apply_policy", JsonObject(args + ("goal" to JsonPrimitive("NATURAL_COLOR")))).isSuccess)
+                    app.userSetLocalAppPermission(target.identity, "camera.control", false).getOrThrow()
+                    check(enqueue("set_parameters", command).isError)
+                    app.userSetLocalAppPermission(target.identity, "camera.control", true).getOrThrow()
+                    val key = UUID.randomUUID().toString()
+                    repeat(2) {
+                        val receipt = gateway.callTool(target.appId, "camera.set_parameters", command, key).envelope
+                        check(receipt.result?.get("output")?.jsonObject?.get("status") == JsonPrimitive("WAITING_FOREGROUND")) { receipt.error.toString() }
+                    }
+                }
                 click("open_handoff_paos.camera")
                 runBlocking {
-                    withTimeout(10000) {
+                    withTimeout(15000) {
                         while (gateway.callTool(target.appId, "camera.get_task_result", args)
-                            .envelope.result?.get("output")?.jsonObject?.get("status") != JsonPrimitive("WAITING_ANALYSIS")) delay(200)
+                            .envelope.result?.get("output")?.jsonObject?.get("status") !in
+                            listOf(JsonPrimitive("WAITING_ANALYSIS"), JsonPrimitive("WAITING_CAPTURE"))) delay(200)
+                        while (true) {
+                            val output = gateway.callTool(target.appId, "camera.get_task_result", args).envelope.result!!.getValue("output").jsonObject
+                            val rows = output.getValue("commands").jsonArray
+                            check(rows.size == 2)
+                            val row = rows.last().jsonObject
+                            val phase = row.getValue("commandStatus").jsonPrimitive.content
+                            if (phase == "APPLIED") {
+                                check(rows.first().jsonObject["commandStatus"] == JsonPrimitive("CANCELLED"))
+                                check(row["detail"]!!.jsonPrimitive.content.contains("200"))
+                                break
+                            }
+                            check(phase !in listOf("FAILED","CANCELLED","PARTIAL")) { row.toString() }
+                            delay(200)
+                        }
                     }
                 }
             } finally {
+                runBlocking { gateway.callTool(target.appId, "camera.cancel_task", buildJsonObject { put("taskId", earlier) }, UUID.randomUUID().toString()) }
                 runBlocking { gateway.callTool(target.appId, "camera.cancel_task", args, UUID.randomUUID().toString()) }
             }
         }
