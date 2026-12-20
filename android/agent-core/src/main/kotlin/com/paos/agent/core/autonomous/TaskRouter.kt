@@ -76,7 +76,9 @@ class TaskRouter {
         if (text.length >= 110 && clauseCount >= 2) score += 1
 
         // Multi-APP coordination or explicit multi-step / conditional / dependency workflows -> SLOW PATH
-        if (matchedAppIds.size >= 2 && (hasSequencing || hasPlanningOrVerification || hasConditionalFallback || clauseCount >= 2)) {
+        if (matchedAppIds.size >= 3 ||
+            (matchedAppIds.size >= 2 && (hasSequencing || hasPlanningOrVerification || hasConditionalFallback || clauseCount >= 2 || MULTI_APP_CONJUNCTION_REGEX.containsMatchIn(lower)))
+        ) {
             return TaskRouteDecision(
                 path = TaskExecutionPath.SLOW,
                 reasonCode = "MULTI_APP_COLLABORATION",
@@ -117,8 +119,8 @@ class TaskRouter {
         catalog: CapabilityCatalog,
         modelCapabilities: ModelCapabilities = catalog.modelCapabilities
     ): FastToSlowEscalationDecision {
-        if (fastResult.hasUncertainWrite) {
-            return FastToSlowEscalationDecision(false, "BLOCKED_BY_UNCERTAIN_WRITE")
+        if (fastResult.hasUncertainWrite || fastResult.finalState == com.paos.agent.core.RunState.WAITING_HANDOFF) {
+            return FastToSlowEscalationDecision(false, "BLOCKED_BY_UNCERTAIN_WRITE_OR_HANDOFF")
         }
         if (modelCapabilities.kind == ModelProviderKind.LOCAL &&
             modelCapabilities.toolCallingSupport != ToolCallingSupport.NATIVE
@@ -241,6 +243,7 @@ class TaskRouter {
         private val CJK_CHUNK_REGEX = Regex("[\\u4e00-\\u9fff]{2,4}")
         private val APP_NAME_SPLIT_REGEX = Regex("[\\s/()（）\\-_:]+")
         private val CLAUSE_SPLIT_REGEX = Regex("[。；;！!\\n]|，然后|，再|，并|，同时|,\\s*then\\b|,\\s*and then\\b|\\band then\\b|\\bafter that\\b|\\bfinally\\b")
+        private val MULTI_APP_CONJUNCTION_REGEX = Regex("(并|并且|然后|同时|再|，|,|\\band\\b)")
         private val SEQUENCING_REGEX = Regex("(先.{1,40}(再|然后|接着|最后)|然后.{1,30}(并|再|最后)|依次|分步|步骤|first\\b.{1,50}\\bthen\\b|\\bafter that\\b|\\bfollowed by\\b|\\bstep by step\\b)")
         private val CONDITIONAL_REGEX = Regex("(如果.{1,30}(冲突|失败|不行|满了|占用|没有|已存在).{0,20}(就|则|改|调整|换)|否则|若.{1,25}则|\\bif\\b.{1,40}\\b(conflict|fail|busy|unavailable|already)\\b|\\botherwise\\b|\\bfallback\\b)")
         private val PLANNING_VERIFY_REGEX = Regex("(规划|计划|安排.{1,25}(并|同时|然后)|整理.{1,25}(并|生成|创建|写入)|汇总.{1,25}(并|写入|创建|记录)|对比.{1,25}(并|生成)|核对|确认完成|验证结果|\\bplan\\b|\\bcoordinate\\b|\\borganize and\\b|\\bsummarize and (create|save|schedule)\\b|\\bverify\\b)")
@@ -252,7 +255,8 @@ class TaskRouter {
         private val DYNAMIC_BILINGUAL_STEMS = mapOf(
             "notes" to setOf("笔记", "便签", "备忘", "note", "notes"),
             "todo" to setOf("待办", "任务", "清单", "todo", "todos", "task", "tasks"),
-            "calendar" to setOf("日程", "日历", "会议", "约会", "排期", "calendar", "event", "schedule", "meeting")
+            "calendar" to setOf("日程", "日历", "会议", "约会", "排期", "calendar", "event", "schedule", "meeting"),
+            "camera" to setOf("相机", "拍照", "拍摄", "识别", "阅读", "扫描", "拍下", "图片", "照片", "文档", "白板", "纸质", "camera", "photo", "picture", "scan", "read", "whiteboard", "document")
         )
     }
 }

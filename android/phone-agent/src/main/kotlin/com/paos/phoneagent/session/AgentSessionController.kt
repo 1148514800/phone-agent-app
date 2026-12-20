@@ -750,6 +750,27 @@ class AgentSessionController(
                 flushStreamingUiNow(currentGen)
                 _activePlanUi.value = _activePlanUi.value?.copy(isRunning = false)
             }
+            is AgentRunEvent.RunWaitingHandoff -> {
+                flushStreamingUiNow(currentGen)
+                _activePlanUi.value = _activePlanUi.value?.copy(
+                    verificationStatus = GoalVerificationStatus.WAITING_HANDOFF,
+                    isRunning = false
+                )
+            }
+            is AgentRunEvent.PlanStepPaused -> {
+                val parsed = runCatching { PlanStepStatus.valueOf(event.status) }.getOrDefault(PlanStepStatus.WAITING_HANDOFF)
+                updateActivePlanStep(event.stepId) {
+                    it.copy(status = parsed, reasonCode = event.reasonCode)
+                }
+                _activePlanUi.value = _activePlanUi.value?.copy(
+                    verificationStatus = if (parsed == PlanStepStatus.WAITING_HANDOFF) {
+                        GoalVerificationStatus.WAITING_HANDOFF
+                    } else {
+                        GoalVerificationStatus.WAITING_USER
+                    },
+                    isRunning = false
+                )
+            }
             is AgentRunEvent.TaskRouted,
             is AgentRunEvent.TaskEscalatedToSlowPath,
             is AgentRunEvent.PlanValidated,
@@ -1224,15 +1245,96 @@ class AgentSessionController(
         }
     }
 
+    private val consumedLegacyHandoffIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     fun resumeHandoff(messageId: String) {
+        if (activeJob?.isActive == true) {
+            _lastError.value = "A task is already running. Stop it or wait for completion."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.TASK_ALREADY_RUNNING)
+            return
+        }
         val chat = messages.value
         val index = chat.indexOfLast { it.id == messageId }
-        if (index < 1) return
+        if (index < 0) return
         val receipt = chat[index].toolRecords.pendingHandoff() ?: return
         if ("resultTool" !in receipt.verifiedBusinessFields || receipt.cloudEgressBlocked) return
+        val handoffTaskId = receipt.businessObjectId ?: return
+        // Phase 0.8: Prefer unified checkpoint resume so original task, plan, completed steps,
+        // and AutonomousOperationLedger are preserved and repeated clicks NEVER duplicate writes!
+        val matchingCp = _recoverableCheckpoint.value?.takeIf {
+            it.isResumable && it.pendingHandoff?.handoffTaskId == handoffTaskId
+        } ?: _lastAutonomousResult.value?.checkpoint?.takeIf {
+            it.isResumable && it.pendingHandoff?.handoffTaskId == handoffTaskId
+        }
+        if (matchingCp != null) {
+            consumedLegacyHandoffIds.add(handoffTaskId)
+            resumeRecoverableCheckpoint(matchingCp)
+            return
+        }
+        val alreadyHandledInLastResult = _lastAutonomousResult.value?.checkpoint?.let { cp ->
+            cp.pendingHandoff?.handoffTaskId == handoffTaskId ||
+                cp.visionSources.any { it.handoffTaskId == handoffTaskId }
+        } == true
+        if (alreadyHandledInLastResult) return
+        val repo = sessionRepository
+        if (repo != null) {
+            scope.launch {
+                val persisted = runCatching { repo.loadLatestResumableCheckpoint() }.getOrNull()
+                if (persisted != null && persisted.isResumable && persisted.pendingHandoff?.handoffTaskId == handoffTaskId) {
+                    consumedLegacyHandoffIds.add(handoffTaskId)
+                    resumeRecoverableCheckpoint(persisted)
+                }
+            }
+            return
+        }
+        // Fallback ONLY for legacy in-memory fixtures without checkpoints; guard against duplicate clicks.
+        if (!consumedLegacyHandoffIds.add(handoffTaskId)) return
         val request = chat.take(index).lastOrNull { it.isUser }?.text ?: return
-        sendMessage(if (isZhLocaleProvider()) "继续先前的任务。原始请求为 $request" else "Continue my earlier request. $request",
-            deferredReceipt = receipt)
+        sendMessage(
+            if (isZhLocaleProvider()) "继续先前的任务。原始请求为 $request" else "Continue my earlier request. $request",
+            deferredReceipt = receipt
+        )
+    }
+
+    /**
+     * Phase 0.8: Binds explicit user clarification text back to a paused task checkpoint
+     * (`WAITING_CLARIFICATION`) and resumes unfinished steps without re-shooting or recreating the task.
+     */
+    fun submitTaskClarification(taskId: String, clarificationText: String, cancelBackgroundIfRunning: Boolean = false) {
+        val clean = clarificationText.trim()
+        if (clean.isEmpty()) return
+        if (activeJob?.isActive == true) {
+            _lastError.value = "A task is already running. Stop it or wait for completion."
+            _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.TASK_ALREADY_RUNNING)
+            return
+        }
+        val targetCp = _recoverableCheckpoint.value?.takeIf { it.taskId == taskId && it.isResumable }
+            ?: _lastAutonomousResult.value?.checkpoint?.takeIf { it.taskId == taskId && it.isResumable }
+            ?: return
+        val userMsgId = UUID.randomUUID().toString()
+        _messages.value = _messages.value + ChatUiMessage(id = userMsgId, isUser = true, text = clean)
+        val convId = _activeConversationId.value ?: targetCp.conversationId.ifBlank { UUID.randomUUID().toString() }
+        _activeConversationId.value = convId
+        sessionRepository?.let { repo ->
+            scope.launch {
+                runCatching {
+                    repo.saveMessageAndTools(
+                        conversationId = convId,
+                        messageId = userMsgId,
+                        isUser = true,
+                        content = clean,
+                        messageStatus = "COMPLETED",
+                        providerFingerprint = targetCp.providerFingerprint,
+                        createConversationIfMissing = true
+                    )
+                }
+            }
+        }
+        resumeRecoverableCheckpoint(
+            checkpoint = targetCp,
+            cancelBackgroundIfRunning = cancelBackgroundIfRunning,
+            userClarificationText = clean
+        )
     }
 
     fun sendMessage(rawInput: String, cancelBackgroundIfRunning: Boolean = false,
@@ -1249,6 +1351,18 @@ class AgentSessionController(
             _lastError.value = "A scheduled background task (${activeLabel ?: "task"}) is running. Cancel it to start chatting."
             _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.BACKGROUND_TASK_RUNNING, activeLabel)
             return
+        }
+        // Phase 0.8: If the current conversation has a task paused awaiting user clarification,
+        // automatically bind this reply to the paused task instead of creating a brand-new task!
+        if (deferredReceipt == null && !_viewingReadOnlyHistory.value) {
+            val waitingClar = _recoverableCheckpoint.value?.takeIf { cp ->
+                cp.isResumable && cp.pendingClarification != null &&
+                    (_activeConversationId.value == null || cp.conversationId == _activeConversationId.value)
+            }
+            if (waitingClar != null) {
+                submitTaskClarification(waitingClar.taskId, text, cancelBackgroundIfRunning)
+                return
+            }
         }
 
         // Phase 3.6 Section 10: Deterministic local query when user explicitly asks to view their memories (ZERO cloud HTTP calls!)
@@ -1724,11 +1838,15 @@ class AgentSessionController(
                     recentBusinessObjects = recentObjectsSnapshot
                 )
                 _lastAutonomousResult.value = autoResult
-                if (autoResult.verification.status == GoalVerificationStatus.COMPLETED && autoResult.checkpoint != null) {
-                    sessionRepository?.let { repo ->
+                if (autoResult.checkpoint != null && autoResult.checkpoint!!.isResumable) {
+                    _recoverableCheckpoint.value = autoResult.checkpoint
+                } else if (autoResult.verification.status == GoalVerificationStatus.COMPLETED && autoResult.checkpoint != null) {
+                    if (sessionRepository != null) {
                         runCatching {
-                            _recoverableCheckpoint.value = repo.loadLatestResumableCheckpoint()
+                            _recoverableCheckpoint.value = sessionRepository.loadLatestResumableCheckpoint()
                         }
+                    } else if (_recoverableCheckpoint.value?.taskId == autoResult.taskId) {
+                        _recoverableCheckpoint.value = null
                     }
                 }
                 autoResult.runResult
@@ -2017,6 +2135,23 @@ class AgentSessionController(
                         routingFallbackReason = effectiveDecision.fallbackReasonCode
                     )
                 }
+                RunState.WAITING_HANDOFF -> {
+                    val handoffText = result.toolRecords.pendingHandoff()?.handoffMessage(isZhLocaleProvider())
+                        ?: result.assistantMessage
+                        ?: if (isZhLocaleProvider()) "任务已暂停，请打开目标应用完成采集后返回继续。" else "Task paused awaiting foreground app handoff. Return and tap continue once ready."
+                    ChatUiMessage(
+                        id = assistantMsgId,
+                        isUser = false,
+                        text = handoffText,
+                        toolRecords = result.toolRecords,
+                        isError = false,
+                        hasUncertainWrite = result.hasUncertainWrite,
+                        isStreaming = false,
+                        modelSourceTarget = effectiveDecision.target,
+                        modelSourceName = provider.modelId,
+                        routingFallbackReason = effectiveDecision.fallbackReasonCode
+                    )
+                }
                 RunState.WAITING_APPROVAL -> {
                     val waitingText = result.assistantMessage ?: result.errorMessage ?: "Task paused waiting for user action."
                     ChatUiMessage(
@@ -2090,6 +2225,7 @@ class AgentSessionController(
                     val statusTag = result.verificationStatus?.takeIf { it.isNotBlank() } ?: when (result.finalState) {
                         RunState.COMPLETED -> "COMPLETED"
                         RunState.CANCELLED -> "CANCELLED"
+                        RunState.WAITING_HANDOFF -> "WAITING_HANDOFF"
                         RunState.WAITING_APPROVAL -> "WAITING_USER"
                         else -> "FAILED"
                     }
@@ -2666,7 +2802,8 @@ class AgentSessionController(
     fun resumeRecoverableCheckpoint(
         checkpoint: AutonomousTaskCheckpoint? = _recoverableCheckpoint.value,
         cancelBackgroundIfRunning: Boolean = false,
-        explicitBudgetExtension: BudgetExtension? = null
+        explicitBudgetExtension: BudgetExtension? = null,
+        userClarificationText: String? = null
     ) {
         val requestedUiCheckpoint = checkpoint ?: return
         val requestedTaskId = requestedUiCheckpoint.taskId
@@ -2802,6 +2939,27 @@ class AgentSessionController(
                     return@launch
                 }
 
+                // Hydrate live AutonomousPlanCard immediately from the reloaded checkpoint plan so the user
+                // sees already-completed steps and the active resumed step in real time.
+                freshTarget.plan?.let { p ->
+                    _activePlanUi.value = ActiveAutonomousPlanUi(
+                        taskId = freshTarget.taskId,
+                        planId = p.planId,
+                        planRevision = p.planRevision,
+                        goalSummary = p.goal,
+                        steps = p.steps.map { st ->
+                            AutonomousPlanStepUi(
+                                stepId = st.stepId,
+                                title = st.stepGoal,
+                                status = st.status,
+                                durationMs = st.durationMs,
+                                reasonCode = st.errorCode
+                            )
+                        },
+                        isRunning = true
+                    )
+                }
+
                 activeTaskAuth = taskAuth
                 activeCloudProvider = if (isLocal) null else provider
                 activeCloudOrigin = if (isLocal) null else ModelRequestOrigin.FOREGROUND_CHAT
@@ -2843,11 +3001,44 @@ class AgentSessionController(
                             key in cloudEgressStore.grants.value
                         }
                     },
-                    explicitBudgetExtension = explicitBudgetExtension
+                    explicitBudgetExtension = explicitBudgetExtension,
+                    userClarificationText = userClarificationText
                 )
                 _lastAutonomousResult.value = resumed
+                if (resumed.checkpoint != null && resumed.checkpoint!!.isResumable) {
+                    _recoverableCheckpoint.value = resumed.checkpoint
+                } else if (sessionRepository == null && _recoverableCheckpoint.value?.taskId == freshTarget.taskId) {
+                    _recoverableCheckpoint.value = null
+                }
+                resumed.plan?.let { p ->
+                    _activePlanUi.value = ActiveAutonomousPlanUi(
+                        taskId = resumed.taskId,
+                        planId = p.planId,
+                        planRevision = p.planRevision,
+                        goalSummary = p.goal,
+                        steps = p.steps.map { st ->
+                            AutonomousPlanStepUi(
+                                stepId = st.stepId,
+                                title = st.stepGoal,
+                                status = st.status,
+                                durationMs = st.durationMs,
+                                reasonCode = st.errorCode
+                            )
+                        },
+                        verificationStatus = resumed.verification.status,
+                        verifiedEvidenceCount = resumed.verification.verifiedEvidenceCount,
+                        unverifiedReason = resumed.verification.unverifiedReasonCode,
+                        isRunning = false
+                    )
+                }
                 val result = resumed.runResult
-                val replyText = result.assistantMessage ?: result.errorMessage ?: resumed.verification.summary
+                val replyText = if (result.finalState == RunState.WAITING_HANDOFF) {
+                    result.toolRecords.pendingHandoff()?.handoffMessage(isZhLocaleProvider())
+                        ?: result.assistantMessage
+                        ?: resumed.verification.summary
+                } else {
+                    result.assistantMessage ?: result.errorMessage ?: resumed.verification.summary
+                }
                 if (resumed.routingReasonCode.startsWith("CHECKPOINT_RESUME_BLOCKED_")) {
                     _lastError.value = replyText
                     _lastErrorNotice.value = SessionErrorNotice(

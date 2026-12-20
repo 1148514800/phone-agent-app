@@ -113,6 +113,7 @@ fun TasksTabScreen(
     val fgRunStatus = sessionController?.runStatus?.collectAsState()?.value
     val fgLiveTools = sessionController?.liveToolSteps?.collectAsState()?.value.orEmpty()
     val fgPendingApproval = sessionController?.pendingApproval?.collectAsState()?.value
+    val fgRecoverableCheckpoint = sessionController?.recoverableCheckpoint?.collectAsState()?.value
 
     // Phase 3.8 Section 7: 3-section Task Center (Scheduled default for full backward E2E compatibility)
     var selectedSection by remember { mutableStateOf("SCHEDULED") } // RUNNING, SCHEDULED, HISTORY
@@ -162,7 +163,8 @@ fun TasksTabScreen(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val runningCount = if (activeRun != null) 1 else 0
+            val runningCount = (if (activeRun != null) 1 else 0) +
+                (if (activeRun == null && fgRecoverableCheckpoint?.isResumable == true) 1 else 0)
             FilterChip(
                 selected = selectedSection == "SCHEDULED",
                 onClick = { selectedSection = "SCHEDULED" },
@@ -195,13 +197,69 @@ fun TasksTabScreen(
                         fontWeight = FontWeight.Bold
                     )
                     val cur = activeRun
-                    if (cur == null) {
+                    val pausedCp = fgRecoverableCheckpoint?.takeIf { it.isResumable }
+                    if (cur == null && pausedCp == null) {
                         Text(
                             text = stringResource(R.string.tasks_running_idle),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    } else {
+                    } else if (cur == null && pausedCp != null) {
+                        val cpCompleted = pausedCp.plan?.completedStepCount ?: 0
+                        val cpTotal = pausedCp.plan?.steps?.size ?: 0
+                        val activeStep = pausedCp.plan?.steps?.firstOrNull {
+                            it.status == com.paos.agent.core.autonomous.PlanStepStatus.WAITING_HANDOFF ||
+                                it.status == com.paos.agent.core.autonomous.PlanStepStatus.WAITING_CLARIFICATION ||
+                                it.status == com.paos.agent.core.autonomous.PlanStepStatus.PENDING
+                        }
+                        Text(
+                            text = when {
+                                pausedCp.pendingHandoff != null -> stringResource(R.string.checkpoint_handoff_title, pausedCp.pendingHandoff!!.appName)
+                                pausedCp.pendingClarification != null -> stringResource(R.string.checkpoint_clarification_title)
+                                else -> stringResource(R.string.tasks_paused_title)
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = paosInfoContentColor(),
+                            modifier = Modifier.testTag("txt_tasks_paused_status")
+                        )
+                        Text(
+                            text = pausedCp.userGoal,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.checkpoint_card_progress, cpCompleted, cpTotal),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (activeStep != null) {
+                            Text(
+                                text = activeStep.stepGoal,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (pausedCp.pendingClarification == null) {
+                                Button(
+                                    onClick = { sessionController?.resumeRecoverableCheckpoint(pausedCp) },
+                                    modifier = Modifier.testTag("btn_tasks_resume_paused")
+                                ) {
+                                    Text(
+                                        if (pausedCp.pendingHandoff != null) stringResource(R.string.checkpoint_handoff_btn_resume)
+                                        else stringResource(R.string.checkpoint_btn_resume)
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { sessionController?.dismissRecoverableCheckpoint(pausedCp.taskId) },
+                                modifier = Modifier.testTag("btn_tasks_dismiss_paused")
+                            ) {
+                                Text(stringResource(R.string.checkpoint_btn_dismiss))
+                            }
+                        }
+                    } else if (cur != null) {
                         val elapsedSec = ((System.currentTimeMillis() - cur.startedAtEpochMs).coerceAtLeast(0L) / 1000L)
                         Text(
                             text = "${cur.label} (${cur.kind.name})",

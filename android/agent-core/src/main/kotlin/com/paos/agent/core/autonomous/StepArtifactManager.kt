@@ -236,17 +236,24 @@ object StepArtifactManager {
             )
         }
 
-        val anyBlockedInStep = toolRecords.any { it.cloudEgressBlocked || (!it.cloudEgressApproved && it.dataClassification != DataClassification.PUBLIC) }
-        val cleanProse = if (anyBlockedInStep) "" else stepAssistantSummary?.trim()?.take(240).orEmpty()
+        val anyBlockedOrSensitiveInStep = toolRecords.any {
+            it.dataClassification == DataClassification.SENSITIVE ||
+                it.cloudEgressBlocked ||
+                (!it.cloudEgressApproved && it.dataClassification != DataClassification.PUBLIC)
+        }
+        val cleanProse = if (anyBlockedOrSensitiveInStep) "" else stepAssistantSummary?.trim()?.take(240).orEmpty()
         return toolRecords.mapIndexed { idx, rec ->
+            val isSensitive = rec.dataClassification == DataClassification.SENSITIVE
             val blocked = rec.cloudEgressBlocked || rec.status == "SUCCESS_EGRESS_DENIED" || rec.status == "CLOUD_EGRESS_DENIED"
-            val approved = !blocked && (rec.dataClassification == DataClassification.PUBLIC || rec.cloudEgressApproved)
+            val approved = !blocked && !isSensitive && (rec.dataClassification == DataClassification.PUBLIC || rec.cloudEgressApproved)
             val effectiveKeys = if (approved) (rec.egressGrantKeys.ifEmpty { stepEgressGrantKeys }) else emptySet()
-            val effectiveOneTime = approved && (rec.usedOneTimeEgress || (rec.egressGrantKeys.isEmpty() && stepUsedOneTimeEgress))
+            val effectiveOneTime = (approved || isSensitive) && (rec.usedOneTimeEgress || (rec.egressGrantKeys.isEmpty() && stepUsedOneTimeEgress))
 
             val receiptSummary = buildString {
                 append("${rec.aapToolName}:${rec.status}")
-                if (!approved) {
+                if (isSensitive) {
+                    append(" [sensitive output omitted from persisted checkpoint]")
+                } else if (!approved) {
                     append(" [data withheld by egress policy]")
                 } else {
                     if (!rec.businessObjectId.isNullOrBlank()) append(" id=${rec.businessObjectId}")

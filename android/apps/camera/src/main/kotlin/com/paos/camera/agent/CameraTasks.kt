@@ -22,7 +22,8 @@ data class PhotoTask(
     val expires: Long, val phase: Phase = Phase.PENDING_HANDOFF,
     val result: String? = null,
     val visionGoal: String? = null, val instance: String? = null,
-    val issued: Long? = null, val attempt: String? = null
+    val issued: Long? = null, val attempt: String? = null,
+    val visionVersion: Int = 0
 ) {
     fun receipt() = buildJsonObject {
         put("taskId", id)
@@ -77,7 +78,7 @@ interface TaskDao {
     suspend fun expire(now: Long): Int
 }
 
-@Database(entities = [PhotoTask::class, Receipt::class, PhotoCommand::class], version = 3, exportSchema = false)
+@Database(entities = [PhotoTask::class, Receipt::class, PhotoCommand::class], version = 4, exportSchema = false)
 abstract class TaskDatabase : RoomDatabase() {
     abstract fun tasks(): TaskDao
 }
@@ -116,6 +117,11 @@ class CameraTasks(
                 for (name in listOf("visionGoal", "instance", "attempt"))
                     db.execSQL("ALTER TABLE PhotoTask ADD COLUMN $name TEXT")
                 db.execSQL("ALTER TABLE PhotoTask ADD COLUMN issued INTEGER")
+            }
+        })
+        .addMigrations(object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE PhotoTask ADD COLUMN visionVersion INTEGER NOT NULL DEFAULT 0")
             }
         })
         .addCallback(object : RoomDatabase.Callback() {
@@ -291,7 +297,13 @@ class CameraTasks(
         val live = if (task.phase !in setOf(Phase.CANCELLED, Phase.EXPIRED) && !visionGranted(task))
             task.copy(phase = Phase.CANCELLED, intent = "", result = null, attempt = null).also { dao.update(it) }
         else task
-        JsonObject(live.receipt() + (live.result?.let { Json.parseToJsonElement(it).jsonObject } ?: emptyMap()))
+        val parsedResult = live.result?.let { Json.parseToJsonElement(it).jsonObject } ?: emptyMap()
+        val versionEntry = if (live.phase == Phase.COMPLETED && live.visionVersion > 0) {
+            mapOf("version" to JsonPrimitive(live.visionVersion))
+        } else {
+            emptyMap()
+        }
+        JsonObject(live.receipt() + parsedResult + versionEntry)
     }
 
     suspend fun validCommand(c: PhotoCommand) = transaction {
@@ -318,8 +330,12 @@ class CameraTasks(
         val task = dao.get(id) ?: return@transaction false
         if (task.visionGoal == null || task.phase != Phase.ANALYZING || task.attempt != token) return@transaction false
         val saved = value != null && visionGranted(task) && current() && clock() < task.expires
-        dao.update(task.copy(phase = if (saved) Phase.COMPLETED else Phase.WAITING_ANALYSIS,
-            result = if (saved) value.toString() else null, attempt = null))
+        dao.update(task.copy(
+            phase = if (saved) Phase.COMPLETED else Phase.WAITING_ANALYSIS,
+            result = if (saved) value.toString() else null,
+            attempt = null,
+            visionVersion = if (saved) task.visionVersion + 1 else task.visionVersion
+        ))
         saved
     }
 

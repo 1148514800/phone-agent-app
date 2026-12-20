@@ -50,6 +50,7 @@ object LocalizedStatusFormatter {
         RunState.IDLE -> stringResource(R.string.run_state_idle)
         RunState.THINKING -> stringResource(R.string.run_state_thinking)
         RunState.WAITING_APPROVAL -> stringResource(R.string.run_state_waiting_approval)
+        RunState.WAITING_HANDOFF -> stringResource(R.string.run_state_waiting_handoff)
         RunState.EXECUTING_TOOL -> stringResource(R.string.run_state_executing_tool)
         RunState.COMPLETED -> stringResource(R.string.run_state_completed)
         RunState.FAILED -> stringResource(R.string.run_state_failed)

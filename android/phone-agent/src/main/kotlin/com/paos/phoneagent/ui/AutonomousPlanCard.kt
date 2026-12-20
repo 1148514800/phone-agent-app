@@ -233,6 +233,8 @@ private fun PlanStepRow(
     val (icon, tint, statusRes) = when (step.status) {
         PlanStepStatus.COMPLETED -> Triple(Icons.Filled.CheckCircle, paosSuccessContentColor(), R.string.plan_step_completed)
         PlanStepStatus.IN_PROGRESS -> Triple(Icons.Filled.HourglassTop, paosInfoContentColor(), R.string.plan_step_in_progress)
+        PlanStepStatus.WAITING_HANDOFF -> Triple(Icons.Filled.PauseCircleOutline, paosInfoContentColor(), R.string.plan_step_waiting_handoff)
+        PlanStepStatus.WAITING_CLARIFICATION -> Triple(Icons.Filled.PauseCircleOutline, paosWarningContentColor(), R.string.plan_step_waiting_clarification)
         PlanStepStatus.FAILED -> Triple(Icons.Filled.ErrorOutline, paosDangerContentColor(), R.string.plan_step_failed)
         PlanStepStatus.BLOCKED -> Triple(Icons.Filled.PauseCircleOutline, paosWarningContentColor(), R.string.plan_step_blocked)
         PlanStepStatus.SKIPPED -> Triple(Icons.Filled.CheckCircle, MaterialTheme.colorScheme.onSurfaceVariant, R.string.plan_step_skipped)
@@ -261,7 +263,9 @@ private fun PlanStepRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (!simpleMode || step.status == PlanStepStatus.FAILED || step.status == PlanStepStatus.BLOCKED) {
+            if (!simpleMode || step.status == PlanStepStatus.FAILED || step.status == PlanStepStatus.BLOCKED ||
+                step.status == PlanStepStatus.WAITING_HANDOFF || step.status == PlanStepStatus.WAITING_CLARIFICATION
+            ) {
                 val statusLabel = stringResource(statusRes)
                 val suffix = step.reasonCode?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                 Text(
@@ -282,6 +286,7 @@ private fun VerificationStatusBadge(
     val (bg, fg, labelRes) = when (status) {
         GoalVerificationStatus.COMPLETED -> Triple(paosSuccessContainerColor(), paosSuccessContentColor(), R.string.plan_verify_completed)
         GoalVerificationStatus.PARTIALLY_COMPLETED -> Triple(paosWarningContainerColor(), paosWarningContentColor(), R.string.plan_verify_partial)
+        GoalVerificationStatus.WAITING_HANDOFF -> Triple(paosInfoContainerColor(), paosInfoContentColor(), R.string.plan_verify_waiting_handoff)
         GoalVerificationStatus.WAITING_USER,
         GoalVerificationStatus.UNVERIFIED -> Triple(paosWarningContainerColor(), paosWarningContentColor(), if (status == GoalVerificationStatus.WAITING_USER) R.string.plan_verify_waiting_user else R.string.plan_verify_unverified)
         GoalVerificationStatus.FAILED -> Triple(paosDangerContainerColor(), paosDangerContentColor(), R.string.plan_verify_failed)
@@ -317,15 +322,22 @@ fun RecoverableCheckpointCard(
     checkpoint: AutonomousTaskCheckpoint,
     onResume: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenHandoffApp: ((appId: String, targetGrantScopeKey: String, handoffTaskId: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val completed = checkpoint.plan?.completedStepCount ?: 0
     val total = checkpoint.plan?.steps?.size ?: 0
+    val handoff = checkpoint.pendingHandoff
+    val clarification = checkpoint.pendingClarification
+    val isHandoff = handoff != null
+    val isClarification = clarification != null
+    val containerColor = if (isClarification) paosWarningContainerColor() else paosInfoContainerColor()
+    val contentColor = if (isClarification) paosWarningContentColor() else paosInfoContentColor()
     Card(
         modifier = modifier
             .fillMaxWidth()
             .testTag("card_recoverable_checkpoint"),
-        colors = CardDefaults.cardColors(containerColor = paosInfoContainerColor())
+        colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Column(
             modifier = Modifier
@@ -334,29 +346,52 @@ fun RecoverableCheckpointCard(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = stringResource(R.string.checkpoint_card_title),
+                text = when {
+                    isHandoff -> stringResource(R.string.checkpoint_handoff_title, handoff!!.appName)
+                    isClarification -> stringResource(R.string.checkpoint_clarification_title)
+                    else -> stringResource(R.string.checkpoint_card_title)
+                },
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = paosInfoContentColor()
+                color = contentColor
             )
             Text(
                 text = checkpoint.userGoal,
                 style = MaterialTheme.typography.bodySmall,
-                color = paosInfoContentColor(),
+                color = contentColor,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = stringResource(R.string.checkpoint_card_progress, completed, total),
+                text = if (isClarification) {
+                    stringResource(R.string.checkpoint_clarification_hint, completed, total)
+                } else {
+                    stringResource(R.string.checkpoint_card_progress, completed, total)
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = paosInfoContentColor()
+                color = contentColor
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onResume,
-                    modifier = Modifier.testTag("btn_resume_checkpoint")
-                ) {
-                    Text(stringResource(R.string.checkpoint_btn_resume))
+                if (isHandoff && onOpenHandoffApp != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onOpenHandoffApp(handoff!!.appId, handoff.targetGrantScopeKey, handoff.handoffTaskId)
+                        },
+                        modifier = Modifier.testTag("btn_checkpoint_open_handoff")
+                    ) {
+                        Text(stringResource(R.string.apps_btn_open_app))
+                    }
+                }
+                if (!isClarification) {
+                    Button(
+                        onClick = onResume,
+                        modifier = Modifier.testTag("btn_resume_checkpoint")
+                    ) {
+                        Text(
+                            if (isHandoff) stringResource(R.string.checkpoint_handoff_btn_resume)
+                            else stringResource(R.string.checkpoint_btn_resume)
+                        )
+                    }
                 }
                 OutlinedButton(
                     onClick = onDismiss,

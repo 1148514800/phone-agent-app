@@ -127,7 +127,10 @@ object CheckpointRecoveryValidator {
                 )
             }
             // P1-02 #6/#7: NEVER restore expired one-time cloud egress or one-time memory consents!
-            if (checkpoint.usedOneTimeEgress) {
+            // Phase 0.8 exception: if the ONLY one-time egress came from scrubbed SENSITIVE vision sources
+            // (zero raw prose persisted in checkpoint/artifacts), resume is allowed because the vision result
+            // must be re-fetched via resultTool with fresh live permission + fresh one-time consent!
+            if (checkpoint.usedOneTimeEgress && !checkpoint.hasOnlyScrubbedSensitiveOneTimeSources) {
                 return CheckpointRecoveryValidation.Blocked(
                     reasonCode = "ONE_TIME_EGRESS_EXPIRED",
                     message = "Checkpoint contains data derived from a one-time cloud data upload consent that expired upon interruption. Start a new task or re-authorize data access.",
@@ -161,6 +164,58 @@ object CheckpointRecoveryValidator {
                 message = "One or more long-term memory entries relied upon by this checkpoint were modified, disabled, deleted, or had cloud authorization revoked.",
                 verificationStatus = GoalVerificationStatus.CANCELLED
             )
+        }
+
+        // Phase 0.8: Re-verify pending foreground handoff & bound vision sources on resume (expiry + live grants!)
+        val nowMs = System.currentTimeMillis()
+        checkpoint.pendingHandoff?.let { handoff ->
+            if (handoff.expiresAtMs != null && nowMs >= handoff.expiresAtMs) {
+                return CheckpointRecoveryValidation.Blocked(
+                    reasonCode = "HANDOFF_TASK_EXPIRED",
+                    message = "Handoff task '${handoff.handoffTaskId}' in '${handoff.appName}' has expired and cannot be resumed.",
+                    verificationStatus = GoalVerificationStatus.CANCELLED
+                )
+            }
+            val resultToolLive = ctx.liveCatalog.registry.registeredTools.any {
+                it.tool.trustRef.grantScopeKey == handoff.targetGrantScopeKey &&
+                    it.tool.aapToolName == handoff.resultTool
+            }
+            if (!resultToolLive) {
+                return CheckpointRecoveryValidation.Blocked(
+                    reasonCode = "HANDOFF_PERMISSION_REVOKED",
+                    message = "Required handoff result capability '${handoff.resultTool}' in '${handoff.appName}' is no longer authorized or connected.",
+                    verificationStatus = GoalVerificationStatus.CANCELLED
+                )
+            }
+        }
+        if (checkpoint.visionSources.isNotEmpty()) {
+            val hasUnfinishedSteps = plan.steps.any { !it.isTerminalSuccess }
+            if (hasUnfinishedSteps || checkpoint.pendingClarification != null) {
+                for (src in checkpoint.visionSources) {
+                    val liveToolOk = ctx.liveCatalog.registry.registeredTools.any {
+                        it.tool.trustRef.grantScopeKey == src.targetGrantScopeKey &&
+                            it.tool.aapToolName == src.resultTool
+                    }
+                    if (!liveToolOk) {
+                        return CheckpointRecoveryValidation.Blocked(
+                            reasonCode = "VISION_PERMISSION_REVOKED",
+                            message = "Required vision capability '${src.resultTool}' is no longer authorized or connected.",
+                            verificationStatus = GoalVerificationStatus.CANCELLED
+                        )
+                    }
+                }
+                val clar = checkpoint.pendingClarification
+                if (clar != null && clar.relatedHandoffTaskIds.isNotEmpty()) {
+                    val relatedSources = checkpoint.visionSources.filter { it.handoffTaskId in clar.relatedHandoffTaskIds }
+                    if (relatedSources.isNotEmpty() && relatedSources.all { it.expiresAtMs != null && nowMs >= it.expiresAtMs }) {
+                        return CheckpointRecoveryValidation.Blocked(
+                            reasonCode = "VISION_SOURCE_EXPIRED",
+                            message = "The visual capture result associated with this clarification has expired. Please start a new task.",
+                            verificationStatus = GoalVerificationStatus.CANCELLED
+                        )
+                    }
+                }
+            }
         }
 
         // P1-04 #2: Strict, fail-closed APP instanceGeneration check keyed by FULL targetGrantScopeKey
@@ -230,11 +285,15 @@ object CheckpointRecoveryValidator {
 
         val normalizedPlan = plan.copy(
             steps = plan.steps.map { st ->
-                val isResumableInProgressOrResolvedBlock = st.status == PlanStepStatus.IN_PROGRESS ||
+                val isPausedOrResumable = st.status == PlanStepStatus.IN_PROGRESS ||
+                    st.status == PlanStepStatus.WAITING_HANDOFF ||
+                    st.status == PlanStepStatus.WAITING_CLARIFICATION ||
                     (st.status == PlanStepStatus.BLOCKED && st.errorCode == "OUTCOME_UNKNOWN")
-                if (isResumableInProgressOrResolvedBlock) {
+                if (isPausedOrResumable) {
+                    val isExplicitHandoffOrClarification = st.status == PlanStepStatus.WAITING_HANDOFF ||
+                        st.status == PlanStepStatus.WAITING_CLARIFICATION
                     val stepConfirmed = confirmedByStep[st.stepId].orEmpty()
-                    val singleWriteDone = st.suggestedTools.size == 1 && stepConfirmed.isNotEmpty()
+                    val singleWriteDone = !isExplicitHandoffOrClarification && st.suggestedTools.size == 1 && stepConfirmed.isNotEmpty()
                     if (singleWriteDone) {
                         st.copy(status = PlanStepStatus.COMPLETED, errorCode = null)
                     } else {

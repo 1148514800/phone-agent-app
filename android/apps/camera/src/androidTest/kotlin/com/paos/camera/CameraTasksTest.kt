@@ -97,4 +97,42 @@ class CameraTasksTest {
             app.deleteDatabase(name)
         }
     }
+
+    @Test fun roomMigrationV3ToV4PreservesTasksAndDefaultVersion(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val name = "mig34-" + UUID.randomUUID()
+        try {
+            // Seed an exact Room v3 SQLite database before opening with v4 CameraTasks!
+            val dbFile = app.getDatabasePath(name)
+            dbFile.parentFile?.mkdirs()
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { raw ->
+                raw.execSQL(
+                    """CREATE TABLE PhotoTask (id TEXT NOT NULL PRIMARY KEY, owner TEXT NOT NULL, intent TEXT NOT NULL,
+                    expires INTEGER NOT NULL, phase TEXT NOT NULL, result TEXT, visionGoal TEXT, instance TEXT,
+                    issued INTEGER, attempt TEXT)"""
+                )
+                raw.execSQL(
+                    """CREATE TABLE Receipt (owner TEXT NOT NULL, tool TEXT NOT NULL, `key` TEXT NOT NULL,
+                    hash TEXT NOT NULL, output TEXT NOT NULL, PRIMARY KEY(owner, tool, `key`))"""
+                )
+                raw.execSQL(
+                    """CREATE TABLE PhotoCommand (commandId TEXT NOT NULL PRIMARY KEY, taskId TEXT NOT NULL,
+                    instance TEXT NOT NULL, issued INTEGER NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL,
+                    status TEXT NOT NULL, session TEXT NOT NULL, detail TEXT NOT NULL)"""
+                )
+                raw.execSQL(
+                    """INSERT INTO PhotoTask VALUES ('t-v3','owner-v3','legacy intent',9999999999999,'PENDING_HANDOFF',NULL,NULL,NULL,NULL,NULL)"""
+                )
+                raw.version = 3
+            }
+            CameraTasks(app, name) { 1000L }.use { store ->
+                val next = store.next()
+                assertNotNull(next)
+                assertEquals("t-v3", next!!.id)
+                assertEquals(0, next.visionVersion)
+            }
+        } finally {
+            app.deleteDatabase(name)
+        }
+    }
 }

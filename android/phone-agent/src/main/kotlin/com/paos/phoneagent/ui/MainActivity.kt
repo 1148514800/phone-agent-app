@@ -1300,6 +1300,22 @@ private fun ChatHomeTab(
                 checkpoint = checkpoint,
                 onResume = { sessionController.resumeRecoverableCheckpoint(checkpoint) },
                 onDismiss = { sessionController.dismissRecoverableCheckpoint(checkpoint.taskId) },
+                onOpenHandoffApp = { appId, scopeKey, handoffTaskId ->
+                    val target = apps.singleOrNull {
+                        it.status == AppConnectionStatus.CONNECTED &&
+                            it.appId == appId &&
+                            it.identity.grantScopeKey == scopeKey
+                    }
+                    if (target != null) {
+                        val launch = context.packageManager.getLaunchIntentForPackage(target.packageName)
+                        if (launch != null && context is android.app.Activity) {
+                            launch.flags = 0
+                            launch.putExtra("com.paos.taskId", handoffTaskId)
+                            runCatching { context.startActivityForResult(launch, 4106) }
+                                .onFailure { android.widget.Toast.makeText(context, it.javaClass.simpleName, android.widget.Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                },
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
             )
         }
@@ -1491,7 +1507,17 @@ private fun ChatHomeTab(
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    placeholder = { Text(stringResource(R.string.chat_input_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    placeholder = {
+                        Text(
+                            if (recoverableCheckpoint?.pendingClarification != null && !viewingReadOnlyHistory) {
+                                stringResource(R.string.chat_input_clarification_placeholder)
+                            } else {
+                                stringResource(R.string.chat_input_placeholder)
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     shape = MaterialTheme.shapes.large,
                     maxLines = 4,
                     enabled = !isRunning,
@@ -1661,9 +1687,22 @@ private fun ChatBubbleItem(
                 ) { Text(stringResource(R.string.apps_btn_open_app) + " · " + target.appName) }
                 if ("resultTool" in handoff.verifiedBusinessFields && !handoff.cloudEgressBlocked) {
                     val session = (context.applicationContext as PhoneAgentApplication).sessionController
-                    OutlinedButton(onClick = { session.resumeHandoff(msg.id) },
-                        modifier = Modifier.testTag("resume_handoff_" + target.appId)) {
-                        Text(if (context.resources.configuration.locales[0].language == "zh") "读取结果并继续" else "Read result and continue")
+                    val liveCheckpoint by session.recoverableCheckpoint.collectAsState()
+                    val liveRunStatus by session.runStatus.collectAsState()
+                    val busy = liveRunStatus.state == RunState.THINKING ||
+                        liveRunStatus.state == RunState.EXECUTING_TOOL ||
+                        liveRunStatus.state == RunState.WAITING_APPROVAL
+                    val matchesActiveHandoff = liveCheckpoint?.let { cp ->
+                        cp.isResumable && cp.pendingHandoff?.handoffTaskId == handoff.businessObjectId
+                    } ?: true
+                    if (matchesActiveHandoff) {
+                        OutlinedButton(
+                            onClick = { session.resumeHandoff(msg.id) },
+                            enabled = !busy,
+                            modifier = Modifier.testTag("resume_handoff_" + target.appId)
+                        ) {
+                            Text(stringResource(R.string.checkpoint_handoff_btn_resume))
+                        }
                     }
                 }
             }

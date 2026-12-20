@@ -26,7 +26,9 @@ enum class PlanStepStatus {
     FAILED,
     SKIPPED,
     BLOCKED,
-    CANCELLED
+    CANCELLED,
+    WAITING_HANDOFF,
+    WAITING_CLARIFICATION
 }
 
 @Serializable
@@ -37,8 +39,73 @@ enum class GoalVerificationStatus {
     CANCELLED,
     INTERRUPTED,
     WAITING_USER,
+    WAITING_HANDOFF,
     UNVERIFIED
 }
+
+/**
+ * Privacy-safe reference to a foreground APP handoff awaiting user action (Phase 0.8).
+ * Never stores raw sensitive outputs.
+ */
+@Serializable
+data class PendingHandoffRef(
+    val appId: String,
+    val appName: String,
+    val targetGrantScopeKey: String,
+    val handoffTaskId: String,
+    val resultTool: String,
+    val prepareTool: String,
+    val stepId: String,
+    val expiresAtMs: Long? = null,
+    val cloudEgressBlocked: Boolean = false,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Privacy-safe metadata reference to a completed vision/external capture source bound to a task (Phase 0.8).
+ * Strictly stores IDs/versions/timestamps — NEVER raw sensitive vision text!
+ */
+@Serializable
+data class VisionSourceRef(
+    val handoffTaskId: String,
+    val sourceId: String,
+    val version: Int = 1,
+    val appId: String,
+    val targetGrantScopeKey: String,
+    val resultTool: String,
+    val stepId: String,
+    val expiresAtMs: Long? = null,
+    val capturedAtEpochMs: Long = System.currentTimeMillis(),
+    val needsConfirmation: Boolean = false
+)
+
+/**
+ * Structured pause descriptor when missing or ambiguous fields require explicit user clarification
+ * before executing downstream writes (Phase 0.8).
+ */
+@Serializable
+data class PendingClarificationRef(
+    val stepId: String,
+    val question: String,
+    val missingFields: List<String> = emptyList(),
+    val relatedHandoffTaskIds: List<String> = emptyList(),
+    val reasonCode: String = "CLARIFICATION_REQUIRED",
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Explicit user-confirmed clarification bound to a paused task and its vision sources (Phase 0.8).
+ * Model guesses MUST NEVER be recorded here.
+ */
+@Serializable
+data class UserClarificationEntry(
+    val clarificationId: String,
+    val stepId: String,
+    val userConfirmedText: String,
+    val confirmedAtEpochMs: Long = System.currentTimeMillis(),
+    val boundHandoffTaskIds: List<String> = emptyList(),
+    val boundSourceIds: List<String> = emptyList()
+)
 
 @Serializable
 data class PlanStep(
@@ -289,7 +356,14 @@ data class AutonomousTaskCheckpoint(
     val usedOneTimeMemory: Boolean = false,
     val credentialRevision: Long? = null,
     val stepArtifacts: List<StepArtifact> = emptyList(),
-    val originalRequirements: List<GoalRequirement> = emptyList()
+    val originalRequirements: List<GoalRequirement> = emptyList(),
+    /** Phase 0.8: Generic foreground handoff, clarification, multi-capture refs, and sticky untrusted-evidence taint. */
+    val pendingHandoff: PendingHandoffRef? = null,
+    val pendingClarification: PendingClarificationRef? = null,
+    val visionSources: List<VisionSourceRef> = emptyList(),
+    val userClarifications: List<UserClarificationEntry> = emptyList(),
+    val hasUntrustedExternalEvidence: Boolean = false,
+    val committedSourceIdsByOp: Map<String, List<String>> = emptyMap()
 ) {
     val isResumable: Boolean
         get() = checkpointSchemaVersion >= CURRENT_SCHEMA_VERSION &&
@@ -297,8 +371,20 @@ data class AutonomousTaskCheckpoint(
             !hasUncertainWrite &&
             (status == GoalVerificationStatus.INTERRUPTED ||
                 status == GoalVerificationStatus.PARTIALLY_COMPLETED ||
-                status == GoalVerificationStatus.WAITING_USER) &&
-            plan.steps.any { it.status == PlanStepStatus.PENDING || it.status == PlanStepStatus.IN_PROGRESS }
+                status == GoalVerificationStatus.WAITING_USER ||
+                status == GoalVerificationStatus.WAITING_HANDOFF) &&
+            plan.steps.any {
+                it.status == PlanStepStatus.PENDING ||
+                    it.status == PlanStepStatus.IN_PROGRESS ||
+                    it.status == PlanStepStatus.WAITING_HANDOFF ||
+                    it.status == PlanStepStatus.WAITING_CLARIFICATION
+            }
+
+    /** True when the ONLY one-time egress in this checkpoint came from scrubbed SENSITIVE vision sources (no raw prose stored). */
+    val hasOnlyScrubbedSensitiveOneTimeSources: Boolean
+        get() = usedOneTimeEgress &&
+            (pendingHandoff != null || pendingClarification != null || visionSources.isNotEmpty()) &&
+            stepArtifacts.none { it.usedOneTimeEgress && it.dataClassification != DataClassification.SENSITIVE }
 
     companion object {
         const val CURRENT_SCHEMA_VERSION: Int = 2

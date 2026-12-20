@@ -144,6 +144,33 @@ sealed interface AgentRunEvent {
         val hasUncertainWrite: Boolean
     ) : AgentRunEvent
 
+    /** Phase 0.8: Generic foreground APP handoff pause (task is NOT completed; awaits user return & resume). */
+    data class RunWaitingHandoff(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String?,
+        val appId: String,
+        val appName: String,
+        val handoffTaskId: String,
+        val resultTool: String,
+        val stepId: String? = null
+    ) : AgentRunEvent
+
+    /** Phase 0.8: Autonomous plan step paused awaiting foreground handoff or user clarification. */
+    data class PlanStepPaused(
+        override val runId: String,
+        override val timestampMs: Long,
+        override val sequence: Long,
+        val taskId: String,
+        val planId: String,
+        val stepId: String,
+        val stepIndex: Int,
+        val totalSteps: Int,
+        val status: String,
+        val reasonCode: String? = null
+    ) : AgentRunEvent
+
     // Phase 3.9 Autonomous Planning & Execution lifecycle events (privacy-safe, 1-to-1 with real execution).
 
     data class TaskRouted(

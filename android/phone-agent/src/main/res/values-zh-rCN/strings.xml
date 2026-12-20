@@ -865,4 +865,15 @@
     <string name="shortcut_notes">最近笔记</string>
     <string name="shortcut_summary">总结今天</string>
     <string name="home_connect_hint">连接应用，在这里查看待办、日程和笔记。</string>
+    <!-- AI Camera 0.8 Generic Handoff, Clarification & Multi-Step Visual Tasks -->
+    <string name="run_state_waiting_handoff">等待应用交接…</string>
+    <string name="plan_step_waiting_handoff">等待视觉采集</string>
+    <string name="plan_step_waiting_clarification">等待补充信息</string>
+    <string name="plan_verify_waiting_handoff">等待应用交接</string>
+    <string name="checkpoint_handoff_title">等待在「%1$s」中完成采集</string>
+    <string name="checkpoint_handoff_btn_resume">读取结果并继续</string>
+    <string name="checkpoint_clarification_title">需要补充信息以继续原任务</string>
+    <string name="checkpoint_clarification_hint">已完成 %1$d/%2$d 步 · 请直接在下方输入框回复确认缺失信息，无需重新拍摄。</string>
+    <string name="tasks_paused_title">已暂停的多步骤任务</string>
+    <string name="chat_input_clarification_placeholder">输入补充信息以继续当前任务…</string>
 </resources>

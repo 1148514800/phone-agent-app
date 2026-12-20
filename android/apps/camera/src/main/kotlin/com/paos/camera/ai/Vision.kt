@@ -41,13 +41,25 @@ Omit unknown field keys. Use [] for no items. Each entry needs item. At most 20 
             val data = row.jsonObject
             require("item" in data && fields.containsAll(data.keys))
             val values = data.mapValues { it.value.checked(240).also { s -> require(s.isNotEmpty()) } }
-            val scheduled = values.keys.any { it in listOf("date", "time", "end", "zone", "due") }
-            if (scheduled && runCatching {
-                    LocalDate.parse(values.getValue("date"))
-                    LocalTime.parse(values.getValue("time"))
-                    ZoneId.of(values.getValue("zone"))
-                    values["end"]?.let { LocalTime.parse(it) }
-                }.isFailure) ambiguous = true
+            val hasTimedFields = values.keys.any { it in listOf("time", "end") }
+            val hasDateOrDue = values.keys.any { it in listOf("date", "due") }
+            if (hasTimedFields) {
+                if (runCatching {
+                        LocalDate.parse(values.getValue("date"))
+                        LocalTime.parse(values.getValue("time"))
+                        ZoneId.of(values.getValue("zone"))
+                        values["end"]?.let { LocalTime.parse(it) }
+                    }.isFailure) ambiguous = true
+            } else if (hasDateOrDue) {
+                // Date-only entries (e.g., Todo dueDate) require a complete ISO YYYY-MM-DD date,
+                // NOT a clock time or timezone! Missing year or ambiguous text still sets ambiguous = true.
+                val dateValid = values["date"]?.let { runCatching { LocalDate.parse(it) }.isSuccess } ?: true
+                val dueValid = values["due"]?.let { runCatching { LocalDate.parse(it) }.isSuccess } ?: true
+                val zoneValid = values["zone"]?.let { runCatching { ZoneId.of(it) }.isSuccess } ?: true
+                if (!dateValid || !dueValid || !zoneValid) ambiguous = true
+            } else if ("zone" in values) {
+                if (runCatching { ZoneId.of(values.getValue("zone")) }.isFailure) ambiguous = true
+            }
         }
         return buildJsonObject {
             put("answer", answer)

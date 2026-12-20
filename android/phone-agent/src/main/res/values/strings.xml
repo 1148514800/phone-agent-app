@@ -868,4 +868,15 @@
     <string name="shortcut_notes">Recent notes</string>
     <string name="shortcut_summary">Daily recap</string>
     <string name="home_connect_hint">Connect apps to preview your day here.</string>
+    <!-- AI Camera 0.8 Generic Handoff, Clarification & Multi-Step Visual Tasks -->
+    <string name="run_state_waiting_handoff">Waiting for app handoff…</string>
+    <string name="plan_step_waiting_handoff">Waiting for visual capture</string>
+    <string name="plan_step_waiting_clarification">Waiting for your clarification</string>
+    <string name="plan_verify_waiting_handoff">Paused for app handoff</string>
+    <string name="checkpoint_handoff_title">Waiting for %1$s</string>
+    <string name="checkpoint_handoff_btn_resume">Read result and continue</string>
+    <string name="checkpoint_clarification_title">More Details Needed to Continue</string>
+    <string name="checkpoint_clarification_hint">Completed %1$d/%2$d steps · Reply below to confirm missing details without re-shooting.</string>
+    <string name="tasks_paused_title">Paused Multi-Step Task</string>
+    <string name="chat_input_clarification_placeholder">Reply with missing details to continue this task…</string>
 </resources>

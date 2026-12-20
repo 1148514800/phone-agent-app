@@ -481,6 +481,8 @@ class GoalVerifier(
         val verifiedToolEvidence = evidenceRefs.filter { isVerifiedSuccess(it) }
         val canonicalCommittedWrites = canonicalAll.filter { it.writeCommitted }
         val completedSteps = plan.steps.filter { it.status == PlanStepStatus.COMPLETED }
+        val waitingHandoffSteps = plan.steps.filter { it.status == PlanStepStatus.WAITING_HANDOFF }
+        val waitingClarificationSteps = plan.steps.filter { it.status == PlanStepStatus.WAITING_CLARIFICATION }
         val failedOrBlockedSteps = plan.steps.filter { it.status == PlanStepStatus.FAILED || it.status == PlanStepStatus.BLOCKED }
         val pendingSteps = plan.steps.filter { it.status == PlanStepStatus.PENDING || it.status == PlanStepStatus.IN_PROGRESS }
 
@@ -526,6 +528,25 @@ class GoalVerifier(
                 unverifiedReasonCode = "TASK_CANCELLED"
             )
         }
+        if (waitingHandoffSteps.isNotEmpty()) {
+            return GoalVerificationReport(
+                status = GoalVerificationStatus.WAITING_HANDOFF,
+                summary = "Task paused awaiting foreground app handoff (${completedSteps.size}/${plan.steps.size} steps completed).",
+                verifiedEvidenceCount = verifiedToolEvidence.size,
+                writeCommittedCount = canonicalCommittedWrites.size,
+                unverifiedReasonCode = "WAITING_FOREGROUND_HANDOFF"
+            )
+        }
+        if (waitingClarificationSteps.isNotEmpty()) {
+            val code = waitingClarificationSteps.first().errorCode ?: "WAITING_USER_CLARIFICATION"
+            return GoalVerificationReport(
+                status = GoalVerificationStatus.WAITING_USER,
+                summary = "Task paused awaiting user clarification (${completedSteps.size}/${plan.steps.size} steps completed).",
+                verifiedEvidenceCount = verifiedToolEvidence.size,
+                writeCommittedCount = canonicalCommittedWrites.size,
+                unverifiedReasonCode = code
+            )
+        }
 
         // 2. Check for write succeeded but read-only verification / egress blocked
         val readVerifyDeniedAfterWrite = canonicalCommittedWrites.isNotEmpty() &&
@@ -557,7 +578,11 @@ class GoalVerifier(
                 it.errorCode == "DENIED_PERMISSION" || it.errorCode == "USER_REJECTED"
             } && completedSteps.isEmpty()
 
+            val failedHandoffWithZeroCompletedSteps = completedSteps.isEmpty() &&
+                failedOrBlockedSteps.any { it.errorCode == "CLOUD_EGRESS_DENIED" || it.errorCode == "HANDOFF_RESULT_UNAVAILABLE" }
+
             val status = when {
+                failedHandoffWithZeroCompletedSteps -> GoalVerificationStatus.FAILED
                 completedSteps.isNotEmpty() || canonicalCommittedWrites.isNotEmpty() -> GoalVerificationStatus.PARTIALLY_COMPLETED
                 waitingForPermission -> GoalVerificationStatus.WAITING_USER
                 else -> GoalVerificationStatus.FAILED
@@ -750,6 +775,24 @@ class GoalVerifier(
                 verifiedEvidenceCount = verified.size,
                 writeCommittedCount = committedWrites.size,
                 unverifiedReasonCode = "OUTCOME_UNKNOWN_WRITE"
+            )
+        }
+        if (result.finalState == RunState.WAITING_HANDOFF || result.pendingHandoff != null) {
+            return GoalVerificationReport(
+                status = GoalVerificationStatus.WAITING_HANDOFF,
+                summary = "Task paused awaiting foreground app handoff.",
+                verifiedEvidenceCount = verified.size,
+                writeCommittedCount = committedWrites.size,
+                unverifiedReasonCode = "WAITING_FOREGROUND_HANDOFF"
+            )
+        }
+        if (result.pendingClarification != null) {
+            return GoalVerificationReport(
+                status = GoalVerificationStatus.WAITING_USER,
+                summary = result.pendingClarification.question,
+                verifiedEvidenceCount = verified.size,
+                writeCommittedCount = committedWrites.size,
+                unverifiedReasonCode = result.pendingClarification.reasonCode
             )
         }
         if (result.finalState == RunState.CANCELLED) {

@@ -21,4 +21,16 @@ class VisionTest {
         }
         assertTrue(VisionState(VisionGoal.READ).edge > VisionState(VisionGoal.DESCRIBE).edge)
     }
+
+    @Test fun dateOnlyTodoDoesNotRequireClockTimeOrTimezone() {
+        val dateOnlyTodo = """{"answer":"Submit report by 2026-12-25","uncertainty":"","fields":[{"item":"Submit report","due":"2026-12-25"}]}"""
+        val parsed = Vision.parse(dateOnlyTodo)
+        assertEquals(JsonPrimitive(false), parsed["needsConfirmation"])
+
+        val missingYearTodo = """{"answer":"Submit report by 12-25","uncertainty":"","fields":[{"item":"Submit report","due":"12-25"}]}"""
+        assertEquals(JsonPrimitive(true), Vision.parse(missingYearTodo)["needsConfirmation"])
+
+        val timedMissingZone = """{"answer":"Team sync","uncertainty":"","fields":[{"item":"Team sync","date":"2026-12-28","time":"10:00"}]}"""
+        assertEquals(JsonPrimitive(true), Vision.parse(timedMissingZone)["needsConfirmation"])
+    }
 }
