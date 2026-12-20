@@ -831,14 +831,14 @@ run_instrument 1 com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test
 
 echo ""
 echo ""
-echo "=== [AI Camera 0.7] Deterministic Fake Camera Provider, Pro Mode, Cloud Multimodal AI Photography, Keystore, MediaStore & Lifecycle Suite ==="
+echo "=== [AI Camera 0.8.1] Deterministic Fake Camera Provider, Pro Mode, Cloud Multimodal AI Photography, Vision Security Closure, Keystore, MediaStore & Lifecycle Suite ==="
 adb -s "$SERIAL" install -r "$CAMERA_APK"
 adb -s "$SERIAL" install -r "$CAMERA_TEST_APK"
 run_instrument 18 com.paos.camera.CameraAppInstrumentedTest
 run_instrument 2 com.paos.camera.CameraTasksTest
 adb -s "$SERIAL" shell pm grant com.paos.camera android.permission.CAMERA
 run_instrument 1 com.paos.phoneagent.CameraHandoffTest -e cameraEmulatorCapture yes
-run_instrument 1 com.paos.phoneagent.Phase08VisualMultiStepE2eTest
+run_instrument 2 com.paos.phoneagent.Phase08VisualMultiStepE2eTest
 adb -s "$SERIAL" shell am force-stop com.paos.camera
 adb -s "$SERIAL" shell pm clear com.paos.phoneagent >/dev/null
 adb -s "$SERIAL" shell am start -W -n com.paos.phoneagent/.ui.MainActivity >/dev/null
@@ -938,6 +938,8 @@ secrets=(
   "sk-test-phase03-key"
   "sk-test-concurrency-key"
   "sk-test-never-auto-called"
+  "E2E_081_SECRET_"
+  "E2E_SECRET_VISION_08_"
   "BEGIN PRIVATE KEY"
 )
 # Scan the log once and distinguish "no match" from an audit error.

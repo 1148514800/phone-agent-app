@@ -62,8 +62,8 @@ data class PendingHandoffRef(
 )
 
 /**
- * Privacy-safe metadata reference to a completed vision/external capture source bound to a task (Phase 0.8).
- * Strictly stores IDs/versions/timestamps — NEVER raw sensitive vision text!
+ * Privacy-safe metadata reference to a completed vision/external capture source bound to a task (Phase 0.8 & 0.8.1).
+ * Strictly stores IDs/versions/timestamps and structural uncertainty flags — NEVER raw sensitive vision text!
  */
 @Serializable
 data class VisionSourceRef(
@@ -76,12 +76,42 @@ data class VisionSourceRef(
     val stepId: String,
     val expiresAtMs: Long? = null,
     val capturedAtEpochMs: Long = System.currentTimeMillis(),
-    val needsConfirmation: Boolean = false
+    val needsConfirmation: Boolean = false,
+    /** Phase 0.8.1: Privacy-safe structural uncertainty metadata persisted across steps, replans, and restarts. */
+    val hasGeneralUncertainty: Boolean = false,
+    val injectionDetected: Boolean = false,
+    val hasStructuredFields: Boolean = false,
+    val hasCompleteDate: Boolean = false,
+    val hasIncompleteDate: Boolean = false,
+    val hasCompleteDateTime: Boolean = false,
+    val missingFieldCodes: Set<String> = emptySet(),
+    /** Optional structural month-day fragment (e.g. "12-28") when a date lacks a year — zero raw prose. */
+    val partialMonthDay: String? = null
+) {
+    val versionToken: String
+        get() = "$sourceId#v$version"
+}
+
+/**
+ * Structured, privacy-safe field values explicitly extracted from user clarification replies (Phase 0.8.1).
+ * Model guesses MUST NEVER be written here.
+ */
+@Serializable
+data class ConfirmedFieldValues(
+    val date: String? = null,
+    val year: Int? = null,
+    val startTime: String? = null,
+    val endTime: String? = null,
+    val timeZone: String? = null,
+    val contentConfirmed: Boolean = false,
+    val injectionConfirmed: Boolean = false,
+    val versionDriftConfirmed: Boolean = false
 )
 
 /**
  * Structured pause descriptor when missing or ambiguous fields require explicit user clarification
- * before executing downstream writes (Phase 0.8).
+ * before executing downstream writes (Phase 0.8 & 0.8.1).
+ * Privacy invariant: [question] MUST be built from canonical field codes only — NEVER raw sensitive vision prose!
  */
 @Serializable
 data class PendingClarificationRef(
@@ -90,11 +120,16 @@ data class PendingClarificationRef(
     val missingFields: List<String> = emptyList(),
     val relatedHandoffTaskIds: List<String> = emptyList(),
     val reasonCode: String = "CLARIFICATION_REQUIRED",
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val taskId: String = "",
+    val boundSourceVersions: Map<String, String> = emptyMap(),
+    val targetToolName: String? = null,
+    val targetObjectId: String? = null
 )
 
 /**
- * Explicit user-confirmed clarification bound to a paused task and its vision sources (Phase 0.8).
+ * Explicit user-confirmed clarification bound to a specific task, step, vision source, result version,
+ * and confirmed field subset (Phase 0.8 & 0.8.1).
  * Model guesses MUST NEVER be recorded here.
  */
 @Serializable
@@ -104,7 +139,27 @@ data class UserClarificationEntry(
     val userConfirmedText: String,
     val confirmedAtEpochMs: Long = System.currentTimeMillis(),
     val boundHandoffTaskIds: List<String> = emptyList(),
-    val boundSourceIds: List<String> = emptyList()
+    val boundSourceIds: List<String> = emptyList(),
+    val taskId: String = "",
+    val boundSourceVersions: Map<String, String> = emptyMap(),
+    val confirmedFields: Set<String> = emptySet(),
+    val confirmedValues: ConfirmedFieldValues = ConfirmedFieldValues(),
+    val supersededByVersionChange: Boolean = false
+)
+
+/**
+ * Privacy-safe record binding a committed business write to the exact vision source version(s)
+ * active when it was committed (Phase 0.8.1 version isolation).
+ */
+@Serializable
+data class CommittedVisionWriteRef(
+    val logicalOperationId: String,
+    val stepId: String,
+    val appId: String,
+    val aapToolName: String,
+    val actionKind: BusinessActionKind,
+    val businessObjectId: String? = null,
+    val sourceVersions: Map<String, String> = emptyMap()
 )
 
 @Serializable
@@ -357,13 +412,15 @@ data class AutonomousTaskCheckpoint(
     val credentialRevision: Long? = null,
     val stepArtifacts: List<StepArtifact> = emptyList(),
     val originalRequirements: List<GoalRequirement> = emptyList(),
-    /** Phase 0.8: Generic foreground handoff, clarification, multi-capture refs, and sticky untrusted-evidence taint. */
+    /** Phase 0.8 & 0.8.1: Generic foreground handoff, clarification, multi-capture refs, sticky taint, and version-isolated write bindings. */
     val pendingHandoff: PendingHandoffRef? = null,
     val pendingClarification: PendingClarificationRef? = null,
     val visionSources: List<VisionSourceRef> = emptyList(),
     val userClarifications: List<UserClarificationEntry> = emptyList(),
     val hasUntrustedExternalEvidence: Boolean = false,
-    val committedSourceIdsByOp: Map<String, List<String>> = emptyMap()
+    val committedSourceIdsByOp: Map<String, List<String>> = emptyMap(),
+    val committedVisionWrites: List<CommittedVisionWriteRef> = emptyList(),
+    val versionDriftedHandoffTasks: Set<String> = emptySet()
 ) {
     val isResumable: Boolean
         get() = checkpointSchemaVersion >= CURRENT_SCHEMA_VERSION &&

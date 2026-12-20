@@ -137,7 +137,8 @@ class PlanningEngine(
         isEgressGrantAllowed: (String) -> Boolean = { true },
         allowOneTimeArtifacts: Boolean = true,
         isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null,
-        failureDetailsWithheld: Boolean = false
+        failureDetailsWithheld: Boolean = false,
+        redactSensitiveTaskContext: Boolean = false
     ): PlanningOutcome {
         val replanCheck = budget.canReplan()
         if (replanCheck is BudgetCheckResult.Exhausted) {
@@ -173,7 +174,8 @@ class PlanningEngine(
                     isCloudModel = isCloud,
                     isEgressGrantAllowed = isEgressGrantAllowed,
                     allowOneTimeEgress = allowOneTimeArtifacts,
-                    isOneTimeEgressStillValid = isOneTimeEgressStillValid
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid,
+                    redactSensitiveTaskContext = redactSensitiveTaskContext
                 )
                 if (safeStepSummary.isNotBlank()) {
                     appendLine("  summary: $safeStepSummary")

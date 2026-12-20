@@ -155,7 +155,8 @@ class AutonomousTaskOrchestrator(
                     toolRecords = fastResult.toolRecords,
                     stepAssistantSummary = null,
                     stepEgressGrantKeys = fastResult.egressProvenanceUsed.map { it.storageKey }.toSet(),
-                    stepUsedOneTimeEgress = fastResult.usedOneTimeEgress
+                    stepUsedOneTimeEgress = fastResult.usedOneTimeEgress,
+                    taskHasSensitiveSource = true
                 )
                 val handoffPlan = TaskPlan(
                     planId = "plan-handoff-${taskId.takeLast(6)}",
@@ -254,7 +255,7 @@ class AutonomousTaskOrchestrator(
             }
 
             if (fastResult.pendingClarification != null) {
-                val clarification = fastResult.pendingClarification.copy(stepId = "step-1")
+                val clarification = fastResult.pendingClarification.copy(taskId = taskId, stepId = "step-1")
                 val observedGens = mutableMapOf<String, String>()
                 val liveCatalogForClar = discoverLiveCatalog(executionPolicy, modelProvider)
                 val clarEvidence = collectEvidence("step-1", fastResult.toolRecords, liveCatalogForClar, observedGens)
@@ -263,7 +264,8 @@ class AutonomousTaskOrchestrator(
                     toolRecords = fastResult.toolRecords,
                     stepAssistantSummary = null,
                     stepEgressGrantKeys = fastResult.egressProvenanceUsed.map { it.storageKey }.toSet(),
-                    stepUsedOneTimeEgress = fastResult.usedOneTimeEgress
+                    stepUsedOneTimeEgress = fastResult.usedOneTimeEgress,
+                    taskHasSensitiveSource = fastResult.hasUntrustedExternalEvidence || fastResult.consumedVisionSources.isNotEmpty()
                 )
                 val clarPlan = TaskPlan(
                     planId = "plan-clar-${taskId.takeLast(6)}",
@@ -714,21 +716,259 @@ class AutonomousTaskOrchestrator(
 
         val updatedClarifications = checkpoint.userClarifications.toMutableList()
         val cleanClarification = userClarificationText?.trim()?.take(800)
-        if (!cleanClarification.isNullOrBlank()) {
-            val targetStepId = checkpoint.pendingClarification?.stepId
-                ?: allowed.normalizedPlan.steps.firstOrNull { it.status == PlanStepStatus.PENDING }?.stepId
-                ?: "task"
-            updatedClarifications.add(
-                UserClarificationEntry(
-                    clarificationId = "clar-${UUID.randomUUID().toString().take(8)}",
-                    stepId = targetStepId,
-                    userConfirmedText = cleanClarification,
-                    boundHandoffTaskIds = checkpoint.pendingClarification?.relatedHandoffTaskIds
-                        ?.ifEmpty { checkpoint.visionSources.map { it.handoffTaskId } }
-                        ?: checkpoint.visionSources.map { it.handoffTaskId },
-                    boundSourceIds = checkpoint.visionSources.map { it.sourceId }.distinct()
+        val pendingClar = checkpoint.pendingClarification
+        if (pendingClar != null) {
+            if (!cleanClarification.isNullOrBlank()) {
+                val assessment = ClarificationMatcher.classifyReply(
+                    rawText = cleanClarification,
+                    pending = pendingClar.copy(taskId = pendingClar.taskId.ifBlank { checkpoint.taskId }),
+                    visionSources = checkpoint.visionSources,
+                    existingEntries = updatedClarifications
                 )
-            )
+                when (assessment.intent) {
+                    ClarificationReplyIntent.CANCEL_TASK -> {
+                        val cancelledPlan = checkpoint.plan?.copy(
+                            steps = checkpoint.plan.steps.map { st ->
+                                if (st.status == PlanStepStatus.WAITING_CLARIFICATION) {
+                                    st.copy(status = PlanStepStatus.CANCELLED, errorCode = "USER_CANCELLED_CLARIFICATION")
+                                } else st
+                            }
+                        )
+                        val cancelledCp = checkpoint.copy(
+                            plan = cancelledPlan,
+                            status = GoalVerificationStatus.CANCELLED,
+                            pendingClarification = null,
+                            lastErrorCode = "USER_CANCELLED_CLARIFICATION",
+                            updatedAtEpochMs = System.currentTimeMillis()
+                        )
+                        checkpointSink?.let { sink ->
+                            runCatching {
+                                sink.saveCheckpoint(
+                                    checkpoint = cancelledCp,
+                                    egressGrantKeys = cancelledCp.egressGrantKeys,
+                                    usedOneTimeEgress = cancelledCp.usedOneTimeEgress && !cancelledCp.hasOnlyScrubbedSensitiveOneTimeSources,
+                                    memoryProvenanceTokens = cancelledCp.memoryProvenanceTokens
+                                )
+                            }
+                        }
+                        val cancelMsg = "已取消等待补充信息的任务，未执行后续写入。 / Cancelled paused task awaiting clarification. No further writes were executed."
+                        val runRes = AgentRunResult(
+                            runId = logicalRunId,
+                            finalState = RunState.CANCELLED,
+                            assistantMessage = cancelMsg,
+                            toolRecords = emptyList(),
+                            errorMessage = cancelMsg,
+                            verificationStatus = GoalVerificationStatus.CANCELLED.name
+                        )
+                        emitTerminalRunEvent(logicalRunId, runRes)
+                        return AutonomousExecutionResult(
+                            taskId = checkpoint.taskId,
+                            logicalRunId = logicalRunId,
+                            executionPath = checkpoint.path,
+                            routingReasonCode = "CLARIFICATION_CANCELLED_BY_USER",
+                            plan = cancelledPlan,
+                            verification = GoalVerificationReport(
+                                status = GoalVerificationStatus.CANCELLED,
+                                summary = cancelMsg,
+                                verifiedEvidenceCount = combinedEvidence.count { it.status == "SUCCESS" || it.status == "REPLAYED" },
+                                writeCommittedCount = combinedEvidence.count { it.writeCommitted },
+                                unverifiedReasonCode = "USER_CANCELLED_CLARIFICATION"
+                            ),
+                            budgetUsage = budget.snapshot(),
+                            evidenceRefs = combinedEvidence,
+                            runResult = runRes,
+                            checkpoint = cancelledCp
+                        )
+                    }
+                    ClarificationReplyIntent.NEW_TASK,
+                    ClarificationReplyIntent.GENERAL_CHAT -> {
+                        // Unrelated reply MUST NEVER unlock uncertainty or missing-field restrictions!
+                        val safePrompt = ClarificationMatcher.buildSafeClarificationQuestion(
+                            missingFields = pendingClar.missingFields,
+                            reasonCode = pendingClar.reasonCode,
+                            alreadyConfirmedFields = ClarificationMatcher.activeConfirmationsForSources(
+                                updatedClarifications, checkpoint.visionSources, checkpoint.taskId
+                            ).confirmedFields
+                        )
+                        val unchangedCp = checkpoint.copy(
+                            pendingClarification = pendingClar.copy(question = safePrompt),
+                            updatedAtEpochMs = System.currentTimeMillis()
+                        )
+                        val runRes = AgentRunResult(
+                            runId = logicalRunId,
+                            finalState = RunState.WAITING_APPROVAL,
+                            assistantMessage = safePrompt,
+                            toolRecords = emptyList(),
+                            pendingClarification = unchangedCp.pendingClarification,
+                            consumedVisionSources = checkpoint.visionSources,
+                            hasUntrustedExternalEvidence = checkpoint.hasUntrustedExternalEvidence || checkpoint.visionSources.isNotEmpty(),
+                            verificationStatus = GoalVerificationStatus.WAITING_USER.name
+                        )
+                        emitTerminalRunEvent(logicalRunId, runRes)
+                        return AutonomousExecutionResult(
+                            taskId = checkpoint.taskId,
+                            logicalRunId = logicalRunId,
+                            executionPath = checkpoint.path,
+                            routingReasonCode = "CLARIFICATION_UNRELATED_REPLY_REJECTED",
+                            plan = checkpoint.plan,
+                            verification = GoalVerificationReport(
+                                status = GoalVerificationStatus.WAITING_USER,
+                                summary = safePrompt,
+                                verifiedEvidenceCount = combinedEvidence.count { it.status == "SUCCESS" || it.status == "REPLAYED" },
+                                writeCommittedCount = combinedEvidence.count { it.writeCommitted },
+                                unverifiedReasonCode = pendingClar.reasonCode
+                            ),
+                            budgetUsage = budget.snapshot(),
+                            evidenceRefs = combinedEvidence,
+                            runResult = runRes,
+                            checkpoint = unchangedCp
+                        )
+                    }
+                    ClarificationReplyIntent.CLARIFICATION_ANSWER -> {
+                        val boundVersions = pendingClar.boundSourceVersions.ifEmpty {
+                            checkpoint.visionSources.associate { it.handoffTaskId to it.versionToken }
+                        }
+                        val boundHandoffIds = pendingClar.relatedHandoffTaskIds.ifEmpty {
+                            checkpoint.visionSources.map { it.handoffTaskId }
+                        }.distinct()
+                        updatedClarifications.add(
+                            UserClarificationEntry(
+                                clarificationId = "clar-${UUID.randomUUID().toString().take(8)}",
+                                stepId = pendingClar.stepId,
+                                userConfirmedText = cleanClarification,
+                                boundHandoffTaskIds = boundHandoffIds,
+                                boundSourceIds = checkpoint.visionSources.map { it.sourceId }.distinct(),
+                                taskId = checkpoint.taskId,
+                                boundSourceVersions = boundVersions,
+                                confirmedFields = assessment.confirmedFields,
+                                confirmedValues = assessment.confirmedValues
+                            )
+                        )
+                        if (assessment.remainingMissingFields.isNotEmpty()) {
+                            // Partial clarification: persist confirmed subset & re-ask ONLY remaining missing fields!
+                            val mergedNow = ClarificationMatcher.activeConfirmationsForSources(
+                                updatedClarifications, checkpoint.visionSources, checkpoint.taskId
+                            )
+                            val followUpQuestion = ClarificationMatcher.buildSafeClarificationQuestion(
+                                missingFields = assessment.remainingMissingFields,
+                                reasonCode = pendingClar.reasonCode,
+                                alreadyConfirmedFields = mergedNow.confirmedFields
+                            )
+                            val updatedPendingClar = pendingClar.copy(
+                                taskId = checkpoint.taskId,
+                                missingFields = assessment.remainingMissingFields,
+                                question = followUpQuestion,
+                                boundSourceVersions = boundVersions
+                            )
+                            val partialPlan = checkpoint.plan?.copy(
+                                steps = checkpoint.plan.steps.map { st ->
+                                    if (st.stepId == pendingClar.stepId) {
+                                        st.copy(
+                                            status = PlanStepStatus.WAITING_CLARIFICATION,
+                                            errorCode = updatedPendingClar.reasonCode,
+                                            summary = followUpQuestion.take(300)
+                                        )
+                                    } else st
+                                }
+                            )
+                            val partialCp = checkpoint.copy(
+                                plan = partialPlan,
+                                status = GoalVerificationStatus.WAITING_USER,
+                                pendingClarification = updatedPendingClar,
+                                userClarifications = updatedClarifications.toList(),
+                                lastErrorCode = updatedPendingClar.reasonCode,
+                                updatedAtEpochMs = System.currentTimeMillis()
+                            )
+                            val savedPartial = if (checkpointSink == null) true else runCatching {
+                                checkpointSink.saveCheckpoint(
+                                    checkpoint = partialCp,
+                                    egressGrantKeys = partialCp.egressGrantKeys,
+                                    usedOneTimeEgress = partialCp.usedOneTimeEgress && !partialCp.hasOnlyScrubbedSensitiveOneTimeSources,
+                                    memoryProvenanceTokens = partialCp.memoryProvenanceTokens
+                                )
+                            }.getOrDefault(false)
+                            val runRes = AgentRunResult(
+                                runId = logicalRunId,
+                                finalState = RunState.WAITING_APPROVAL,
+                                assistantMessage = followUpQuestion,
+                                toolRecords = emptyList(),
+                                pendingClarification = updatedPendingClar,
+                                consumedVisionSources = checkpoint.visionSources,
+                                hasUntrustedExternalEvidence = checkpoint.hasUntrustedExternalEvidence || checkpoint.visionSources.isNotEmpty(),
+                                verificationStatus = GoalVerificationStatus.WAITING_USER.name
+                            )
+                            emitTerminalRunEvent(logicalRunId, runRes)
+                            return AutonomousExecutionResult(
+                                taskId = checkpoint.taskId,
+                                logicalRunId = logicalRunId,
+                                executionPath = checkpoint.path,
+                                routingReasonCode = "CLARIFICATION_PARTIAL_STILL_MISSING",
+                                plan = partialPlan,
+                                verification = GoalVerificationReport(
+                                    status = GoalVerificationStatus.WAITING_USER,
+                                    summary = followUpQuestion,
+                                    verifiedEvidenceCount = combinedEvidence.count { it.status == "SUCCESS" || it.status == "REPLAYED" },
+                                    writeCommittedCount = combinedEvidence.count { it.writeCommitted },
+                                    unverifiedReasonCode = updatedPendingClar.reasonCode
+                                ),
+                                budgetUsage = budget.snapshot(),
+                                evidenceRefs = combinedEvidence,
+                                runResult = runRes,
+                                checkpoint = if (savedPartial) partialCp else null
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Resumed without providing clarification text -> verify if ALL missing fields are already confirmed!
+                val mergedExisting = ClarificationMatcher.activeConfirmationsForSources(
+                    updatedClarifications, checkpoint.visionSources, checkpoint.taskId
+                )
+                val stillMissing = pendingClar.missingFields.filter { req ->
+                    when (req) {
+                        ClarificationMatcher.FIELD_YEAR ->
+                            ClarificationMatcher.FIELD_YEAR !in mergedExisting.confirmedFields &&
+                                ClarificationMatcher.FIELD_DATE !in mergedExisting.confirmedFields
+                        else -> req !in mergedExisting.confirmedFields
+                    }
+                }
+                if (stillMissing.isNotEmpty()) {
+                    val safePrompt = ClarificationMatcher.buildSafeClarificationQuestion(
+                        missingFields = stillMissing,
+                        reasonCode = pendingClar.reasonCode,
+                        alreadyConfirmedFields = mergedExisting.confirmedFields
+                    )
+                    val runRes = AgentRunResult(
+                        runId = logicalRunId,
+                        finalState = RunState.WAITING_APPROVAL,
+                        assistantMessage = safePrompt,
+                        toolRecords = emptyList(),
+                        pendingClarification = pendingClar.copy(missingFields = stillMissing, question = safePrompt),
+                        consumedVisionSources = checkpoint.visionSources,
+                        hasUntrustedExternalEvidence = checkpoint.hasUntrustedExternalEvidence || checkpoint.visionSources.isNotEmpty(),
+                        verificationStatus = GoalVerificationStatus.WAITING_USER.name
+                    )
+                    emitTerminalRunEvent(logicalRunId, runRes)
+                    return AutonomousExecutionResult(
+                        taskId = checkpoint.taskId,
+                        logicalRunId = logicalRunId,
+                        executionPath = checkpoint.path,
+                        routingReasonCode = "CLARIFICATION_STILL_REQUIRED",
+                        plan = checkpoint.plan,
+                        verification = GoalVerificationReport(
+                            status = GoalVerificationStatus.WAITING_USER,
+                            summary = safePrompt,
+                            verifiedEvidenceCount = combinedEvidence.count { it.status == "SUCCESS" || it.status == "REPLAYED" },
+                            writeCommittedCount = combinedEvidence.count { it.writeCommitted },
+                            unverifiedReasonCode = pendingClar.reasonCode
+                        ),
+                        budgetUsage = budget.snapshot(),
+                        evidenceRefs = combinedEvidence,
+                        runResult = runRes,
+                        checkpoint = checkpoint.copy(pendingClarification = pendingClar.copy(missingFields = stillMissing, question = safePrompt))
+                    )
+                }
+            }
         }
 
         return executeSlowPath(
@@ -775,6 +1015,8 @@ class AutonomousTaskOrchestrator(
             initialUserClarifications = updatedClarifications,
             initialHasUntrustedExternalEvidence = checkpoint.hasUntrustedExternalEvidence || checkpoint.visionSources.isNotEmpty(),
             initialCommittedSourceIdsByOp = checkpoint.committedSourceIdsByOp,
+            initialCommittedVisionWrites = checkpoint.committedVisionWrites,
+            initialVersionDriftedHandoffTasks = checkpoint.versionDriftedHandoffTasks,
             onAfterLedgerConfirmedBeforeJournalClear = onAfterLedgerConfirmedBeforeJournalClear
         )
     }
@@ -817,6 +1059,8 @@ class AutonomousTaskOrchestrator(
         initialUserClarifications: List<UserClarificationEntry> = emptyList(),
         initialHasUntrustedExternalEvidence: Boolean = false,
         initialCommittedSourceIdsByOp: Map<String, List<String>> = emptyMap(),
+        initialCommittedVisionWrites: List<CommittedVisionWriteRef> = emptyList(),
+        initialVersionDriftedHandoffTasks: Set<String> = emptySet(),
         onAfterLedgerConfirmedBeforeJournalClear: (suspend (AutonomousOperationRecord) -> Unit)?
     ): AutonomousExecutionResult {
         val allToolRecords = priorToolRecords.toMutableList()
@@ -843,10 +1087,17 @@ class AutonomousTaskOrchestrator(
         val accumulatedUserClarifications = initialUserClarifications.toMutableList()
         var hasUntrustedExternalEvidence = initialHasUntrustedExternalEvidence || executionPolicy.forceExplicitApprovalForWrites
         val committedSourceIdsByOp = initialCommittedSourceIdsByOp.toMutableMap()
+        val committedVisionWrites = initialCommittedVisionWrites.toMutableList()
+        val versionDriftedHandoffTasks = initialVersionDriftedHandoffTasks.toMutableSet()
         // Strictly in-memory within this single live coroutine invocation (NEVER saved to checkpoints/Room!)
         val ephemeralSameRunVisionOutputs = linkedMapOf<String, String>()
         val sameRunOneTimeGrants = mutableSetOf<CloudEgressGrantKey>()
         var sourceDriftNotice: String? = null
+        fun taskHasSensitiveSource(): Boolean =
+            hasUntrustedExternalEvidence ||
+                accumulatedVisionSources.isNotEmpty() ||
+                ephemeralSameRunVisionOutputs.isNotEmpty() ||
+                allEvidenceRefs.any { it.dataClassification == com.paos.protocol.DataClassification.SENSITIVE }
 
         val isCloudProvider = modelProvider.capabilities.kind == ModelProviderKind.CLOUD
         val egressChecker: (String) -> Boolean = isEgressGrantAllowed ?: { key ->
@@ -902,7 +1153,9 @@ class AutonomousTaskOrchestrator(
                 visionSources = accumulatedVisionSources.toList(),
                 userClarifications = accumulatedUserClarifications.toList(),
                 hasUntrustedExternalEvidence = hasUntrustedExternalEvidence,
-                committedSourceIdsByOp = committedSourceIdsByOp.toMap()
+                committedSourceIdsByOp = committedSourceIdsByOp.toMap(),
+                committedVisionWrites = committedVisionWrites.toList(),
+                versionDriftedHandoffTasks = versionDriftedHandoffTasks.toSet()
             )
             if (checkpointSink == null) {
                 return cp to true
@@ -1253,7 +1506,12 @@ class AutonomousTaskOrchestrator(
                             modelProvider = modelProvider,
                             livePolicyRecheck = unifiedCloudSendRecheck,
                             memoryContextBlock = executionPolicy.memoryContextBlock,
-                            originalRequirements = originalRequirements
+                            originalRequirements = originalRequirements,
+                            isEgressGrantAllowed = egressChecker,
+                            allowOneTimeArtifacts = allowOneTimeArtifacts && !taskHasSensitiveSource(),
+                            isOneTimeEgressStillValid = isOneTimeEgressStillValid,
+                            failureDetailsWithheld = taskHasSensitiveSource(),
+                            redactSensitiveTaskContext = taskHasSensitiveSource()
                         )
                         if (replanned is PlanningOutcome.Success) {
                             currentPlan = replanned.plan
@@ -1416,8 +1674,9 @@ class AutonomousTaskOrchestrator(
                         unifiedCloudSendRecheck = unifiedCloudSendRecheck,
                         originalRequirements = originalRequirements,
                         isEgressGrantAllowed = egressChecker,
-                        allowOneTimeArtifacts = allowOneTimeArtifacts,
-                        failureDetailsWithheld = false
+                        allowOneTimeArtifacts = allowOneTimeArtifacts && !taskHasSensitiveSource(),
+                        failureDetailsWithheld = taskHasSensitiveSource(),
+                        redactSensitiveTaskContext = taskHasSensitiveSource()
                     )
                     if (replanAttempt != null) {
                         if (replanAttempt.revokedError != null) {
@@ -1569,6 +1828,8 @@ class AutonomousTaskOrchestrator(
                     userClarifications = accumulatedUserClarifications.toList(),
                     preExistingOneTimeGrants = sameRunOneTimeGrants.toSet(),
                     ephemeralSensitiveContextBlock = sameRunEphemeralBlock,
+                    committedVisionWrites = committedVisionWrites.toList(),
+                    versionDriftedHandoffTasks = versionDriftedHandoffTasks.toSet(),
                     preExistingEgressGrants = accumulatedEgressGrants.toSet(),
                     suppressStreamingDeltas = true,
                     livePolicyRecheck = unifiedCloudSendRecheck,
@@ -1605,16 +1866,32 @@ class AutonomousTaskOrchestrator(
                 anyOneTimeMemory = anyOneTimeMemory || stepResult.usedOneTimeMemory
                 if (stepResult.hadSideEffects) hadSideEffects = true
 
-                // Phase 0.8: Track sticky untrusted vision taint, multi-capture refs, and re-analysis sourceId drift!
+                // Phase 0.8 & 0.8.1: Track sticky untrusted vision taint, multi-capture refs,
+                // programmatic version isolation (invalidate old ephemeral context & old clarifications on drift)!
                 if (stepResult.hasUntrustedExternalEvidence || stepResult.consumedVisionSources.isNotEmpty()) {
                     hasUntrustedExternalEvidence = true
                 }
+                versionDriftedHandoffTasks.addAll(stepResult.detectedDriftedHandoffTasks)
                 for (newSrc in stepResult.consumedVisionSources) {
                     val existingIdx = accumulatedVisionSources.indexOfFirst { it.handoffTaskId == newSrc.handoffTaskId }
                     if (existingIdx >= 0) {
                         val prev = accumulatedVisionSources[existingIdx]
-                        if (prev.sourceId != newSrc.sourceId) {
-                            sourceDriftNotice = "Visual task '${newSrc.handoffTaskId}' was re-analyzed (sourceId changed from '${prev.sourceId}' to '${newSrc.sourceId}'). Already-committed records from earlier steps MUST NOT be overwritten or duplicated."
+                        if (prev.sourceId != newSrc.sourceId || prev.version != newSrc.version) {
+                            versionDriftedHandoffTasks.add(newSrc.handoffTaskId)
+                            // 1. Programmatically invalidate ALL old ephemeral vision outputs for this handoffTaskId!
+                            ephemeralSameRunVisionOutputs.keys.removeAll { it.startsWith("${newSrc.handoffTaskId}|") }
+                            // 2. Programmatically supersede ALL prior user clarifications bound to older version of this handoffTaskId!
+                            for (i in accumulatedUserClarifications.indices) {
+                                val entry = accumulatedUserClarifications[i]
+                                val oldBoundVer = entry.boundSourceVersions[newSrc.handoffTaskId]
+                                val boundById = newSrc.handoffTaskId in entry.boundHandoffTaskIds
+                                if ((oldBoundVer != null && oldBoundVer != newSrc.versionToken) ||
+                                    (oldBoundVer == null && boundById)
+                                ) {
+                                    accumulatedUserClarifications[i] = entry.copy(supersededByVersionChange = true)
+                                }
+                            }
+                            sourceDriftNotice = "Visual task '${newSrc.handoffTaskId}' was re-analyzed (v${prev.version}/${prev.sourceId} -> v${newSrc.version}/${newSrc.sourceId}). Old temporary visual context and version-bound confirmations were invalidated. Already-committed records are preserved and MUST NOT be duplicated or overwritten without explicit user confirmation."
                         }
                         accumulatedVisionSources[existingIdx] = newSrc
                     } else {
@@ -1624,7 +1901,11 @@ class AutonomousTaskOrchestrator(
                         activePendingHandoff = null
                     }
                 }
-                ephemeralSameRunVisionOutputs.putAll(stepResult.ephemeralSensitiveOutputs)
+                for ((k, v) in stepResult.ephemeralSensitiveOutputs) {
+                    val keyTaskId = k.substringBefore('|')
+                    ephemeralSameRunVisionOutputs.keys.removeAll { it.startsWith("$keyTaskId|") }
+                    ephemeralSameRunVisionOutputs[k] = v
+                }
                 sameRunOneTimeGrants.addAll(stepResult.oneTimeGrantsUsed)
 
                 // Capture live instance generation & full targetGrantScopeKey for any app touched by tool execution
@@ -1632,18 +1913,34 @@ class AutonomousTaskOrchestrator(
                 allEvidenceRefs.addAll(stepEvidence)
                 if (accumulatedVisionSources.isNotEmpty()) {
                     val currentSourceIds = accumulatedVisionSources.map { it.sourceId }.distinct()
+                    val currentSourceVersions = accumulatedVisionSources.associate { it.handoffTaskId to it.versionToken }
                     stepEvidence.filter { it.writeCommitted && !it.logicalOperationId.isNullOrBlank() }.forEach { ev ->
-                        committedSourceIdsByOp[ev.logicalOperationId!!] = currentSourceIds
+                        val opId = ev.logicalOperationId!!
+                        committedSourceIdsByOp[opId] = currentSourceIds
+                        if (committedVisionWrites.none { it.logicalOperationId == opId }) {
+                            committedVisionWrites.add(
+                                CommittedVisionWriteRef(
+                                    logicalOperationId = opId,
+                                    stepId = step.stepId,
+                                    appId = ev.appId,
+                                    aapToolName = ev.aapToolName,
+                                    actionKind = GoalRequirementExtractor.inferToolActionKind(ev.aapToolName, ev.sideEffect),
+                                    businessObjectId = ev.businessObjectId,
+                                    sourceVersions = currentSourceVersions
+                                )
+                            )
+                        }
                     }
                 }
 
-                // P2-02: Build structured privacy-safe StepArtifacts for this step
+                // P2-02 & Phase 0.8.1: Build structured privacy-safe StepArtifacts (omitting derived sensitive prose!)
                 val stepArtifactsBuilt = StepArtifactManager.buildArtifactsForStep(
                     stepId = step.stepId,
                     toolRecords = stepResult.toolRecords,
                     stepAssistantSummary = stepResult.assistantMessage,
                     stepEgressGrantKeys = stepResult.egressProvenanceUsed.map { it.storageKey }.toSet(),
-                    stepUsedOneTimeEgress = stepResult.usedOneTimeEgress
+                    stepUsedOneTimeEgress = stepResult.usedOneTimeEgress,
+                    taskHasSensitiveSource = taskHasSensitiveSource()
                 )
                 allArtifacts.addAll(stepArtifactsBuilt)
 
@@ -1746,9 +2043,15 @@ class AutonomousTaskOrchestrator(
                     break@loop
                 }
 
-                // Phase 0.8: User Clarification Pause — preserve completed steps & vision source refs without re-shoot!
+                // Phase 0.8 & 0.8.1: User Clarification Pause — preserve completed steps & vision source refs without re-shoot!
                 if (stepResult.pendingClarification != null) {
-                    val clar = stepResult.pendingClarification.copy(stepId = step.stepId)
+                    val clar = stepResult.pendingClarification.copy(
+                        taskId = taskId,
+                        stepId = step.stepId,
+                        boundSourceVersions = stepResult.pendingClarification.boundSourceVersions.ifEmpty {
+                            accumulatedVisionSources.associate { it.handoffTaskId to it.versionToken }
+                        }
+                    )
                     activePendingClarification = clar
                     currentPlan = updateStepInPlan(currentPlan!!, step.stepId) {
                         it.copy(
@@ -1796,9 +2099,15 @@ class AutonomousTaskOrchestrator(
                     val anyEgressBlocked = stepEvidence.any { it.cloudEgressBlocked }
                     val anySensitiveInStep = stepResult.consumedVisionSources.isNotEmpty() ||
                         stepEvidence.any { it.dataClassification == com.paos.protocol.DataClassification.SENSITIVE }
-                    // Phase 0.8 privacy invariant: NEVER store raw SENSITIVE vision prose inside checkpoint step.summary!
+                    val sensitiveTaintedTask = anySensitiveInStep || taskHasSensitiveSource()
+                    // Phase 0.8.1 privacy invariant: NEVER store raw OR derived sensitive vision prose
+                    // inside persisted checkpoint step.summary (even in downstream non-sensitive steps)!
                     val safeSummary = when {
-                        anySensitiveInStep -> "Visual capture read (${stepResult.consumedVisionSources.joinToString { it.sourceId }.ifBlank { "sensitive" }}; raw content omitted from checkpoint)."
+                        anySensitiveInStep -> "Visual capture read (${stepResult.consumedVisionSources.joinToString { "${it.sourceId}#v${it.version}" }.ifBlank { "sensitive" }}; raw content omitted from checkpoint)."
+                        sensitiveTaintedTask -> {
+                            val ops = stepEvidence.joinToString(", ") { "${it.aapToolName}:${it.status}" }.ifBlank { "completed" }
+                            "Step '${step.stepId}' finished ($ops; derived sensitive content omitted from checkpoint)."
+                        }
                         anyEgressBlocked -> "Executed ${stepEvidence.size} tool(s); return data was withheld by privacy policy."
                         else -> stepResult.assistantMessage?.trim()?.take(400).orEmpty()
                     }
@@ -1847,11 +2156,11 @@ class AutonomousTaskOrchestrator(
                         else -> stepResult.errorMessage?.substringBefore(':')?.take(48) ?: "STEP_FAILED"
                     }
                     val stepStatus = if (hadUnrecoveredPermDeny || hadLedgerUnavailable) PlanStepStatus.BLOCKED else PlanStepStatus.FAILED
-                    val failureEgressWithheld = stepEvidence.any {
+                    val failureEgressWithheld = taskHasSensitiveSource() || stepEvidence.any {
                         it.cloudEgressBlocked || (!it.cloudEgressApproved && it.dataClassification != com.paos.protocol.DataClassification.PUBLIC)
                     }
                     val safeFailureSummary = if (failureEgressWithheld) {
-                        "Step failed with $reasonCode (details restricted by privacy egress policy)."
+                        "Step failed with $reasonCode (details restricted by sensitive/privacy egress policy)."
                     } else {
                         (stepResult.errorMessage ?: stepResult.assistantMessage ?: "Step failed ($reasonCode)").take(300)
                     }
@@ -1915,10 +2224,11 @@ class AutonomousTaskOrchestrator(
                             unifiedCloudSendRecheck = unifiedCloudSendRecheck,
                             originalRequirements = originalRequirements,
                             isEgressGrantAllowed = egressChecker,
-                            allowOneTimeArtifacts = allowOneTimeArtifacts,
+                            allowOneTimeArtifacts = allowOneTimeArtifacts && !taskHasSensitiveSource(),
                             isOneTimeEgressStillValid = isOneTimeEgressStillValid,
                             recentObjectsBlock = replanRecentObjects.ifBlank { null },
-                            failureDetailsWithheld = failureEgressWithheld
+                            failureDetailsWithheld = failureEgressWithheld,
+                            redactSensitiveTaskContext = taskHasSensitiveSource()
                         )
                         if (replanAttempt != null) {
                             if (replanAttempt.revokedError != null) {
@@ -2081,7 +2391,7 @@ class AutonomousTaskOrchestrator(
                 catalog = liveCatalog,
                 ledgerReadError = verifyLedgerError,
                 isEgressGrantAllowed = egressChecker,
-                allowOneTimeArtifacts = allowOneTimeArtifacts,
+                allowOneTimeArtifacts = allowOneTimeArtifacts && !taskHasSensitiveSource(),
                 isOneTimeEgressStillValid = isOneTimeEgressStillValid
             )
 
@@ -2266,7 +2576,8 @@ class AutonomousTaskOrchestrator(
         allowOneTimeArtifacts: Boolean,
         isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null,
         recentObjectsBlock: String? = null,
-        failureDetailsWithheld: Boolean
+        failureDetailsWithheld: Boolean,
+        redactSensitiveTaskContext: Boolean = false
     ): ReplanAttemptResult? {
         val outcome = planningEngine.replan(
             userGoal = userGoal,
@@ -2283,7 +2594,8 @@ class AutonomousTaskOrchestrator(
             isEgressGrantAllowed = isEgressGrantAllowed,
             allowOneTimeArtifacts = allowOneTimeArtifacts,
             isOneTimeEgressStillValid = isOneTimeEgressStillValid,
-            failureDetailsWithheld = failureDetailsWithheld
+            failureDetailsWithheld = failureDetailsWithheld,
+            redactSensitiveTaskContext = redactSensitiveTaskContext
         )
         return when (outcome) {
             is PlanningOutcome.Success -> {

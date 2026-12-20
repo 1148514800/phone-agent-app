@@ -49,6 +49,8 @@ import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
 import com.paos.agent.core.autonomous.AutonomousTaskOrchestrator
 import com.paos.agent.core.autonomous.BudgetExtension
 import com.paos.agent.core.autonomous.BusinessObjectReference
+import com.paos.agent.core.autonomous.ClarificationMatcher
+import com.paos.agent.core.autonomous.ClarificationReplyIntent
 import com.paos.agent.core.autonomous.GoalVerificationStatus
 import com.paos.agent.core.autonomous.InMemoryAutonomousOperationLedger
 import com.paos.agent.core.autonomous.PlanStepStatus
@@ -1352,16 +1354,59 @@ class AgentSessionController(
             _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.BACKGROUND_TASK_RUNNING, activeLabel)
             return
         }
-        // Phase 0.8: If the current conversation has a task paused awaiting user clarification,
-        // automatically bind this reply to the paused task instead of creating a brand-new task!
+        // Phase 0.8 & 0.8.1: When a task in the current conversation is paused awaiting user clarification,
+        // classify the user's message BEFORE binding:
+        // - CLARIFICATION_ANSWER -> bind strictly to the paused task (partial answers preserve & re-ask remaining fields).
+        // - CANCEL_TASK -> cancel/dismiss the paused task with zero writes.
+        // - NEW_TASK / GENERAL_CHAT -> NEVER treat as confirmation! Keep paused checkpoint untouched and run normal chat.
         if (deferredReceipt == null && !_viewingReadOnlyHistory.value) {
             val waitingClar = _recoverableCheckpoint.value?.takeIf { cp ->
                 cp.isResumable && cp.pendingClarification != null &&
                     (_activeConversationId.value == null || cp.conversationId == _activeConversationId.value)
             }
             if (waitingClar != null) {
-                submitTaskClarification(waitingClar.taskId, text, cancelBackgroundIfRunning)
-                return
+                val pending = waitingClar.pendingClarification!!
+                val assessment = ClarificationMatcher.classifyReply(
+                    rawText = text,
+                    pending = pending.copy(taskId = pending.taskId.ifBlank { waitingClar.taskId }),
+                    visionSources = waitingClar.visionSources,
+                    existingEntries = waitingClar.userClarifications
+                )
+                when (assessment.intent) {
+                    ClarificationReplyIntent.CLARIFICATION_ANSWER -> {
+                        submitTaskClarification(waitingClar.taskId, text, cancelBackgroundIfRunning)
+                        return
+                    }
+                    ClarificationReplyIntent.CANCEL_TASK -> {
+                        dismissRecoverableCheckpoint(waitingClar.taskId)
+                        val isZh = isZhLocaleProvider()
+                        val cancelReply = if (isZh) {
+                            "已取消等待补充信息的任务，未执行后续写入。"
+                        } else {
+                            "Cancelled the paused task awaiting clarification. No further writes were executed."
+                        }
+                        val uId = UUID.randomUUID().toString()
+                        val aId = UUID.randomUUID().toString()
+                        _messages.value = _messages.value +
+                            ChatUiMessage(id = uId, isUser = true, text = text) +
+                            ChatUiMessage(id = aId, isUser = false, text = cancelReply, isCancelled = true)
+                        val convId = _activeConversationId.value ?: waitingClar.conversationId.ifBlank { UUID.randomUUID().toString() }
+                        _activeConversationId.value = convId
+                        sessionRepository?.let { repo ->
+                            scope.launch {
+                                runCatching {
+                                    repo.saveMessageAndTools(convId, uId, isUser = true, content = text, messageStatus = "COMPLETED", createConversationIfMissing = true)
+                                    repo.saveMessageAndTools(convId, aId, isUser = false, content = cancelReply, messageStatus = "CANCELLED", createConversationIfMissing = false)
+                                }
+                            }
+                        }
+                        return
+                    }
+                    ClarificationReplyIntent.NEW_TASK,
+                    ClarificationReplyIntent.GENERAL_CHAT -> {
+                        // Leave waitingClar untouched and fall through to normal independent chat/task handling!
+                    }
+                }
             }
         }
 
@@ -2092,6 +2137,7 @@ class AgentSessionController(
                                     providerFingerprint = provider.providerFingerprint
                                 )
                             )
+                            val taskTaintedBySensitive = result.hasUntrustedExternalEvidence || result.consumedVisionSources.isNotEmpty()
                             sessionHistory.add(
                                 ModelMessage(
                                     role = ChatRole.ASSISTANT,
@@ -2099,13 +2145,15 @@ class AgentSessionController(
                                     providerFingerprint = provider.providerFingerprint,
                                     egressProvenance = result.egressProvenanceUsed,
                                     grantEpoch = activeCloudRun?.epoch,
-                                    oneTimeEgressScoped = result.usedOneTimeEgress,
+                                    oneTimeEgressScoped = result.usedOneTimeEgress || taskTaintedBySensitive,
                                     memoryProvenance = effectiveMemoryProvenanceTokens,
                                     oneTimeMemoryScoped = memoryPayload.usedOneTimeGrant
                                 )
                             )
-                            val extractedRefs = StepArtifactManager.extractBusinessObjectReferences(result.toolRecords)
-                                .filter { !it.usedOneTimeEgress && !it.cloudEgressBlocked }
+                            val extractedRefs = StepArtifactManager.extractBusinessObjectReferences(
+                                toolRecords = result.toolRecords,
+                                taskHasSensitiveSource = taskTaintedBySensitive
+                            ).filter { !it.usedOneTimeEgress && !it.cloudEgressBlocked && it.cloudEgressApproved }
                             for (ref in extractedRefs) {
                                 recentBusinessObjects.removeAll { it.appId == ref.appId && it.objectId == ref.objectId }
                                 recentBusinessObjects.add(ref)
@@ -2241,7 +2289,7 @@ class AgentSessionController(
                         toolRecords = finalMsg.toolRecords,
                         providerFingerprint = provider.providerFingerprint,
                         egressGrantKeys = result.egressProvenanceUsed.map { it.storageKey }.toSet(),
-                        usedOneTimeEgress = result.usedOneTimeEgress,
+                        usedOneTimeEgress = result.usedOneTimeEgress || result.hasUntrustedExternalEvidence || result.consumedVisionSources.isNotEmpty(),
                         memoryProvenanceTokens = effectiveMemoryProvenanceTokens,
                         createConversationIfMissing = false
                     )
@@ -3076,7 +3124,7 @@ class AgentSessionController(
                             toolRecords = result.toolRecords,
                             providerFingerprint = provider.providerFingerprint,
                             egressGrantKeys = (result.egressProvenanceUsed.map { it.storageKey }.toSet() + freshTarget.egressGrantKeys),
-                            usedOneTimeEgress = result.usedOneTimeEgress || freshTarget.usedOneTimeEgress,
+                            usedOneTimeEgress = result.usedOneTimeEgress || freshTarget.usedOneTimeEgress || result.hasUntrustedExternalEvidence || freshTarget.hasUntrustedExternalEvidence,
                             memoryProvenanceTokens = (result.memoryProvenanceUsed + freshTarget.memoryProvenanceTokens),
                             createConversationIfMissing = true
                         )

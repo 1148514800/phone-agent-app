@@ -371,6 +371,16 @@ fun RecoverableCheckpointCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = contentColor
             )
+            if (isClarification && clarification!!.question.isNotBlank()) {
+                Text(
+                    text = clarification.question,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("text_checkpoint_clarification_question")
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isHandoff && onOpenHandoffApp != null) {
                     OutlinedButton(

@@ -438,4 +438,156 @@ class Phase08VisualSessionRecoveryTest {
             assertFalse(controller.recoverableCheckpoint.value?.isResumable == true)
         }
     }
+
+    @Test
+    fun `T03 unrelated chat does not unlock paused clarification, partial reply re-asks, and cancel aborts cleanly`() = runBlocking {
+        val visionTaskId = "33333333-3333-4333-8333-333333333333"
+        val createdEvents = CopyOnWriteArrayList<String>()
+
+        val tools = listOf(
+            AgentCallableTool(
+                trustRef = cameraTrust,
+                aapToolName = "camera.prepare_vision",
+                description = "视觉阅读 / Prepare vision",
+                inputSchema = objSchema(listOf("intent", "goal"), listOf("intent", "goal")),
+                outputSchema = anyObjSchema,
+                requiredPermissions = listOf("camera.write", "camera.vision"),
+                sideEffect = SideEffect.WRITE,
+                idempotencyRequired = true,
+                outputDataClassification = DataClassification.METADATA
+            ),
+            AgentCallableTool(
+                trustRef = cameraTrust,
+                aapToolName = "camera.get_vision_result",
+                description = "读取视觉结果 / Get vision result",
+                inputSchema = objSchema(listOf("taskId"), listOf("taskId")),
+                outputSchema = anyObjSchema,
+                requiredPermissions = listOf("camera.read", "camera.vision"),
+                sideEffect = SideEffect.READ_ONLY,
+                idempotencyRequired = false,
+                outputDataClassification = DataClassification.SENSITIVE
+            ),
+            AgentCallableTool(
+                trustRef = calendarTrust,
+                aapToolName = "calendar.create",
+                description = "创建日程 / Create calendar event",
+                inputSchema = objSchema(listOf("title", "startAt", "endAt", "timeZone"), listOf("title", "startAt", "endAt", "timeZone")),
+                outputSchema = anyObjSchema,
+                requiredPermissions = listOf("calendar.write"),
+                sideEffect = SideEffect.WRITE,
+                idempotencyRequired = true,
+                outputDataClassification = DataClassification.PRIVATE_CONTENT
+            )
+        )
+
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = tools
+            override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef) = "gen-${trustRef.appId}-1"
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult = when (request.aapToolName) {
+                "camera.prepare_vision" -> AgentToolCallResult(
+                    ToolExecutionStatus.SUCCESS,
+                    buildJsonObject {
+                        put("taskId", visionTaskId)
+                        put("status", "PENDING_HANDOFF")
+                        put("expiresAtMs", System.currentTimeMillis() + 1_800_000L)
+                        put("resultTool", "camera.get_vision_result")
+                    }
+                )
+                "camera.get_vision_result" -> AgentToolCallResult(
+                    ToolExecutionStatus.SUCCESS,
+                    buildJsonObject {
+                        put("taskId", visionTaskId)
+                        put("status", "COMPLETED")
+                        put("expiresAtMs", System.currentTimeMillis() + 1_800_000L)
+                        put("sourceId", "src-t3-1")
+                        put("version", 1)
+                        put("answer", "周会 12月28日 10:00")
+                        put("uncertainty", "缺少年份和时区")
+                        put("needsConfirmation", true)
+                        put("fields", buildJsonArray {
+                            add(buildJsonObject { put("item", "周会"); put("date", "12-28"); put("time", "10:00") })
+                        })
+                    }
+                )
+                "calendar.create" -> {
+                    createdEvents.add(request.arguments["startAt"]?.jsonPrimitive?.content.orEmpty())
+                    AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("eventId", "ev-1"); put("revision", 1) })
+                }
+                else -> AgentToolCallResult(ToolExecutionStatus.FAILED, null, safeErrorMessage = "Unknown")
+            }
+        }
+
+        val planJson = """{"goal":"读取通知并创建日程","steps":[{"stepId":"s-v","stepGoal":"读取通知","dependencies":[],"suggestedTools":["camera.prepare_vision","camera.get_vision_result"]},{"stepId":"s-c","stepGoal":"创建日程","dependencies":["s-v"],"suggestedTools":["calendar.create"]}]}"""
+        LoopbackModelServer(
+            listOf(
+                stopJson(planJson),
+                toolCallJson("a1", "camera__prepare_vision", """{"intent":"读取通知","goal":"EXTRACT"}"""),
+                toolCallJson("a2", "camera__get_vision_result", """{"taskId":"$visionTaskId"}"""),
+                stopJson("已读取通知。"),
+                toolCallJson("a3", "calendar__create", """{"title":"周会","startAt":"2026-12-28T10:00:00+08:00","endAt":"2026-12-28T11:00:00+08:00","timeZone":"Asia/Shanghai"}"""),
+                // Normal unrelated chat turn response!
+                stopJson("今天晴朗，适合出门。")
+            )
+        ).use { server ->
+            val policy = DefaultModelRoutingPolicy(initialRoutingMode = ModelRoutingMode.CLOUD)
+            val modelStore = ModelConfigStore(null, FakeSecretStore(), policy, prefsOverride = FakeSharedPreferences())
+            val cfg = ModelProviderConfig("Loopback081", server.baseUrl, "test-081", allowInsecureHttpForTests = true, streamingEnabled = false)
+            modelStore.saveConfig(cfg, "sk-test-081").getOrThrow()
+            val fp = cfg.computeFingerprint()
+            val egressStore = InMemoryCloudEgressStore().apply {
+                grant(cameraTrust.grantScopeKey, fp, CloudEgressDataScope.APP_SUMMARY)
+                grant(calendarTrust.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT)
+            }
+            val coord = SharedUiInteractionCoordinator(authorityLevelProvider = { ExecutionAuthorityLevel.STANDARD })
+            val controller = AgentSessionController(
+                secureToolExecutor = SecureToolExecutor(executor, coord, InMemoryPendingWriteJournal(), autonomousOperationLedger = InMemoryAutonomousOperationLedger()),
+                interactionCoordinator = coord,
+                modelConfigStore = modelStore,
+                cloudEgressStore = egressStore,
+                modelRoutingPolicy = policy,
+                authorityLevelProvider = { ExecutionAuthorityLevel.STANDARD }
+            )
+
+            // 1. Prepare -> WAITING_HANDOFF
+            val approve1 = async {
+                coord.pendingApproval.awaitPrompt(5_000L)
+                controller.resolveApproval(true)
+            }
+            controller.sendMessage("识别会议通知并创建日程")
+            approve1.await()
+            withTimeout(8_000L) { controller.awaitActiveRunForTests() }
+
+            // 2. Resume -> reads uncertain vision in s-v -> s-c blocked WITHOUT re-reading vision -> WAITING_CLARIFICATION!
+            val allowVision = async {
+                val eg = controller.pendingEgress.awaitPrompt(5_000L)
+                controller.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ONCE, eg)
+            }
+            controller.resumeRecoverableCheckpoint()
+            allowVision.await()
+            withTimeout(8_000L) { controller.awaitActiveRunForTests() }
+            assertEquals(0, createdEvents.size)
+            val pausedTaskId = controller.recoverableCheckpoint.value!!.taskId
+            assertEquals(listOf("year", "timeZone"), controller.recoverableCheckpoint.value!!.pendingClarification!!.missingFields)
+
+            // 3. Unrelated chat ("今天天气怎么样") -> handled as normal chat, paused checkpoint remains untouched!
+            controller.sendMessage("今天天气怎么样")
+            withTimeout(8_000L) { controller.awaitActiveRunForTests() }
+            assertEquals(0, createdEvents.size)
+            assertEquals(pausedTaskId, controller.recoverableCheckpoint.value?.taskId)
+            assertEquals(0, controller.recoverableCheckpoint.value?.userClarifications?.size)
+
+            // 4. Partial reply ("是2026年") -> binds year=2026, STILL paused asking for timeZone with ZERO writes!
+            controller.sendMessage("是2026年")
+            withTimeout(8_000L) { controller.awaitActiveRunForTests() }
+            assertEquals(0, createdEvents.size)
+            assertEquals(listOf("timeZone"), controller.recoverableCheckpoint.value?.pendingClarification?.missingFields)
+            assertEquals(2026, controller.recoverableCheckpoint.value?.userClarifications?.single()?.confirmedValues?.year)
+
+            // 5. Explicit cancel ("算了，取消吧") -> dismisses paused task cleanly with ZERO writes!
+            controller.sendMessage("算了，取消吧")
+            withTimeout(3_000L) { controller.awaitActiveRunForTests() }
+            assertEquals(0, createdEvents.size)
+            assertEquals(null, controller.recoverableCheckpoint.value)
+        }
+    }
 }

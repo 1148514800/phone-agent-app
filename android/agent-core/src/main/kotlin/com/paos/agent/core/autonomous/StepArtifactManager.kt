@@ -192,10 +192,14 @@ object StepArtifactManager {
         isCloudModel: Boolean,
         isEgressGrantAllowed: (String) -> Boolean,
         allowOneTimeEgress: Boolean,
-        isOneTimeEgressStillValid: ((String?, DataClassification?) -> Boolean)? = null
+        isOneTimeEgressStillValid: ((String?, DataClassification?) -> Boolean)? = null,
+        redactSensitiveTaskContext: Boolean = false
     ): String {
         val raw = step.summary?.trim().orEmpty()
         if (raw.isEmpty()) return ""
+        if (isCloudModel && redactSensitiveTaskContext) {
+            return "[step summary withheld by sensitive vision privacy policy]"
+        }
         if (!isCloudModel) return raw.take(240)
         if (step.evidenceRefs.isEmpty()) return raw.take(240)
         val allAuthorized = step.evidenceRefs.all {
@@ -206,17 +210,19 @@ object StepArtifactManager {
 
     /**
      * Builds structured [StepArtifact]s from real tool execution records.
-     * When a tool's cloud egress was blocked or not approved, NEVER copies `businessObjectId`,
-     * `businessRevision`, or assistant prose into `safeSummary`.
+     * When a tool's cloud egress was blocked or not approved, OR when the task is tainted by a
+     * `SENSITIVE` visual source ([taskHasSensitiveSource]), NEVER copies assistant prose into `safeSummary`!
      */
     fun buildArtifactsForStep(
         stepId: String,
         toolRecords: List<ToolExecutionRecord>,
         stepAssistantSummary: String?,
         stepEgressGrantKeys: Set<String>,
-        stepUsedOneTimeEgress: Boolean
+        stepUsedOneTimeEgress: Boolean,
+        taskHasSensitiveSource: Boolean = false
     ): List<StepArtifact> {
         if (toolRecords.isEmpty()) {
+            if (taskHasSensitiveSource) return emptyList()
             val cleanSummary = stepAssistantSummary?.trim()?.take(240).orEmpty()
             if (cleanSummary.isEmpty()) return emptyList()
             return listOf(
@@ -236,7 +242,7 @@ object StepArtifactManager {
             )
         }
 
-        val anyBlockedOrSensitiveInStep = toolRecords.any {
+        val anyBlockedOrSensitiveInStep = taskHasSensitiveSource || toolRecords.any {
             it.dataClassification == DataClassification.SENSITIVE ||
                 it.cloudEgressBlocked ||
                 (!it.cloudEgressApproved && it.dataClassification != DataClassification.PUBLIC)
@@ -258,7 +264,9 @@ object StepArtifactManager {
                 } else {
                     if (!rec.businessObjectId.isNullOrBlank()) append(" id=${rec.businessObjectId}")
                     if (rec.businessRevision != null) append(" rev=${rec.businessRevision}")
-                    if (idx == toolRecords.lastIndex && cleanProse.isNotBlank()) {
+                    if (taskHasSensitiveSource) {
+                        append(" [sensitive-derived prose omitted]")
+                    } else if (idx == toolRecords.lastIndex && cleanProse.isNotBlank()) {
                         append(" | ").append(cleanProse)
                     }
                 }
@@ -348,14 +356,18 @@ object StepArtifactManager {
      * so follow-up turns ("that todo I just created", "move it to 3pm") can resolve verified object IDs & revisions
      * without guessing or leaking unauthorized data!
      */
-    fun extractBusinessObjectReferences(toolRecords: List<ToolExecutionRecord>): List<BusinessObjectReference> {
+    fun extractBusinessObjectReferences(
+        toolRecords: List<ToolExecutionRecord>,
+        taskHasSensitiveSource: Boolean = false
+    ): List<BusinessObjectReference> {
         val refs = mutableListOf<BusinessObjectReference>()
         for (rec in toolRecords) {
             val objId = rec.businessObjectId?.takeIf { it.isNotBlank() } ?: continue
             val succeeded = rec.status == "SUCCESS" || rec.status == "REPLAYED" || rec.status == "SUCCESS_EGRESS_DENIED"
             if (!succeeded) continue
+            val isSensitiveTainted = taskHasSensitiveSource || rec.dataClassification == DataClassification.SENSITIVE
             val blocked = rec.cloudEgressBlocked || rec.status == "SUCCESS_EGRESS_DENIED" || rec.status == "CLOUD_EGRESS_DENIED"
-            val approved = !blocked && (rec.dataClassification == DataClassification.PUBLIC || rec.cloudEgressApproved)
+            val approved = !blocked && !isSensitiveTainted && (rec.dataClassification == DataClassification.PUBLIC || rec.cloudEgressApproved)
             val objType = rec.aapToolName.substringBefore('.', rec.appId.substringAfterLast('.'))
             val label = if (approved) rec.verifiedBusinessFields["title"]?.take(80).orEmpty() else ""
             refs.add(

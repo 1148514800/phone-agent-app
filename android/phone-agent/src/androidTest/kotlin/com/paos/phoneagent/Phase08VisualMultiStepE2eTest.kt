@@ -315,4 +315,183 @@ class Phase08VisualMultiStepE2eTest {
             }
         }
     }
+
+    @Test
+    fun phase081CrossStepUncertaintyPartialClarificationAndRoomPrivacyClosure(): Unit = runBlocking {
+        gateway.rescanApps()
+        val apps = withTimeout(15_000L) {
+            gateway.apps.first { list ->
+                setOf("paos.camera", "paos.calendar").all { id ->
+                    list.any { it.appId == id && it.status == AppConnectionStatus.CONNECTED }
+                }
+            }
+        }
+        val camApp = apps.single { it.appId == "paos.camera" }
+        val calApp = apps.single { it.appId == "paos.calendar" }
+        val tempPerms = mutableListOf<Pair<com.paos.gateway.TrustedAppIdentity, String>>()
+        val createdCameraTasks = mutableListOf<String>()
+        val createdEventIds = mutableListOf<String>()
+        val createdCheckpoints = mutableListOf<String>()
+
+        suspend fun grantIfMissing(identity: com.paos.gateway.TrustedAppIdentity, perm: String) {
+            if (perm !in gateway.effectiveGrantsFor(identity)) {
+                app.userSetLocalAppPermission(identity, perm, true).getOrThrow()
+                tempPerms.add(identity to perm)
+            }
+        }
+
+        try {
+            listOf("camera.read", "camera.write", "camera.vision").forEach { grantIfMissing(camApp.identity, it) }
+            listOf("calendar.read", "calendar.write", "calendar.delete").forEach { grantIfMissing(calApp.identity, it) }
+
+            val baseExec = GatewayAgentToolExecutor(gateway)
+            var visionId: String? = null
+            val secretToken = "E2E_081_SECRET_${UUID.randomUUID().toString().take(8)}"
+
+            val exec = object : AgentToolExecutor by baseExec {
+                override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                    if (request.aapToolName == "camera.get_vision_result" &&
+                        visionId != null &&
+                        request.arguments["taskId"]?.jsonPrimitive?.content == visionId
+                    ) {
+                        return AgentToolCallResult(
+                            ToolExecutionStatus.SUCCESS,
+                            buildJsonObject {
+                                put("taskId", visionId!!)
+                                put("status", "COMPLETED")
+                                put("expiresAtMs", System.currentTimeMillis() + 1_800_000L)
+                                put("sourceId", "e2e-081-src-1")
+                                put("version", 1)
+                                put("answer", "$secretToken: 评审会 12月28日 10:00")
+                                put("uncertainty", "缺少年份和时区")
+                                put("needsConfirmation", true)
+                                put("fields", buildJsonArray {
+                                    add(buildJsonObject { put("item", "评审会"); put("date", "12-28"); put("time", "10:00") })
+                                })
+                            }
+                        )
+                    }
+                    val res = baseExec.executeTool(request)
+                    val out = res.output
+                    if (res.isSuccess && out != null) {
+                        when (request.aapToolName) {
+                            "camera.prepare_vision" -> out["taskId"]?.jsonPrimitive?.content?.let { createdCameraTasks.add(it) }
+                            "calendar.create" -> out["eventId"]?.jsonPrimitive?.content?.let { createdEventIds.add(it) }
+                        }
+                    }
+                    return res
+                }
+            }
+
+            val gate = object : ApprovalGate {
+                override suspend fun requestApproval(request: ApprovalRequest) = request.approve()
+            }
+            val egressStore = InMemoryCloudEgressStore().apply {
+                grant(camApp.identity.grantScopeKey, "fp-e2e-cloud-08", CloudEgressDataScope.APP_SUMMARY)
+                grant(calApp.identity.grantScopeKey, "fp-e2e-cloud-08", CloudEgressDataScope.PRIVATE_CONTENT)
+            }
+            val egressPrompt = object : CloudEgressPrompt {
+                override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest) = CloudEgressPromptDecision.ALLOW_ONCE
+            }
+            val repo = app.sessionRepository
+            val ledger = repo.createOperationLedger()
+            val runtime = AgentRuntime(
+                secureExecutor = SecureToolExecutor(exec, gate, InMemoryPendingWriteJournal(), autonomousOperationLedger = ledger),
+                cloudEgressStore = egressStore,
+                cloudEgressPrompt = egressPrompt
+            )
+            val orchestrator = AutonomousTaskOrchestrator(runtime = runtime, operationLedger = ledger)
+            val convId = "e2e-081-${UUID.randomUUID().toString().take(8)}"
+            val cpSink = TaskCheckpointSink { cp, egressKeys, usedOnce, memTokens ->
+                createdCheckpoints.add(cp.taskId)
+                repo.saveAutonomousCheckpoint(cp, egressKeys, usedOnce, memTokens)
+            }
+            val planJson = """
+                {
+                  "goal": "识别会议通知并创建日程",
+                  "steps": [
+                    {"stepId":"s-v","stepGoal":"读取会议通知","dependencies":[],"suggestedTools":["camera.prepare_vision","camera.get_vision_result"]},
+                    {"stepId":"s-c","stepGoal":"创建会议日程","dependencies":["s-v"],"suggestedTools":["calendar.create"]}
+                  ]
+                }
+            """.trimIndent()
+
+            // 1. Prepare vision -> real Binder camera.prepare_vision -> WAITING_HANDOFF
+            val r1 = orchestrator.execute(
+                userGoal = "识别会议通知并创建日程",
+                priorMessages = emptyList(),
+                modelProvider = QueueCloudProvider(ArrayDeque(listOf(
+                    { ModelResult.Success(planJson, emptyList()) },
+                    { ModelResult.Success(null, listOf(ToolCallSpec("p1", "camera__prepare_vision", """{"intent":"读取会议通知","goal":"EXTRACT"}"""))) }
+                ))),
+                conversationId = convId,
+                checkpointSink = cpSink,
+                enableSemanticVerification = false
+            )
+            val cp1 = repo.loadCheckpoint(r1.taskId)!!
+            visionId = cp1.pendingHandoff!!.handoffTaskId
+
+            // 2. Resume -> s-v reads uncertain vision -> s-c attempts calendar.create WITHOUT re-reading vision -> BLOCKED!
+            val r2 = orchestrator.resumeFromCheckpoint(
+                checkpoint = cp1,
+                modelProvider = QueueCloudProvider(ArrayDeque(listOf(
+                    { ModelResult.Success(null, listOf(ToolCallSpec("g1", "camera__get_vision_result", """{"taskId":"$visionId"}"""))) },
+                    { ModelResult.Success("包含 $secretToken 的通知已读取", emptyList()) },
+                    { ModelResult.Success(null, listOf(ToolCallSpec("c0", "calendar__create", """{"title":"E2E-081","startAt":"2026-12-28T10:00:00+08:00","endAt":"2026-12-28T11:00:00+08:00","timeZone":"Asia/Shanghai","allowOverlap":true}"""))) }
+                ))),
+                checkpointSink = cpSink,
+                enableSemanticVerification = false
+            )
+            assertEquals(GoalVerificationStatus.WAITING_USER, r2.verification.status)
+            assertEquals(0, createdEventIds.size)
+
+            // 3. Reload encrypted Room checkpoint -> partial clarification ("2026年") MUST remain paused for timeZone!
+            val cp2 = repo.loadCheckpoint(r1.taskId)!!
+            val cp2Json = com.paos.protocol.AapCodec.json.encodeToString(AutonomousTaskCheckpoint.serializer(), cp2)
+            assertFalse("Room checkpoint leaked $secretToken", cp2Json.contains(secretToken))
+            val rPartial = orchestrator.resumeFromCheckpoint(
+                checkpoint = cp2,
+                modelProvider = QueueCloudProvider(ArrayDeque()),
+                checkpointSink = cpSink,
+                userClarificationText = "是2026年",
+                enableSemanticVerification = false
+            )
+            assertEquals(GoalVerificationStatus.WAITING_USER, rPartial.verification.status)
+            assertEquals(0, createdEventIds.size)
+            assertEquals(listOf("timeZone"), repo.loadCheckpoint(r1.taskId)!!.pendingClarification!!.missingFields)
+
+            // 4. Reload encrypted Room checkpoint -> confirm timezone ("Asia/Shanghai") -> real Calendar Binder write!
+            val cp3 = repo.loadCheckpoint(r1.taskId)!!
+            val calTitle = "E2E-081-Cal-${UUID.randomUUID().toString().take(6)}"
+            val rFinal = orchestrator.resumeFromCheckpoint(
+                checkpoint = cp3,
+                modelProvider = QueueCloudProvider(ArrayDeque(listOf(
+                    { ModelResult.Success(null, listOf(ToolCallSpec("c1", "calendar__create", """{"title":"$calTitle","startAt":"2026-12-28T10:00:00+08:00","endAt":"2026-12-28T11:00:00+08:00","timeZone":"Asia/Shanghai","allowOverlap":true}"""))) },
+                    { ModelResult.Success("日程创建完成（$secretToken）", emptyList()) }
+                ))),
+                checkpointSink = cpSink,
+                userClarificationText = "Asia/Shanghai",
+                enableSemanticVerification = false
+            )
+            assertEquals(GoalVerificationStatus.COMPLETED, rFinal.verification.status)
+            assertEquals(1, createdEventIds.size)
+
+            val finalCp = repo.loadCheckpoint(r1.taskId)!!
+            val finalJson = com.paos.protocol.AapCodec.json.encodeToString(AutonomousTaskCheckpoint.serializer(), finalCp)
+            assertFalse("Final Room checkpoint leaked $secretToken", finalJson.contains(secretToken))
+        } finally {
+            createdCameraTasks.forEach { tid ->
+                runCatching { gateway.callTool("paos.camera", "camera.cancel_task", buildJsonObject { put("taskId", tid) }, UUID.randomUUID().toString()) }
+            }
+            createdEventIds.forEach { eid ->
+                runCatching { gateway.callTool("paos.calendar", "calendar.delete", buildJsonObject { put("eventId", eid) }, UUID.randomUUID().toString()) }
+            }
+            createdCheckpoints.forEach { cpId ->
+                runCatching { app.sessionRepository.deleteCheckpoint(cpId) }
+            }
+            tempPerms.forEach { (id, perm) ->
+                runCatching { app.userSetLocalAppPermission(id, perm, false) }
+            }
+        }
+    }
 }
