@@ -317,6 +317,7 @@ class PhoneAgentApplication : Application() {
     private fun recordRevocation(identity: TrustedAppIdentity, permission: String) {
         getSharedPreferences("grant_revocations", 0).edit()
             .putLong("${identity.grantScopeKey}/$permission", System.currentTimeMillis()).apply()
+        contentResolver.notifyChange(android.net.Uri.parse("content://com.paos.phoneagent.grants"), null)
     }
 
     suspend fun userSetLocalAppPermission(identity: TrustedAppIdentity, permission: String, granted: Boolean): Result<Unit> {

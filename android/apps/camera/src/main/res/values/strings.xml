@@ -245,4 +245,19 @@
     <string name="agent_unverified">unverified</string>
     <string name="agent_motion_limit">Insufficient light to freeze motion</string>
     <string name="agent_native">Using automatic exposure</string>
+    <string name="vision_mode">AI Vision</string>
+    <string name="vision_task">Vision · %1$s</string>
+    <string name="vision_clear">Clear result</string>
+    <string name="vision_photo">AI Photo</string>
+    <string name="vision_question">Question or reading goal</string>
+    <string name="vision_send">Capture and upload one frame</string>
+    <string name="vision_confirm">Send one current frame to your camera model? The result is private. Sharing it with an assistant model requires separate permission.</string>
+    <string name="vision_cancel">Cancel</string>
+    <string name="vision_retry">Try again</string>
+    <string name="vision_return">Return to assistant</string>
+    <string name="vision_uncertainty">Uncertain or missing</string>
+    <string name="vision_review">Check dates, times and uncertain text before using this result.</string>
+    <string name="vision_failed">Analysis failed. Check your model settings or try again.</string>
+    <string name="vision_busy">Reading…</string>
+    <string-array name="vision_goals"><item>Describe</item><item>Read</item><item>Extract</item><item>Summarize</item><item>Ask</item></string-array>
 </resources>

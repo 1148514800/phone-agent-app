@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- PAOS AI Camera 0.6 requests ONLY CAMERA, INTERNET (for user-triggered cloud multimodal analysis over HTTPS),
+    <!-- PAOS AI Camera 0.7 requests ONLY CAMERA, INTERNET (for user-triggered cloud multimodal analysis over HTTPS),
          and API <= 28 WRITE_EXTERNAL_STORAGE.
          ZERO RECORD_AUDIO, READ_MEDIA_*, LOCATION, QUERY_ALL_PACKAGES, or Accessibility permissions. -->
     <uses-permission android:name="android.permission.CAMERA" />

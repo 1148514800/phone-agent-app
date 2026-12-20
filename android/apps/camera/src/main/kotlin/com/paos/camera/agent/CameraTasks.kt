@@ -20,7 +20,9 @@ enum class Phase {
 data class PhotoTask(
     @PrimaryKey val id: String, val owner: String, val intent: String,
     val expires: Long, val phase: Phase = Phase.PENDING_HANDOFF,
-    val result: String? = null
+    val result: String? = null,
+    val visionGoal: String? = null, val instance: String? = null,
+    val issued: Long? = null, val attempt: String? = null
 ) {
     fun receipt() = buildJsonObject {
         put("taskId", id)
@@ -71,11 +73,11 @@ interface TaskDao {
     @Query("SELECT * FROM PhotoTask WHERE id=:id") suspend fun get(id: String): PhotoTask?
     @Query("SELECT * FROM PhotoTask WHERE phase IN ('PENDING_HANDOFF','WAITING_ANALYSIS','ANALYZING','WAITING_CAPTURE') ORDER BY (phase='PENDING_HANDOFF'), rowid LIMIT 1")
     suspend fun first(): PhotoTask?
-    @Query("UPDATE PhotoTask SET phase='EXPIRED', intent='' WHERE expires<=:now AND phase IN ('PENDING_HANDOFF','WAITING_ANALYSIS','ANALYZING','WAITING_CAPTURE')")
+    @Query("UPDATE PhotoTask SET phase='EXPIRED', intent='', result=NULL, attempt=NULL WHERE expires<=:now AND (phase IN ('PENDING_HANDOFF','WAITING_ANALYSIS','ANALYZING','WAITING_CAPTURE') OR (visionGoal IS NOT NULL AND phase='COMPLETED'))")
     suspend fun expire(now: Long): Int
 }
 
-@Database(entities = [PhotoTask::class, Receipt::class, PhotoCommand::class], version = 2, exportSchema = false)
+@Database(entities = [PhotoTask::class, Receipt::class, PhotoCommand::class], version = 3, exportSchema = false)
 abstract class TaskDatabase : RoomDatabase() {
     abstract fun tasks(): TaskDao
 }
@@ -86,18 +88,19 @@ class CameraTasks(
     private val clock: () -> Long = System::currentTimeMillis
 ) : AutoCloseable {
     private val app = context.applicationContext
-    fun authorized(c: PhotoCommand): Boolean = runCatching {
+    fun authorized(c: PhotoCommand) = checkGrant(c.instance, c.issued, c.permission)
+    private fun checkGrant(instance: String, issued: Long, permission: String): Boolean = runCatching {
         val provider = app.packageManager.resolveContentProvider("com.paos.phoneagent.grants", 0)
         if (provider?.packageName != "com.paos.phoneagent" ||
             app.packageManager.checkSignatures(app.packageName, provider.packageName) !=
                 android.content.pm.PackageManager.SIGNATURE_MATCH) return false
         val extras = android.os.Bundle().apply {
-            putString("instance", c.instance)
+            putString("instance", instance)
             putString("base", "camera.write")
-            putLong("issued", c.issued)
+            putLong("issued", issued)
         }
         app.contentResolver.call(android.net.Uri.parse("content://com.paos.phoneagent.grants"),
-            "check", c.permission, extras)?.getBoolean("allowed") == true
+            "check", permission, extras)?.getBoolean("allowed") == true
     }.getOrDefault(false)
 
     private val db = Room.databaseBuilder(context.applicationContext, TaskDatabase::class.java, databaseName)
@@ -106,6 +109,13 @@ class CameraTasks(
                 db.execSQL("""CREATE TABLE PhotoCommand (commandId TEXT NOT NULL PRIMARY KEY,
                     taskId TEXT NOT NULL, instance TEXT NOT NULL, issued INTEGER NOT NULL, tool TEXT NOT NULL,
                     args TEXT NOT NULL, status TEXT NOT NULL, session TEXT NOT NULL, detail TEXT NOT NULL)""")
+            }
+        })
+        .addMigrations(object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for (name in listOf("visionGoal", "instance", "attempt"))
+                    db.execSQL("ALTER TABLE PhotoTask ADD COLUMN $name TEXT")
+                db.execSQL("ALTER TABLE PhotoTask ADD COLUMN issued INTEGER")
             }
         })
         .addCallback(object : RoomDatabase.Callback() {
@@ -158,7 +168,12 @@ class CameraTasks(
     suspend fun claim(id: String? = null, accept: (PhotoTask) -> Boolean) = transaction {
         val task = (if (id == null) dao.first() else dao.get(id)) ?: return@transaction false
         val previous = dao.first()
-        if (task.phase in terminal || !accept(task)) return@transaction false
+        if (task.phase in terminal) return@transaction false
+        if (task.visionGoal != null && !visionGranted(task)) {
+            dao.update(task.copy(phase = Phase.CANCELLED, intent = "", result = null, attempt = null))
+            return@transaction false
+        }
+        if (!accept(task)) return@transaction false
         if (previous != null && previous.id != task.id && previous.phase != Phase.PENDING_HANDOFF) {
             dao.update(previous.copy(phase = Phase.PENDING_HANDOFF))
             dao.stop(previous.id, CommandStatus.CANCELLED)
@@ -169,6 +184,7 @@ class CameraTasks(
 
     suspend fun result(id: String, owner: String) = transaction {
         val t = owned(id, owner)
+        if (t.visionGoal != null) throw AapException(AapErrorType.INVALID_ARGUMENTS, "Use get_vision_result")
         val base = t.result?.let { AapCodec.json.parseToJsonElement(it).jsonObject } ?: t.receipt()
         val save = when (t.phase) {
             Phase.COMPLETED -> "SAVED"
@@ -192,7 +208,7 @@ class CameraTasks(
             }
             if (ctx.toolName in commandTools) {
                 val t = owned(ctx.arguments.getValue("taskId").jsonPrimitive.content, owner)
-                if (t.phase in terminal || instance.isBlank() || dao.commands(t.id).size >= 16)
+                if (t.visionGoal != null || t.phase in terminal || instance.isBlank() || dao.commands(t.id).size >= 16)
                     throw AapException(AapErrorType.INVALID_ARGUMENTS, "Inactive task or command limit")
                 validateCommand(ctx.toolName, ctx.arguments)
                 val cmd = PhotoCommand(UUID.randomUUID().toString(), t.id, instance, clock(), ctx.toolName, ctx.arguments.toString())
@@ -201,18 +217,26 @@ class CameraTasks(
                 dao.record(Receipt(owner, ctx.toolName, key, ctx.canonicalArgsHash, receipt.toString()))
                 return@transaction ToolExecutionOutcome(receipt)
             }
-            val t = if (ctx.toolName == "camera.prepare") {
+            val vision = ctx.toolName == "camera.prepare_vision"
+            val t = if (vision || ctx.toolName == "camera.prepare") {
                 val intent = ctx.arguments.getValue("intent").jsonPrimitive.content.trim()
                 if (intent.isBlank()) throw AapException(AapErrorType.INVALID_ARGUMENTS, "Blank intent")
-                PhotoTask(UUID.randomUUID().toString(), owner, intent, clock() + 30 * 60_000L).also { dao.insert(it) }
+                val now = clock()
+                val task = PhotoTask(UUID.randomUUID().toString(), owner, intent, now + 30 * 60_000L)
+                (if (vision) task.copy(visionGoal = ctx.arguments.getValue("goal").jsonPrimitive.content,
+                    instance = instance, issued = now) else task).also { dao.insert(it) }
             } else {
                 val old = owned(ctx.arguments.getValue("taskId").jsonPrimitive.content, owner)
-                if (old.phase in terminal) old else old.copy(phase = Phase.CANCELLED, intent = "").also {
+                if (old.visionGoal != null && "camera.vision" !in ctx.caller.grantedPermissions)
+                    throw AapException(AapErrorType.PERMISSION_DENIED, "Vision permission required")
+                if (old.phase in terminal && !(old.visionGoal != null && old.phase == Phase.COMPLETED)) old
+                else old.copy(phase = Phase.CANCELLED, intent = "", result = null, attempt = null).also {
                     dao.update(it)
                     dao.stop(it.id, CommandStatus.CANCELLED)
                 }
             }
-            val output = t.receipt()
+            val output = if (vision) JsonObject(t.receipt() + ("resultTool" to JsonPrimitive("camera.get_vision_result")))
+                else t.receipt()
             dao.record(Receipt(owner, ctx.toolName, key, ctx.canonicalArgsHash, output.toString()))
             ToolExecutionOutcome(output)
         }
@@ -226,7 +250,8 @@ class CameraTasks(
         require((phase == Phase.COMPLETED) == (photo != null))
         val closed = transaction {
             val t = dao.get(id) ?: return@transaction true
-            if (t.phase in terminal) return@transaction true
+            if (t.visionGoal != null && phase != Phase.CANCELLED) return@transaction false
+            if (t.phase in terminal && !(t.visionGoal != null && t.phase == Phase.COMPLETED)) return@transaction true
             if (phase == Phase.PENDING_HANDOFF || t.phase == Phase.PENDING_HANDOFF || t.phase == phase) return@transaction false
             val next = t.copy(phase = phase, intent = if (phase in terminal) "" else t.intent)
             val result = photo?.let {
@@ -251,10 +276,51 @@ class CameraTasks(
                 }.toString()
             }
             if (phase in terminal) dao.stop(id, CommandStatus.CANCELLED)
-            dao.update(next.copy(result = result))
+            dao.update(next.copy(result = result, attempt = null))
             phase in terminal
         }
         if (closed) onClosed(id)
+    }
+
+    private fun visionGranted(t: PhotoTask) = t.instance != null && t.issued != null &&
+        checkGrant(t.instance, t.issued, "camera.vision")
+
+    suspend fun visionResult(id: String, owner: String) = transaction {
+        val task = owned(id, owner)
+        if (task.visionGoal == null) throw AapException(AapErrorType.INVALID_ARGUMENTS, "Not a vision task")
+        val live = if (task.phase !in setOf(Phase.CANCELLED, Phase.EXPIRED) && !visionGranted(task))
+            task.copy(phase = Phase.CANCELLED, intent = "", result = null, attempt = null).also { dao.update(it) }
+        else task
+        JsonObject(live.receipt() + (live.result?.let { Json.parseToJsonElement(it).jsonObject } ?: emptyMap()))
+    }
+
+    suspend fun validCommand(c: PhotoCommand) = transaction {
+        dao.get(c.taskId)?.phase in setOf(Phase.ANALYZING, Phase.WAITING_ANALYSIS, Phase.WAITING_CAPTURE) &&
+            dao.commands(c.taskId).any { it.commandId == c.commandId && it.session == c.session &&
+                it.status in setOf(CommandStatus.EXECUTING, CommandStatus.VERIFYING) } && authorized(c)
+    }
+
+    suspend fun beginVision(id: String, token: String) = transaction {
+        val t = dao.get(id) ?: return@transaction false
+        if (t.visionGoal == null || t.phase !in setOf(Phase.WAITING_ANALYSIS, Phase.COMPLETED, Phase.ANALYZING) ||
+            !visionGranted(t)) return@transaction false
+        dao.update(t.copy(phase = Phase.ANALYZING, attempt = token, result = null))
+        true
+    }
+
+    suspend fun validVision(id: String, token: String? = null) = transaction {
+        val task = dao.get(id) ?: return@transaction false
+        task.visionGoal != null && task.phase in setOf(Phase.WAITING_ANALYSIS, Phase.ANALYZING, Phase.COMPLETED) &&
+            (token == null || task.attempt == token) && visionGranted(task)
+    }
+
+    suspend fun finishVision(id: String, token: String, value: JsonObject?, current: () -> Boolean) = transaction {
+        val task = dao.get(id) ?: return@transaction false
+        if (task.visionGoal == null || task.phase != Phase.ANALYZING || task.attempt != token) return@transaction false
+        val saved = value != null && visionGranted(task) && current() && clock() < task.expires
+        dao.update(task.copy(phase = if (saved) Phase.COMPLETED else Phase.WAITING_ANALYSIS,
+            result = if (saved) value.toString() else null, attempt = null))
+        saved
     }
 
     private val terminal = setOf(Phase.COMPLETED, Phase.CANCELLED, Phase.FAILED, Phase.EXPIRED)

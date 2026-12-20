@@ -124,7 +124,7 @@ class CameraAppInstrumentedTest {
         return out.toByteArray()
     }
 
-    private fun fakeCharacteristicsProvider(empty: Boolean = false): CameraCharacteristicsProvider =
+    internal fun fakeCharacteristicsProvider(empty: Boolean = false): CameraCharacteristicsProvider =
         object : CameraCharacteristicsProvider {
             override fun deviceBuildInfo(): DeviceBuildInfo = DeviceBuildInfo(
                 manufacturer = "FakeOEM",
@@ -274,8 +274,8 @@ class CameraAppInstrumentedTest {
             }
         }
 
-    private class FakeCameraBackend(
-        private val jpegBytes: ByteArray,
+    internal class FakeCameraBackend(
+        var jpegBytes: ByteArray,
         var simulateMissingCaptureMetadata: Boolean = false,
         var failNextRepeatingUpdate: Boolean = false,
         var holdCaptureCallback: Boolean = false

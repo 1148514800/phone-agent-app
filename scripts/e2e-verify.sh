@@ -183,7 +183,7 @@ if ! grep -q "android\.permission\.CAMERA" <<< "$CAMERA_PERMS"; then
   exit 1
 fi
 if ! grep -q "android\.permission\.INTERNET" <<< "$CAMERA_PERMS"; then
-  echo "ERROR: AI Camera 0.6 APK must request android.permission.INTERNET for user-triggered HTTPS cloud AI!" >&2
+  echo "ERROR: AI Camera 0.7 APK must request android.permission.INTERNET for user-triggered HTTPS cloud AI!" >&2
   exit 1
 fi
 if grep -qE "RECORD_AUDIO|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|READ_MEDIA_VISUAL_USER_SELECTED|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|QUERY_ALL_PACKAGES|ACCESSIBILITY" <<< "$CAMERA_PERMS"; then
@@ -831,7 +831,7 @@ run_instrument 1 com.paos.phoneagent.Phase391CrashRecoveryAndClosureE2eTest#test
 
 echo ""
 echo ""
-echo "=== [AI Camera 0.6] Deterministic Fake Camera Provider, Pro Mode, Cloud Multimodal AI Photography, Keystore, MediaStore & Lifecycle Suite ==="
+echo "=== [AI Camera 0.7] Deterministic Fake Camera Provider, Pro Mode, Cloud Multimodal AI Photography, Keystore, MediaStore & Lifecycle Suite ==="
 adb -s "$SERIAL" install -r "$CAMERA_APK"
 adb -s "$SERIAL" install -r "$CAMERA_TEST_APK"
 run_instrument 18 com.paos.camera.CameraAppInstrumentedTest
@@ -841,10 +841,24 @@ run_instrument 1 com.paos.phoneagent.CameraHandoffTest -e cameraEmulatorCapture 
 adb -s "$SERIAL" shell am force-stop com.paos.camera
 adb -s "$SERIAL" shell pm clear com.paos.phoneagent >/dev/null
 adb -s "$SERIAL" shell am start -W -n com.paos.phoneagent/.ui.MainActivity >/dev/null
-run_instrument 1 com.paos.phoneagent.CameraChatTest
+run_instrument 2 com.paos.phoneagent.CameraChatTest
 # Instrumentation kills the previous grant provider. Start this fixture in a fresh camera process.
 adb -s "$SERIAL" shell am force-stop com.paos.camera
 run_instrument 1 com.paos.phoneagent.CameraLiveTest -e cameraAcceptance hardware
+# The host accepts only locally generated charts on Ranchu. No internet credentials.
+adb -s "$SERIAL" shell am force-stop com.paos.camera
+adb -s "$SERIAL" shell am force-stop com.paos.phoneagent
+run_instrument 1 com.paos.camera.VisionHostTest -e visionFixtures host &
+vision_host=$!
+sleep 2
+adb -s "$SERIAL" shell am start -n com.paos.phoneagent/.ui.MainActivity >/dev/null
+sleep 2
+if ! run_instrument 1 com.paos.phoneagent.VisionWorkflowTest -e visionWorkflow fixture; then
+  adb -s "$SERIAL" shell am force-stop com.paos.camera
+  wait "$vision_host" || true
+  exit 1
+fi
+wait "$vision_host"
 adb -s "$SERIAL" install -r "$FIXTURES_APK"
 adb -s "$SERIAL" install -r "$FIXTURES_TEST_APK"
 run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByCameraAgentService
@@ -855,6 +869,8 @@ echo ""
 echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d)"
 secrets=(
+  "MANGO-83"
+  "ORBIT-572"
   "Typed_via_real_Notes_Compose_UI"
   "Created_via_Phone_Agent_UI"
   "Created_by_Agent_via_real_Binder_after_UI_approval"

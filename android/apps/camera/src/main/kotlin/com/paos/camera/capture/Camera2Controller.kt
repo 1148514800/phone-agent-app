@@ -17,6 +17,9 @@ import com.paos.camera.ai.AiPhotographyPromptBuilder
 import com.paos.camera.ai.AiSceneStrategyResponse
 import com.paos.camera.ai.AiStrategyParserValidator
 import com.paos.camera.ai.CancelSignal
+import com.paos.camera.ai.Vision
+import com.paos.camera.ai.VisionGoal
+import com.paos.camera.ai.VisionState
 import com.paos.camera.ai.CapturedAnalysisFrame
 import com.paos.camera.ai.CloudAnalysisRequest
 import com.paos.camera.ai.CloudModelConfig
@@ -90,6 +93,7 @@ enum class CameraPreviewState {
 
 data class CameraUiState(
     val taskId: String? = null,
+    val vision: VisionState? = null,
     val queuedTask: Boolean = false,
     val command: PhotoCommand? = null,
     val handoffRejected: Boolean = false,
@@ -187,6 +191,7 @@ class Camera2Controller(
     @Volatile private var taskExpires = 0L
     @Volatile private var foregroundTarget: String? = null
     private var commandVersion = 0L
+    private var restoreAfterStill: Long? = null
 
     init {
         tasks?.let { store ->
@@ -216,7 +221,7 @@ class Camera2Controller(
                 }
             }
             scope.launch {
-                uiState.map { Triple(it.taskId, it.aiAnalysis.status, it.command?.status) }.distinctUntilChanged().collect { (id, status, command) ->
+                uiState.map { Triple(it.taskId.takeIf { _ -> it.vision == null }, it.aiAnalysis.status, it.command?.status) }.distinctUntilChanged().collect { (id, status, command) ->
                     if (id != null) store.transition(id, when (status) {
                         AiAnalysisStatus.CAPTURING_FRAME, AiAnalysisStatus.UPLOADING_AND_ANALYZING,
                         AiAnalysisStatus.APPLYING, AiAnalysisStatus.SUBMITTED -> Phase.ANALYZING
@@ -463,7 +468,13 @@ class Camera2Controller(
             while (current()) {
                 val ai = uiState.value.aiAnalysis
                 if (ai.analysisId != version || !store.authorized(cmd)) {
-                    if (ai.analysisId == version) cancelAiSceneAnalysis()
+                    synchronized(controlMutationLock) {
+                        if (uiState.value.aiAnalysis.analysisId == version && uiState.value.taskId == cmd.taskId) {
+                            val submitted = pendingAiVerifyRequestVersion
+                            cancelAiSceneAnalysis()
+                            if (submitted != 0L && requestVersionCounter.get() == submitted) restoreLastAdjustment(false)
+                        }
+                    }
                     break
                 }
                 if (ai.status == AiAnalysisStatus.SUBMITTED && cmd.status != CommandStatus.VERIFYING)
@@ -487,6 +498,10 @@ class Camera2Controller(
         while (current() && (uiState.value.latestTelemetry == null ||
                 "goal" in args && freshBaseline() == null) && System.nanoTime() - start < 1_500_000_000L) delay(50)
         if (!current() || !store.authorized(cmd)) {
+            move(CommandStatus.CANCELLED, "permission")
+            return
+        }
+        if (!store.validCommand(cmd)) {
             move(CommandStatus.CANCELLED, "permission")
             return
         }
@@ -568,11 +583,23 @@ class Camera2Controller(
             expiryJob = null
             cancelAiSceneAnalysis()
             restoreTaskControls()
-            _uiState.update { it.copy(taskId = null, command = null, aiAnalysis = AiAnalysisState()) }
+            _uiState.update { it.copy(taskId = null, vision = null, command = null, aiAnalysis = AiAnalysisState()) }
         }
         scope.launch {
             val pending = tasks?.next() != null
             _uiState.update { it.copy(queuedTask = pending && it.taskId == null) }
+        }
+    }
+
+    fun validateActiveVision() {
+        val state = uiState.value
+        val id = state.taskId ?: return
+        val store = tasks ?: return
+        if (state.vision != null) scope.launch {
+            if (!store.validVision(id)) {
+                store.transition(id, Phase.CANCELLED)
+                detachTask(id)
+            }
         }
     }
 
@@ -591,7 +618,8 @@ class Camera2Controller(
         resetExposureFeedbackStateLocked()
         val next = cur.copy(shootingMode = restored.shootingMode, exposure = restored.exposure,
             focus = restored.focus, whiteBalance = restored.whiteBalance, lastAiRationale = null)
-        applyControlStateUpdateLocked(cur.activeBounds?.let { CameraControlEngine.clampStateToBounds(next, it) } ?: next, false)
+        if (uiState.value.isCapturing) restoreAfterStill = sessionGeneration.get()
+        applyControlStateUpdateLocked(cur.activeBounds?.let { CameraControlEngine.clampStateToBounds(next, it) } ?: next, false, forceSubmit = true)
     }
 
     fun takeNextTask(explicit: Boolean = true, requested: String? = null) {
@@ -614,9 +642,10 @@ class Camera2Controller(
                     restoreTaskControls()
                     if (preAiControlSnapshot != null) undoLastAiAdjustment()
                     foregroundTarget = task.id
-                    taskBaseline = uiState.value.controlState to userEpochs
+                    if (task.visionGoal == null) taskBaseline = uiState.value.controlState to userEpochs
                     taskExpires = task.expires
                     _uiState.update { it.copy(taskId = task.id, queuedTask = false, command = null, handoffRejected = false,
+                        vision = task.visionGoal?.let { name -> VisionState(VisionGoal.valueOf(name)) },
                         aiAnalysis = AiAnalysisState(userIntent = task.intent)) }
                     val id = task.id
                     val expires = task.expires
@@ -647,6 +676,7 @@ class Camera2Controller(
         // Never run the previous queue while a different (or invalid) handoff is being resolved.
         foregroundTarget = requested
         isForeground = true
+        validateActiveVision()
         takeNextTask(explicit = requested != null, requested = requested)
         val state = _uiState.value
         if (state.deviceReport == null) {
@@ -1331,7 +1361,7 @@ class Camera2Controller(
     }
 
     fun updateAiUserIntent(intent: String) {
-        val trimmed = intent.take(AiPhotographyPromptBuilder.MAX_INTENT_LENGTH)
+        val trimmed = intent.take(if (uiState.value.vision != null) 400 else AiPhotographyPromptBuilder.MAX_INTENT_LENGTH)
         _uiState.update { it.copy(aiAnalysis = it.aiAnalysis.copy(userIntent = trimmed)) }
     }
 
@@ -1353,6 +1383,14 @@ class Camera2Controller(
      * Strictly single-flight: cancels any prior in-flight request; NEVER triggers automatically;
      * NEVER blocks normal viewfinder or still photo shutter!
      */
+    fun setVisionGoal(goal: VisionGoal?) = synchronized(controlMutationLock) {
+        val state = uiState.value
+        if (state.taskId != null || state.aiAnalysis.isInFlight || state.isCapturing) return@synchronized
+        cancelAiSceneAnalysis()
+        _uiState.update { it.copy(vision = goal?.let { g -> VisionState(g) },
+            aiAnalysis = AiAnalysisState(userIntent = if (goal != null && state.vision != null) state.aiAnalysis.userIntent else "")) }
+    }
+
     fun startAiSceneAnalysis() {
         val cmd = uiState.value.command
         if (cmd?.analysis == true) {
@@ -1398,6 +1436,11 @@ class Camera2Controller(
         val myGen = sessionGeneration.get()
         val startedEpochs = synchronized(controlMutationLock) { userEpochs }
         val userIntent = snapshotState.aiAnalysis.userIntent
+        val vision = snapshotState.vision
+        val task = snapshotState.taskId
+        val token = "$processId/$myGen/$analysisId"
+        fun current() = isAnalysisStillCurrent(analysisId, myGen) && !cancelSignal.isCancelled &&
+            uiState.value.taskId == task && (task == null || System.currentTimeMillis() < taskExpires)
         val startControlState = snapshotState.controlState
         val startDisplayRot = lastDisplayRotationDegrees
         val totalStartNano = System.nanoTime()
@@ -1410,6 +1453,7 @@ class Camera2Controller(
 
         _uiState.update { prev ->
             prev.copy(
+                vision = vision?.copy(result = null),
                 aiAnalysis = prev.aiAnalysis.copy(
                     status = AiAnalysisStatus.CAPTURING_FRAME,
                     analysisId = analysisId,
@@ -1422,10 +1466,22 @@ class Camera2Controller(
             )
         }
 
+        val grantWatch = if (vision != null && task != null) scope.launch {
+            while (current()) {
+                delay(500)
+                if (current() && tasks?.validVision(task) != true) {
+                    synchronized(controlMutationLock) {
+                        if (current()) cancelAiSceneAnalysis()
+                    }
+                    break
+                }
+            }
+        } else null
         val deadline = scope.launch {
             delay(credentials.timeoutSeconds.coerceIn(1, 25) * 1000L)
             synchronized(controlMutationLock) {
-                if (activeAiAnalysisId == analysisId && activeAiCancelSignal === cancelSignal) {
+                if (activeAiAnalysisId == analysisId && activeAiCancelSignal === cancelSignal && uiState.value.aiAnalysis.isInFlight) {
+                    pendingAiVerifyRequestVersion = 0
                     failAiIfCurrent(analysisId, "Analysis deadline exceeded")
                     activeAiAnalysisId = aiAnalysisIdCounter.incrementAndGet()
                     cancelSignal.cancel()
@@ -1434,6 +1490,11 @@ class Camera2Controller(
         }
         scope.launch {
             try {
+                if (vision != null && task != null && (!current() || tasks?.beginVision(task, token) != true)) {
+                    markAiCancelledIfCurrent(analysisId)
+                    return@launch
+                }
+                if (!current()) return@launch
                 // Stage 1 & 2: Capture single full-frame preview-resolution upright JPEG + 16x12 fingerprint in memory
                 val frameResult = suspendCancellableCoroutine<Result<CapturedAnalysisFrame>> { cont ->
                     val unregister = cancelSignal.registerHook { cont.cancel() }
@@ -1444,7 +1505,9 @@ class Camera2Controller(
                         isFrontFacing = cam.lensFacing == "FRONT",
                         zoomRatio = startControlState.requestedZoomRatio,
                         activePhysicalCameraId = startControlState.activePhysicalCameraId,
-                        analysisId = analysisId
+                        analysisId = analysisId,
+                        maxLongEdgePx = vision?.edge ?: com.paos.camera.ai.AnalysisFrameProcessor.DEFAULT_MAX_LONG_EDGE_PX,
+                        jpegQuality = if (vision != null) 92 else com.paos.camera.ai.AnalysisFrameProcessor.DEFAULT_JPEG_QUALITY
                     ) { res ->
                         unregister()
                         if (cont.isActive) cont.resume(res)
@@ -1471,7 +1534,7 @@ class Camera2Controller(
 
                 // Update UI to UPLOADING_AND_ANALYZING (frame memory ready; viewfinder & shutter stay fully interactive!)
                 _uiState.update { prev ->
-                    if (prev.aiAnalysis.analysisId != analysisId) return@update prev
+                    if (prev.aiAnalysis.analysisId != analysisId || !prev.aiAnalysis.isInFlight) return@update prev
                     prev.copy(
                         aiAnalysis = prev.aiAnalysis.copy(
                             status = AiAnalysisStatus.UPLOADING_AND_ANALYZING,
@@ -1486,8 +1549,8 @@ class Camera2Controller(
                 }
 
                 // Stage 3 & 4: Build structured multimodal request and upload ONCE (ZERO auto-retry!)
-                val systemPrompt = AiPhotographyPromptBuilder.buildSystemPrompt()
-                val userContext = AiPhotographyPromptBuilder.buildUserContextText(
+                val systemPrompt = if (vision != null) Vision.prompt else AiPhotographyPromptBuilder.buildSystemPrompt()
+                val userContext = if (vision != null) "${vision.goal.name}: $userIntent" else AiPhotographyPromptBuilder.buildUserContextText(
                     userIntent = userIntent,
                     controlState = startControlState,
                     telemetry = exact,
@@ -1498,9 +1561,8 @@ class Camera2Controller(
                     imageWidth = capturedFrame.imageWidth,
                     imageHeight = capturedFrame.imageHeight
                 )
-                if (command != null && (tasks?.authorized(command) != true || uiState.value.taskId != command.taskId ||
-                        System.currentTimeMillis() >= taskExpires) ||
-                    cancelSignal.isCancelled || !isAnalysisStillCurrent(analysisId, myGen)) {
+                if (command != null && tasks?.validCommand(command) != true ||
+                    vision != null && task != null && tasks?.validVision(task, token) != true || !current()) {
                     markAiCancelledIfCurrent(analysisId)
                     return@launch
                 }
@@ -1516,6 +1578,23 @@ class Camera2Controller(
 
                 if (cancelSignal.isCancelled || !isAnalysisStillCurrent(analysisId, myGen)) {
                     markAiCancelledIfCurrent(analysisId)
+                    return@launch
+                }
+
+                if (vision != null) {
+                    val parsed = runCatching { Vision.parse(cloudResult.getOrThrow().rawModelText) }.getOrNull()
+                    if (parsed == null) {
+                        failAiIfCurrent(analysisId, "Invalid vision response")
+                        return@launch
+                    }
+                    if (task != null && tasks?.finishVision(task, token, parsed, ::current) != true) {
+                        markAiCancelledIfCurrent(analysisId)
+                        return@launch
+                    }
+                    synchronized(controlMutationLock) {
+                        if (current()) _uiState.update { it.copy(vision = vision.copy(result = parsed),
+                            aiAnalysis = it.aiAnalysis.copy(status = AiAnalysisStatus.IDLE, errorMessage = null)) }
+                    }
                     return@launch
                 }
 
@@ -1547,7 +1626,7 @@ class Camera2Controller(
                 val strategy = parsed.copy(policy = parsed.policy.copy(
                     sourceAspect = capturedFrame.sourceWidth.toFloat() / capturedFrame.sourceHeight))
                 _uiState.update { prev ->
-                    if (prev.aiAnalysis.analysisId != analysisId) prev else
+                    if (prev.aiAnalysis.analysisId != analysisId || !prev.aiAnalysis.isInFlight) prev else
                         prev.copy(aiAnalysis = prev.aiAnalysis.copy(status = AiAnalysisStatus.APPLYING))
                 }
                 // Re-sample after a concurrent still, including one started during fingerprint acquisition.
@@ -1606,7 +1685,7 @@ class Camera2Controller(
 
                     if (!validity.isValid) {
                         // A lowered phone can return to the same subject within the original time limit.
-                        val canResume = validity.status == SceneValidityStatus.STALE_SCENE_CHANGED
+                        val canResume = command == null && validity.status == SceneValidityStatus.STALE_SCENE_CHANGED
                         val pendingStale = PendingStaleAiStrategy(
                             analysisId = analysisId,
                             sessionGeneration = myGen,
@@ -1638,6 +1717,10 @@ class Camera2Controller(
                         continue
                     }
 
+                    if (command != null && tasks?.validCommand(command) != true || !current()) {
+                        markAiCancelledIfCurrent(analysisId)
+                        return@launch
+                    }
                     // Stage 7: Scene valid -> auto-apply immediately under unified controlMutationLock!
                     if (applyValidatedCloudStrategy(
                         expectedStill = sequence,
@@ -1656,6 +1739,8 @@ class Camera2Controller(
                 failAiIfCurrent(analysisId, t.message ?: "Unexpected AI photography error.")
             } finally {
                 deadline.cancel()
+                grantWatch?.cancel()
+                if (vision != null && task != null) tasks?.finishVision(task, token, null) { false }
                 synchronized(controlMutationLock) {
                     if (activeAiAnalysisId == analysisId && activeAiCancelSignal === cancelSignal) {
                         activeAiCancelSignal = null
@@ -1824,8 +1909,9 @@ class Camera2Controller(
     }
 
     private fun isAnalysisStillCurrent(analysisId: Long, expectedGen: Long): Boolean {
-        val currentId = synchronized(controlMutationLock) { activeAiAnalysisId }
-        return isForeground && currentId == analysisId && sessionGeneration.get() == expectedGen
+        val ai = uiState.value.aiAnalysis
+        return isForeground && ai.analysisId == analysisId && ai.isInFlight &&
+            synchronized(controlMutationLock) { activeAiAnalysisId == analysisId } && sessionGeneration.get() == expectedGen
     }
 
     private fun cancelInFlightAiInternal(markCancelledUi: Boolean, clearPendingStale: Boolean) {
@@ -1859,7 +1945,7 @@ class Camera2Controller(
 
     private fun markAiCancelledIfCurrent(analysisId: Long) {
         _uiState.update { prev ->
-            if (prev.aiAnalysis.analysisId != analysisId) return@update prev
+            if (prev.aiAnalysis.analysisId != analysisId || !prev.aiAnalysis.isInFlight) return@update prev
             prev.copy(
                 aiAnalysis = prev.aiAnalysis.copy(
                     status = AiAnalysisStatus.CANCELLED,
@@ -1873,7 +1959,7 @@ class Camera2Controller(
     private fun failAiIfCurrent(analysisId: Long, message: String) {
         val safeMsg = OpenAiMultimodalPhotographyProvider.sanitizeErrorMessage(message)
         _uiState.update { prev ->
-            if (prev.aiAnalysis.analysisId != analysisId) return@update prev
+            if (prev.aiAnalysis.analysisId != analysisId || !prev.aiAnalysis.isInFlight) return@update prev
             prev.copy(
                 aiAnalysis = prev.aiAnalysis.copy(
                     status = AiAnalysisStatus.FAILED,
@@ -1919,7 +2005,7 @@ class Camera2Controller(
 
     fun capturePhoto(deviceRotationDegrees: Int): Unit = synchronized(controlMutationLock) {
         val state = _uiState.value
-        if (!isForeground || !state.hasCameraPermission || state.isCapturing) return
+        if (!isForeground || !state.hasCameraPermission || state.isCapturing || state.vision != null) return
         if (state.previewState != CameraPreviewState.PREVIEWING) return
         val cam = state.selectedCamera ?: return
         val raw = rawCharacteristicsById[cam.cameraId] ?: RawCameraCharacteristics(cam.cameraId)
@@ -2053,6 +2139,14 @@ class Camera2Controller(
                         }
                     }
                 )
+                synchronized(controlMutationLock) {
+                    if (restoreAfterStill == myGen) {
+                        restoreAfterStill = null
+                        val now = uiState.value
+                        if (isForeground && myGen == sessionGeneration.get() && now.previewState == CameraPreviewState.PREVIEWING)
+                            applyControlStateUpdateLocked(now.controlState, false, forceSubmit = true)
+                    }
+                }
             }
         }
     }
@@ -2462,7 +2556,8 @@ class Camera2Controller(
                         _uiState.update { prev ->
                             if (sessionGeneration != this@Camera2Controller.sessionGeneration.get()) return@update prev
                             if (requestVersionCounter.get() != activeExpectedVer) return@update prev.copy(latestTelemetry = snapshot)
-                            val nextAi = if (verified != null && prev.aiAnalysis.analysisId == curState.aiAnalysis.analysisId)
+                            val nextAi = if (verified != null && prev.aiAnalysis.status == AiAnalysisStatus.SUBMITTED &&
+                                prev.aiAnalysis.analysisId == curState.aiAnalysis.analysisId)
                                 prev.aiAnalysis.copy(status = verified, timings = confirmedTiming)
                             else prev.aiAnalysis
                             prev.copy(

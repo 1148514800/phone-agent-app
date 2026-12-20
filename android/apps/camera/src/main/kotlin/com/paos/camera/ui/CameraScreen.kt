@@ -2,6 +2,9 @@ package com.paos.camera.ui
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.paos.camera.ai.VisionGoal
+import kotlinx.serialization.json.*
+import androidx.compose.foundation.layout.heightIn
 import android.view.Surface
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -145,6 +148,8 @@ fun CameraScreen(
     onOpenLanguagePicker: () -> Unit,
     onClearBanner: () -> Unit,
     onAiIntentChange: (String) -> Unit = {},
+    onVisionMode: (VisionGoal?) -> Unit = {},
+    onReturnToAssistant: () -> Unit = {},
     onStartAiAnalysis: () -> Unit = {},
     onCancelAiAnalysis: () -> Unit = {},
     onCancelTask: () -> Unit = {},
@@ -199,7 +204,7 @@ fun CameraScreen(
     val resultVisible = ai.status == AiAnalysisStatus.APPLIED || ai.status == AiAnalysisStatus.PARTIAL
     val localRequest = uiState.command?.analysis == false
     var panel by remember(ai.analysisId, resultVisible, uiState.command?.commandId) { mutableStateOf<AiPanel?>(null) }
-    val hideControls = ((resultVisible || localRequest) && panel != AiPanel.CONTROLS) || ai.status == AiAnalysisStatus.SUBMITTED
+    val hideControls = uiState.vision != null || ((resultVisible || localRequest) && panel != AiPanel.CONTROLS) || ai.status == AiAnalysisStatus.SUBMITTED
     val safeBars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     fun togglePanel(next: AiPanel) {
         focusManager.clearFocus()
@@ -535,7 +540,7 @@ fun CameraScreen(
                 }
             }
 
-            if (uiState.hasCameraPermission && ai.status != AiAnalysisStatus.IDLE &&
+            if (uiState.vision == null && uiState.hasCameraPermission && ai.status != AiAnalysisStatus.IDLE &&
                 (!resultVisible || panel == AiPanel.DETAILS)) {
                 AiPhotographyStatusCard(
                     aiState = uiState.aiAnalysis,
@@ -569,6 +574,12 @@ fun CameraScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (uiState.taskId == null && uiState.vision == null && !ai.isInFlight && !typing && !resultVisible) {
+                    TextButton(onClick = { onVisionMode(VisionGoal.QUESTION) },
+                        modifier = Modifier.height(36.dp).testTag("vision_mode")) {
+                        Text(stringResource(R.string.vision_mode), color = Color(0xFF81D4FA))
+                    }
+                }
                 if (uiState.handoffRejected) Text(stringResource(R.string.bad_handoff), color = Color.Yellow)
                 if (!typing && (uiState.taskId != null || uiState.queuedTask)) {
                     uiState.command?.let { cmd ->
@@ -606,17 +617,23 @@ fun CameraScreen(
                             TextButton(onClick = onResetAllAuto) { Text("AUTO") }
                         }
                         uiState.taskId?.let { id ->
-                            Text(stringResource(R.string.photo_task, id.take(8)), color = Color.White,
+                            Text(stringResource(if (uiState.vision == null) R.string.photo_task else R.string.vision_task, id.take(8)), color = Color.White,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         }
                         val active = uiState.taskId != null
                         TextButton(onClick = if (active) onCancelTask else onTakeTask,
                             enabled = !uiState.isCapturing && (active || !ai.isInFlight)) {
-                            Text(stringResource(if (active) R.string.cancel_task else R.string.take_task))
+                            Text(stringResource(when {
+                                uiState.vision?.result != null -> R.string.vision_clear
+                                active -> R.string.cancel_task
+                                else -> R.string.take_task
+                            }))
                         }
                     }
                 }
-                if (((!resultVisible && !localRequest) || panel == AiPanel.CONTROLS) && uiState.hasCameraPermission &&
+                if (uiState.vision != null) {
+                    VisionDock(uiState, onVisionMode, onAiIntentChange, onStartAiAnalysis, onCancelAiAnalysis, onReturnToAssistant)
+                } else if (((!resultVisible && !localRequest) || panel == AiPanel.CONTROLS) && uiState.hasCameraPermission &&
                     uiState.previewState != CameraPreviewState.NO_CAMERA) {
                     AiPhotographyInputBar(
                         aiState = uiState.aiAnalysis,
@@ -712,8 +729,8 @@ fun CameraScreen(
                     }
                 }
 
-                // Shutter dock (Thumbnail | Shutter | Flip)
-                Row(
+                // A vision task never offers a shutter.
+                if (uiState.vision == null) Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1498,4 +1515,69 @@ internal fun lensRoleLabel(role: InferredLensRole?): String = when (role) {
     InferredLensRole.EXTERNAL -> stringResource(R.string.lens_external)
     InferredLensRole.AUXILIARY -> stringResource(R.string.lens_auxiliary)
     InferredLensRole.UNKNOWN, null -> stringResource(R.string.lens_unknown)
+}
+
+@Composable
+private fun VisionDock(
+    state: CameraUiState, select: (VisionGoal?) -> Unit, edit: (String) -> Unit,
+    analyze: () -> Unit, cancel: () -> Unit, resume: () -> Unit
+) {
+    val vision = state.vision ?: return
+    val ai = state.aiAnalysis
+    val busy = ai.isInFlight
+    val standalone = state.taskId == null
+    val focus = LocalFocusManager.current
+    val names = androidx.compose.ui.res.stringArrayResource(R.array.vision_goals)
+    var confirm by remember(state.taskId, vision.goal, ai.analysisId) { mutableStateOf(false) }
+    if (standalone) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { select(null) }, enabled = !busy) { Text(stringResource(R.string.vision_photo)) }
+        VisionGoal.entries.forEach { goal ->
+            TextButton(onClick = { select(goal) }, enabled = !busy) {
+                Text(names[goal.ordinal], color = if (goal == vision.goal) Color(0xFF81D4FA) else Color.White)
+            }
+        }
+    }
+    if (standalone && !busy) {
+        androidx.compose.material3.OutlinedTextField(
+            value = ai.userIntent, onValueChange = edit, maxLines = 2,
+            placeholder = { Text(stringResource(R.string.vision_question)) },
+            modifier = Modifier.fillMaxWidth().testTag("vision_question")
+        )
+    } else Text(names[vision.goal.ordinal] + " · " + ai.userIntent, color = Color.White,
+        maxLines = 3, overflow = TextOverflow.Ellipsis)
+    if (busy) Text(stringResource(R.string.vision_busy), color = Color.White)
+    else if (ai.status == AiAnalysisStatus.FAILED || ai.status == AiAnalysisStatus.CANCELLED)
+        Text(stringResource(R.string.vision_failed), color = Color.Yellow)
+    val data = vision.result
+    if (data != null && !busy) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp)
+        .verticalScroll(rememberScrollState()).padding(8.dp).testTag("vision_result")) {
+        Text(data.getValue("answer").jsonPrimitive.content, color = Color.White)
+        data.getValue("fields").jsonArray.forEach { row ->
+            Text(row.jsonObject.values.joinToString(" · ") { it.jsonPrimitive.content }, color = Color(0xFFB3E5FC))
+        }
+        val issues = data.getValue("uncertainty").jsonPrimitive.content
+        if (issues.isNotBlank()) Text(stringResource(R.string.vision_uncertainty) + " · " + issues, color = Color.Yellow)
+        if (data["needsConfirmation"] == JsonPrimitive(true)) Text(stringResource(R.string.vision_review), color = Color.Yellow)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        if (busy) TextButton(onClick = cancel) { Text(stringResource(R.string.vision_cancel)) }
+        else {
+            if (data != null && !standalone) Button(onClick = resume, modifier = Modifier.testTag("vision_return")) {
+                Text(stringResource(R.string.vision_return))
+            }
+            TextButton(onClick = { focus.clearFocus(); confirm = true },
+                enabled = state.previewState == CameraPreviewState.PREVIEWING, modifier = Modifier.testTag("vision_send")) {
+                Text(stringResource(if (data == null) R.string.vision_send else R.string.vision_retry))
+            }
+            if (data != null && standalone) TextButton(onClick = { select(vision.goal) }) {
+                Text(stringResource(R.string.vision_clear))
+            }
+        }
+    }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+        text = { Text(stringResource(R.string.vision_confirm)) },
+        confirmButton = { Button(onClick = { confirm = false; analyze() }, modifier = Modifier.testTag("vision_confirm")) {
+            Text(stringResource(R.string.vision_send))
+        } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.vision_cancel)) } })
 }

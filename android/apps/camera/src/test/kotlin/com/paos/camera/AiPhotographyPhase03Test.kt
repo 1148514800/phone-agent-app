@@ -645,9 +645,9 @@ class AiPhotographyPhase03Test {
         assertEquals(1100L, stats.p50Ms)
         assertEquals(1800L, stats.p90Ms)
 
-        // Analysis YUV selector MUST pick full-frame preview-scale YUV (1024x768) and NEVER 176x144!
+        // Analysis YUV selector MUST pick highest same-aspect preview-scale YUV (1280x960) and NEVER 176x144!
         val chosenYuv = AnalysisFrameProcessor.selectAnalysisYuvSize(sampleRaw(), SizeInfo(1920, 1440))
-        assertEquals(SizeInfo(1024, 768), chosenYuv)
+        assertEquals(SizeInfo(1280, 960), chosenYuv)
 
         // Prompt builder includes intent, locks, telemetry, and bounds
         val prompt = AiPhotographyPromptBuilder.buildUserContextText(

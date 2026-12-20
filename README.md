@@ -41,7 +41,7 @@ phone-agent-app/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
 │       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.3, zero INTERNET / system calendar perms)
-│       ├── camera/                  # AI Camera APK (com.paos.camera, v0.6.0, Camera2 and foreground AAP commands)
+│       ├── camera/                  # AI Camera APK (com.paos.camera, v0.7.0, Camera2, foreground commands and visual tasks)
 │       ├── untrusted-caller/        # Differently signed test APK for negative security tests
 │       └── test-fixtures/           # Same-signed fixture APK for Binder/lifecycle/identity tests
 ├── scripts/                         # Isolated macOS dev environment, desktop.sh, build/test/emulator/e2e scripts
@@ -77,11 +77,13 @@ Built artifacts:
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
-- **AI Camera (`v0.6.0`, `versionCode=7`, AAP `paos.camera`, Camera2 Pro and user-triggered single-frame AI)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
+- **AI Camera (`v0.7.0`, `versionCode=8`, AAP `paos.camera`, Camera2 Pro and user-triggered single-frame AI)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
 - **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 
 AI Camera works standalone. For assistant handoff, update both APKs and allow `camera.read` and `camera.write` in the Apps center. Grant `camera.control` for local adjustments or `camera.analyze` for analysis requests. Try “帮我把 ISO 调到 200” or “准备拍夜景，尽量保护灯光细节”. Approve the request and use **Open APP** to open the selected task. Check the foreground verification result in Camera. Uploading one frame requires a tap on Analyze. The shutter stays manual. After saving, request the task result and approve a separate Notes write to record measured settings. Camera keeps its own model configuration.
+
+For **visual understanding**, select the vision mode in Camera or grant the additional `camera.vision` permission and ask the assistant “读取会议通知，核对时间和地点后创建日程”. Open the task, frame the document and confirm the single-frame upload in Camera. Review the result and uncertain text, then tap **Return to assistant** and **Read result and continue** in the original chat. Sending the extracted text to the assistant model requires separate one-time consent. Review any Notes, Calendar or Todo write before approving it. The camera does not save a photo for this workflow. You can clear the result in Camera. Task results expire 30 minutes after preparation.
 
 Install or upgrade in-place (preserves user data, installs Phone Agent first):
 
@@ -198,6 +200,7 @@ Interactive Phase 1 walkthrough:
 - [PAOS AI Camera 0.4 implementation and acceptance](docs/AI_CAMERA_0_4_REPORT.md) · [Synthetic cloud latency](docs/AI_CAMERA_0_4_LATENCY.md) · [AUTO vs AI photography, pending manual review](docs/AI_CAMERA_0_4_PHOTO_EVALUATION.md)
 - [PAOS AI Camera 0.5 phone assistant handoff and validation](docs/AI_CAMERA_0_5_REPORT.md)
 - [PAOS AI Camera 0.6 foreground controls and verification](docs/AI_CAMERA_0_6_REPORT.md)
+- [PAOS AI Camera 0.7 visual tasks, consent and verification](docs/AI_CAMERA_0_7_REPORT.md)
 - [PAOS AI Camera Device Capability Validation Guide (Xiaomi 15 Pro)](docs/AI_CAMERA_DEVICE_VALIDATION.md)
 - [User Installation & Setup Guide (`v0.5.0`)](docs/USER_GUIDE.md)
 - [Physical Android Phone Self-Acceptance Guide (`v0.4.8.1`)](docs/DEVICE_ACCEPTANCE_GUIDE.md)

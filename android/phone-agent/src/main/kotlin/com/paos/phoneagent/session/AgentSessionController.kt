@@ -1224,7 +1224,19 @@ class AgentSessionController(
         }
     }
 
-    fun sendMessage(rawInput: String, cancelBackgroundIfRunning: Boolean = false) {
+    fun resumeHandoff(messageId: String) {
+        val chat = messages.value
+        val index = chat.indexOfLast { it.id == messageId }
+        if (index < 1) return
+        val receipt = chat[index].toolRecords.pendingHandoff() ?: return
+        if ("resultTool" !in receipt.verifiedBusinessFields || receipt.cloudEgressBlocked) return
+        val request = chat.take(index).lastOrNull { it.isUser }?.text ?: return
+        sendMessage(if (isZhLocaleProvider()) "继续先前的任务。原始请求为 $request" else "Continue my earlier request. $request",
+            deferredReceipt = receipt)
+    }
+
+    fun sendMessage(rawInput: String, cancelBackgroundIfRunning: Boolean = false,
+                    deferredReceipt: ToolExecutionRecord? = null) {
         val text = rawInput.trim()
         if (text.isEmpty()) return
         if (activeJob?.isActive == true) {
@@ -1643,6 +1655,9 @@ class AgentSessionController(
                     toolRecords = emptyList(),
                     errorMessage = "CLOUD_AUTH_REVOKED: ${preRunCloudCheck.reasonCode}"
                 )
+            } else if (deferredReceipt != null) {
+                runtime.executeRun(text, emptyList(), provider,
+                    executionPolicy = runExecutionPolicy.copy(deferredReceipt = deferredReceipt))
             } else {
                 if (startedAutonomous && authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS &&
                     ledgerDenial(grantEpoch) == null
@@ -1850,7 +1865,7 @@ class AgentSessionController(
                             modelProvider = provider,
                             executionPolicy = foregroundPolicy(
                                 provider, fallbackCloudRun, memoryPayload, cloudPriorTokens, runStartRevocationEpoch
-                            )
+                            ).copy(deferredReceipt = deferredReceipt)
                         )
                     }
                 } else {

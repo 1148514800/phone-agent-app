@@ -341,3 +341,9 @@ Entry Criteria:
 - Verified exact handoff, permission revocation, command replay, preview verification and separate still/save outcomes. JVM regression passed with 326 executed and 20 skipped. The isolated emulator passed 28 selected tests including a saved JPEG and Notes round-trip.
 - On Xiaomi 15 Pro, the live assistant completed all five text flows after the provider recovered. ISO and highlight protection were applied. The shutter request and motion goal were partially verified. Scene analysis waited for user confirmation.
 - **PENDING** Unassisted HyperOS cold starts, real image upload, physical shutter, photo quality and live Notes approval. See [the 0.6 verification report](AI_CAMERA_0_6_REPORT.md).
+
+## PAOS AI Camera 0.7 (`v0.7.0`, code 8) — Visual understanding and user-triggered continuation
+
+- Added foreground single-frame visual questions, transcription, extraction and summaries. Camera maintains its own model configuration and requires confirmation for each upload.
+- Added `camera.prepare_vision` and `camera.get_vision_result`, separate vision grants, sensitive one-time cloud egress and explicit write approval. The original assistant chat can resume a verified task on demand.
+- Verified real model planning and visual recognition on four synthetic inputs in the isolated emulator with actual Notes, Calendar and Todo writes. Xiaomi 15 Pro installation, text-only planning, handoff, return and cancellation passed. Real-device image upload, real-device business writes and subjective image quality remain **PENDING**. See [acceptance scope and results](AI_CAMERA_0_7_REPORT.md).

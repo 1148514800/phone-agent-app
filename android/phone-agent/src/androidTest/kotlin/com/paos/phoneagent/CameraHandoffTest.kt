@@ -72,7 +72,7 @@ class CameraHandoffTest {
         val apps = gateway.rescanApps()
         val target = apps.single { it.appId == camera }
         assertEquals(target.statusDetail, AppConnectionStatus.CONNECTED, target.status)
-        assertEquals(8, target.tools.size)
+        assertEquals(10, target.tools.size)
         val denied = gateway.callTool(camera, "camera.prepare", intent, key())
         assertEquals(AapErrorType.PERMISSION_DENIED.name, denied.envelope.error?.data?.errorType)
         grants.grant(target.identity, "camera.read")

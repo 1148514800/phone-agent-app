@@ -245,4 +245,19 @@
     <string name="agent_unverified">未确认</string>
     <string name="agent_motion_limit">光线不足，无法凝固运动</string>
     <string name="agent_native">已保留自动曝光</string>
+    <string name="vision_mode">AI 视觉理解</string>
+    <string name="vision_task">视觉任务 · %1$s</string>
+    <string name="vision_clear">清除结果</string>
+    <string name="vision_photo">AI 摄影</string>
+    <string name="vision_question">问题或阅读目标</string>
+    <string name="vision_send">采集并上传一帧</string>
+    <string name="vision_confirm">将当前画面的一帧发送给相机配置的云端模型。结果为私有内容，提供给助手模型需单独授权。</string>
+    <string name="vision_cancel">取消</string>
+    <string name="vision_retry">重新分析</string>
+    <string name="vision_return">返回助手继续</string>
+    <string name="vision_uncertainty">不确定或无法辨认</string>
+    <string name="vision_review">使用前请核对日期、时间及未确认内容。</string>
+    <string name="vision_failed">理解失败，请检查模型设置或重试。</string>
+    <string name="vision_busy">正在识别…</string>
+    <string-array name="vision_goals"><item>描述</item><item>阅读</item><item>提取</item><item>总结</item><item>问答</item></string-array>
 </resources>

@@ -61,11 +61,11 @@ object AnalysisFrameProcessor {
         // without slow multi-megapixel YUV decode overhead)
         val ideal = pool.filter { max(it.width, it.height) in 960..1440 }
         if (ideal.isNotEmpty()) {
-            return ideal.minByOrNull { abs(max(it.width, it.height) - DEFAULT_MAX_LONG_EDGE_PX) }
+            return ideal.maxByOrNull { it.area }
         }
         val medium = pool.filter { max(it.width, it.height) in 640..1920 }
         if (medium.isNotEmpty()) {
-            return medium.minByOrNull { abs(max(it.width, it.height) - DEFAULT_MAX_LONG_EDGE_PX) }
+            return medium.maxByOrNull { it.area }
         }
         // Fallback: largest <= 1920 or smallest > 1920, avoiding tiny thumbnails whenever possible
         return pool.filter { max(it.width, it.height) <= 1920 }.maxByOrNull { it.area }

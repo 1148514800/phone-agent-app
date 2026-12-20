@@ -36,6 +36,7 @@ data class ApprovalRequest(
     val callerSummary: String = "Local Phone Agent",
     val callerNamespace: String = "local:agent",
     /** Phase 3.9.2 P1-03: True when an identical write already succeeded and intent is ambiguous -> NEVER auto-approve! */
+    val requireExplicitApproval: Boolean = false,
     val isAdditionalDuplicateWarning: Boolean = false
 ) {
     fun approve(): ApprovalReceipt = ApprovalReceipt(

@@ -17,6 +17,49 @@ import org.junit.*
 class CameraChatTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun resumeUsesOriginalRequestAndRejectsPendingResult() {
+        Assume.assumeTrue(android.os.Build.HARDWARE == "ranchu")
+        val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
+        val session = app.sessionController
+        val gateway = app.gateway
+        compose.waitUntil(12000) { gateway.apps.value.any { it.appId == "paos.camera" && it.status == AppConnectionStatus.CONNECTED } }
+        val target = gateway.apps.value.single { it.appId == "paos.camera" }
+        var id = ""
+        val question = "Read my test chart"
+        LoopbackMockHttpServer {
+            val name = if (id.isEmpty()) "camera__prepare_vision" else "camera__get_vision_result"
+            val args = if (id.isEmpty()) """{"intent":"Read chart","goal":"READ"}""" else """{"taskId":"$id"}"""
+            200 to """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"$name","type":"function","function":{"name":"$name","arguments":${JsonPrimitive(args)}}}]}}]}"""
+        }.use { server ->
+            val cfg = ModelProviderConfig("VisionTest", server.baseUrl, "fixture", allowInsecureHttpForTests = true)
+            check(app.modelConfigStore.saveConfig(cfg, "sk-test-fixture").isSuccess)
+            runBlocking {
+                for (p in listOf("camera.read","camera.write","camera.vision"))
+                    app.userSetLocalAppPermission(target.identity,p,true).getOrThrow()
+                app.userSetCloudEgress(target.identity.grantScopeKey,cfg.computeFingerprint(),CloudEgressDataScope.APP_SUMMARY,true).getOrThrow()
+            }
+            session.startNewChat()
+            fun click(tag: String) {
+                compose.waitUntil(12000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag(tag).performClick()
+            }
+            compose.onNodeWithTag("input_chat_message").performTextInput(question)
+            click("btn_send_chat")
+            click("btn_approve_action")
+            compose.waitUntil(12000) { session.messages.value.lastOrNull()?.toolRecords?.pendingHandoff() != null }
+            id = session.messages.value.last().toolRecords.pendingHandoff()!!.businessObjectId!!
+            try {
+                click("resume_handoff_paos.camera")
+                click("btn_egress_deny")
+                compose.waitUntil(12000) { session.messages.value.last().isError }
+                check(server.capturedRequests.size == 2)
+                check(server.capturedRequests.last().body.let { id in it && question in it })
+            } finally {
+                runBlocking { gateway.callTool(target.appId,"camera.cancel_task",buildJsonObject { put("taskId",id) },UUID.randomUUID().toString()) }
+            }
+        }
+    }
+
     @Test fun chatOpensVerifiedTargetAndRejectsFalseCompletion() {
         Assume.assumeTrue(android.os.Build.HARDWARE == "ranchu")
         val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()

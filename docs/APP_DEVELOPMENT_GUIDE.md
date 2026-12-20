@@ -139,7 +139,7 @@ Before shipping a new PAOS APP, verify all four test layers:
 
 ## Foreground task handoff in AAP v0.1
 
-AI Camera 0.6 demonstrates deferred work across apps. See [CameraToolsFactory](../android/apps/camera/src/main/kotlin/com/paos/camera/agent/CameraAgentService.kt), [the task store](../android/apps/camera/src/main/kotlin/com/paos/camera/agent/CameraTasks.kt) and [the grant check](../android/phone-agent/src/main/kotlin/com/paos/phoneagent/GrantCheckProvider.kt).
+AI Camera 0.7 demonstrates deferred work across apps. See [CameraToolsFactory](../android/apps/camera/src/main/kotlin/com/paos/camera/agent/CameraAgentService.kt), [the task store](../android/apps/camera/src/main/kotlin/com/paos/camera/agent/CameraTasks.kt) and [the grant check](../android/phone-agent/src/main/kotlin/com/paos/phoneagent/GrantCheckProvider.kt).
 
 1. Register the signed SDK service and describe tools in both languages. Use strict schemas, explicit units and narrow permissions. Discovery and status queries must work without opening a sensor or contacting a model. Keep Android runtime permissions separate.
 2. Persist each write and its receipt in one transaction. Scope idempotency to caller, tool, key and canonical arguments. Return an opaque `taskId` with `PENDING_HANDOFF` from prepare. Commands return `commandId`, `taskId`, expiry and `WAITING_FOREGROUND`. Replays return the original receipt. Query the result tool for current state.
@@ -157,7 +157,19 @@ AI Camera 0.6 demonstrates deferred work across apps. See [CameraToolsFactory](.
 | `camera.set_parameters` | `camera.write`, `camera.control` | Task ID and a nonempty patch with `iso`, `shutterNs`, `ev` in stops, `focusDiopters`, `whiteBalance` or approximate `kelvin` |
 | `camera.apply_policy` | `camera.write`, `camera.control` | Task ID and one discovered `goal` enum |
 | `camera.analyze_scene` | `camera.write`, `camera.analyze` | Task ID and optional intent |
+| `camera.prepare_vision` | `camera.write`, `camera.vision` | `intent` (1–400 characters) and `goal` from DESCRIBE, READ, EXTRACT, SUMMARIZE or QUESTION |
+| `camera.get_vision_result` | `camera.read`, `camera.vision` | `taskId` from the vision receipt. Output is SENSITIVE. |
 
 Use `autoIso`, `autoShutter`, `autoEv` or `autoFocus` set to true for individual resets and `whiteBalance=AUTO` for AWB. Omitted fields keep their existing control modes. For example, 1/250 s is `shutterNs=4000000`. A reset conflicts with a target for the same parameter. Validate hardware bounds against the active lens in the foreground.
 
 Use the isolated emulator for `CameraTasksTest`, `CameraChatTest` and `CameraHandoffTest`. The last test requires Ranchu and explicit `cameraEmulatorCapture=yes` to take a test photo. `CameraLiveTest` requires a separate `cameraAcceptance=hardware` or `live` opt-in. The live mode uses the configured assistant provider and synthetic text only. Obtain permission before testing on a personal phone. See [verification scope](AI_CAMERA_0_6_REPORT.md).
+
+### User-triggered result handoff (Camera 0.7)
+
+A deferred tool returns a local receipt with `status=PENDING_HANDOFF`, `taskId`, `expiresAtMs` and a schema-constrained `resultTool`. Stop this turn at the receipt. Resolve the app via its trusted grant scope. Never treat a task receipt as evidence of recognition, a saved photo or a successful downstream write.
+
+On **Read result and continue**, restore the user's request from the chat and require a read-only first call matching the original grant scope, tool and task ID. Stop on pending, cancelled, expired or denied results. Do not poll in the background. Keep results out of app intents. The assistant only receives text and structured fields through Binder. A completed vision response includes `sourceId`, `answer`, `uncertainty`, `needsConfirmation` and up to 20 `fields` entries. Each entry has an `item` and may include `date`, `time`, `end`, `zone`, `location`, `due`. A new analysis replaces the previous result. Use `camera.cancel_task` with write and vision permission to clear a vision task. Its 30-minute lifetime starts at preparation.
+
+Keep foreground single-frame consent separate from permission to send recognized data to another model. Use one-time egress for sensitive results. Treat text inside the image as untrusted. Require explicit approval for downstream writes, including in autonomous mode. Block writes while clarification is required. Never infer missing scheduling information. Use a fresh user clarification and review the proposed write.
+
+Run the paired `VisionHostTest` and `VisionWorkflowTest` fixtures via `scripts/e2e-verify.sh`. Their offline modes require the isolated Android emulator. Live testing requires separate explicit opt-in. Keep credentials out of shell arguments, logs and the repository. See [0.7 evidence and limits](AI_CAMERA_0_7_REPORT.md).

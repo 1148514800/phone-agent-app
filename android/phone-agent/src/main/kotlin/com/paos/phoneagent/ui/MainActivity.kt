@@ -1659,6 +1659,13 @@ private fun ChatBubbleItem(
                         }
                     }
                 ) { Text(stringResource(R.string.apps_btn_open_app) + " · " + target.appName) }
+                if ("resultTool" in handoff.verifiedBusinessFields && !handoff.cloudEgressBlocked) {
+                    val session = (context.applicationContext as PhoneAgentApplication).sessionController
+                    OutlinedButton(onClick = { session.resumeHandoff(msg.id) },
+                        modifier = Modifier.testTag("resume_handoff_" + target.appId)) {
+                        Text(if (context.resources.configuration.locales[0].language == "zh") "读取结果并继续" else "Read result and continue")
+                    }
+                }
             }
         }
 

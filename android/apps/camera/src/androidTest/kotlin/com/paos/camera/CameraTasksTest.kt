@@ -72,6 +72,13 @@ class CameraTasksTest {
                 store.claim { true }
                 store.transition(failed, Phase.FAILED)
                 assertEquals(JsonPrimitive("FAILED"), store.result(failed, owner)["status"])
+                val visionArgs = buildJsonObject { put("goal","READ"); put("intent","private") }
+                val vision = request("read").copy(toolName = "camera.prepare_vision", arguments = visionArgs,
+                    canonicalArgsHash = CanonicalJson.sha256Hex(visionArgs))
+                val readId = store.write(vision, "instance").id()
+                assertEquals(readId, store.write(vision, "instance").id())
+                assertTrue(runCatching { store.write(analyze("wrong", readId), "instance") }.isFailure)
+                assertTrue(runCatching { store.result(readId, owner) }.isFailure)
                 val expired = store.write(request("expiry")).id()
                 store.write(analyze("late", expired), "instance")
                 store.claim(expired) { true }
@@ -81,6 +88,9 @@ class CameraTasksTest {
                 assertNull(store.advance(verifying, CommandStatus.APPLIED, "s2"))
                 assertEquals("EXPIRED", store.status(expired))
                 assertNull(store.next())
+                val visionExpired = store.visionResult(readId, owner)
+                assertEquals(JsonPrimitive("EXPIRED"), visionExpired["status"])
+                assertFalse("answer" in visionExpired || "intent" in visionExpired)
                 assertEquals(JsonPrimitive("EXPIRED"), store.result(expired, owner)["status"])
             }
         } finally {

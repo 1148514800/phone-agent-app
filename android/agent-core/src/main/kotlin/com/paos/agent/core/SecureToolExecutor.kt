@@ -209,7 +209,8 @@ data class SecureToolExecutionRequest(
     val isRequestAlive: () -> Boolean = { true },
     val onStateChanged: ((SecureExecutionPhase, String) -> Unit)? = null,
     /** Phase 3.9.1 P1-01 & P1-05: Optional autonomous task operation-ledger & logical idempotency binding. */
-    val autonomousContext: AutonomousOperationContext? = null
+    val autonomousContext: AutonomousOperationContext? = null,
+    val requireExplicitApproval: Boolean = false
 ) {
     companion object {
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 60_000L
@@ -986,6 +987,7 @@ class SecureToolExecutor(
                 },
                 callerSummary = request.caller.displaySummary,
                 callerNamespace = request.caller.callerNamespace,
+                requireExplicitApproval = request.requireExplicitApproval,
                 isAdditionalDuplicateWarning = needsExplicitDuplicateConfirmation
             )
             // Launch approval in a child Job so targeted device/tool revocation cancels ONLY the approval wait,

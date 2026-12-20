@@ -68,6 +68,19 @@ class MainActivity : AppCompatActivity() {
                 val controller = app.cameraController
                 val uiState by controller.uiState.collectAsState()
                 val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(uiState.vision != null) {
+                    val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+                    if (uiState.vision != null) window.addFlags(secure)
+                    onDispose { window.clearFlags(secure) }
+                }
+                DisposableEffect(controller, uiState.vision != null, uiState.taskId) {
+                    val observer = object : android.database.ContentObserver(android.os.Handler(mainLooper)) {
+                        override fun onChange(selfChange: Boolean) = controller.validateActiveVision()
+                    }
+                    val watch = uiState.vision != null && uiState.taskId != null
+                    if (watch) contentResolver.registerContentObserver(Uri.parse("content://com.paos.phoneagent.grants"), false, observer)
+                    onDispose { if (watch) contentResolver.unregisterContentObserver(observer) }
+                }
 
                 var showDiagnostics by rememberSaveable { mutableStateOf(false) }
                 var showAiSettings by rememberSaveable { mutableStateOf(false) }
@@ -226,6 +239,11 @@ class MainActivity : AppCompatActivity() {
                             controller.clearStatusBanner()
                         },
                         onAiIntentChange = controller::updateAiUserIntent,
+                        onVisionMode = controller::setVisionGoal,
+                        onReturnToAssistant = {
+                            if (callingPackage == "com.paos.phoneagent") finish()
+                            else packageManager.getLaunchIntentForPackage("com.paos.phoneagent")?.let { startActivity(it) }
+                        },
                         onStartAiAnalysis = controller::startAiSceneAnalysis,
                         onCancelAiAnalysis = controller::cancelAiSceneAnalysis,
                         onCancelTask = controller::cancelCurrentTask,

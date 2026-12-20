@@ -48,7 +48,7 @@ class SharedUiInteractionCoordinator(
     override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
         val isLocalAgent = request.callerNamespace == "local:agent" ||
             request.callerNamespace.startsWith("local:agent:")
-        if (isLocalAgent && request.trustRef.isLocalBinderTransport && !request.isAdditionalDuplicateWarning) {
+        if (isLocalAgent && request.trustRef.isLocalBinderTransport && !request.isAdditionalDuplicateWarning && !request.requireExplicitApproval) {
             when (authorityLevelProvider()) {
                 ExecutionAuthorityLevel.FULL_AUTONOMOUS -> {
                     val identity = AutonomousGrantLedger.parseIdentity(request.trustRef.grantScopeKey)
