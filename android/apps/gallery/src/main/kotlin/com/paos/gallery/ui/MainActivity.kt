@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 var showSettings by rememberSaveable { mutableStateOf(false) }
+                var showSemanticIndex by rememberSaveable { mutableStateOf(false) }
                 var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
                 var selectedLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
 
@@ -87,7 +88,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val systemPhotoPickerLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 20)
+                    contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
                 ) { uris ->
                     if (uris.isNotEmpty()) {
                         uris.forEach { uri ->
@@ -141,19 +142,26 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                // 0.1 Audit Fix: Strictly bind cloud analysis to ON_START / ON_STOP foreground lifecycle!
                 DisposableEffect(lifecycleOwner, controller) {
                     val observer = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_START) {
-                            val handoffKey = "com.paos.taskId"
-                            val trustedCaller = callingPackage == "com.paos.phoneagent" &&
-                                packageManager.checkSignatures(packageName, "com.paos.phoneagent") ==
-                                PackageManager.SIGNATURE_MATCH
-                            val requestedTaskId = if (intent.hasExtra(handoffKey) && trustedCaller) {
-                                intent.getStringExtra(handoffKey)
-                            } else {
-                                null
+                        when (event) {
+                            Lifecycle.Event.ON_START -> {
+                                val handoffKey = "com.paos.taskId"
+                                val trustedCaller = callingPackage == "com.paos.phoneagent" &&
+                                    packageManager.checkSignatures(packageName, "com.paos.phoneagent") ==
+                                    PackageManager.SIGNATURE_MATCH
+                                val requestedTaskId = if (intent.hasExtra(handoffKey) && trustedCaller) {
+                                    intent.getStringExtra(handoffKey)
+                                } else {
+                                    null
+                                }
+                                controller.onForegroundStarted(requestedTaskId)
                             }
-                            controller.onForegroundStarted(requestedTaskId)
+                            Lifecycle.Event.ON_STOP -> {
+                                controller.onForegroundStopped()
+                            }
+                            else -> Unit
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
@@ -181,6 +189,30 @@ class MainActivity : AppCompatActivity() {
                             onClearKey = {
                                 controller.clearApiKey().onSuccess {
                                     Toast.makeText(this@MainActivity, getString(R.string.settings_cleared), Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                    }
+                    showSemanticIndex -> {
+                        SemanticIndexScreen(
+                            state = uiState,
+                            onBack = { showSemanticIndex = false },
+                            onToggleConsent = { controller.setLocalSemanticIndexEnabled(it) },
+                            onDownloadModel = { controller.downloadSemanticModel() },
+                            onCancelDownload = { controller.cancelSemanticModelDownload() },
+                            onDeleteModel = { controller.deleteSemanticModel() },
+                            onIndexAll = { controller.startIndexAllAccessible(forceRebuild = false) },
+                            onRebuildAll = { controller.startIndexAllAccessible(forceRebuild = true) },
+                            onPause = { controller.pauseIndexing() },
+                            onResume = { controller.resumeIndexing() },
+                            onCancelIndexing = { controller.cancelIndexing() },
+                            onClearIndex = {
+                                controller.clearAllSemanticIndex { count ->
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        getString(R.string.semantic_cleared_toast, count),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             }
                         )
@@ -216,11 +248,24 @@ class MainActivity : AppCompatActivity() {
                             state = uiState,
                             photoRepository = app.photoRepository,
                             onSearchChange = { controller.updateSearchQuery(it) },
-                            onPhotoClick = { controller.openPhoto(it) },
+                            onPhotoClick = { photo ->
+                                if (uiState.selectionMode) {
+                                    controller.togglePhotoSelection(photo.stableRef)
+                                } else {
+                                    controller.openPhoto(photo)
+                                }
+                            },
+                            onToggleSelectionMode = { controller.toggleSelectionMode() },
+                            onIndexSelected = {
+                                controller.startIndexSelectedPhotos()
+                                showSemanticIndex = true
+                            },
+                            onLoadMore = { controller.loadNextPage() },
                             onRequestPermission = launchPermissionRequest,
                             onPickWithSystemPicker = launchSystemPicker,
                             onOpenAppSettings = openAppSettings,
                             onRefresh = { controller.refreshPhotos() },
+                            onOpenSemanticIndex = { showSemanticIndex = true },
                             onOpenSettings = { showSettings = true },
                             onOpenLanguage = {
                                 selectedLanguage = AppLocaleManager.currentOption()

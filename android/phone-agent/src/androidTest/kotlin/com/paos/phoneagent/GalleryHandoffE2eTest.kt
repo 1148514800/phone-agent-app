@@ -82,6 +82,8 @@ class GalleryHandoffE2eTest {
             setOf(
                 "gallery.get_capabilities",
                 "gallery.get_status",
+                "gallery.get_index_status",
+                "gallery.search_photos",
                 "gallery.prepare_vision",
                 "gallery.get_vision_result",
                 "gallery.cancel_task"
@@ -100,7 +102,7 @@ class GalleryHandoffE2eTest {
         }
 
         try {
-            listOf("gallery.read", "gallery.write", "gallery.vision").forEach { grantIfMissing(galleryApp.identity, it) }
+            listOf("gallery.read", "gallery.write", "gallery.vision", "gallery.search").forEach { grantIfMissing(galleryApp.identity, it) }
             listOf("notes.read", "notes.write").forEach { grantIfMissing(notesApp.identity, it) }
 
             val baseExec = GatewayAgentToolExecutor(gateway)
@@ -132,6 +134,31 @@ class GalleryHandoffE2eTest {
             )
             assertEquals(ToolExecutionStatus.SUCCESS, statusRes.status)
             assertNotNull(statusRes.output?.get("photoAccessLevel"))
+
+            // 1b. Real Binder IPC: gallery.get_index_status & gallery.search_photos (zero URI leak, readOnlyVisionOnly=true)
+            val idxStatusRes = baseExec.executeTool(
+                AgentToolCallRequest(
+                    trustRef = galleryTrust,
+                    aapToolName = "gallery.get_index_status",
+                    arguments = buildJsonObject {},
+                    idempotencyKey = null
+                )
+            )
+            assertEquals(ToolExecutionStatus.SUCCESS, idxStatusRes.status)
+            assertEquals("CPU", idxStatusRes.output?.get("hardwareAcceleration")?.jsonPrimitive?.content)
+            assertNotNull(idxStatusRes.output?.get("indexCoveragePercent"))
+
+            val searchRes = baseExec.executeTool(
+                AgentToolCallRequest(
+                    trustRef = galleryTrust,
+                    aapToolName = "gallery.search_photos",
+                    arguments = buildJsonObject { put("query", "找去年拍摄的雪山照片"); put("limit", 5) },
+                    idempotencyKey = null
+                )
+            )
+            assertEquals(ToolExecutionStatus.SUCCESS, searchRes.status)
+            assertTrue(searchRes.output?.get("readOnlyVisionOnly")?.jsonPrimitive?.boolean == true)
+            assertFalse("Search output must NEVER leak content:// URIs", searchRes.output.toString().contains("content://"))
 
             // 2. Real Binder IPC: prepare_vision -> WAITING_HANDOFF -> encrypted Room checkpoint -> revoke -> blocked!
             var syntheticCompletedTaskId: String? = null

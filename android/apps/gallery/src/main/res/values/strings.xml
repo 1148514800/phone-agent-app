@@ -1,10 +1,12 @@
 <resources>
     <string name="app_name">PAOS AI Gallery</string>
-    <string name="gallery_subtitle_count">%1$d photos · %2$d analyzed</string>
-    <string name="gallery_menu_search">Search analyzed photos</string>
+    <string name="gallery_subtitle_count">%1$d photos · %2$d indexed · %3$d analyzed</string>
+    <string name="gallery_menu_search">Natural language search</string>
+    <string name="gallery_menu_semantic_index">Semantic Index</string>
     <string name="gallery_menu_settings">Model settings</string>
     <string name="gallery_menu_language">Language</string>
     <string name="gallery_menu_more">More</string>
+    <string name="gallery_menu_select_photos">Select photos to index</string>
     <string name="gallery_menu_manage_access">Manage photo access</string>
     <string name="gallery_menu_pick_photos">Pick photos with System Picker</string>
     <string name="gallery_menu_clear_all_analyses">Clear all AI analysis records</string>
@@ -20,10 +22,18 @@
 
     <string name="gallery_empty_title">No accessible photos</string>
     <string name="gallery_empty_body">Add photos to your device or pick photos via the System Photo Picker.</string>
-    <string name="gallery_search_placeholder">Search analyzed descriptions, text, or tags…</string>
-    <string name="gallery_search_coverage">Search covers %1$d analyzed photo(s) out of %2$d accessible (%3$d unanalyzed not indexed).</string>
-    <string name="gallery_search_no_results">No analyzed photos match "%1$s".</string>
+    <string name="gallery_load_more">Load more photos (%1$d / %2$d loaded)</string>
+    <string name="gallery_load_error">Photo query failed: %1$s (existing analysis &amp; index records preserved).</string>
+
+    <string name="gallery_search_placeholder">Try "snow mountain last year" or "whiteboard past month"…</string>
+    <string name="gallery_search_coverage_hybrid">Local semantic search: %1$d / %2$d indexed (%3$d unindexed NOT searched) · %4$dms</string>
+    <string name="gallery_search_coverage">Text fallback search: %1$d analyzed of %2$d accessible (%3$d unindexed/unanalyzed NOT searched).</string>
+    <string name="gallery_search_time_chip">Time filter: %1$s</string>
+    <string name="gallery_search_no_results">No indexed or analyzed photos match "%1$s".</string>
     <string name="gallery_badge_ai">AI</string>
+    <string name="gallery_badge_idx">IDX</string>
+    <string name="gallery_selection_title">%1$d selected</string>
+    <string name="gallery_selection_index_btn">Index Selected</string>
 
     <string name="handoff_banner_title">Phone Agent Vision Task</string>
     <string name="handoff_banner_select_hint">Select one photo below, then confirm upload to analyze for the assistant.</string>
@@ -82,7 +92,7 @@
     <string name="clear_all_dialog_body">Removes all local AI descriptions, OCR text, and tags stored by PAOS AI Gallery. Original photos are never touched.</string>
     <string name="clear_all_btn_confirm">Clear All</string>
 
-    <string name="settings_title">AI Model Settings</string>
+    <string name="settings_title">Cloud AI Model Settings</string>
     <string name="settings_privacy_note">PAOS AI Gallery uses its own independent AndroidKeyStore-encrypted API key and never reads keys from Phone Agent or AI Camera. Photos are uploaded ONLY after your explicit confirmation.</string>
     <string name="settings_base_url">API Base URL (HTTPS)</string>
     <string name="settings_model_name">Multimodal Model ID</string>
@@ -96,4 +106,25 @@
     <string name="settings_saved">Configuration saved.</string>
     <string name="settings_cleared">API key cleared.</string>
     <string name="status_cleared_records">Cleared %1$d AI analysis record(s).</string>
+
+    <string name="semantic_title">Local Semantic Index</string>
+    <string name="semantic_privacy_note">Semantic vectors are extracted and searched 100% locally on your phone (ONNX Runtime CPU). Zero photos or vectors are ever uploaded during local indexing or semantic search. No face recognition is used.</string>
+    <string name="semantic_consent_title">Allow Local Semantic Indexing</string>
+    <string name="semantic_consent_subtitle">Separate from photo access and cloud upload. Required before building or querying local vectors.</string>
+    <string name="semantic_model_section">Local Vision-Text Model</string>
+    <string name="semantic_model_meta">License: %1$s · Backend: %2$s · Storage: %3$s</string>
+    <string name="semantic_model_status">Status: %1$s</string>
+    <string name="semantic_btn_download">Download Model (~365 MB)</string>
+    <string name="semantic_btn_cancel_download">Cancel Download</string>
+    <string name="semantic_btn_delete_model">Delete Model</string>
+    <string name="semantic_coverage_section">Index Coverage</string>
+    <string name="semantic_coverage_detail">Indexed: %1$d / %2$d accessible (%3$d unindexed)</string>
+    <string name="semantic_progress_detail">State: %1$s · Processed %2$d / %3$d (new %4$d, skipped %5$d, failed %6$d) · Avg %7$dms/img</string>
+    <string name="semantic_btn_index_all">Index All Accessible</string>
+    <string name="semantic_btn_rebuild">Rebuild All</string>
+    <string name="semantic_btn_pause">Pause</string>
+    <string name="semantic_btn_resume">Resume</string>
+    <string name="semantic_btn_cancel">Cancel</string>
+    <string name="semantic_btn_clear_index">Clear Semantic Index</string>
+    <string name="semantic_cleared_toast">Cleared %1$d semantic index vector(s).</string>
 </resources>

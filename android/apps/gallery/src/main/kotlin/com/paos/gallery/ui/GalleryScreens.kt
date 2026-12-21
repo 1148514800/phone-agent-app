@@ -3,6 +3,7 @@ package com.paos.gallery.ui
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -34,14 +35,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -56,11 +61,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -98,6 +105,10 @@ import com.paos.gallery.model.GalleryVisionGoal
 import com.paos.gallery.model.PhotoAccessLevel
 import com.paos.gallery.model.PhotoAnalysisRecord
 import com.paos.gallery.model.PhotoItem
+import com.paos.gallery.model.PhotoSearchHit
+import com.paos.gallery.model.SearchExecutionMode
+import com.paos.gallery.model.SemanticIndexJobState
+import com.paos.gallery.model.SemanticModelStatus
 import com.paos.locale.EmptySheet
 import java.time.Instant
 import java.time.ZoneId
@@ -111,10 +122,14 @@ fun GalleryHomeScreen(
     photoRepository: PhotoSourceRepository,
     onSearchChange: (String) -> Unit,
     onPhotoClick: (PhotoItem) -> Unit,
+    onToggleSelectionMode: () -> Unit,
+    onIndexSelected: () -> Unit,
+    onLoadMore: () -> Unit,
     onRequestPermission: () -> Unit,
     onPickWithSystemPicker: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onRefresh: () -> Unit,
+    onOpenSemanticIndex: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLanguage: () -> Unit,
     onClearAllAnalyses: () -> Unit,
@@ -128,96 +143,135 @@ fun GalleryHomeScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = stringResource(
-                                R.string.gallery_subtitle_count,
-                                state.totalAccessibleCount,
-                                state.analyzedAccessibleCount
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("gallery_subtitle_count")
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = {
-                            if (showSearchBar && state.searchQuery.isNotEmpty()) {
-                                onSearchChange("")
-                            }
-                            showSearchBar = !showSearchBar
-                        },
-                        modifier = Modifier.testTag("btn_toggle_search")
-                    ) {
-                        Icon(Icons.Default.Search, contentDescription = stringResource(R.string.gallery_menu_search))
-                    }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("btn_open_settings")
-                    ) {
-                        Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.gallery_menu_settings))
-                    }
-                    Box {
-                        IconButton(
-                            onClick = { showMenu = true },
-                            modifier = Modifier.testTag("btn_more_menu")
+            if (state.selectionMode) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = onToggleSelectionMode) {
+                            Icon(Icons.Default.Close, contentDescription = null)
+                        }
+                    },
+                    title = {
+                        Text(stringResource(R.string.gallery_selection_title, state.multiSelectedRefs.size))
+                    },
+                    actions = {
+                        Button(
+                            enabled = state.multiSelectedRefs.isNotEmpty(),
+                            onClick = onIndexSelected,
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .testTag("btn_index_selected")
                         ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.gallery_menu_more))
-                        }
-                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.gallery_menu_pick_photos)) },
-                                leadingIcon = { Icon(Icons.Default.PhotoLibrary, null) },
-                                onClick = {
-                                    showMenu = false
-                                    onPickWithSystemPicker()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.gallery_menu_manage_access)) },
-                                onClick = {
-                                    showMenu = false
-                                    onRequestPermission()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.gallery_menu_refresh)) },
-                                leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                                onClick = {
-                                    showMenu = false
-                                    onRefresh()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.gallery_menu_language)) },
-                                leadingIcon = { Icon(Icons.Default.Language, null) },
-                                onClick = {
-                                    showMenu = false
-                                    onOpenLanguage()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.gallery_menu_clear_all_analyses)) },
-                                leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
-                                onClick = {
-                                    showMenu = false
-                                    showClearAllDialog = true
-                                }
-                            )
+                            Text(stringResource(R.string.gallery_selection_index_btn))
                         }
                     }
-                }
-            )
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.gallery_subtitle_count,
+                                    state.totalAccessibleCount,
+                                    state.indexedAccessibleCount,
+                                    state.analyzedAccessibleCount
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("gallery_subtitle_count")
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                if (showSearchBar && state.searchQuery.isNotEmpty()) {
+                                    onSearchChange("")
+                                }
+                                showSearchBar = !showSearchBar
+                            },
+                            modifier = Modifier.testTag("btn_toggle_search")
+                        ) {
+                            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.gallery_menu_search))
+                        }
+                        IconButton(
+                            onClick = onOpenSemanticIndex,
+                            modifier = Modifier.testTag("btn_open_semantic_index")
+                        ) {
+                            Icon(Icons.Default.Hub, contentDescription = stringResource(R.string.gallery_menu_semantic_index))
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("btn_open_settings")
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.gallery_menu_settings))
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showMenu = true },
+                                modifier = Modifier.testTag("btn_more_menu")
+                            ) {
+                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.gallery_menu_more))
+                            }
+                            DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.gallery_menu_select_photos)) },
+                                    leadingIcon = { Icon(Icons.Default.SelectAll, null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onToggleSelectionMode()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.gallery_menu_pick_photos)) },
+                                    leadingIcon = { Icon(Icons.Default.PhotoLibrary, null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onPickWithSystemPicker()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.gallery_menu_manage_access)) },
+                                    onClick = {
+                                        showMenu = false
+                                        onRequestPermission()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.gallery_menu_refresh)) },
+                                    leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onRefresh()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.gallery_menu_language)) },
+                                    leadingIcon = { Icon(Icons.Default.Language, null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onOpenLanguage()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.gallery_menu_clear_all_analyses)) },
+                                    leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
+                                    onClick = {
+                                        showMenu = false
+                                        showClearAllDialog = true
+                                    }
+                                )
+                            }
+                        }
+                    }
+                )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -225,7 +279,6 @@ fun GalleryHomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Active or pending AAP handoff banner
             if (state.activeTask != null) {
                 HandoffTaskBanner(
                     task = state.activeTask,
@@ -244,7 +297,59 @@ fun GalleryHomeScreen(
                 )
             }
 
-            // Search bar + honest coverage disclosure
+            // Live non-blocking indexing progress strip when indexing in foreground
+            if (state.indexProgress.jobState == SemanticIndexJobState.INDEXING ||
+                state.indexProgress.jobState == SemanticIndexJobState.PAUSED
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenSemanticIndex)
+                        .testTag("banner_indexing_progress")
+                ) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        val p = state.indexProgress
+                        val ratio = if (p.totalInJob > 0) p.processedInJob.toFloat() / p.totalInJob.toFloat() else 0f
+                        Text(
+                            text = stringResource(
+                                R.string.semantic_progress_detail,
+                                p.jobState.name,
+                                p.processedInJob,
+                                p.totalInJob,
+                                p.newlyIndexedInJob,
+                                p.skippedAlreadyIndexed,
+                                p.failedInJob,
+                                p.avgEncodeMs
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(progress = { ratio.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+
+            if (!state.loadError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .testTag("banner_load_error")
+                ) {
+                    Text(
+                        text = stringResource(R.string.gallery_load_error, state.loadError),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            // Natural language search bar + honest coverage & parsed time chip
             if (showSearchBar || state.searchQuery.isNotEmpty()) {
                 Column(
                     modifier = Modifier
@@ -262,20 +367,43 @@ fun GalleryHomeScreen(
                         placeholder = { Text(stringResource(R.string.gallery_search_placeholder)) },
                         leadingIcon = { Icon(Icons.Default.Search, null) },
                         trailingIcon = {
-                            if (state.searchQuery.isNotEmpty()) {
+                            if (state.isSearching) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else if (state.searchQuery.isNotEmpty()) {
                                 IconButton(onClick = { onSearchChange("") }) {
                                     Icon(Icons.Default.Clear, contentDescription = null)
                                 }
                             }
                         }
                     )
-                    Text(
-                        text = stringResource(
+                    val resp = state.lastSearchResponse
+                    if (resp?.parsedQuery?.timeRange != null) {
+                        AssistChip(
+                            onClick = {},
+                            label = {
+                                Text(stringResource(R.string.gallery_search_time_chip, resp.parsedQuery.timeRange.label))
+                            },
+                            modifier = Modifier.testTag("chip_search_time_range")
+                        )
+                    }
+                    val coverageText = if (resp != null && resp.mode == SearchExecutionMode.HYBRID_SEMANTIC) {
+                        stringResource(
+                            R.string.gallery_search_coverage_hybrid,
+                            resp.indexedAccessiblePhotos,
+                            resp.totalAccessiblePhotos,
+                            resp.unindexedAccessiblePhotos,
+                            resp.searchLatencyMs
+                        )
+                    } else {
+                        stringResource(
                             R.string.gallery_search_coverage,
                             state.analyzedAccessibleCount,
                             state.totalAccessibleCount,
-                            state.unanalyzedAccessibleCount
-                        ),
+                            maxOf(state.unanalyzedAccessibleCount, state.unindexedAccessibleCount)
+                        )
+                    }
+                    Text(
+                        text = coverageText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("text_search_coverage")
@@ -283,7 +411,6 @@ fun GalleryHomeScreen(
                 }
             }
 
-            // Partial access disclosure banner (Android 14+ selected photos)
             if (state.accessLevel == PhotoAccessLevel.PARTIAL_ACCESS) {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -314,14 +441,14 @@ fun GalleryHomeScreen(
             }
 
             when {
-                state.accessLevel == PhotoAccessLevel.DENIED && state.allPhotos.isEmpty() -> {
+                state.accessLevel == PhotoAccessLevel.DENIED && state.loadedPhotos.isEmpty() -> {
                     PermissionDeniedCard(
                         onGrant = onRequestPermission,
                         onPick = onPickWithSystemPicker,
                         onOpenSettings = onOpenAppSettings
                     )
                 }
-                state.allPhotos.isEmpty() -> {
+                state.loadedPhotos.isEmpty() -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -349,7 +476,7 @@ fun GalleryHomeScreen(
                         }
                     }
                 }
-                state.displayedPhotos.isEmpty() && state.searchQuery.isNotBlank() -> {
+                state.displayedPhotos.isEmpty() && state.searchQuery.isNotBlank() && !state.isSearching -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -395,12 +522,42 @@ fun GalleryHomeScreen(
                             ) { photo ->
                                 val rec = state.analysesByRef[photo.stableRef]
                                 val isAnalyzed = rec != null && rec.versionFingerprint == photo.versionFingerprint
+                                val isIndexed = photo.stableRef in state.indexedRefs
+                                val isMultiSelected = photo.stableRef in state.multiSelectedRefs
+                                val hit: PhotoSearchHit? = state.searchHitsByRef[photo.stableRef]
                                 PhotoThumbnailTile(
                                     photo = photo,
                                     isAnalyzed = isAnalyzed,
+                                    isIndexed = isIndexed,
+                                    isSelected = isMultiSelected,
+                                    searchScore = hit?.relevanceScore,
                                     photoRepository = photoRepository,
                                     onClick = { onPhotoClick(photo) }
                                 )
+                            }
+                        }
+                        if (state.hasMorePages && state.searchQuery.isBlank()) {
+                            item(key = "footer_load_more", span = { GridItemSpan(maxLineSpan) }) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    OutlinedButton(
+                                        enabled = !state.isLoadingNextPage,
+                                        onClick = onLoadMore,
+                                        modifier = Modifier.testTag("btn_load_more_photos")
+                                    ) {
+                                        Text(
+                                            stringResource(
+                                                R.string.gallery_load_more,
+                                                state.loadedPhotos.size,
+                                                state.totalAccessibleCount
+                                            )
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -430,6 +587,249 @@ fun GalleryHomeScreen(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SemanticIndexScreen(
+    state: GalleryUiState,
+    onBack: () -> Unit,
+    onToggleConsent: (Boolean) -> Unit,
+    onDownloadModel: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onDeleteModel: () -> Unit,
+    onIndexAll: () -> Unit,
+    onRebuildAll: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancelIndexing: () -> Unit,
+    onClearIndex: () -> Unit
+) {
+    val model = state.semanticModelInfo
+    val prog = state.indexProgress
+    val isRunning = prog.jobState == SemanticIndexJobState.INDEXING
+    val isPaused = prog.jobState == SemanticIndexJobState.PAUSED
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_semantic_back")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.viewer_back))
+                    }
+                },
+                title = { Text(stringResource(R.string.semantic_title)) }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Text(
+                    text = stringResource(R.string.semantic_privacy_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+
+            // Explicit separate consent switch
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.semantic_consent_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = stringResource(R.string.semantic_consent_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = state.localSemanticIndexEnabled,
+                        onCheckedChange = onToggleConsent,
+                        modifier = Modifier.testTag("switch_semantic_consent")
+                    )
+                }
+            }
+
+            // Local Vision-Text Model Card
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.semantic_model_section),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(text = model.displayName, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = stringResource(
+                            R.string.semantic_model_meta,
+                            model.license,
+                            model.hardwareAcceleration,
+                            formatBytes(model.storageBytes)
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(R.string.semantic_model_status, model.status.name),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("text_semantic_model_status")
+                    )
+                    if (model.status == SemanticModelStatus.DOWNLOADING) {
+                        LinearProgressIndicator(
+                            progress = { model.downloadProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (model.statusDetail.isNotBlank()) {
+                            Text(model.statusDetail, style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(onClick = onCancelDownload) {
+                            Text(stringResource(R.string.semantic_btn_cancel_download))
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (model.status != SemanticModelStatus.READY) {
+                                Button(
+                                    onClick = onDownloadModel,
+                                    modifier = Modifier.testTag("btn_download_semantic_model")
+                                ) {
+                                    Text(stringResource(R.string.semantic_btn_download))
+                                }
+                            }
+                            if (model.storageBytes > 0L) {
+                                OutlinedButton(
+                                    onClick = onDeleteModel,
+                                    modifier = Modifier.testTag("btn_delete_semantic_model")
+                                ) {
+                                    Text(stringResource(R.string.semantic_btn_delete_model))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Coverage & Index Controls Card
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.semantic_coverage_section),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    val coverageRatio = if (state.totalAccessibleCount > 0) {
+                        state.indexedAccessibleCount.toFloat() / state.totalAccessibleCount.toFloat()
+                    } else 0f
+                    LinearProgressIndicator(
+                        progress = { coverageRatio.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.semantic_coverage_detail,
+                            state.indexedAccessibleCount,
+                            state.totalAccessibleCount,
+                            state.unindexedAccessibleCount
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.testTag("text_semantic_coverage")
+                    )
+                    if (prog.jobState != SemanticIndexJobState.IDLE) {
+                        Text(
+                            text = stringResource(
+                                R.string.semantic_progress_detail,
+                                prog.jobState.name,
+                                prog.processedInJob,
+                                prog.totalInJob,
+                                prog.newlyIndexedInJob,
+                                prog.skippedAlreadyIndexed,
+                                prog.failedInJob,
+                                prog.avgEncodeMs
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("text_semantic_job_progress")
+                        )
+                    }
+                    if (!prog.lastError.isNullOrBlank()) {
+                        Text(
+                            text = prog.lastError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (isRunning) {
+                            Button(onClick = onPause, modifier = Modifier.testTag("btn_pause_index")) {
+                                Text(stringResource(R.string.semantic_btn_pause))
+                            }
+                            OutlinedButton(onClick = onCancelIndexing, modifier = Modifier.testTag("btn_cancel_index")) {
+                                Text(stringResource(R.string.semantic_btn_cancel))
+                            }
+                        } else if (isPaused) {
+                            Button(onClick = onResume, modifier = Modifier.testTag("btn_resume_index")) {
+                                Text(stringResource(R.string.semantic_btn_resume))
+                            }
+                            OutlinedButton(onClick = onCancelIndexing, modifier = Modifier.testTag("btn_cancel_index")) {
+                                Text(stringResource(R.string.semantic_btn_cancel))
+                            }
+                        } else {
+                            Button(
+                                enabled = state.localSemanticIndexEnabled && model.isReady && state.totalAccessibleCount > 0,
+                                onClick = onIndexAll,
+                                modifier = Modifier.testTag("btn_index_all")
+                            ) {
+                                Text(stringResource(R.string.semantic_btn_index_all))
+                            }
+                            OutlinedButton(
+                                enabled = state.localSemanticIndexEnabled && model.isReady && state.totalAccessibleCount > 0,
+                                onClick = onRebuildAll,
+                                modifier = Modifier.testTag("btn_rebuild_index")
+                            ) {
+                                Text(stringResource(R.string.semantic_btn_rebuild))
+                            }
+                        }
+                    }
+
+                    TextButton(
+                        enabled = !isRunning && !isPaused && state.indexedAccessibleCount > 0,
+                        onClick = onClearIndex,
+                        modifier = Modifier.testTag("btn_clear_semantic_index")
+                    ) {
+                        Text(stringResource(R.string.semantic_btn_clear_index))
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -549,6 +949,9 @@ private fun PermissionDeniedCard(
 private fun PhotoThumbnailTile(
     photo: PhotoItem,
     isAnalyzed: Boolean,
+    isIndexed: Boolean,
+    isSelected: Boolean,
+    searchScore: Float?,
     photoRepository: PhotoSourceRepository,
     onClick: () -> Unit
 ) {
@@ -562,6 +965,10 @@ private fun PhotoThumbnailTile(
             .aspectRatio(1f)
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .then(
+                if (isSelected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
+                else Modifier
+            )
             .clickable(onClick = onClick)
             .testTag("photo_tile_${photo.stableRef}")
     ) {
@@ -583,20 +990,65 @@ private fun PhotoThumbnailTile(
                     .align(Alignment.Center)
             )
         }
-        if (isAnalyzed) {
+        if (isSelected) {
+            Icon(
+                imageVector = Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(5.dp)
+                    .size(22.dp)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (isIndexed) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.testTag("badge_idx_${photo.stableRef}")
+                ) {
+                    Text(
+                        text = stringResource(R.string.gallery_badge_idx),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            if (isAnalyzed) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.90f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.testTag("badge_ai_${photo.stableRef}")
+                ) {
+                    Text(
+                        text = stringResource(R.string.gallery_badge_ai),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
+        if (searchScore != null && searchScore > 0f) {
             Surface(
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.90f),
+                color = Color.Black.copy(alpha = 0.65f),
                 shape = RoundedCornerShape(6.dp),
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.BottomStart)
                     .padding(5.dp)
-                    .testTag("badge_ai_${photo.stableRef}")
             ) {
                 Text(
-                    text = stringResource(R.string.gallery_badge_ai),
+                    text = String.format(Locale.US, "%.2f", searchScore),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                 )
             }
         }
@@ -665,7 +1117,6 @@ fun PhotoDetailViewerScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Zoomable full-width preview canvas
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -728,7 +1179,6 @@ fun PhotoDetailViewerScreen(
                 )
             }
 
-            // Action row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -815,7 +1265,6 @@ fun PhotoDetailViewerScreen(
                 }
             }
 
-            // AI Analysis Results Section
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 modifier = Modifier
@@ -841,10 +1290,7 @@ fun PhotoDetailViewerScreen(
                         )
                     } else {
                         if (analysis.description.isNotBlank()) {
-                            Text(
-                                text = analysis.description,
-                                style = MaterialTheme.typography.bodyLarge
-                            )
+                            Text(text = analysis.description, style = MaterialTheme.typography.bodyLarge)
                         }
                         if (analysis.scene.isNotBlank()) {
                             LabeledDetail(stringResource(R.string.analysis_scene_label), analysis.scene)
@@ -1226,10 +1672,7 @@ private fun LabeledDetail(label: String, value: String) {
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium
-        )
+        Text(text = value, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -1251,9 +1694,9 @@ private fun formatTimestamp(epochMs: Long): String {
 }
 
 private fun formatBytes(bytes: Long): String {
-    if (bytes <= 0L) return "—"
+    if (bytes <= 0L) return "0 B"
     return when {
-        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
         bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
         else -> "$bytes B"
     }

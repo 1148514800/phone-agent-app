@@ -1846,6 +1846,19 @@ class AgentRuntime(
                                             ephemeralSensitiveOutputs.keys.removeAll { it.startsWith("$vTaskId|") }
                                             ephemeralSensitiveOutputs["$vTaskId|${newSource.sourceId}|v${newSource.version}"] = toolMessageContent
                                         }
+                                    } else if (payload["readOnlyVisionOnly"]?.jsonPrimitive?.booleanOrNull == true) {
+                                        consumedVisionSources.add(
+                                            VisionSourceRef(
+                                                handoffTaskId = "ro-${toolCall.id}",
+                                                sourceId = "ro-${tool.aapToolName}",
+                                                version = 1,
+                                                appId = tool.trustRef.appId,
+                                                targetGrantScopeKey = tool.trustRef.grantScopeKey,
+                                                resultTool = tool.aapToolName,
+                                                stepId = executionPolicy.autonomousStepBinding?.stepId ?: "fast",
+                                                readOnlyEvidenceOnly = true
+                                            )
+                                        )
                                     }
                                 }
                             }

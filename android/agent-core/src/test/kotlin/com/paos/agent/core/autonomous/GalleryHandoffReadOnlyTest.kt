@@ -286,4 +286,127 @@ class GalleryHandoffReadOnlyTest {
         val decisionWithout = router.routeInitial("帮我分析相册里之前拍摄的会议照片", withoutGallery)
         assertFalse("paos.gallery" in decisionWithout.matchedAppIds)
     }
+
+    @Test
+    fun gallerySearchPhotosMarksReadOnlyEvidenceAndBlocksDownstreamWritesWhileAllowingGuidedHandoff(): Unit = runBlocking {
+        val searchTool = AgentCallableTool(
+            trustRef = galleryTrust,
+            aapToolName = "gallery.search_photos",
+            description = "自然语言搜索本地已索引照片",
+            inputSchema = objSchema(listOf("query"), listOf("query", "startDate", "endDate")),
+            outputSchema = anyObjectSchema,
+            requiredPermissions = listOf("gallery.read", "gallery.search"),
+            sideEffect = SideEffect.READ_ONLY,
+            idempotencyRequired = false,
+            outputDataClassification = DataClassification.SENSITIVE
+        )
+        val allTools = galleryAndNotesTools() + searchTool
+        val createdNotes = CopyOnWriteArrayList<JsonObject>()
+        val preparedOpaqueIds = CopyOnWriteArrayList<String>()
+        val egressScopes = CopyOnWriteArrayList<CloudEgressDataScope>()
+
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = allTools
+            override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef) = "gen-${trustRef.appId}-1"
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult = when (request.aapToolName) {
+                "gallery.search_photos" -> AgentToolCallResult(
+                    ToolExecutionStatus.SUCCESS,
+                    buildJsonObject {
+                        put("searchMode", "HYBRID_SEMANTIC")
+                        put("readOnlyVisionOnly", true)
+                        put("totalAccessiblePhotos", 120)
+                        put("indexedPhotos", 100)
+                        put("unindexedPhotos", 20)
+                        put("partialCoverageWarning", "Searched 100 indexed of 120 accessible; 20 unindexed.")
+                        put("searchLatencyMs", 4)
+                        put("candidates", buildJsonArray {
+                            add(buildJsonObject {
+                                put("opaquePhotoId", "ph_0123456789abcdef0123")
+                                put("dateTaken", "2025-07-15T10:00:00+08:00")
+                                put("width", 3840)
+                                put("height", 2160)
+                                put("relevanceScore", 0.24)
+                                put("isSemanticallyIndexed", true)
+                                put("isCloudAnalyzed", false)
+                                put("matchReasons", buildJsonArray { add(JsonPrimitive("semantic:0.24")) })
+                            })
+                        })
+                    }
+                )
+                "gallery.prepare_vision" -> {
+                    preparedOpaqueIds.add(request.arguments["opaquePhotoId"]?.jsonPrimitive?.content.orEmpty())
+                    AgentToolCallResult(
+                        ToolExecutionStatus.SUCCESS,
+                        buildJsonObject {
+                            put("taskId", "22222222-3333-4444-8555-666666666666")
+                            put("status", "PENDING_HANDOFF")
+                            put("expiresAtMs", System.currentTimeMillis() + 1_800_000L)
+                            put("resultTool", "gallery.get_vision_result")
+                        }
+                    )
+                }
+                "notes.create" -> {
+                    createdNotes.add(request.arguments)
+                    AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("noteId", "n-blocked") })
+                }
+                else -> error("Unexpected tool ${request.aapToolName}")
+            }
+        }
+
+        val secure = SecureToolExecutor(
+            toolExecutor = executor,
+            approvalGate = object : ApprovalGate {
+                override suspend fun requestApproval(request: ApprovalRequest) = request.approve()
+            },
+            pendingWriteJournal = InMemoryPendingWriteJournal()
+        )
+        val runtime = AgentRuntime(
+            secureExecutor = secure,
+            cloudEgressStore = InMemoryCloudEgressStore(),
+            cloudEgressPrompt = object : CloudEgressPrompt {
+                override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
+                    egressScopes.add(request.dataScope)
+                    return CloudEgressPromptDecision.ALLOW_ONCE
+                }
+            }
+        )
+
+        val turns = ArrayDeque<(ModelRequest) -> ModelResult>()
+        turns.addLast { req ->
+            val alias = req.tools.first { it.name.contains("search_photos") }.name
+            ModelResult.Success("", listOf(ToolCallSpec("s-1", alias, """{"query":"去年拍摄的雪山照片"}""")))
+        }
+        // Improper downstream write attempt after search_photos MUST be blocked generically!
+        turns.addLast { req ->
+            val alias = req.tools.first { it.name.contains("notes") && it.name.contains("create") }.name
+            ModelResult.Success("", listOf(ToolCallSpec("s-2", alias, """{"title":"Auto","content":"Blocked"}""")))
+        }
+        // Guided handoff prepare_vision MUST still be allowed!
+        turns.addLast { req ->
+            val fb = req.messages.lastOrNull { it.toolCallId == "s-2" }?.content.orEmpty()
+            assertTrue(fb.contains("READ_ONLY_VISION_SOURCE_WRITES_DISABLED"))
+            val alias = req.tools.first { it.name.contains("prepare_vision") }.name
+            ModelResult.Success(
+                "",
+                listOf(ToolCallSpec("s-3", alias, """{"intent":"分析雪山照片细节","goal":"DESCRIBE"}"""))
+            )
+        }
+
+        val provider = object : ModelProvider {
+            override val providerName = "MockCloud"
+            override val modelId = "mock-02"
+            override val providerFingerprint = "fp-gallery-02"
+            override val endpointHost = "mock.local"
+            override val capabilities = ModelCapabilities(ModelProviderKind.CLOUD, false, ToolCallingSupport.NATIVE, 32768, 1024, true)
+            override suspend fun complete(request: ModelRequest): ModelResult = turns.removeFirst()(request)
+            override suspend fun testConnection() = ConnectionTestReport(true, true, true, "OK")
+        }
+
+        val res = runtime.executeRun("找去年拍摄的雪山照片并帮我看看细节", emptyList(), provider)
+        assertEquals(RunState.WAITING_HANDOFF, res.finalState)
+        assertTrue(CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY in egressScopes)
+        assertTrue("notes.create must be blocked after gallery.search_photos", createdNotes.isEmpty())
+        assertTrue(res.toolRecords.any { it.aapToolName == "notes.create" && it.status == "DENIED_READ_ONLY_VISION_SOURCE" })
+        assertEquals("22222222-3333-4444-8555-666666666666", res.pendingHandoff?.handoffTaskId)
+    }
 }

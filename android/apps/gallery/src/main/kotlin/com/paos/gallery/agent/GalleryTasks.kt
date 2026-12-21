@@ -10,6 +10,7 @@ import com.paos.gallery.data.GalleryReceiptEntity
 import com.paos.gallery.data.GalleryTaskPhase
 import com.paos.gallery.data.GalleryVisionTaskEntity
 import com.paos.gallery.model.GalleryVisionGoal
+import com.paos.gallery.model.PhotoAccessCheckResult
 import com.paos.gallery.model.PhotoItem
 import com.paos.protocol.AapCodec
 import com.paos.protocol.AapErrorType
@@ -24,20 +25,25 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
 /**
- * Transactional AAP vision-task store for PAOS AI Gallery 0.1.
+ * Transactional AAP vision-task store for PAOS AI Gallery 0.2.
  *
- * Security invariants:
+ * Security & 0.1-audit-fix invariants:
  * - Every write tool enforces strict `(owner, tool, idempotencyKey)` idempotency & `IDEMPOTENCY_CONFLICT`.
  * - Live grant verification queries Phone Agent's signature-verified `GrantCheckProvider` (`gallery.write` + `gallery.vision`).
- * - Revoking `gallery.vision` OR deleting/modifying/revoking the backing photo immediately invalidates completed results.
- * - Tasks expire automatically after 30 minutes and wipe intent/result payloads on cancellation or expiry.
+ * - Tri-state live photo verification on `visionResult`:
+ *   - `ACCESSIBLE_MATCH` -> return sensitive result
+ *   - `DELETED_OR_REVOKED` -> cancel & wipe result immediately
+ *   - `QUERY_FAILED` -> fail closed (`APP_UNAVAILABLE`) WITHOUT falsely deleting stored analyses or tasks!
+ * - Optional `targetOpaquePhotoId` lets Phone Agent guide the user to a search hit without exposing URIs or auto-uploading.
  */
 class GalleryTasks(
     context: Context,
     private val db: GalleryDatabase,
     private val clock: () -> Long = System::currentTimeMillis,
     private val grantCheckerOverride: ((instance: String, issued: Long, permission: String) -> Boolean)? = null,
-    private val photoAccessValidator: suspend (stableRef: String, versionFingerprint: String) -> Boolean = { _, _ -> true }
+    private val photoAccessValidator: suspend (stableRef: String, versionFingerprint: String) -> PhotoAccessCheckResult = { _, _ ->
+        PhotoAccessCheckResult.ACCESSIBLE_MATCH
+    }
 ) {
     private val app = context.applicationContext
     private val dao = db.galleryDao()
@@ -45,7 +51,7 @@ class GalleryTasks(
     @Volatile
     var onTaskChanged: () -> Unit = {}
 
-    private fun checkGrant(instance: String, issued: Long, permission: String): Boolean {
+    fun checkLiveGrant(instance: String, issued: Long, permission: String): Boolean {
         grantCheckerOverride?.let { return it(instance, issued, permission) }
         return runCatching {
             val provider = app.packageManager.resolveContentProvider("com.paos.phoneagent.grants", 0)
@@ -68,8 +74,8 @@ class GalleryTasks(
         }.getOrDefault(false)
     }
 
-    private fun visionGranted(task: GalleryVisionTaskEntity): Boolean =
-        task.instance.isNotBlank() && checkGrant(task.instance, task.issued, "gallery.vision")
+    fun isVisionGranted(task: GalleryVisionTaskEntity): Boolean =
+        task.instance.isNotBlank() && checkLiveGrant(task.instance, task.issued, "gallery.vision")
 
     private suspend fun <T> transaction(block: suspend () -> T): T = db.withTransaction {
         dao.expireTasks(clock())
@@ -82,7 +88,7 @@ class GalleryTasks(
 
     suspend fun nextActiveTask(): GalleryVisionTaskEntity? = transaction {
         val candidate = dao.firstActiveTask() ?: return@transaction null
-        if (!visionGranted(candidate)) {
+        if (!isVisionGranted(candidate)) {
             dao.updateTask(
                 candidate.copy(
                     phase = GalleryTaskPhase.CANCELLED,
@@ -124,6 +130,7 @@ class GalleryTasks(
                     val goal = runCatching { GalleryVisionGoal.valueOf(rawGoal) }.getOrElse {
                         throw AapException(AapErrorType.INVALID_ARGUMENTS, "Unsupported vision goal: $rawGoal")
                     }
+                    val targetOpaque = ctx.arguments["opaquePhotoId"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
                     if (instance.isBlank()) {
                         throw AapException(AapErrorType.INVALID_ARGUMENTS, "Missing app instance generation")
                     }
@@ -136,7 +143,8 @@ class GalleryTasks(
                         expires = now + TASK_TTL_MS,
                         phase = GalleryTaskPhase.PENDING_HANDOFF,
                         instance = instance,
-                        issued = now
+                        issued = now,
+                        targetOpaquePhotoId = targetOpaque
                     )
                     dao.insertTask(task)
                     JsonObject(task.receipt() + ("resultTool" to JsonPrimitive("gallery.get_vision_result")))
@@ -182,7 +190,7 @@ class GalleryTasks(
     suspend fun claim(id: String? = null): GalleryVisionTaskEntity? = transaction {
         val target = (if (id.isNullOrBlank()) dao.firstActiveTask() else dao.getTask(id)) ?: return@transaction null
         if (target.phase in terminalExceptReanalyzable) return@transaction null
-        if (!visionGranted(target)) {
+        if (!isVisionGranted(target)) {
             dao.updateTask(
                 target.copy(
                     phase = GalleryTaskPhase.CANCELLED,
@@ -195,18 +203,18 @@ class GalleryTasks(
             )
             return@transaction null
         }
-        val next = if (target.phase == GalleryTaskPhase.PENDING_HANDOFF) {
+        if (target.phase == GalleryTaskPhase.PENDING_HANDOFF) {
             target.copy(phase = GalleryTaskPhase.WAITING_SELECTION).also { dao.updateTask(it) }
         } else {
             target
         }
-        next
     }
 
     suspend fun beginVision(id: String, token: String): Boolean = transaction {
         val task = dao.getTask(id) ?: return@transaction false
         if (task.phase !in setOf(GalleryTaskPhase.WAITING_SELECTION, GalleryTaskPhase.COMPLETED, GalleryTaskPhase.ANALYZING) ||
-            !visionGranted(task)
+            !isVisionGranted(task) ||
+            clock() >= task.expires
         ) {
             return@transaction false
         }
@@ -214,11 +222,25 @@ class GalleryTasks(
         true
     }
 
+    suspend fun abortVisionAttempt(id: String, token: String) = transaction {
+        val task = dao.getTask(id) ?: return@transaction
+        if (task.phase == GalleryTaskPhase.ANALYZING && task.attempt == token) {
+            dao.updateTask(
+                task.copy(
+                    phase = GalleryTaskPhase.WAITING_SELECTION,
+                    resultJson = null,
+                    attempt = null
+                )
+            )
+        }
+    }
+
     suspend fun validVision(id: String, token: String? = null): Boolean = transaction {
         val task = dao.getTask(id) ?: return@transaction false
         task.phase in setOf(GalleryTaskPhase.WAITING_SELECTION, GalleryTaskPhase.ANALYZING, GalleryTaskPhase.COMPLETED) &&
             (token == null || task.attempt == token) &&
-            visionGranted(task)
+            clock() < task.expires &&
+            isVisionGranted(task)
     }
 
     suspend fun finishVision(
@@ -230,7 +252,7 @@ class GalleryTasks(
     ): Boolean = transaction {
         val task = dao.getTask(id) ?: return@transaction false
         if (task.phase != GalleryTaskPhase.ANALYZING || task.attempt != token) return@transaction false
-        val saved = value != null && visionGranted(task) && stillCurrent() && clock() < task.expires
+        val saved = value != null && isVisionGranted(task) && stillCurrent() && clock() < task.expires
         val updated = if (saved) {
             task.copy(
                 phase = GalleryTaskPhase.COMPLETED,
@@ -270,10 +292,14 @@ class GalleryTasks(
         onTaskChanged()
     }
 
+    /**
+     * Re-verifies task ownership, expiry, live Phone Agent grant, AND live photo access/version
+     * right before returning sensitive vision results.
+     */
     suspend fun visionResult(id: String, owner: String): JsonObject {
         val initial = transaction {
             val task = owned(id, owner)
-            if (task.phase !in setOf(GalleryTaskPhase.CANCELLED, GalleryTaskPhase.EXPIRED) && !visionGranted(task)) {
+            if (task.phase !in setOf(GalleryTaskPhase.CANCELLED, GalleryTaskPhase.EXPIRED) && !isVisionGranted(task)) {
                 val cancelled = task.copy(
                     phase = GalleryTaskPhase.CANCELLED,
                     intent = "",
@@ -289,30 +315,56 @@ class GalleryTasks(
             }
         }
 
-        // Re-verify live photo accessibility & version outside SQLite lock if completed.
         val live = if (initial.phase == GalleryTaskPhase.COMPLETED &&
             !initial.selectedPhotoRef.isNullOrBlank() &&
             !initial.selectedPhotoVersion.isNullOrBlank()
         ) {
-            val stillAccessible = runCatching {
+            val accessState = runCatching {
                 photoAccessValidator(initial.selectedPhotoRef, initial.selectedPhotoVersion)
-            }.getOrDefault(false)
-            if (!stillAccessible) {
-                transaction {
-                    val fresh = dao.getTask(id) ?: initial
-                    val invalidated = fresh.copy(
-                        phase = GalleryTaskPhase.CANCELLED,
-                        intent = "",
-                        resultJson = null,
-                        attempt = null,
-                        selectedPhotoRef = null,
-                        selectedPhotoVersion = null
-                    )
-                    dao.updateTask(invalidated)
-                    invalidated
+            }.getOrDefault(PhotoAccessCheckResult.QUERY_FAILED)
+
+            when (accessState) {
+                PhotoAccessCheckResult.ACCESSIBLE_MATCH -> {
+                    // Re-check live grant and expiry one final time after photo check
+                    transaction {
+                        val fresh = dao.getTask(id) ?: initial
+                        if (fresh.phase == GalleryTaskPhase.COMPLETED &&
+                            clock() < fresh.expires &&
+                            isVisionGranted(fresh)
+                        ) {
+                            fresh
+                        } else {
+                            fresh.copy(
+                                phase = GalleryTaskPhase.CANCELLED,
+                                intent = "",
+                                resultJson = null,
+                                attempt = null,
+                                selectedPhotoRef = null,
+                                selectedPhotoVersion = null
+                            ).also { dao.updateTask(it) }
+                        }
+                    }
                 }
-            } else {
-                initial
+                PhotoAccessCheckResult.DELETED_OR_REVOKED -> {
+                    transaction {
+                        val fresh = dao.getTask(id) ?: initial
+                        fresh.copy(
+                            phase = GalleryTaskPhase.CANCELLED,
+                            intent = "",
+                            resultJson = null,
+                            attempt = null,
+                            selectedPhotoRef = null,
+                            selectedPhotoVersion = null
+                        ).also { dao.updateTask(it) }
+                    }
+                }
+                PhotoAccessCheckResult.QUERY_FAILED -> {
+                    // Fail closed without falsely deleting stored records on transient MediaStore failure!
+                    throw AapException(
+                        AapErrorType.APP_UNAVAILABLE,
+                        "Unable to verify live photo access right now; retry after gallery access recovers."
+                    )
+                }
             }
         } else {
             initial
