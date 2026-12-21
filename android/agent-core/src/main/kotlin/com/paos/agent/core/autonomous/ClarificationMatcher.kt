@@ -125,6 +125,7 @@ object ClarificationMatcher {
         val version = payload["version"]?.jsonPrimitive?.intOrNull?.coerceAtLeast(1) ?: 1
         val expiresAtMs = payload["expiresAtMs"]?.jsonPrimitive?.longOrNull
         val needsConfirmFlag = payload["needsConfirmation"]?.jsonPrimitive?.booleanOrNull == true
+        val readOnlyEvidenceOnly = payload["readOnlyVisionOnly"]?.jsonPrimitive?.booleanOrNull == true
         val rawUncertainty = payload["uncertainty"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val fieldsArray = (payload["fields"] as? JsonArray) ?: JsonArray(emptyList())
         val rows = fieldsArray.mapNotNull { it as? JsonObject }
@@ -224,7 +225,8 @@ object ClarificationMatcher {
             hasIncompleteDate = hasIncompleteDate,
             hasCompleteDateTime = hasCompleteDateTime,
             missingFieldCodes = missingCodes.toSet(),
-            partialMonthDay = partialMonthDay
+            partialMonthDay = partialMonthDay,
+            readOnlyEvidenceOnly = readOnlyEvidenceOnly
         )
     }
 

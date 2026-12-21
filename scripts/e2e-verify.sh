@@ -136,6 +136,7 @@ echo "=== [Step 0] Building All Required Debug, Instrumentation Test APKs & Desk
   :android:apps:todo:assembleDebug :android:apps:todo:assembleDebugAndroidTest \
   :android:apps:calendar:assembleDebug :android:apps:calendar:assembleDebugAndroidTest \
   :android:apps:camera:assembleDebug :android:apps:camera:assembleDebugAndroidTest \
+  :android:apps:gallery:assembleDebug :android:apps:gallery:assembleDebugAndroidTest \
   :android:apps:untrusted-caller:assembleDebug :android:apps:untrusted-caller:assembleDebugAndroidTest \
   :android:apps:test-fixtures:assembleDebug :android:apps:test-fixtures:assembleDebugAndroidTest \
   :desktop-cli:installDist \
@@ -151,6 +152,8 @@ CALENDAR_APK="android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk"
 CALENDAR_TEST_APK="android/apps/calendar/build/outputs/apk/androidTest/debug/calendar-debug-androidTest.apk"
 CAMERA_APK="android/apps/camera/build/outputs/apk/debug/camera-debug.apk"
 CAMERA_TEST_APK="android/apps/camera/build/outputs/apk/androidTest/debug/camera-debug-androidTest.apk"
+GALLERY_APK="android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk"
+GALLERY_TEST_APK="android/apps/gallery/build/outputs/apk/androidTest/debug/gallery-debug-androidTest.apk"
 UNTRUSTED_APK="android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk"
 UNTRUSTED_TEST_APK="android/apps/untrusted-caller/build/outputs/apk/androidTest/debug/untrusted-caller-debug-androidTest.apk"
 FIXTURES_APK="android/apps/test-fixtures/build/outputs/apk/debug/test-fixtures-debug.apk"
@@ -192,6 +195,20 @@ if grep -qE "RECORD_AUDIO|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|READ_MEDIA_VISUAL_U
 fi
 echo "[PASS] AI Camera APK requests ONLY CAMERA, INTERNET, and API<=28 WRITE_EXTERNAL_STORAGE (zero RECORD_AUDIO, READ_MEDIA_*, LOCATION, QUERY_ALL_PACKAGES, or Accessibility permissions)."
 
+echo ""
+echo "=== [Static Permission Audit] Verify AI Gallery APK requests ONLY least-privilege read-only photo & HTTPS permissions ==="
+GALLERY_PERMS="$("$AAPT2_BIN" dump permissions "$GALLERY_APK" 2>&1 || true)"
+echo "$GALLERY_PERMS"
+if ! grep -q "android\.permission\.INTERNET" <<< "$GALLERY_PERMS" || ! grep -q "android\.permission\.READ_MEDIA_IMAGES" <<< "$GALLERY_PERMS"; then
+  echo "ERROR: AI Gallery APK must request INTERNET and READ_MEDIA_IMAGES!" >&2
+  exit 1
+fi
+if grep -qE "android\.permission\.CAMERA|RECORD_AUDIO|WRITE_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE|READ_MEDIA_VIDEO|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|QUERY_ALL_PACKAGES|ACCESSIBILITY" <<< "$GALLERY_PERMS"; then
+  echo "ERROR: AI Gallery APK requested a forbidden permission!" >&2
+  exit 1
+fi
+echo "[PASS] AI Gallery APK requests ONLY INTERNET, READ_MEDIA_IMAGES, READ_MEDIA_VISUAL_USER_SELECTED, and API<=32 READ_EXTERNAL_STORAGE."
+
 ./scripts/emulator.sh start --headless
 SERIAL="$(./scripts/emulator.sh serial)"
 ./scripts/emulator.sh verify-serial "$SERIAL"
@@ -208,6 +225,7 @@ for pkg in \
   com.paos.todo com.paos.todo.test \
   com.paos.calendar com.paos.calendar.test \
   com.paos.camera com.paos.camera.test \
+  com.paos.gallery com.paos.gallery.test \
   com.paos.phoneagent com.paos.phoneagent.test \
   com.paos.untrusted.caller com.paos.untrusted.caller.test \
   com.paos.test.fixtures com.paos.test.fixtures.test; do
@@ -863,6 +881,14 @@ wait "$vision_host"
 adb -s "$SERIAL" install -r "$FIXTURES_APK"
 adb -s "$SERIAL" install -r "$FIXTURES_TEST_APK"
 run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByCameraAgentService
+
+echo ""
+echo "=== [AI Gallery 0.1] Independent Gallery App, Keystore, Version-Bound Search/Invalidation, Confirm-Before-Upload UI & Real Cross-APK Binder Handoff ==="
+adb -s "$SERIAL" install -r "$GALLERY_APK"
+adb -s "$SERIAL" install -r "$GALLERY_TEST_APK"
+run_instrument 5 com.paos.gallery.GalleryAppInstrumentedTest
+run_instrument 1 com.paos.phoneagent.GalleryHandoffE2eTest
+run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByGalleryAgentService
 safe_uninstall "$SERIAL" com.paos.test.fixtures
 safe_uninstall "$SERIAL" com.paos.test.fixtures.test
 
@@ -940,6 +966,9 @@ secrets=(
   "sk-test-never-auto-called"
   "E2E_081_SECRET_"
   "E2E_SECRET_VISION_08_"
+  "E2E_GALLERY_SECRET_"
+  "sk-paos-gallery-keystore-aesgcm-01"
+  "sk-paos-gallery-ui-test-key"
   "BEGIN PRIVATE KEY"
 )
 # Scan the log once and distinguish "no match" from an audit error.

@@ -8,6 +8,7 @@
     <queries>
         <package android:name="com.paos.notes" />
         <package android:name="com.paos.camera" />
+        <package android:name="com.paos.gallery" />
     </queries>
 
     <application

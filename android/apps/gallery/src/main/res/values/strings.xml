@@ -1,0 +1,99 @@
+<resources>
+    <string name="app_name">PAOS AI Gallery</string>
+    <string name="gallery_subtitle_count">%1$d photos · %2$d analyzed</string>
+    <string name="gallery_menu_search">Search analyzed photos</string>
+    <string name="gallery_menu_settings">Model settings</string>
+    <string name="gallery_menu_language">Language</string>
+    <string name="gallery_menu_more">More</string>
+    <string name="gallery_menu_manage_access">Manage photo access</string>
+    <string name="gallery_menu_pick_photos">Pick photos with System Picker</string>
+    <string name="gallery_menu_clear_all_analyses">Clear all AI analysis records</string>
+    <string name="gallery_menu_refresh">Refresh</string>
+
+    <string name="perm_denied_title">Photo access required</string>
+    <string name="perm_denied_body">Grant read-only access to browse local photos by date, or use Android System Photo Picker to select specific photos. PAOS AI Gallery never copies, modifies, deletes, or auto-uploads your photos.</string>
+    <string name="perm_btn_grant">Grant Photo Access</string>
+    <string name="perm_btn_pick">Pick Photos</string>
+    <string name="perm_btn_settings">Open App Settings</string>
+    <string name="perm_partial_banner">Partial photo access active (%1$d accessible). Only selected photos are visible.</string>
+    <string name="perm_partial_select_more">Select more</string>
+
+    <string name="gallery_empty_title">No accessible photos</string>
+    <string name="gallery_empty_body">Add photos to your device or pick photos via the System Photo Picker.</string>
+    <string name="gallery_search_placeholder">Search analyzed descriptions, text, or tags…</string>
+    <string name="gallery_search_coverage">Search covers %1$d analyzed photo(s) out of %2$d accessible (%3$d unanalyzed not indexed).</string>
+    <string name="gallery_search_no_results">No analyzed photos match "%1$s".</string>
+    <string name="gallery_badge_ai">AI</string>
+
+    <string name="handoff_banner_title">Phone Agent Vision Task</string>
+    <string name="handoff_banner_select_hint">Select one photo below, then confirm upload to analyze for the assistant.</string>
+    <string name="handoff_banner_completed">Analysis completed. Return to Phone Agent and tap Read Result &amp; Continue.</string>
+    <string name="handoff_btn_return">Return to Phone Agent</string>
+    <string name="handoff_btn_cancel">Cancel task</string>
+    <string name="handoff_btn_claim">Claim pending assistant task</string>
+
+    <string name="viewer_back">Back</string>
+    <string name="viewer_info">Photo info</string>
+    <string name="viewer_analyze">AI Analyze</string>
+    <string name="viewer_reanalyze">Re-analyze</string>
+    <string name="viewer_analyzing">Analyzing photo…</string>
+    <string name="viewer_cancel_analysis">Cancel</string>
+    <string name="viewer_clear_analysis">Clear AI record</string>
+    <string name="viewer_zoom_hint">Pinch or double-tap to zoom</string>
+
+    <string name="info_sheet_title">Photo Information</string>
+    <string name="info_filename">File name</string>
+    <string name="info_date">Date taken</string>
+    <string name="info_dimensions">Dimensions</string>
+    <string name="info_size">File size</string>
+    <string name="info_mime">Format</string>
+    <string name="info_source">Access source</string>
+    <string name="info_source_mediastore">MediaStore (read-only)</string>
+    <string name="info_source_picker">System Photo Picker</string>
+
+    <string name="analysis_section_title">AI Image Understanding</string>
+    <string name="analysis_not_yet">Not analyzed yet. Tap AI Analyze to upload this single photo after confirmation.</string>
+    <string name="analysis_scene_label">Scene</string>
+    <string name="analysis_tags_label">Tags</string>
+    <string name="analysis_objects_label">Objects</string>
+    <string name="analysis_ocr_label">Recognized Text</string>
+    <string name="analysis_fields_label">Structured Details</string>
+    <string name="analysis_uncertainty_label">Uncertainty / Needs Confirmation</string>
+    <string name="analysis_meta_label">Model: %1$s · %2$s (v%3$d)</string>
+
+    <string name="confirm_upload_title">Confirm Single-Photo Upload</string>
+    <string name="confirm_upload_body">Upload one resized copy (%1$dpx JPEG) of "%2$s" to %3$s (%4$s)? Original photo is never modified or copied to storage.</string>
+    <string name="confirm_upload_goal">Analysis goal</string>
+    <string name="confirm_upload_question_label">Question or focus (optional)</string>
+    <string name="confirm_upload_question_placeholder">e.g. Extract whiteboard action items or transcribe text</string>
+    <string name="confirm_upload_btn_confirm">Confirm Upload &amp; Analyze</string>
+    <string name="confirm_upload_btn_cancel">Cancel</string>
+    <string name="confirm_upload_model_missing">Configure your cloud multimodal model in Settings first.</string>
+    <string name="confirm_upload_open_settings">Open Settings</string>
+
+    <string name="goal_describe">Describe</string>
+    <string name="goal_read">Read / OCR</string>
+    <string name="goal_extract">Extract Info</string>
+    <string name="goal_summarize">Summarize</string>
+    <string name="goal_question">Q&amp;A</string>
+    <string name="goal_tags">Tags &amp; Objects</string>
+
+    <string name="clear_all_dialog_title">Clear all AI records?</string>
+    <string name="clear_all_dialog_body">Removes all local AI descriptions, OCR text, and tags stored by PAOS AI Gallery. Original photos are never touched.</string>
+    <string name="clear_all_btn_confirm">Clear All</string>
+
+    <string name="settings_title">AI Model Settings</string>
+    <string name="settings_privacy_note">PAOS AI Gallery uses its own independent AndroidKeyStore-encrypted API key and never reads keys from Phone Agent or AI Camera. Photos are uploaded ONLY after your explicit confirmation.</string>
+    <string name="settings_base_url">API Base URL (HTTPS)</string>
+    <string name="settings_model_name">Multimodal Model ID</string>
+    <string name="settings_api_key">API Key</string>
+    <string name="settings_api_key_saved_hint">Encrypted API key saved (leave blank to keep)</string>
+    <string name="settings_timeout">Timeout (seconds, 10–90)</string>
+    <string name="settings_btn_save">Save Configuration</string>
+    <string name="settings_btn_test">Test Vision Connection</string>
+    <string name="settings_btn_clear_key">Clear API Key</string>
+    <string name="settings_testing">Testing connection…</string>
+    <string name="settings_saved">Configuration saved.</string>
+    <string name="settings_cleared">API key cleared.</string>
+    <string name="status_cleared_records">Cleared %1$d AI analysis record(s).</string>
+</resources>

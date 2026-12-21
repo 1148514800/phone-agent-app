@@ -1,0 +1,99 @@
+<resources>
+    <string name="app_name">PAOS 智能相册</string>
+    <string name="gallery_subtitle_count">共 %1$d 张照片 · 已分析 %2$d 张</string>
+    <string name="gallery_menu_search">搜索已分析照片</string>
+    <string name="gallery_menu_settings">模型设置</string>
+    <string name="gallery_menu_language">应用语言</string>
+    <string name="gallery_menu_more">更多</string>
+    <string name="gallery_menu_manage_access">管理照片访问权限</string>
+    <string name="gallery_menu_pick_photos">使用系统照片选择器</string>
+    <string name="gallery_menu_clear_all_analyses">清除全部 AI 分析记录</string>
+    <string name="gallery_menu_refresh">刷新相册</string>
+
+    <string name="perm_denied_title">需要照片访问权限</string>
+    <string name="perm_denied_body">授予只读照片权限以按日期浏览本地相册，或直接通过系统照片选择器选取单张/多张照片。PAOS 智能相册不会复制、修改、删除或自动上传您的照片。</string>
+    <string name="perm_btn_grant">授予照片权限</string>
+    <string name="perm_btn_pick">选择照片</string>
+    <string name="perm_btn_settings">打开系统设置</string>
+    <string name="perm_partial_banner">当前为部分照片访问权限（可访问 %1$d 张），仅显示已授权照片。</string>
+    <string name="perm_partial_select_more">增选照片</string>
+
+    <string name="gallery_empty_title">暂无可访问的照片</string>
+    <string name="gallery_empty_body">请确认已授权照片访问权限，或点击系统照片选择器选取照片。</string>
+    <string name="gallery_search_placeholder">搜索已分析的描述、文字或标签…</string>
+    <string name="gallery_search_coverage">搜索覆盖 %1$d / %2$d 张已分析照片（其余 %3$d 张尚未分析，未纳入检索）。</string>
+    <string name="gallery_search_no_results">在已分析照片中未找到“%1$s”。</string>
+    <string name="gallery_badge_ai">已分析</string>
+
+    <string name="handoff_banner_title">手机助手视觉理解任务</string>
+    <string name="handoff_banner_select_hint">请在下方选择一张目标照片，预览并主动确认上传分析。</string>
+    <string name="handoff_banner_completed">照片分析已完成，请返回手机助手点击“读取结果并继续”。</string>
+    <string name="handoff_btn_return">返回手机助手</string>
+    <string name="handoff_btn_cancel">取消任务</string>
+    <string name="handoff_btn_claim">接管待处理助手任务</string>
+
+    <string name="viewer_back">返回</string>
+    <string name="viewer_info">照片信息</string>
+    <string name="viewer_analyze">AI 分析</string>
+    <string name="viewer_reanalyze">重新分析</string>
+    <string name="viewer_analyzing">正在分析照片…</string>
+    <string name="viewer_cancel_analysis">取消分析</string>
+    <string name="viewer_clear_analysis">清除此记录</string>
+    <string name="viewer_zoom_hint">双指缩放或双击放大预览</string>
+
+    <string name="info_sheet_title">照片基本信息</string>
+    <string name="info_filename">文件名</string>
+    <string name="info_date">拍摄时间</string>
+    <string name="info_dimensions">分辨率</string>
+    <string name="info_size">文件大小</string>
+    <string name="info_mime">格式</string>
+    <string name="info_source">访问来源</string>
+    <string name="info_source_mediastore">MediaStore（只读）</string>
+    <string name="info_source_picker">系统照片选择器</string>
+
+    <string name="analysis_section_title">AI 图像理解结果</string>
+    <string name="analysis_not_yet">尚未分析。点击“AI 分析”并在弹窗确认后，仅上传当前单张照片。</string>
+    <string name="analysis_scene_label">场景</string>
+    <string name="analysis_tags_label">语义标签</string>
+    <string name="analysis_objects_label">识别物体</string>
+    <string name="analysis_ocr_label">识别文字</string>
+    <string name="analysis_fields_label">结构化信息</string>
+    <string name="analysis_uncertainty_label">不确定/待确认提示</string>
+    <string name="analysis_meta_label">模型：%1$s · %2$s（v%3$d）</string>
+
+    <string name="confirm_upload_title">确认上传单张照片</string>
+    <string name="confirm_upload_body">是否将“%2$s”的压缩单帧（最长边 %1$dpx JPEG）上传至 %3$s（%4$s）进行分析？不会修改或复制原始照片。</string>
+    <string name="confirm_upload_goal">分析目标</string>
+    <string name="confirm_upload_question_label">提问或关注重点（可选）</string>
+    <string name="confirm_upload_question_placeholder">例如：提取白板上的行动事项或转写文字</string>
+    <string name="confirm_upload_btn_confirm">确认上传并分析</string>
+    <string name="confirm_upload_btn_cancel">取消</string>
+    <string name="confirm_upload_model_missing">请先在“模型设置”中配置支持图像输入的云端多模态模型。</string>
+    <string name="confirm_upload_open_settings">前往设置</string>
+
+    <string name="goal_describe">内容描述</string>
+    <string name="goal_read">文字识别</string>
+    <string name="goal_extract">提取信息</string>
+    <string name="goal_summarize">内容总结</string>
+    <string name="goal_question">图像问答</string>
+    <string name="goal_tags">标签与物体</string>
+
+    <string name="clear_all_dialog_title">清除全部 AI 分析记录？</string>
+    <string name="clear_all_dialog_body">仅清除 PAOS 智能相册本地保存的 AI 描述、文字和标签，绝不影响您的原始照片。</string>
+    <string name="clear_all_btn_confirm">确认清除</string>
+
+    <string name="settings_title">AI 模型设置</string>
+    <string name="settings_privacy_note">PAOS 智能相册使用独立的 AndroidKeyStore 加密存储 API Key，不读取手机助手或 AI 相机的密钥。未经您主动确认不会上传任何照片。</string>
+    <string name="settings_base_url">API Base URL（HTTPS）</string>
+    <string name="settings_model_name">多模态模型 ID</string>
+    <string name="settings_api_key">API Key</string>
+    <string name="settings_api_key_saved_hint">已加密保存 API Key（留空则保持不变）</string>
+    <string name="settings_timeout">请求超时（秒，10–90）</string>
+    <string name="settings_btn_save">保存配置</string>
+    <string name="settings_btn_test">测试多模态连接</string>
+    <string name="settings_btn_clear_key">清除 API Key</string>
+    <string name="settings_testing">正在测试连接…</string>
+    <string name="settings_saved">配置已保存。</string>
+    <string name="settings_cleared">API Key 已清除。</string>
+    <string name="status_cleared_records">已清除 %1$d 条 AI 分析记录。</string>
+</resources>

@@ -41,7 +41,8 @@ phone-agent-app/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
 │       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.3, zero INTERNET / system calendar perms)
-│       ├── camera/                  # AI Camera APK (com.paos.camera, v0.8.1, Camera2, foreground commands, versioned multi-capture visual tasks & security closure)
+│       ├── camera/                  # AI Camera APK (com.paos.camera, v0.8.1, frozen — Camera2, foreground commands, versioned visual tasks)
+│       ├── gallery/                 # AI Gallery APK (com.paos.gallery, v0.1.0, AAP paos.gallery — read-only MediaStore/Picker browsing, user-confirmed multimodal vision, local analysis search & read-only Q&A handoff)
 │       ├── untrusted-caller/        # Differently signed test APK for negative security tests
 │       └── test-fixtures/           # Same-signed fixture APK for Binder/lifecycle/identity tests
 ├── scripts/                         # Isolated macOS dev environment, desktop.sh, build/test/emulator/e2e scripts
@@ -77,7 +78,8 @@ Built artifacts:
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
-- **AI Camera (`v0.8.1`, `versionCode=10`, AAP `paos.camera`, Camera2 Pro, versioned multi-capture visual tasks, clarification binding & end-to-end sensitive data protection)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
+- **AI Camera (`v0.8.1`, `versionCode=10`, frozen, AAP `paos.camera`)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
+- **AI Gallery (`v0.1.0`, `versionCode=1`, AAP `paos.gallery`, read-only photo browsing, user-confirmed single-photo multimodal understanding, version-bound local analysis search & read-only visual Q&A handoff)**: `android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk`
 - **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 
@@ -156,6 +158,7 @@ Interactive Phase 1 walkthrough:
 - [Agent-Native APP Development Guide](docs/APP_DEVELOPMENT_GUIDE.md)
 - [PAOS Todo APP Specification](docs/TODO_APP.md)
 - [PAOS Calendar APP Specification (`v0.1.1`)](docs/CALENDAR_APP.md)
+- [PAOS AI Gallery 0.1 Delivery & Verification Report (`v0.1.0`)](docs/AI_GALLERY_0_1_REPORT.md)
 - [Streaming Model & Real-Time Agent Events (`v0.4.4`)](docs/STREAMING_MODEL.md)
 - [Encrypted Local Session Management & Voice Input (`v0.4.4`)](docs/SESSION_MANAGEMENT.md)
 - [Proactive Agent & Scheduled Tasks Architecture (`v0.4.5`)](docs/PROACTIVE_AGENT.md)

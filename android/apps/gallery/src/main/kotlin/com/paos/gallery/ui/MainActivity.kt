@@ -1,0 +1,258 @@
+package com.paos.gallery.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.provider.Settings
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.paos.gallery.GalleryApplication
+import com.paos.gallery.R
+import com.paos.locale.AppLocaleManager
+import com.paos.locale.LanguagePickerDialog
+import com.paos.locale.PaosDesign
+
+class MainActivity : AppCompatActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val app = application as GalleryApplication
+
+        setContent {
+            PaosDesign {
+                val controller = app.galleryController
+                val uiState by controller.uiState.collectAsState()
+                val lifecycleOwner = LocalLifecycleOwner.current
+
+                // Protect active sensitive handoff tasks from screenshots/recents leakage.
+                DisposableEffect(uiState.activeTask != null) {
+                    val secure = WindowManager.LayoutParams.FLAG_SECURE
+                    if (uiState.activeTask != null) window.addFlags(secure)
+                    onDispose { window.clearFlags(secure) }
+                }
+
+                // Observe Phone Agent grant revocations live while a handoff task is active.
+                DisposableEffect(controller, uiState.activeTask?.id) {
+                    val watch = uiState.activeTask != null
+                    val observer = object : ContentObserver(Handler(mainLooper)) {
+                        override fun onChange(selfChange: Boolean) {
+                            controller.validateActiveHandoffTask()
+                        }
+                    }
+                    if (watch) {
+                        runCatching {
+                            contentResolver.registerContentObserver(
+                                Uri.parse("content://com.paos.phoneagent.grants"),
+                                false,
+                                observer
+                            )
+                        }
+                    }
+                    onDispose {
+                        if (watch) runCatching { contentResolver.unregisterContentObserver(observer) }
+                    }
+                }
+
+                var showSettings by rememberSaveable { mutableStateOf(false) }
+                var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+                var selectedLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
+
+                val requestPhotoPermissionsLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestMultiplePermissions()
+                ) {
+                    controller.refreshPhotos()
+                }
+
+                val systemPhotoPickerLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 20)
+                ) { uris ->
+                    if (uris.isNotEmpty()) {
+                        uris.forEach { uri ->
+                            runCatching {
+                                contentResolver.takePersistableUriPermission(
+                                    uri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                )
+                            }
+                        }
+                        controller.addPickedPhotoUris(uris.map { it.toString() })
+                    }
+                }
+
+                val launchPermissionRequest: () -> Unit = {
+                    val permissions = when {
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                            Manifest.permission.READ_MEDIA_IMAGES,
+                            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+                        )
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                            Manifest.permission.READ_MEDIA_IMAGES
+                        )
+                        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    }
+                    requestPhotoPermissionsLauncher.launch(permissions)
+                }
+
+                val launchSystemPicker: () -> Unit = {
+                    systemPhotoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
+
+                val openAppSettings: () -> Unit = {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null)
+                        )
+                    )
+                }
+
+                val returnToPhoneAgent: () -> Unit = {
+                    val launch = packageManager.getLaunchIntentForPackage("com.paos.phoneagent")
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        startActivity(launch)
+                    } else {
+                        finish()
+                    }
+                }
+
+                DisposableEffect(lifecycleOwner, controller) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_START) {
+                            val handoffKey = "com.paos.taskId"
+                            val trustedCaller = callingPackage == "com.paos.phoneagent" &&
+                                packageManager.checkSignatures(packageName, "com.paos.phoneagent") ==
+                                PackageManager.SIGNATURE_MATCH
+                            val requestedTaskId = if (intent.hasExtra(handoffKey) && trustedCaller) {
+                                intent.getStringExtra(handoffKey)
+                            } else {
+                                null
+                            }
+                            controller.onForegroundStarted(requestedTaskId)
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                when {
+                    showSettings -> {
+                        GalleryModelSettingsScreen(
+                            config = uiState.modelConfig,
+                            isTesting = uiState.isTestingConnection,
+                            testResult = uiState.connectionTestResult,
+                            onBack = { showSettings = false },
+                            onSave = { baseUrl, modelName, timeoutSec, apiKey ->
+                                val res = controller.saveModelConfig(baseUrl, modelName, timeoutSec, apiKey)
+                                res.onSuccess {
+                                    Toast.makeText(this@MainActivity, getString(R.string.settings_saved), Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(this@MainActivity, err.message ?: "Error", Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            onTest = { baseUrl, modelName, timeoutSec, apiKey ->
+                                controller.testModelConnection(baseUrl, modelName, timeoutSec, apiKey)
+                            },
+                            onClearKey = {
+                                controller.clearApiKey().onSuccess {
+                                    Toast.makeText(this@MainActivity, getString(R.string.settings_cleared), Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                    }
+                    uiState.selectedPhoto != null -> {
+                        val photo = uiState.selectedPhoto!!
+                        PhotoDetailViewerScreen(
+                            photo = photo,
+                            analysis = uiState.selectedAnalysis,
+                            photoRepository = app.photoRepository,
+                            isAnalyzing = uiState.analyzingPhotoRef == photo.stableRef,
+                            analysisError = uiState.analysisError,
+                            modelConfig = uiState.modelConfig,
+                            activeTask = uiState.activeTask,
+                            pendingConfirmPhoto = uiState.pendingConfirmPhoto,
+                            onBack = { controller.closePhotoViewer() },
+                            onRequestAnalyze = { controller.requestAnalyzeConfirmation(photo) },
+                            onDismissConfirm = { controller.dismissAnalyzeConfirmation() },
+                            onConfirmUpload = { goal, question ->
+                                controller.confirmUploadAndAnalyze(goal, question)
+                            },
+                            onCancelAnalysis = { controller.cancelActiveAnalysis() },
+                            onClearAnalysis = { controller.clearAnalysisForPhoto(photo.stableRef) },
+                            onOpenSettings = {
+                                controller.dismissAnalyzeConfirmation()
+                                showSettings = true
+                            },
+                            onReturnToPhoneAgent = returnToPhoneAgent
+                        )
+                    }
+                    else -> {
+                        GalleryHomeScreen(
+                            state = uiState,
+                            photoRepository = app.photoRepository,
+                            onSearchChange = { controller.updateSearchQuery(it) },
+                            onPhotoClick = { controller.openPhoto(it) },
+                            onRequestPermission = launchPermissionRequest,
+                            onPickWithSystemPicker = launchSystemPicker,
+                            onOpenAppSettings = openAppSettings,
+                            onRefresh = { controller.refreshPhotos() },
+                            onOpenSettings = { showSettings = true },
+                            onOpenLanguage = {
+                                selectedLanguage = AppLocaleManager.currentOption()
+                                showLanguageDialog = true
+                            },
+                            onClearAllAnalyses = {
+                                controller.clearAllAnalyses { count ->
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        getString(R.string.status_cleared_records, count),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            onClaimPendingTask = { controller.claimPendingTask() },
+                            onCancelTask = { controller.cancelActiveTask() },
+                            onReturnToPhoneAgent = returnToPhoneAgent
+                        )
+                    }
+                }
+
+                if (showLanguageDialog) {
+                    LanguagePickerDialog(
+                        selected = selectedLanguage,
+                        onSelect = { option ->
+                            selectedLanguage = option
+                            AppLocaleManager.applyOption(option)
+                        },
+                        onDismiss = { showLanguageDialog = false }
+                    )
+                }
+            }
+        }
+    }
+}

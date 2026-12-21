@@ -34,6 +34,9 @@ class SameSignedCallerSecurityTest {
     @Test
     fun sameSignedNonGatewayAppIsRejectedByCameraAgentService() = reject("camera", "Camera", "prepare")
 
+    @Test
+    fun sameSignedNonGatewayAppIsRejectedByGalleryAgentService() = reject("gallery", "Gallery", "prepare_vision")
+
     private fun reject(app: String, service: String, action: String) = runBlocking {
         val context: Context = ApplicationProvider.getApplicationContext()
         val transport = BinderAapTransport(
@@ -50,9 +53,16 @@ class SameSignedCallerSecurityTest {
                     put("name", "$app.$action")
                     put("idempotencyKey", "attack-idem-0001")
                     put("arguments", buildJsonObject {
-                        if (app == "camera") put("intent", "test") else {
-                            put("title", "Bypass Attempt")
-                            put("content", "Should be rejected even with same signing key")
+                        when (app) {
+                            "camera" -> put("intent", "test")
+                            "gallery" -> {
+                                put("intent", "test")
+                                put("goal", "DESCRIBE")
+                            }
+                            else -> {
+                                put("title", "Bypass Attempt")
+                                put("content", "Should be rejected even with same signing key")
+                            }
                         }
                     })
                 }

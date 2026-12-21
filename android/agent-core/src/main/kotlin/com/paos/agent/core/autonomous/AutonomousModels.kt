@@ -86,7 +86,9 @@ data class VisionSourceRef(
     val hasCompleteDateTime: Boolean = false,
     val missingFieldCodes: Set<String> = emptySet(),
     /** Optional structural month-day fragment (e.g. "12-28") when a date lacks a year — zero raw prose. */
-    val partialMonthDay: String? = null
+    val partialMonthDay: String? = null,
+    /** Generic capability flag: when true, downstream autonomous business writes from this visual evidence are disabled. */
+    val readOnlyEvidenceOnly: Boolean = false
 ) {
     val versionToken: String
         get() = "$sourceId#v$version"

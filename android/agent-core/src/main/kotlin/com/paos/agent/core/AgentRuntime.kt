@@ -1231,6 +1231,35 @@ class AgentRuntime(
                                             ?: b.requestedIdenticalWriteQuota
                                     } ?: 1
                                 )
+                                if (writeGuard is WriteGuardOutcome.ReadOnlyEvidenceBlocked) {
+                                    toolRecords.add(
+                                        ToolExecutionRecord(
+                                            toolCallId = toolCall.id,
+                                            appId = tool.trustRef.appId,
+                                            appName = tool.trustRef.appName,
+                                            aapToolName = tool.aapToolName,
+                                            modelAlias = reg.modelAlias,
+                                            sideEffect = tool.sideEffect,
+                                            argumentKeys = parsedArgs.keys.sorted(),
+                                            status = "DENIED_READ_ONLY_VISION_SOURCE",
+                                            deviceId = tool.trustRef.deviceId,
+                                            deviceName = tool.trustRef.deviceName,
+                                            targetGrantScopeKey = tool.trustRef.grantScopeKey
+                                        )
+                                    )
+                                    workingMessages.add(
+                                        ModelMessage(
+                                            role = ChatRole.TOOL,
+                                            content = buildToolErrorPayload(
+                                                status = "READ_ONLY_VISION_SOURCE_WRITES_DISABLED",
+                                                message = writeGuard.reason
+                                            ),
+                                            toolCallId = toolCall.id,
+                                            toolName = reg.modelAlias
+                                        )
+                                    )
+                                    continue
+                                }
                                 if (writeGuard is WriteGuardOutcome.ParameterMismatch) {
                                     val attempts = (clarificationMismatchRetries[tool.aapToolName] ?: 0) + 1
                                     clarificationMismatchRetries[tool.aapToolName] = attempts
@@ -2132,6 +2161,7 @@ class AgentRuntime(
 
     private sealed interface WriteGuardOutcome {
         data object Allowed : WriteGuardOutcome
+        data class ReadOnlyEvidenceBlocked(val reason: String) : WriteGuardOutcome
         data class PauseForClarification(val ref: PendingClarificationRef) : WriteGuardOutcome
         data class ParameterMismatch(val reason: String, val fieldsToReconfirm: List<String>) : WriteGuardOutcome
     }
@@ -2152,6 +2182,11 @@ class AgentRuntime(
         val toolTail = tool.aapToolName.substringAfterLast('.')
         // Never block foreground handoff preparation or task cancellation tools (e.g., capturing a follow-up page or cancelling).
         if (toolTail in setOf("prepare_vision", "prepare", "cancel_task")) return WriteGuardOutcome.Allowed
+        if (activeSources.any { it.readOnlyEvidenceOnly }) {
+            return WriteGuardOutcome.ReadOnlyEvidenceBlocked(
+                "Active visual evidence is marked read-only (readOnlyVisionOnly=true); downstream business writes are disabled. Answer the user's visual question directly without writing to other apps."
+            )
+        }
         val liveVersions = activeSources.associate { it.handoffTaskId to it.versionToken }
         val relatedIds = activeSources.map { it.handoffTaskId }.distinct()
         val merged = ClarificationMatcher.activeConfirmationsForSources(

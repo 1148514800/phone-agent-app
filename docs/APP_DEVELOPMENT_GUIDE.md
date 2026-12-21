@@ -1,6 +1,6 @@
 # PAOS Agent-Native APP Development Guide
 
-This guide explains how to build and connect a new independent Android APP (e.g., Finance, Fitness, Habit Tracker) to **Personal Agent OS (PAOS)** using `android/agent-sdk`, `android/app-locale`, and **AAP v0.1**, using **PAOS Todo (`android/apps/todo`)** and **PAOS Calendar (`android/apps/calendar`)** as complete AAP reference implementations (and **PAOS AI Camera (`android/apps/camera`, `v0.1.0`)** as a standalone offline hardware-foundation APP reference prior to AAP integration).
+This guide explains how to build and connect a new independent Android APP (e.g., Finance, Fitness, Habit Tracker) to **Personal Agent OS (PAOS)** using `android/agent-sdk`, `android/app-locale`, and **AAP v0.1**, using **PAOS Todo (`android/apps/todo`)**, **PAOS Calendar (`android/apps/calendar`)**, and **PAOS AI Gallery (`android/apps/gallery`, `v0.1.0`, foreground `WAITING_HANDOFF` + `readOnlyVisionOnly` reference)** as complete AAP reference implementations (alongside **PAOS AI Camera (`android/apps/camera`, `v0.8.1`)**).
 
 > **Key Architectural Goal**: Adding a new PAOS APP requires **zero changes** to `AgentRuntime`, `PhoneGateway`, `ModelProvider`, or `Phone Agent`'s AndroidManifest!
 

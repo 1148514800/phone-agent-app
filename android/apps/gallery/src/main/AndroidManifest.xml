@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- PAOS AI Gallery 0.1 strict least-privilege permissions:
+         - INTERNET: strictly for user-confirmed single-photo HTTPS cloud multimodal analysis.
+         - READ_MEDIA_IMAGES + READ_MEDIA_VISUAL_USER_SELECTED: API 33+/34+ full and partial photo access.
+         - READ_EXTERNAL_STORAGE (maxSdkVersion=32): API 26-32 read-only photo browsing.
+         ZERO write/delete storage permissions, ZERO CAMERA, ZERO RECORD_AUDIO, ZERO LOCATION,
+         ZERO READ_MEDIA_VIDEO, ZERO QUERY_ALL_PACKAGES, ZERO Accessibility permissions. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
+    <queries>
+        <package android:name="com.paos.phoneagent" />
+    </queries>
+
+    <application
+        android:name=".GalleryApplication"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"
+        android:usesCleartextTraffic="false">
+
+        <!-- Exported AAP Binder Service protected by signature-level permission + runtime UID/cert check -->
+        <service
+            android:name=".agent.GalleryAgentService"
+            android:exported="true"
+            android:permission="com.paos.permission.BIND_AGENT_APP">
+            <intent-filter>
+                <action android:name="com.paos.action.AAP_SERVICE" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Auto-stores AppCompat per-app locale on Android 12 and below (API 26-32) -->
+        <service
+            android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
+            android:enabled="false"
+            android:exported="false">
+            <meta-data
+                android:name="autoStoreLocales"
+                android:value="true" />
+        </service>
+    </application>
+</manifest>

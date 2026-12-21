@@ -256,7 +256,8 @@ class TaskRouter {
             "notes" to setOf("笔记", "便签", "备忘", "note", "notes"),
             "todo" to setOf("待办", "任务", "清单", "todo", "todos", "task", "tasks"),
             "calendar" to setOf("日程", "日历", "会议", "约会", "排期", "calendar", "event", "schedule", "meeting"),
-            "camera" to setOf("相机", "拍照", "拍摄", "识别", "阅读", "扫描", "拍下", "图片", "照片", "文档", "白板", "纸质", "camera", "photo", "picture", "scan", "read", "whiteboard", "document")
+            "camera" to setOf("相机", "拍照", "拍摄", "识别", "阅读", "扫描", "拍下", "图片", "照片", "文档", "白板", "纸质", "camera", "photo", "picture", "scan", "read", "whiteboard", "document"),
+            "gallery" to setOf("相册", "图库", "照片", "图片", "历史照片", "gallery", "album", "photo", "photos", "picture", "pictures")
         )
     }
 }
