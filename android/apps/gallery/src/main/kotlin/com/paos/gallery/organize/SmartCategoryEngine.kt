@@ -148,6 +148,8 @@ class SmartCategoryEngine(
     }
 
     companion object {
+        /** Sentinel stored in `photo_categories` so incremental scans don't endlessly re-classify uncategorized photos! */
+        const val UNCATEGORIZED_MARKER_ID = "__uncategorized__"
         private const val MIN_MARGIN_OVER_MEDIAN = 0.032f
         private val RECEIPT_HINT_REGEX = Regex("""(?:total|subtotal|invoice|receipt|tax|合计|小计|发票|收据|金额|¥|\$)""", RegexOption.IGNORE_CASE)
 

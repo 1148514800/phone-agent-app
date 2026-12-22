@@ -184,4 +184,27 @@
     <string name="quality_reason_overexposed">Overexposed highlights</string>
     <string name="quality_reason_underexposed">Underexposed / dark</string>
     <string name="quality_reason_low_res">Low resolution</string>
+
+    <string name="gallery_selection_analyze_btn">AI Analyze</string>
+    <string name="multi_vision_title">Multi-Photo AI Analysis</string>
+    <string name="multi_vision_subtitle">%1$d photo(s) selected (max 8)</string>
+    <string name="multi_vision_order_hint">Arrange photos in exact page order before confirming upload. Original photos are never modified, moved, or deleted.</string>
+    <string name="multi_vision_cross_app_notice">Assistant requested cross-APP collaboration: extracted results will be returned to Phone Agent where every write still requires your explicit approval.</string>
+    <string name="multi_vision_duplicate_warning">Exact duplicate photos detected at pages: %1$s. You may remove duplicates before uploading, or keep them as-is.</string>
+    <string name="multi_vision_question_placeholder">e.g. Merge pages into notes, extract action items, or list each meeting event</string>
+    <string name="multi_vision_progress">Analyzing (%1$d/%2$d done · %3$s)…</string>
+    <string name="multi_vision_btn_start">AI Analyze %1$d Photo(s)</string>
+    <string name="multi_vision_btn_retry_failed">Retry %1$d Failed Photo(s) Only</string>
+    <string name="multi_vision_result_title">Combined Result (%1$d photos · %2$s)</string>
+    <string name="multi_vision_conflicts_title">Detected Cross-Photo Conflicts (Needs Confirmation)</string>
+    <string name="multi_vision_source_chip">Photo #%1$d</string>
+    <string name="multi_vision_telemetry_footer">Latency: %1$dms · Uploaded: %2$d KB · Calls: %3$d · Tokens: %4$d · Reused: %5$d</string>
+    <string name="multi_vision_confirm_title">Confirm Upload of %1$d Photo(s)</string>
+    <string name="multi_vision_confirm_body">Upload resized copies of %1$d photo(s) (~%2$d KB total) to %3$s (%4$s)? Already completed valid photos will NOT be re-uploaded.</string>
+    <string name="multi_vision_confirm_cross_app_note">Results will be shared with the active Phone Agent task for user-approved Notes / Todo / Calendar creation.</string>
+    <string name="multi_status_pending">Pending</string>
+    <string name="multi_status_uploading">Uploading…</string>
+    <string name="multi_status_completed">Completed (v%1$d)</string>
+    <string name="multi_status_failed">Failed</string>
+    <string name="multi_status_stale">Photo modified (stale)</string>
 </resources>

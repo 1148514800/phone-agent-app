@@ -14,10 +14,13 @@ import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.paos.gallery.ai.MultiPhotoItemOutcome
 import com.paos.gallery.ai.ParsedGalleryVisionOutput
+import com.paos.gallery.ai.PersistedMultiPhotoItemSnapshot
 import com.paos.gallery.model.AnalysisRecordStatus
 import com.paos.gallery.model.CategoryAssignmentSource
 import com.paos.gallery.model.GalleryVisionGoal
+import com.paos.gallery.model.MultiPhotoItemStatus
 import com.paos.gallery.model.PhotoAnalysisRecord
 import com.paos.gallery.model.PhotoCategoryAssignment
 import com.paos.gallery.model.PhotoClusterGroup
@@ -29,6 +32,7 @@ import com.paos.gallery.model.PhotoLoadResult
 import com.paos.gallery.model.PhotoVisualFeatureRecord
 import com.paos.gallery.model.SemanticIndexRecordStatus
 import com.paos.gallery.model.StructuredFieldEntry
+import com.paos.gallery.organize.SmartCategoryEngine
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -36,9 +40,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.nio.ByteBuffer
@@ -89,14 +97,65 @@ data class GalleryVisionTaskEntity(
     val visionVersion: Int = 0,
     val selectedPhotoRef: String? = null,
     val selectedPhotoVersion: String? = null,
-    val targetOpaquePhotoId: String? = null
+    val targetOpaquePhotoId: String? = null,
+    // Gallery 0.4 multi-photo & selective cross-APP write authorization metadata
+    val candidateOpaquePhotoIdsJson: String? = null,
+    val maxPhotos: Int = 1,
+    val allowCrossAppWrites: Boolean = false,
+    val selectedPhotoRefsJson: String? = null
 ) {
     fun receipt(): JsonObject = buildJsonObject {
         put("taskId", id)
         put("status", phase.name)
         put("expiresAtMs", expires)
     }
+
+    fun candidateOpaquePhotoIds(): List<String> {
+        val list = runCatching {
+            candidateOpaquePhotoIdsJson?.let { raw ->
+                Json.parseToJsonElement(raw).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                    .filter { it.isNotEmpty() }
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+        return if (list.isNotEmpty()) list else listOfNotNull(targetOpaquePhotoId?.takeIf { it.isNotBlank() })
+    }
+
+    fun selectedPhotoVersionPairs(): List<Pair<String, String>> {
+        val multi = runCatching {
+            selectedPhotoRefsJson?.let { raw ->
+                Json.parseToJsonElement(raw).jsonArray.mapNotNull { elem ->
+                    val obj = elem.jsonObject
+                    val ref = obj["ref"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val ver = obj["ver"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    ref to ver
+                }
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+        if (multi.isNotEmpty()) return multi
+        val singleRef = selectedPhotoRef?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val singleVer = selectedPhotoVersion?.takeIf { it.isNotBlank() } ?: return emptyList()
+        return listOf(singleRef to singleVer)
+    }
 }
+
+/**
+ * Persisted per-photo extraction item for multi-photo vision sessions (Room v4).
+ * Enables safe retry without re-uploading already-completed valid photos and targeted single-photo re-analysis.
+ */
+@Entity(tableName = "multi_photo_task_items", primaryKeys = ["sessionId", "stableRef"])
+data class MultiPhotoTaskItemEntity(
+    val sessionId: String,
+    val pageOrder: Int,
+    val stableRef: String,
+    val opaquePhotoId: String,
+    val versionFingerprint: String,
+    val status: String,
+    val perPhotoSourceId: String?,
+    val perPhotoVersion: Int,
+    val resultJson: String?,
+    val errorMessage: String?,
+    val updatedAtEpochMs: Long
+)
 
 @Entity(tableName = "gallery_receipts", primaryKeys = ["owner", "tool", "key"])
 data class GalleryReceiptEntity(
@@ -233,14 +292,33 @@ interface GalleryDao {
     @Query("SELECT * FROM gallery_tasks WHERE phase IN ('PENDING_HANDOFF','WAITING_SELECTION','ANALYZING') ORDER BY (phase='PENDING_HANDOFF'), rowid LIMIT 1")
     suspend fun firstActiveTask(): GalleryVisionTaskEntity?
 
-    @Query("SELECT * FROM gallery_tasks WHERE selectedPhotoRef IS NOT NULL AND phase = 'COMPLETED'")
+    @Query("SELECT * FROM gallery_tasks WHERE (selectedPhotoRef IS NOT NULL OR selectedPhotoRefsJson IS NOT NULL) AND phase = 'COMPLETED'")
     suspend fun listCompletedTasksWithPhoto(): List<GalleryVisionTaskEntity>
 
     @Query("SELECT * FROM gallery_tasks WHERE selectedPhotoRef = :stableRef AND phase = 'COMPLETED'")
     suspend fun listCompletedTasksForPhoto(stableRef: String): List<GalleryVisionTaskEntity>
 
-    @Query("UPDATE gallery_tasks SET phase = 'EXPIRED', intent = '', resultJson = NULL, attempt = NULL, selectedPhotoRef = NULL, selectedPhotoVersion = NULL WHERE expires <= :now AND phase IN ('PENDING_HANDOFF','WAITING_SELECTION','ANALYZING','COMPLETED')")
+    @Query("UPDATE gallery_tasks SET phase = 'EXPIRED', intent = '', resultJson = NULL, attempt = NULL, selectedPhotoRef = NULL, selectedPhotoVersion = NULL, selectedPhotoRefsJson = NULL WHERE expires <= :now AND phase IN ('PENDING_HANDOFF','WAITING_SELECTION','ANALYZING','COMPLETED')")
     suspend fun expireTasks(now: Long): Int
+
+    // Multi-Photo Task Items (v4)
+    @Query("SELECT * FROM multi_photo_task_items WHERE sessionId = :sessionId ORDER BY pageOrder ASC")
+    suspend fun listMultiPhotoItems(sessionId: String): List<MultiPhotoTaskItemEntity>
+
+    @Query("SELECT * FROM multi_photo_task_items")
+    suspend fun listAllMultiPhotoItems(): List<MultiPhotoTaskItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMultiPhotoItem(entity: MultiPhotoTaskItemEntity)
+
+    @Query("DELETE FROM multi_photo_task_items WHERE sessionId = :sessionId")
+    suspend fun deleteMultiPhotoItemsForSession(sessionId: String): Int
+
+    @Query("DELETE FROM multi_photo_task_items WHERE stableRef = :stableRef")
+    suspend fun deleteMultiPhotoItemsForPhoto(stableRef: String): Int
+
+    @Query("DELETE FROM multi_photo_task_items")
+    suspend fun deleteAllMultiPhotoItems(): Int
 
     @Insert
     suspend fun insertReceipt(receipt: GalleryReceiptEntity)
@@ -375,9 +453,10 @@ interface GalleryDao {
         PhotoVisualFeatureEntity::class,
         PhotoCategoryEntity::class,
         PhotoClusterGroupEntity::class,
-        PhotoClusterMemberEntity::class
+        PhotoClusterMemberEntity::class,
+        MultiPhotoTaskItemEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -487,9 +566,36 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE gallery_tasks ADD COLUMN candidateOpaquePhotoIdsJson TEXT")
+                db.execSQL("ALTER TABLE gallery_tasks ADD COLUMN maxPhotos INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE gallery_tasks ADD COLUMN allowCrossAppWrites INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE gallery_tasks ADD COLUMN selectedPhotoRefsJson TEXT")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `multi_photo_task_items` (
+                        `sessionId` TEXT NOT NULL,
+                        `pageOrder` INTEGER NOT NULL,
+                        `stableRef` TEXT NOT NULL,
+                        `opaquePhotoId` TEXT NOT NULL,
+                        `versionFingerprint` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `perPhotoSourceId` TEXT,
+                        `perPhotoVersion` INTEGER NOT NULL,
+                        `resultJson` TEXT,
+                        `errorMessage` TEXT,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`sessionId`, `stableRef`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context, dbName: String = "gallery-data.db"): GalleryDatabase =
             Room.databaseBuilder(context.applicationContext, GalleryDatabase::class.java, dbName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         // A fresh process cannot inherit an in-flight cloud upload.
@@ -538,6 +644,15 @@ class GalleryAnalysisRepository(
     fun currentAnalysisEpoch(): Long = analysisEpoch.get()
     fun currentIndexEpoch(): Long = indexEpoch.get()
     fun currentClusterEpoch(): Long = clusterEpoch.get()
+
+    /**
+     * 0.3 Audit Fix #5: Immediately invalidate any in-flight indexing, on-demand encoding, or organize writes
+     * when the user disables local semantic indexing permission or resets state.
+     */
+    fun bumpIndexAndClusterEpochs() {
+        indexEpoch.incrementAndGet()
+        clusterEpoch.incrementAndGet()
+    }
 
     fun observeValidAnalyses(): Flow<Map<String, PhotoAnalysisRecord>> =
         dao.observeAllAnalyses().map { list ->
@@ -598,7 +713,8 @@ class GalleryAnalysisRepository(
         attemptToken: String?,
         canCommitTask: (GalleryVisionTaskEntity) -> Boolean,
         expectedAnalysisEpoch: Long? = null,
-        canCommitAnalysis: () -> Boolean = { true }
+        canCommitAnalysis: () -> Boolean = { true },
+        userConfirmedCrossAppWrites: Boolean = false
     ): Pair<PhotoAnalysisRecord?, Boolean> = db.withTransaction {
         if ((expectedAnalysisEpoch != null && analysisEpoch.get() != expectedAnalysisEpoch) || !canCommitAnalysis()) {
             if (!taskId.isNullOrBlank() && !attemptToken.isNullOrBlank()) {
@@ -648,7 +764,11 @@ class GalleryAnalysisRepository(
                 val now = clock()
                 if (now < task.expires && canCommitTask(task)) {
                     val nextTaskVersion = task.visionVersion + 1
-                    val aapJson = parsed.toAapVisionResultJson(version = nextTaskVersion)
+                    val grantWrites = task.allowCrossAppWrites && userConfirmedCrossAppWrites
+                    val aapJson = parsed.toAapVisionResultJson(
+                        version = nextTaskVersion,
+                        allowCrossAppWrites = grantWrites
+                    )
                     dao.updateTask(
                         task.copy(
                             phase = GalleryTaskPhase.COMPLETED,
@@ -700,12 +820,20 @@ class GalleryAnalysisRepository(
             dao.deleteAllCategories()
             dao.deleteAllClusterMembers()
             dao.deleteAllClusterGroups()
+            dao.deleteAllMultiPhotoItems()
         } else {
             val allStored = dao.listAllAnalyses()
             for (row in allStored) {
                 val liveVer = liveVersions[row.stableRef]
                 if (liveVer == null || liveVer != row.versionFingerprint) {
                     removed += dao.deleteAnalysis(row.stableRef)
+                }
+            }
+            val allMultiItems = dao.listAllMultiPhotoItems()
+            for (mi in allMultiItems) {
+                val liveVer = liveVersions[mi.stableRef]
+                if (liveVer == null || liveVer != mi.versionFingerprint) {
+                    dao.deleteMultiPhotoItemsForPhoto(mi.stableRef)
                 }
             }
             val allEmbeddings = dao.listAllEmbeddings()
@@ -751,9 +879,13 @@ class GalleryAnalysisRepository(
         }
         val completedTasks = dao.listCompletedTasksWithPhoto()
         for (task in completedTasks) {
-            val ref = task.selectedPhotoRef ?: continue
-            val liveVer = liveVersions[ref]
-            if (liveVer == null || liveVer != task.selectedPhotoVersion) {
+            val pairs = task.selectedPhotoVersionPairs()
+            if (pairs.isEmpty()) continue
+            val anyInvalid = pairs.any { (ref, ver) ->
+                val liveVer = liveVersions[ref]
+                liveVer == null || liveVer != ver
+            }
+            if (anyInvalid) {
                 dao.updateTask(
                     task.copy(
                         phase = GalleryTaskPhase.CANCELLED,
@@ -761,7 +893,8 @@ class GalleryAnalysisRepository(
                         resultJson = null,
                         attempt = null,
                         selectedPhotoRef = null,
-                        selectedPhotoVersion = null
+                        selectedPhotoVersion = null,
+                        selectedPhotoRefsJson = null
                     )
                 )
             }
@@ -775,18 +908,22 @@ class GalleryAnalysisRepository(
     suspend fun deleteAnalysisAndInvalidateTasks(stableRef: String): Int = db.withTransaction {
         analysisEpoch.incrementAndGet()
         val deleted = dao.deleteAnalysis(stableRef)
-        val linkedTasks = dao.listCompletedTasksForPhoto(stableRef)
-        for (task in linkedTasks) {
-            dao.updateTask(
-                task.copy(
-                    phase = GalleryTaskPhase.CANCELLED,
-                    intent = "",
-                    resultJson = null,
-                    attempt = null,
-                    selectedPhotoRef = null,
-                    selectedPhotoVersion = null
+        dao.deleteMultiPhotoItemsForPhoto(stableRef)
+        val completedTasks = dao.listCompletedTasksWithPhoto()
+        for (task in completedTasks) {
+            if (task.selectedPhotoVersionPairs().any { it.first == stableRef }) {
+                dao.updateTask(
+                    task.copy(
+                        phase = GalleryTaskPhase.CANCELLED,
+                        intent = "",
+                        resultJson = null,
+                        attempt = null,
+                        selectedPhotoRef = null,
+                        selectedPhotoVersion = null,
+                        selectedPhotoRefsJson = null
+                    )
                 )
-            )
+            }
         }
         deleted
     }
@@ -797,6 +934,7 @@ class GalleryAnalysisRepository(
     suspend fun clearAllAnalysesAndInvalidateTasks(): Int = db.withTransaction {
         analysisEpoch.incrementAndGet()
         val count = dao.deleteAllAnalyses()
+        dao.deleteAllMultiPhotoItems()
         val completedTasks = dao.listCompletedTasksWithPhoto()
         for (task in completedTasks) {
             dao.updateTask(
@@ -806,11 +944,123 @@ class GalleryAnalysisRepository(
                     resultJson = null,
                     attempt = null,
                     selectedPhotoRef = null,
-                    selectedPhotoVersion = null
+                    selectedPhotoVersion = null,
+                    selectedPhotoRefsJson = null
                 )
             )
         }
         count
+    }
+
+    // =========================================================================
+    // Multi-Photo Vision Session Persistence & Atomic AAP Commit (Gallery 0.4)
+    // =========================================================================
+
+    suspend fun listMultiPhotoItems(sessionId: String): Map<String, PersistedMultiPhotoItemSnapshot> =
+        dao.listMultiPhotoItems(sessionId).associate { e ->
+            e.stableRef to PersistedMultiPhotoItemSnapshot(
+                stableRef = e.stableRef,
+                versionFingerprint = e.versionFingerprint,
+                status = runCatching { MultiPhotoItemStatus.valueOf(e.status) }.getOrDefault(MultiPhotoItemStatus.PENDING),
+                perPhotoSourceId = e.perPhotoSourceId,
+                perPhotoVersion = e.perPhotoVersion,
+                resultJson = e.resultJson,
+                errorMessage = e.errorMessage
+            )
+        }
+
+    suspend fun upsertMultiPhotoItem(
+        sessionId: String,
+        outcome: MultiPhotoItemOutcome,
+        expectedAnalysisEpoch: Long? = null,
+        canCommit: () -> Boolean = { true }
+    ): Boolean = db.withTransaction {
+        if ((expectedAnalysisEpoch != null && analysisEpoch.get() != expectedAnalysisEpoch) || !canCommit()) {
+            return@withTransaction false
+        }
+        dao.upsertMultiPhotoItem(
+            MultiPhotoTaskItemEntity(
+                sessionId = sessionId,
+                pageOrder = outcome.pageOrder,
+                stableRef = outcome.stableRef,
+                opaquePhotoId = outcome.opaquePhotoId,
+                versionFingerprint = outcome.versionFingerprint,
+                status = outcome.status.name,
+                perPhotoSourceId = outcome.perPhotoSourceId,
+                perPhotoVersion = outcome.perPhotoVersion,
+                resultJson = outcome.resultJson,
+                errorMessage = outcome.errorMessage,
+                updatedAtEpochMs = clock()
+            )
+        )
+        true
+    }
+
+    suspend fun clearMultiPhotoSessionItems(sessionId: String): Int =
+        dao.deleteMultiPhotoItemsForSession(sessionId)
+
+    /**
+     * Atomically commits a completed multi-photo analysis into its bound AAP task (when present and authorized).
+     * Sets `readOnlyVisionOnly = false` ONLY when `task.allowCrossAppWrites == true` AND [userConfirmedCrossAppWrites] == true!
+     */
+    suspend fun commitMultiPhotoResultToTask(
+        orderedPhotos: List<PhotoItem>,
+        parsed: ParsedGalleryVisionOutput,
+        taskId: String?,
+        attemptToken: String?,
+        userConfirmedCrossAppWrites: Boolean,
+        canCommitTask: (GalleryVisionTaskEntity) -> Boolean,
+        expectedAnalysisEpoch: Long? = null,
+        canCommitAnalysis: () -> Boolean = { true }
+    ): Pair<Boolean, Int> = db.withTransaction {
+        if ((expectedAnalysisEpoch != null && analysisEpoch.get() != expectedAnalysisEpoch) || !canCommitAnalysis()) {
+            if (!taskId.isNullOrBlank() && !attemptToken.isNullOrBlank()) {
+                val task = dao.getTask(taskId)
+                if (task != null && task.phase == GalleryTaskPhase.ANALYZING && task.attempt == attemptToken) {
+                    dao.updateTask(task.copy(phase = GalleryTaskPhase.WAITING_SELECTION, resultJson = null, attempt = null))
+                }
+            }
+            return@withTransaction false to 0
+        }
+        if (taskId.isNullOrBlank() || attemptToken.isNullOrBlank()) {
+            return@withTransaction false to 1
+        }
+        val task = dao.getTask(taskId) ?: return@withTransaction false to 0
+        if (task.phase != GalleryTaskPhase.ANALYZING || task.attempt != attemptToken) {
+            return@withTransaction false to 0
+        }
+        val now = clock()
+        if (now >= task.expires || !canCommitTask(task)) {
+            dao.updateTask(task.copy(phase = GalleryTaskPhase.WAITING_SELECTION, resultJson = null, attempt = null))
+            return@withTransaction false to 0
+        }
+        val nextTaskVersion = task.visionVersion + 1
+        val grantWrites = task.allowCrossAppWrites && userConfirmedCrossAppWrites
+        val aapJson = parsed.toAapVisionResultJson(
+            version = nextTaskVersion,
+            allowCrossAppWrites = grantWrites
+        )
+        val refsJson = buildJsonArray {
+            orderedPhotos.forEach { p ->
+                add(buildJsonObject {
+                    put("ref", p.stableRef)
+                    put("ver", p.versionFingerprint)
+                })
+            }
+        }.toString()
+        val primary = orderedPhotos.firstOrNull()
+        dao.updateTask(
+            task.copy(
+                phase = GalleryTaskPhase.COMPLETED,
+                resultJson = aapJson.toString(),
+                attempt = null,
+                visionVersion = nextTaskVersion,
+                selectedPhotoRef = primary?.stableRef,
+                selectedPhotoVersion = primary?.versionFingerprint,
+                selectedPhotoRefsJson = refsJson
+            )
+        )
+        true to nextTaskVersion
     }
 
     // =========================================================================
@@ -998,6 +1248,7 @@ class GalleryAnalysisRepository(
 
         dao.deleteAutoCategoriesForPhoto(photo.stableRef)
         val now = clock()
+        var insertedReal = 0
         for ((catId, conf) in autoCategories) {
             if (catId in userLocked) continue
             dao.upsertCategory(
@@ -1008,6 +1259,23 @@ class GalleryAnalysisRepository(
                     modelId = modelId,
                     modelVersion = modelVersion,
                     confidence = conf,
+                    source = CategoryAssignmentSource.AUTO.name,
+                    updatedAtEpochMs = now
+                )
+            )
+            insertedReal++
+        }
+        // 0.3 Audit Fix #7: Persist an evaluated sentinel when a photo has zero auto-categories
+        // so incremental organize scans don't endlessly re-classify uncategorized photos!
+        if (insertedReal == 0) {
+            dao.upsertCategory(
+                PhotoCategoryEntity(
+                    stableRef = photo.stableRef,
+                    categoryId = SmartCategoryEngine.UNCATEGORIZED_MARKER_ID,
+                    versionFingerprint = photo.versionFingerprint,
+                    modelId = modelId,
+                    modelVersion = modelVersion,
+                    confidence = 0f,
                     source = CategoryAssignmentSource.AUTO.name,
                     updatedAtEpochMs = now
                 )
@@ -1128,13 +1396,26 @@ class GalleryAnalysisRepository(
                     .thenBy { it.stableRef }
             )
             if (liveMembers.size < 2) return@mapNotNull null
+            val validUserPick = ge.userSelectedBestRef?.takeIf { pick -> liveMembers.any { it.stableRef == pick } }
+            val validRecBest = ge.recommendedBestRef.takeIf { rec -> liveMembers.any { it.stableRef == rec } }
+                ?: liveMembers.first().stableRef
+            val activeBest = validUserPick ?: validRecBest
+            // 0.3 Audit Fix #6: Dynamically recompute potential reclaimable bytes from LIVE valid members
+            // minus whichever photo is actively kept (`userSelectedBestRef ?: recommendedBestRef`)!
+            val dynamicReclaimable = if (tier == PhotoClusterTier.EXACT_DUPLICATE || tier == PhotoClusterTier.NEAR_DUPLICATE) {
+                liveMembers
+                    .filter { it.stableRef != activeBest }
+                    .sumOf { (it.photo?.sizeBytes ?: 0L).coerceAtLeast(0L) }
+            } else {
+                0L
+            }
             PhotoClusterGroup(
                 groupId = ge.groupId,
                 tier = tier,
                 reasonCode = ge.reasonCode,
-                recommendedBestRef = ge.recommendedBestRef,
-                userSelectedBestRef = ge.userSelectedBestRef?.takeIf { pick -> liveMembers.any { it.stableRef == pick } },
-                reclaimableBytes = ge.reclaimableBytes,
+                recommendedBestRef = validRecBest,
+                userSelectedBestRef = validUserPick,
+                reclaimableBytes = dynamicReclaimable,
                 modelId = ge.modelId,
                 modelVersion = ge.modelVersion,
                 updatedAtEpochMs = ge.updatedAtEpochMs,
@@ -1228,7 +1509,10 @@ class GalleryAnalysisRepository(
                     end = obj["end"]?.jsonPrimitive?.contentOrNull,
                     location = obj["location"]?.jsonPrimitive?.contentOrNull,
                     zone = obj["zone"]?.jsonPrimitive?.contentOrNull,
-                    due = obj["due"]?.jsonPrimitive?.contentOrNull
+                    due = obj["due"]?.jsonPrimitive?.contentOrNull,
+                    sourcePhotoIndex = obj["sourcePhotoIndex"]?.jsonPrimitive?.intOrNull,
+                    sourceOpaqueId = obj["sourceOpaqueId"]?.jsonPrimitive?.contentOrNull,
+                    conflict = obj["conflict"]?.jsonPrimitive?.booleanOrNull ?: false
                 )
             }
         }.getOrDefault(emptyList())

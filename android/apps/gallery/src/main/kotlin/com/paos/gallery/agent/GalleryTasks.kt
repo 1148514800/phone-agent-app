@@ -15,11 +15,15 @@ import com.paos.gallery.model.PhotoItem
 import com.paos.protocol.AapCodec
 import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapException
+import com.paos.protocol.AapJsonNumbers
 import com.paos.protocol.ToolExecutionContext
 import com.paos.protocol.ToolExecutionOutcome
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
@@ -131,6 +135,17 @@ class GalleryTasks(
                         throw AapException(AapErrorType.INVALID_ARGUMENTS, "Unsupported vision goal: $rawGoal")
                     }
                     val targetOpaque = ctx.arguments["opaquePhotoId"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+                    val candidateList = ctx.arguments["candidateOpaquePhotoIds"]?.jsonArray?.mapNotNull { elem ->
+                        elem.jsonPrimitive.content.trim().takeIf { it.isNotEmpty() }
+                    }?.distinct().orEmpty()
+                    if (candidateList.size > MAX_PHOTOS_PER_TASK) {
+                        throw AapException(AapErrorType.INVALID_ARGUMENTS, "candidateOpaquePhotoIds exceeds maximum $MAX_PHOTOS_PER_TASK")
+                    }
+                    val mergedCandidates = (listOfNotNull(targetOpaque) + candidateList).distinct().take(MAX_PHOTOS_PER_TASK)
+                    val requestedMax = ctx.arguments["maxPhotos"]?.let { AapJsonNumbers.requireStrictInt(it, "maxPhotos") }
+                        ?: maxOf(1, mergedCandidates.size)
+                    val boundedMax = requestedMax.coerceIn(1, MAX_PHOTOS_PER_TASK)
+                    val allowCrossAppWrites = ctx.arguments["allowCrossAppWrites"]?.jsonPrimitive?.booleanOrNull ?: false
                     if (instance.isBlank()) {
                         throw AapException(AapErrorType.INVALID_ARGUMENTS, "Missing app instance generation")
                     }
@@ -144,7 +159,14 @@ class GalleryTasks(
                         phase = GalleryTaskPhase.PENDING_HANDOFF,
                         instance = instance,
                         issued = now,
-                        targetOpaquePhotoId = targetOpaque
+                        targetOpaquePhotoId = mergedCandidates.firstOrNull(),
+                        candidateOpaquePhotoIdsJson = if (mergedCandidates.isNotEmpty()) {
+                            JsonArray(mergedCandidates.map(::JsonPrimitive)).toString()
+                        } else {
+                            null
+                        },
+                        maxPhotos = boundedMax,
+                        allowCrossAppWrites = allowCrossAppWrites
                     )
                     dao.insertTask(task)
                     JsonObject(task.receipt() + ("resultTool" to JsonPrimitive("gallery.get_vision_result")))
@@ -164,7 +186,8 @@ class GalleryTasks(
                             resultJson = null,
                             attempt = null,
                             selectedPhotoRef = null,
-                            selectedPhotoVersion = null
+                            selectedPhotoVersion = null,
+                            selectedPhotoRefsJson = null
                         ).also { dao.updateTask(it) }
                     }
                     updated.receipt()
@@ -315,17 +338,24 @@ class GalleryTasks(
             }
         }
 
-        val live = if (initial.phase == GalleryTaskPhase.COMPLETED &&
-            !initial.selectedPhotoRef.isNullOrBlank() &&
-            !initial.selectedPhotoVersion.isNullOrBlank()
-        ) {
-            val accessState = runCatching {
-                photoAccessValidator(initial.selectedPhotoRef, initial.selectedPhotoVersion)
-            }.getOrDefault(PhotoAccessCheckResult.QUERY_FAILED)
+        val photoPairs = initial.selectedPhotoVersionPairs()
+        val live = if (initial.phase == GalleryTaskPhase.COMPLETED && photoPairs.isNotEmpty()) {
+            var worstState = PhotoAccessCheckResult.ACCESSIBLE_MATCH
+            for ((ref, ver) in photoPairs) {
+                val state = runCatching {
+                    photoAccessValidator(ref, ver)
+                }.getOrDefault(PhotoAccessCheckResult.QUERY_FAILED)
+                if (state == PhotoAccessCheckResult.DELETED_OR_REVOKED) {
+                    worstState = PhotoAccessCheckResult.DELETED_OR_REVOKED
+                    break
+                } else if (state == PhotoAccessCheckResult.QUERY_FAILED) {
+                    worstState = PhotoAccessCheckResult.QUERY_FAILED
+                }
+            }
 
-            when (accessState) {
+            when (worstState) {
                 PhotoAccessCheckResult.ACCESSIBLE_MATCH -> {
-                    // Re-check live grant and expiry one final time after photo check
+                    // Re-check live grant and expiry one final time after photo verification
                     transaction {
                         val fresh = dao.getTask(id) ?: initial
                         if (fresh.phase == GalleryTaskPhase.COMPLETED &&
@@ -340,7 +370,8 @@ class GalleryTasks(
                                 resultJson = null,
                                 attempt = null,
                                 selectedPhotoRef = null,
-                                selectedPhotoVersion = null
+                                selectedPhotoVersion = null,
+                                selectedPhotoRefsJson = null
                             ).also { dao.updateTask(it) }
                         }
                     }
@@ -354,7 +385,8 @@ class GalleryTasks(
                             resultJson = null,
                             attempt = null,
                             selectedPhotoRef = null,
-                            selectedPhotoVersion = null
+                            selectedPhotoVersion = null,
+                            selectedPhotoRefsJson = null
                         ).also { dao.updateTask(it) }
                     }
                 }
@@ -381,6 +413,7 @@ class GalleryTasks(
 
     companion object {
         const val TASK_TTL_MS: Long = 30L * 60_000L
+        const val MAX_PHOTOS_PER_TASK: Int = 8
         private val terminalExceptReanalyzable = setOf(
             GalleryTaskPhase.CANCELLED,
             GalleryTaskPhase.FAILED,

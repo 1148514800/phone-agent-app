@@ -184,4 +184,27 @@
     <string name="quality_reason_overexposed">局部过曝</string>
     <string name="quality_reason_underexposed">整体偏暗</string>
     <string name="quality_reason_low_res">分辨率偏低</string>
+
+    <string name="gallery_selection_analyze_btn">多图 AI 分析</string>
+    <string name="multi_vision_title">多图综合 AI 理解</string>
+    <string name="multi_vision_subtitle">已选 %1$d 张照片（单次最多 8 张）</string>
+    <string name="multi_vision_order_hint">请先确认多页照片顺序再上传分析。原始照片不会被修改、移动或删除。</string>
+    <string name="multi_vision_cross_app_notice">手机助手已请求跨应用协作：提取结果返回后，每一项笔记/待办/日历写入仍需您明确审批确认。</string>
+    <string name="multi_vision_duplicate_warning">检测到完全重复的照片页码：%1$s。您可在上传前移除重复项，或保持原样继续。</string>
+    <string name="multi_vision_question_placeholder">例如：合并多页文档整理为笔记、提取白板行动事项、或分别列出所有会议日程</string>
+    <string name="multi_vision_progress">正在分析（已完成 %1$d/%2$d · %3$s）…</string>
+    <string name="multi_vision_btn_start">确认分析这 %1$d 张照片</string>
+    <string name="multi_vision_btn_retry_failed">仅重试失败的 %1$d 张</string>
+    <string name="multi_vision_result_title">多图综合结果（%1$d 张 · %2$s）</string>
+    <string name="multi_vision_conflicts_title">检测到跨照片信息冲突（需人工确认）</string>
+    <string name="multi_vision_source_chip">第 %1$d 张</string>
+    <string name="multi_vision_telemetry_footer">耗时：%1$dms · 上传：%2$d KB · 调用：%3$d 次 · Token：%4$d · 复用：%5$d 张</string>
+    <string name="multi_vision_confirm_title">确认上传 %1$d 张照片</string>
+    <string name="multi_vision_confirm_body">确认将 %1$d 张缩放后的照片副本（约 %2$d KB）上传至 %3$s（%4$s）进行分析？已完成且未修改的照片不会重复上传。</string>
+    <string name="multi_vision_confirm_cross_app_note">分析结果将返回给当前手机助手任务，用于经您审批后的笔记 / 待办 / 日历创建。</string>
+    <string name="multi_status_pending">待分析</string>
+    <string name="multi_status_uploading">上传分析中…</string>
+    <string name="multi_status_completed">已完成 (v%1$d)</string>
+    <string name="multi_status_failed">分析失败</string>
+    <string name="multi_status_stale">照片已变更（已失效）</string>
 </resources>

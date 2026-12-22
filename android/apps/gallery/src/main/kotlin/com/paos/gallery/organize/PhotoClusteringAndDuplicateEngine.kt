@@ -82,6 +82,9 @@ class PhotoClusteringAndDuplicateEngine(
 
         // =====================================================================
         // TIER 1: EXACT_DUPLICATE — strictly verified by actual file SHA-256!
+        // 0.3 Audit Fix #2: Keep the SINGLE best representative of each EXACT_DUPLICATE group
+        // eligible for Tier 2 NEAR_DUPLICATE linking so compressed/resized copies of exact-dup sets
+        // are NEVER missed, while non-representative copies are excluded to prevent double counting!
         // =====================================================================
         val sizeBuckets = HashMap<Long, MutableList<Int>>()
         for (i in 0 until n) {
@@ -91,6 +94,7 @@ class PhotoClusteringAndDuplicateEngine(
             }
         }
         val shaByIndex = HashMap<Int, String>()
+        val exactDuplicateRepIndices = hashSetOf<Int>()
         for ((_, bucket) in sizeBuckets) {
             if (bucket.size < 2) continue
             if (shouldAbort()) return emptyList()
@@ -105,21 +109,26 @@ class PhotoClusteringAndDuplicateEngine(
             }
             for ((sha, idxs) in byHash) {
                 if (idxs.size < 2) continue
-                idxs.forEach { assigned[it] = true }
-                groups.add(
-                    assembleGroup(
-                        tier = PhotoClusterTier.EXACT_DUPLICATE,
-                        reasonCode = REASON_EXACT_SHA256_MATCH,
-                        memberIndices = idxs,
-                        photos = accessiblePhotos,
-                        embArr = embArr,
-                        featArr = featArr,
-                        modelId = modelId,
-                        modelVersion = modelVersion,
-                        nowMs = nowMs,
-                        groupSalt = "exact:$sha"
-                    )
+                val group = assembleGroup(
+                    tier = PhotoClusterTier.EXACT_DUPLICATE,
+                    reasonCode = REASON_EXACT_SHA256_MATCH,
+                    memberIndices = idxs,
+                    photos = accessiblePhotos,
+                    embArr = embArr,
+                    featArr = featArr,
+                    modelId = modelId,
+                    modelVersion = modelVersion,
+                    nowMs = nowMs,
+                    groupSalt = "exact:$sha"
                 )
+                groups.add(group)
+                val repIdx = indexByRef[group.recommendedBestRef] ?: idxs.first()
+                for (memberIdx in idxs) {
+                    if (memberIdx != repIdx) {
+                        assigned[memberIdx] = true
+                    }
+                }
+                exactDuplicateRepIndices.add(repIdx)
             }
         }
 
@@ -127,6 +136,8 @@ class PhotoClusteringAndDuplicateEngine(
 
         // =====================================================================
         // Candidate Pair Generation (O(N log N) — NO full O(N^2)!)
+        // 0.3 Audit Fix #7: For high-density buckets exceeding MAX_BUCKET_FANOUT, compare new
+        // arrivals against deterministic bucket representatives so dense buckets don't silently drop matches!
         // =====================================================================
         val candidatePairs = HashSet<Long>(min(n * 16, 250_000))
         fun addPair(i: Int, j: Int) {
@@ -147,6 +158,14 @@ class PhotoClusteringAndDuplicateEngine(
                 if (list.size < MAX_BUCKET_FANOUT) {
                     for (other in list) addPair(i, other)
                     list.add(i)
+                } else {
+                    // Dense bucket: compare against first & stride representatives instead of silently dropping!
+                    val step = (list.size / DENSE_BUCKET_SAMPLE_CAP).coerceAtLeast(1)
+                    var k = 0
+                    while (k < list.size) {
+                        addPair(i, list[k])
+                        k += step
+                    }
                 }
             }
         }
@@ -179,6 +198,13 @@ class PhotoClusteringAndDuplicateEngine(
                 if (list.size < MAX_BUCKET_FANOUT) {
                     for (other in list) addPair(i, other)
                     list.add(i)
+                } else {
+                    val step = (list.size / DENSE_BUCKET_SAMPLE_CAP).coerceAtLeast(1)
+                    var k = 0
+                    while (k < list.size) {
+                        addPair(i, list[k])
+                        k += step
+                    }
                 }
             }
         }
@@ -233,10 +259,7 @@ class PhotoClusteringAndDuplicateEngine(
             }
 
             // Tier 2: NEAR_DUPLICATE (compressed/scaled/re-encoded near-identical visual content)
-            val isNearDup = (
-                (dHam <= 8 && aHam <= 10 && aspectDiff <= 0.14f && (cos < 0f || cos >= 0.88f)) ||
-                    (dHam <= 12 && aHam <= 10 && cos >= 0.92f && aspectDiff <= 0.14f)
-                )
+            val isNearDup = isNearDuplicatePair(pI, pJ, embI, embJ, fI, fJ)
             if (isNearDup) {
                 nearDupUf.union(i, j)
                 hasNearDupEdge = true
@@ -274,9 +297,13 @@ class PhotoClusteringAndDuplicateEngine(
                 modelId = modelId,
                 modelVersion = modelVersion,
                 nowMs = nowMs,
-                outGroups = groups
+                outGroups = groups,
+                enforceIntraGroupRepresentativeCheck = true,
+                exactRepIndices = exactDuplicateRepIndices
             )
         }
+        // Mark exact-duplicate reps assigned AFTER Tier 2 so they don't also form bogus burst/semantic duplicates
+        exactDuplicateRepIndices.forEach { assigned[it] = true }
         if (hasBurstEdge) {
             extractTierGroups(
                 uf = burstUf,
@@ -317,6 +344,23 @@ class PhotoClusteringAndDuplicateEngine(
         return groups
     }
 
+    private fun isNearDuplicatePair(
+        pI: PhotoItem,
+        pJ: PhotoItem,
+        embI: FloatArray?,
+        embJ: FloatArray?,
+        fI: PhotoVisualFeatureRecord?,
+        fJ: PhotoVisualFeatureRecord?
+    ): Boolean {
+        val aspectDiff = abs(pI.aspectRatio - pJ.aspectRatio)
+        if (aspectDiff > 0.14f) return false
+        val dHam = if (fI != null && fJ != null) PerceptualHashAndQuality.hammingDistance(fI.dhash64, fJ.dhash64) else 64
+        val aHam = if (fI != null && fJ != null) PerceptualHashAndQuality.hammingDistance(fI.ahash64, fJ.ahash64) else 64
+        val cos = if (embI != null && embJ != null && embI.size == embJ.size) VectorMath.dotProduct(embI, embJ) else -1f
+        return (dHam <= 8 && aHam <= 10 && (cos < 0f || cos >= 0.88f)) ||
+            (dHam <= 12 && aHam <= 10 && cos >= 0.92f)
+    }
+
     private fun extractTierGroups(
         uf: IntUnionFind,
         tier: PhotoClusterTier,
@@ -328,7 +372,9 @@ class PhotoClusteringAndDuplicateEngine(
         modelId: String,
         modelVersion: String,
         nowMs: Long,
-        outGroups: MutableList<PhotoClusterGroup>
+        outGroups: MutableList<PhotoClusterGroup>,
+        enforceIntraGroupRepresentativeCheck: Boolean = false,
+        exactRepIndices: Set<Int> = emptySet()
     ) {
         val comps = HashMap<Int, MutableList<Int>>()
         for (i in photos.indices) {
@@ -336,17 +382,32 @@ class PhotoClusteringAndDuplicateEngine(
             val root = uf.find(i)
             comps.getOrPut(root) { mutableListOf() }.add(i)
         }
-        for ((_, idxs) in comps) {
-            if (idxs.size < 2) continue
-            // Bound extremely broad semantic components cleanly so recommendations stay actionable
-            val bounded = if (idxs.size > MAX_GROUP_SIZE) idxs.take(MAX_GROUP_SIZE) else idxs
-            bounded.forEach { assigned[it] = true }
-            val memberRefsKey = bounded.map { photos[it].stableRef }.sorted().joinToString("|")
-            outGroups.add(
-                assembleGroup(
+        for ((_, rawIdxs) in comps) {
+            if (rawIdxs.size < 2) continue
+
+            // 0.3 Audit Fix #1: For NEAR_DUPLICATE, verify intra-group consistency directly against a representative
+            // medoid so transitive A~B, B~C chains NEVER merge unrelated A and C into one near-duplicate group!
+            val clustersToEmit: List<List<Int>> = if (enforceIntraGroupRepresentativeCheck) {
+                partitionByRepresentativeConsistency(rawIdxs, photos, embArr, featArr)
+            } else if (rawIdxs.size > MAX_GROUP_SIZE) {
+                // 0.3 Audit Fix #7: Split large bursts chronologically into manageable chunks instead of dropping tail photos!
+                rawIdxs.sortedBy { photos[it].dateTakenEpochMs }
+                    .chunked(MAX_GROUP_SIZE)
+                    .filter { it.size >= 2 }
+            } else {
+                listOf(rawIdxs)
+            }
+
+            for (cluster in clustersToEmit) {
+                if (cluster.size < 2) continue
+                cluster.forEach { idx ->
+                    if (idx !in exactRepIndices) assigned[idx] = true
+                }
+                val memberRefsKey = cluster.map { photos[it].stableRef }.sorted().joinToString("|")
+                val group = assembleGroup(
                     tier = tier,
                     reasonCode = reasonCode,
-                    memberIndices = bounded,
+                    memberIndices = cluster,
                     photos = photos,
                     embArr = embArr,
                     featArr = featArr,
@@ -355,8 +416,56 @@ class PhotoClusteringAndDuplicateEngine(
                     nowMs = nowMs,
                     groupSalt = "${tier.name}:$memberRefsKey"
                 )
-            )
+                outGroups.add(group)
+            }
         }
+    }
+
+    /**
+     * Greedily partitions a Union-Find component into tight representative-consistent near-duplicate groups:
+     * every member MUST directly satisfy [isNearDuplicatePair] with the group's representative!
+     */
+    private fun partitionByRepresentativeConsistency(
+        indices: List<Int>,
+        photos: List<PhotoItem>,
+        embArr: Array<PhotoEmbeddingRecord?>,
+        featArr: Array<PhotoVisualFeatureRecord?>
+    ): List<List<Int>> {
+        val remaining = indices.sortedWith(
+            compareByDescending<Int> { featArr[it]?.qualityScore ?: fallbackResolutionScore(photos[it]) }
+                .thenBy { photos[it].stableRef }
+        ).toMutableList()
+        val result = mutableListOf<List<Int>>()
+        while (remaining.size >= 2) {
+            val rep = remaining.removeAt(0)
+            val members = mutableListOf(rep)
+            val leftovers = mutableListOf<Int>()
+            for (cand in remaining) {
+                // Enforce full intra-group pairwise consistency (clique check, bounded by MAX_GROUP_SIZE)
+                // so transitive chains A~B, B~C with A!~C NEVER merge A and C regardless of quality order!
+                val ok = members.size < MAX_GROUP_SIZE && members.all { existing ->
+                    isNearDuplicatePair(
+                        photos[existing],
+                        photos[cand],
+                        embArr[existing]?.vector,
+                        embArr[cand]?.vector,
+                        featArr[existing],
+                        featArr[cand]
+                    )
+                }
+                if (ok) {
+                    members.add(cand)
+                } else {
+                    leftovers.add(cand)
+                }
+            }
+            if (members.size >= 2) {
+                result.add(members)
+            }
+            remaining.clear()
+            remaining.addAll(leftovers)
+        }
+        return result
     }
 
     private fun assembleGroup(
@@ -495,6 +604,7 @@ class PhotoClusteringAndDuplicateEngine(
         const val SIMHASH_TABLES = 4
         const val SIMHASH_BITS = 14
         const val MAX_BUCKET_FANOUT = 96
+        const val DENSE_BUCKET_SAMPLE_CAP = 24
         const val TEMPORAL_NEIGHBOR_CAP = 24
         const val BURST_WINDOW_MS = 10L * 60_000L
         const val MAX_GROUP_SIZE = 30

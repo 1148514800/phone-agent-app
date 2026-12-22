@@ -7,6 +7,8 @@ import com.paos.gallery.ai.GalleryModelConfigStore
 import com.paos.gallery.ai.GalleryVisionProtocol
 import com.paos.gallery.ai.GalleryVisionProvider
 import com.paos.gallery.ai.GalleryVisionRequest
+import com.paos.gallery.ai.MultiPhotoExecutionResult
+import com.paos.gallery.ai.MultiPhotoVisionEngine
 import com.paos.gallery.data.GalleryAnalysisRepository
 import com.paos.gallery.data.GalleryTaskPhase
 import com.paos.gallery.data.GalleryVisionTaskEntity
@@ -15,6 +17,11 @@ import com.paos.gallery.media.PhotoSourceRepository
 import com.paos.gallery.model.GalleryModelConfig
 import com.paos.gallery.model.GalleryModelCredentials
 import com.paos.gallery.model.GalleryVisionGoal
+import com.paos.gallery.model.MultiPhotoExecutionStrategy
+import com.paos.gallery.model.MultiPhotoItemState
+import com.paos.gallery.model.MultiPhotoItemStatus
+import com.paos.gallery.model.MultiPhotoMergedResult
+import com.paos.gallery.model.MultiPhotoSessionState
 import com.paos.gallery.model.OrganizeJobProgress
 import com.paos.gallery.model.OrganizeJobState
 import com.paos.gallery.model.ParsedTimeRange
@@ -117,7 +124,9 @@ data class GalleryUiState(
     val similarFilterCategory: SmartPhotoCategory? = null,
     val similarFilterTimeQuery: String = "",
     val clusterGroups: List<PhotoClusterGroup> = emptyList(),
-    val organizeProgress: OrganizeJobProgress = OrganizeJobProgress()
+    val organizeProgress: OrganizeJobProgress = OrganizeJobProgress(),
+    // Gallery 0.4 — Multi-Photo Comprehensive Understanding Session
+    val multiPhotoSession: MultiPhotoSessionState? = null
 ) {
     val allPhotos: List<PhotoItem> get() = loadedPhotos
 
@@ -207,11 +216,16 @@ class GalleryController(
     @Volatile
     private var activeCancelSignal: CancelSignal? = null
     private var activeAnalysisJob: Job? = null
+    @Volatile
+    private var activeMultiCancelSignal: CancelSignal? = null
+    private var activeMultiAnalysisJob: Job? = null
+    private val activeMultiRequestId = AtomicReference<String?>(null)
     private var activeTestCancel: CancelSignal? = null
     private var activeDownloadCancel: CancelSignal? = null
     private var activeSearchJob: Job? = null
     private var activeSimilarJob: Job? = null
     private var activeOrganizeJob: Job? = null
+    private val multiPhotoVisionEngine = MultiPhotoVisionEngine(visionProvider)
 
     init {
         tasks?.onTaskChanged = {
@@ -280,14 +294,38 @@ class GalleryController(
             refreshPhotosSuspend()
             refreshModelConfig()
             if (claimedTask != null) {
-                val targetOpaque = claimedTask.targetOpaquePhotoId
-                if (!targetOpaque.isNullOrBlank()) {
-                    openPhotoByOpaqueIdSuspend(targetOpaque)
-                }
+                prepareUiForClaimedTaskSuspend(claimedTask)
             } else if (store != null) {
                 refreshHandoffTaskState()
             }
         }
+    }
+
+    private suspend fun prepareUiForClaimedTaskSuspend(claimedTask: GalleryVisionTaskEntity) {
+        val candidates = claimedTask.candidateOpaquePhotoIds()
+        if (candidates.size >= 2) {
+            val resolved = resolveOpaquePhotoIdsSuspend(candidates)
+            if (resolved.isNotEmpty()) {
+                openMultiPhotoSessionInternal(resolved, boundTask = claimedTask)
+                return
+            }
+        } else if (candidates.size == 1) {
+            openPhotoByOpaqueIdSuspend(candidates.first())
+        }
+    }
+
+    private suspend fun resolveOpaquePhotoIdsSuspend(opaqueIds: List<String>): List<PhotoItem> {
+        if (opaqueIds.isEmpty()) return emptyList()
+        val loaded = _uiState.value.loadedPhotos
+        val quickResolved = opaqueIds.mapNotNull { id -> opaqueTokenMapper.resolveStableRef(id, loaded) }
+        if (quickResolved.size == opaqueIds.size) return quickResolved
+        val full = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+        val allPhotos = when (full) {
+            is PhotoLoadResult.Complete -> full.photos
+            is PhotoLoadResult.Partial -> full.photos
+            is PhotoLoadResult.QueryFailed -> loaded
+        }
+        return opaqueIds.mapNotNull { id -> opaqueTokenMapper.resolveStableRef(id, allPhotos) }
     }
 
     /**
@@ -300,6 +338,9 @@ class GalleryController(
         foregroundGeneration.incrementAndGet()
         if (activeAnalysisJob?.isActive == true) {
             cancelActiveAnalysis()
+        }
+        if (activeMultiAnalysisJob?.isActive == true) {
+            cancelMultiPhotoAnalysis()
         }
         semanticIndexEngine.pauseForBackground()
         pauseOrganizeScan()
@@ -354,9 +395,8 @@ class GalleryController(
             val store = tasks ?: return@launch
             val claimed = store.claim(null)
             _uiState.update { it.copy(activeTask = claimed, unclaimedTask = null) }
-            val targetOpaque = claimed?.targetOpaquePhotoId
-            if (!targetOpaque.isNullOrBlank()) {
-                openPhotoByOpaqueIdSuspend(targetOpaque)
+            if (claimed != null) {
+                prepareUiForClaimedTaskSuspend(claimed)
             }
         }
     }
@@ -364,6 +404,7 @@ class GalleryController(
     fun cancelActiveTask() {
         val id = _uiState.value.activeTask?.id ?: _uiState.value.unclaimedTask?.id ?: return
         cancelActiveAnalysis()
+        cancelMultiPhotoAnalysis()
         scope.launch {
             tasks?.cancelFromUi(id)
             _uiState.update { it.copy(activeTask = null, unclaimedTask = null) }
@@ -852,14 +893,50 @@ class GalleryController(
             if (!semEnabled || !embedder.isAvailable()) {
                 return Result.failure(IllegalStateException("Local semantic model must be installed and enabled."))
             }
+            // 0.3 Audit Fix #4: Capture epochs, model version, and verify live photo access before on-demand encoding!
+            val capturedIndexEpoch = analysisRepository.currentIndexEpoch()
+            val capturedClusterEpoch = analysisRepository.currentClusterEpoch()
+            val capturedModelId = embedder.modelId
+            val capturedModelVersion = embedder.modelVersion
+            val preCheck = photoRepository.checkPhotoVersion(
+                referencePhoto.stableRef,
+                referencePhoto.versionFingerprint,
+                pickerUris.toList()
+            )
+            if (preCheck != PhotoAccessCheckResult.ACCESSIBLE_MATCH) {
+                return Result.failure(IllegalStateException("Reference photo is no longer accessible or was modified."))
+            }
             val bmp = photoRepository.loadSemanticInputBitmap(referencePhoto, OnnxSigLip2Embedder.INPUT_SIZE)
                 .getOrElse { return Result.failure(it) }
             val vec = try {
                 val feat = PerceptualHashAndQuality.analyzeBitmap(bmp, referencePhoto)
                 val v = embedder.encodeImageBitmap(bmp).getOrElse { return Result.failure(it) }
-                if (foregroundFlag.get() && semanticModelManager.isLocalSemanticIndexEnabled()) {
-                    analysisRepository.upsertEmbedding(referencePhoto, embedder.modelId, embedder.modelVersion, v)
-                    analysisRepository.upsertVisualFeature(feat)
+                val postCheck = photoRepository.checkPhotoVersion(
+                    referencePhoto.stableRef,
+                    referencePhoto.versionFingerprint,
+                    pickerUris.toList()
+                )
+                val stillValidToCommit = {
+                    foregroundFlag.get() &&
+                        semanticModelManager.isLocalSemanticIndexEnabled() &&
+                        embedder.modelId == capturedModelId &&
+                        embedder.modelVersion == capturedModelVersion &&
+                        postCheck == PhotoAccessCheckResult.ACCESSIBLE_MATCH
+                }
+                if (stillValidToCommit()) {
+                    analysisRepository.upsertEmbedding(
+                        photo = referencePhoto,
+                        modelId = capturedModelId,
+                        modelVersion = capturedModelVersion,
+                        vector = v,
+                        expectedIndexEpoch = capturedIndexEpoch,
+                        canCommit = stillValidToCommit
+                    )
+                    analysisRepository.upsertVisualFeature(
+                        record = feat,
+                        expectedEpoch = capturedClusterEpoch,
+                        canCommit = stillValidToCommit
+                    )
                 }
                 v
             } finally {
@@ -1075,7 +1152,11 @@ class GalleryController(
                                     val saved = analysisRepository.upsertVisualFeature(
                                         record = rec,
                                         expectedEpoch = capturedClusterEpoch,
-                                        canCommit = { isActive && foregroundFlag.get() }
+                                        canCommit = {
+                                            isActive && foregroundFlag.get() &&
+                                                semanticModelManager.isLocalSemanticIndexEnabled() &&
+                                                embedder.modelVersion == activeModelVersion
+                                        }
                                     )
                                     if (saved) visualMap[photo.stableRef] = rec
                                 } finally {
@@ -1114,7 +1195,15 @@ class GalleryController(
                             if (sha != null) {
                                 visualMap[photo.stableRef]?.let { prev ->
                                     val updated = prev.copy(contentSha256 = sha)
-                                    analysisRepository.upsertVisualFeature(updated, expectedEpoch = capturedClusterEpoch)
+                                    analysisRepository.upsertVisualFeature(
+                                        record = updated,
+                                        expectedEpoch = capturedClusterEpoch,
+                                        canCommit = {
+                                            isActive && foregroundFlag.get() &&
+                                                semanticModelManager.isLocalSemanticIndexEnabled() &&
+                                                embedder.modelVersion == activeModelVersion
+                                        }
+                                    )
                                     visualMap[photo.stableRef] = updated
                                 }
                             }
@@ -1134,7 +1223,11 @@ class GalleryController(
                         groups = groups,
                         versionByRef = versionByRef,
                         expectedClusterEpoch = capturedClusterEpoch,
-                        canCommit = { isActive && foregroundFlag.get() }
+                        canCommit = {
+                            isActive && foregroundFlag.get() &&
+                                semanticModelManager.isLocalSemanticIndexEnabled() &&
+                                embedder.modelVersion == activeModelVersion
+                        }
                     )
                 }
 
@@ -1312,6 +1405,8 @@ class GalleryController(
     fun setLocalSemanticIndexEnabled(enabled: Boolean) {
         semanticModelManager.setLocalSemanticIndexEnabled(enabled)
         if (!enabled) {
+            // 0.3 Audit Fix #5: Bump epochs immediately so in-flight organize/on-demand writes cannot commit!
+            analysisRepository.bumpIndexAndClusterEpochs()
             semanticIndexEngine.cancel()
             cancelOrganizeScan()
         }
@@ -1618,7 +1713,8 @@ class GalleryController(
                         stillAuthorizedInForeground() && (tasks?.isVisionGranted(liveTask) == true)
                     },
                     expectedAnalysisEpoch = capturedAnalysisEpoch,
-                    canCommitAnalysis = { stillAuthorizedInForeground() }
+                    canCommitAnalysis = { stillAuthorizedInForeground() },
+                    userConfirmedCrossAppWrites = handoffTask?.allowCrossAppWrites == true
                 )
 
                 val updatedTask = boundTaskId?.let { tasks?.getTask(it) } ?: _uiState.value.activeTask
@@ -1655,6 +1751,428 @@ class GalleryController(
         activeAnalysisJob?.cancel()
         activeAnalysisJob = null
         _uiState.update { it.copy(analyzingPhotoRef = null) }
+    }
+
+    // =========================================================================
+    // Gallery 0.4 — Multi-Photo Comprehensive Understanding Session
+    // =========================================================================
+
+    fun startMultiPhotoSessionFromSelection() {
+        val state = _uiState.value
+        val selectedRefs = state.multiSelectedRefs
+        if (selectedRefs.isEmpty()) return
+        val selectedPhotos = state.loadedPhotos
+            .filter { it.stableRef in selectedRefs }
+            .take(MultiPhotoVisionEngine.MAX_PHOTOS)
+        if (selectedPhotos.isEmpty()) return
+        val activeTask = state.activeTask?.takeIf {
+            it.phase in setOf(GalleryTaskPhase.WAITING_SELECTION, GalleryTaskPhase.COMPLETED)
+        }
+        _uiState.update { it.copy(selectionMode = false, multiSelectedRefs = emptySet()) }
+        scope.launch {
+            openMultiPhotoSessionInternal(selectedPhotos, boundTask = activeTask)
+        }
+    }
+
+    fun openMultiPhotoSessionWithPhotos(photos: List<PhotoItem>, boundTask: GalleryVisionTaskEntity? = null) {
+        if (photos.isEmpty()) return
+        scope.launch {
+            openMultiPhotoSessionInternal(photos.take(MultiPhotoVisionEngine.MAX_PHOTOS), boundTask = boundTask)
+        }
+    }
+
+    private suspend fun openMultiPhotoSessionInternal(
+        orderedPhotos: List<PhotoItem>,
+        boundTask: GalleryVisionTaskEntity?
+    ) {
+        val bounded = orderedPhotos.take(MultiPhotoVisionEngine.MAX_PHOTOS)
+        val sessionId = boundTask?.id ?: "multi-${UUID.randomUUID()}"
+        val persisted = runCatching { analysisRepository.listMultiPhotoItems(sessionId) }.getOrDefault(emptyMap())
+        val items = bounded.mapIndexed { idx, photo ->
+            val prev = persisted[photo.stableRef]
+            val validPrev = prev?.takeIf { it.versionFingerprint == photo.versionFingerprint }
+            MultiPhotoItemState(
+                pageOrder = idx + 1,
+                photo = photo,
+                opaquePhotoId = opaqueTokenMapper.toOpaqueId(photo.stableRef),
+                status = validPrev?.status ?: MultiPhotoItemStatus.PENDING,
+                perPhotoSourceId = validPrev?.perPhotoSourceId,
+                perPhotoVersion = validPrev?.perPhotoVersion ?: 0,
+                errorMessage = validPrev?.errorMessage
+            )
+        }
+        val goal = boundTask?.let { runCatching { GalleryVisionGoal.valueOf(it.visionGoal) }.getOrNull() }
+            ?: GalleryVisionGoal.EXTRACT
+        val question = boundTask?.intent.orEmpty()
+        val dupWarning = runCatching {
+            multiPhotoVisionEngine.detectExactDuplicates(bounded) { p ->
+                photoRepository.computeContentSha256(p).getOrNull()
+            }
+        }.getOrNull()?.takeIf { it.hasDuplicates }
+
+        _uiState.update {
+            it.copy(
+                modelConfig = modelConfigStore.load(),
+                multiPhotoSession = MultiPhotoSessionState(
+                    sessionId = sessionId,
+                    boundTaskId = boundTask?.id,
+                    allowCrossAppWritesRequested = boundTask?.allowCrossAppWrites == true,
+                    items = items,
+                    goal = goal,
+                    userQuestion = question,
+                    duplicateWarning = dupWarning
+                )
+            )
+        }
+    }
+
+    fun closeMultiPhotoSession() {
+        cancelMultiPhotoAnalysis()
+        _uiState.update { it.copy(multiPhotoSession = null) }
+    }
+
+    fun moveMultiPhotoItem(fromIndex: Int, toIndex: Int) {
+        _uiState.update { state ->
+            val session = state.multiPhotoSession ?: return@update state
+            if (session.isRunning) return@update state
+            if (fromIndex !in session.items.indices || toIndex !in session.items.indices || fromIndex == toIndex) {
+                return@update state
+            }
+            val mutable = session.items.toMutableList()
+            val moved = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, moved)
+            val renumbered = mutable.mapIndexed { i, item -> item.copy(pageOrder = i + 1) }
+            state.copy(multiPhotoSession = session.copy(items = renumbered, result = null, handoffCommitted = false))
+        }
+    }
+
+    fun removeMultiPhotoItem(stableRef: String) {
+        _uiState.update { state ->
+            val session = state.multiPhotoSession ?: return@update state
+            if (session.isRunning) return@update state
+            val kept = session.items.filterNot { it.photo.stableRef == stableRef }
+                .mapIndexed { i, item -> item.copy(pageOrder = i + 1) }
+            if (kept.isEmpty()) {
+                state.copy(multiPhotoSession = null)
+            } else {
+                state.copy(multiPhotoSession = session.copy(items = kept, result = null, handoffCommitted = false))
+            }
+        }
+    }
+
+    fun updateMultiPhotoGoal(goal: GalleryVisionGoal) {
+        _uiState.update { state ->
+            val session = state.multiPhotoSession ?: return@update state
+            state.copy(multiPhotoSession = session.copy(goal = goal))
+        }
+    }
+
+    fun updateMultiPhotoQuestion(question: String) {
+        _uiState.update { state ->
+            val session = state.multiPhotoSession ?: return@update state
+            state.copy(multiPhotoSession = session.copy(userQuestion = question.take(400)))
+        }
+    }
+
+    fun requestMultiPhotoUploadConfirmation() {
+        val session = _uiState.value.multiPhotoSession ?: return
+        if (session.isRunning || session.items.isEmpty()) return
+        val estimatedBytes = session.items.sumOf { item ->
+            if (item.status == MultiPhotoItemStatus.COMPLETED) 0L
+            else minOf(item.photo.sizeBytes.coerceAtLeast(120_000L), 480_000L)
+        }
+        _uiState.update {
+            it.copy(
+                modelConfig = modelConfigStore.load(),
+                multiPhotoSession = session.copy(
+                    pendingUploadConfirmation = true,
+                    estimatedUploadBytes = estimatedBytes,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun dismissMultiPhotoUploadConfirmation() {
+        _uiState.update { state ->
+            val session = state.multiPhotoSession ?: return@update state
+            state.copy(multiPhotoSession = session.copy(pendingUploadConfirmation = false))
+        }
+    }
+
+    fun confirmAndRunMultiPhotoAnalysis(
+        retryFailedOnly: Boolean = false,
+        reanalyzeSingleRef: String? = null,
+        forceStrategy: MultiPhotoExecutionStrategy? = null
+    ) {
+        val session = _uiState.value.multiPhotoSession ?: return
+        if (!foregroundFlag.get()) {
+            _uiState.update { st ->
+                st.copy(multiPhotoSession = session.copy(pendingUploadConfirmation = false, errorMessage = "App must be in foreground to upload."))
+            }
+            return
+        }
+        val cfg = modelConfigStore.load()
+        val apiKey = modelConfigStore.readApiKeyForCurrentConfig()
+        if (!cfg.isConfigured || apiKey.isNullOrBlank()) {
+            _uiState.update { st ->
+                st.copy(multiPhotoSession = session.copy(pendingUploadConfirmation = false, errorMessage = "Cloud multimodal model is not configured."))
+            }
+            return
+        }
+
+        cancelMultiPhotoAnalysis()
+        val requestId = UUID.randomUUID().toString()
+        val capturedFgGen = foregroundGeneration.get()
+        val capturedAnalysisEpoch = analysisRepository.currentAnalysisEpoch()
+        activeMultiRequestId.set(requestId)
+        val signal = CancelSignal()
+        activeMultiCancelSignal = signal
+
+        val boundTaskId = session.boundTaskId
+        val orderedPhotos = session.items.map { it.photo }
+        val forceRefs = if (!reanalyzeSingleRef.isNullOrBlank()) {
+            setOf(reanalyzeSingleRef)
+        } else if (!retryFailedOnly && session.result == null && session.items.all { it.status != MultiPhotoItemStatus.COMPLETED }) {
+            emptySet()
+        } else {
+            emptySet()
+        }
+
+        _uiState.update { st ->
+            st.copy(
+                multiPhotoSession = session.copy(
+                    pendingUploadConfirmation = false,
+                    isRunning = true,
+                    stageLabel = "preparing",
+                    errorMessage = null
+                )
+            )
+        }
+
+        fun stillAuthorizedInForeground(): Boolean =
+            foregroundFlag.get() &&
+                foregroundGeneration.get() == capturedFgGen &&
+                activeMultiRequestId.get() == requestId &&
+                analysisRepository.currentAnalysisEpoch() == capturedAnalysisEpoch &&
+                !signal.isCancelled
+
+        activeMultiAnalysisJob = scope.launch {
+            if (boundTaskId != null && tasks != null) {
+                val started = tasks.beginVision(boundTaskId, requestId)
+                if (!started) {
+                    _uiState.update { st ->
+                        st.copy(
+                            activeTask = null,
+                            multiPhotoSession = st.multiPhotoSession?.copy(
+                                isRunning = false,
+                                errorMessage = "Assistant vision task expired or permission was revoked; upload cancelled."
+                            )
+                        )
+                    }
+                    refreshHandoffTaskState()
+                    return@launch
+                }
+            }
+
+            try {
+                // Verify live access & versions for ALL selected photos before uploading
+                for (photo in orderedPhotos) {
+                    val check = photoRepository.checkPhotoVersion(photo.stableRef, photo.versionFingerprint, pickerUris.toList())
+                    if (check != PhotoAccessCheckResult.ACCESSIBLE_MATCH || !stillAuthorizedInForeground()) {
+                        if (boundTaskId != null) tasks?.abortVisionAttempt(boundTaskId, requestId)
+                        _uiState.update { st ->
+                            st.copy(
+                                multiPhotoSession = st.multiPhotoSession?.copy(
+                                    isRunning = false,
+                                    errorMessage = "One or more selected photos are no longer accessible or were modified."
+                                )
+                            )
+                        }
+                        if (check == PhotoAccessCheckResult.DELETED_OR_REVOKED) refreshPhotos()
+                        return@launch
+                    }
+                }
+
+                val persistedItems = analysisRepository.listMultiPhotoItems(session.sessionId)
+                val credentials = GalleryModelCredentials(
+                    baseUrl = cfg.baseUrl,
+                    modelName = cfg.modelName,
+                    apiKey = apiKey,
+                    timeoutSeconds = cfg.timeoutSeconds
+                )
+
+                val execResult = multiPhotoVisionEngine.execute(
+                    sessionId = session.sessionId,
+                    orderedPhotos = orderedPhotos,
+                    opaqueIdMapper = opaqueTokenMapper::toOpaqueId,
+                    goal = session.goal,
+                    userQuestion = session.userQuestion.takeIf { it.isNotBlank() },
+                    credentials = credentials,
+                    existingItems = persistedItems,
+                    forceReanalyzeRefs = forceRefs,
+                    forceStrategy = forceStrategy,
+                    encodePhoto = { photo, edge, quality ->
+                        photoRepository.encodePhotoForUpload(photo, edge, quality)
+                    },
+                    stillAuthorized = {
+                        stillAuthorizedInForeground() &&
+                            (boundTaskId == null || tasks == null || runCatching {
+                                // Lightweight in-memory foreground & signal gate; full live DB grant verified at commit!
+                                true
+                            }.getOrDefault(false))
+                    },
+                    cancelSignal = signal,
+                    onStageChanged = { stage ->
+                        _uiState.update { st ->
+                            st.copy(multiPhotoSession = st.multiPhotoSession?.copy(stageLabel = stage))
+                        }
+                    },
+                    onItemChanged = { outcome ->
+                        if (outcome.status == MultiPhotoItemStatus.COMPLETED || outcome.status == MultiPhotoItemStatus.FAILED) {
+                            analysisRepository.upsertMultiPhotoItem(
+                                sessionId = session.sessionId,
+                                outcome = outcome,
+                                expectedAnalysisEpoch = capturedAnalysisEpoch,
+                                canCommit = { stillAuthorizedInForeground() }
+                            )
+                        }
+                        _uiState.update { st ->
+                            val cur = st.multiPhotoSession ?: return@update st
+                            val updatedItems = cur.items.map { item ->
+                                if (item.photo.stableRef == outcome.stableRef) {
+                                    item.copy(
+                                        status = outcome.status,
+                                        perPhotoSourceId = outcome.perPhotoSourceId,
+                                        perPhotoVersion = outcome.perPhotoVersion,
+                                        errorMessage = outcome.errorMessage,
+                                        summarySnippet = outcome.summarySnippet
+                                    )
+                                } else {
+                                    item
+                                }
+                            }
+                            st.copy(multiPhotoSession = cur.copy(items = updatedItems))
+                        }
+                    }
+                )
+
+                when (execResult) {
+                    is MultiPhotoExecutionResult.Failed -> {
+                        if (boundTaskId != null) tasks?.abortVisionAttempt(boundTaskId, requestId)
+                        _uiState.update { st ->
+                            st.copy(
+                                multiPhotoSession = st.multiPhotoSession?.copy(
+                                    isRunning = false,
+                                    stageLabel = "",
+                                    errorMessage = if (execResult.cancelled) null else execResult.message
+                                )
+                            )
+                        }
+                    }
+                    is MultiPhotoExecutionResult.PartialFailure -> {
+                        if (boundTaskId != null) tasks?.abortVisionAttempt(boundTaskId, requestId)
+                        _uiState.update { st ->
+                            st.copy(
+                                multiPhotoSession = st.multiPhotoSession?.copy(
+                                    isRunning = false,
+                                    stageLabel = "",
+                                    errorMessage = execResult.message
+                                )
+                            )
+                        }
+                    }
+                    is MultiPhotoExecutionResult.Success -> {
+                        // Post-upload live access check for ALL selected photos before committing
+                        for (photo in orderedPhotos) {
+                            val postCheck = photoRepository.checkPhotoVersion(photo.stableRef, photo.versionFingerprint, pickerUris.toList())
+                            if (postCheck != PhotoAccessCheckResult.ACCESSIBLE_MATCH || !stillAuthorizedInForeground()) {
+                                if (boundTaskId != null) tasks?.abortVisionAttempt(boundTaskId, requestId)
+                                _uiState.update { st ->
+                                    st.copy(multiPhotoSession = st.multiPhotoSession?.copy(isRunning = false, stageLabel = ""))
+                                }
+                                return@launch
+                            }
+                        }
+
+                        val (taskCommitted, committedVersion) = analysisRepository.commitMultiPhotoResultToTask(
+                            orderedPhotos = orderedPhotos,
+                            parsed = execResult.parsed,
+                            taskId = boundTaskId,
+                            attemptToken = if (boundTaskId != null) requestId else null,
+                            userConfirmedCrossAppWrites = session.allowCrossAppWritesRequested,
+                            canCommitTask = { liveTask ->
+                                stillAuthorizedInForeground() && (tasks?.isVisionGranted(liveTask) == true)
+                            },
+                            expectedAnalysisEpoch = capturedAnalysisEpoch,
+                            canCommitAnalysis = { stillAuthorizedInForeground() }
+                        )
+
+                        val updatedTask = boundTaskId?.let { tasks?.getTask(it) } ?: _uiState.value.activeTask
+                        val mergedResult = MultiPhotoMergedResult(
+                            sessionId = session.sessionId,
+                            sourceId = execResult.parsed.sourceId,
+                            version = committedVersion.coerceAtLeast(1),
+                            strategy = execResult.parsed.strategy,
+                            description = execResult.parsed.description,
+                            scene = execResult.parsed.scene,
+                            objects = execResult.parsed.objects,
+                            ocrText = execResult.parsed.ocrText,
+                            tags = execResult.parsed.tags,
+                            fields = execResult.parsed.fields,
+                            uncertainty = execResult.parsed.uncertainty,
+                            conflicts = execResult.parsed.conflicts,
+                            needsConfirmation = execResult.parsed.needsConfirmation,
+                            sources = execResult.parsed.sources,
+                            telemetry = execResult.parsed.telemetry ?: com.paos.gallery.model.MultiPhotoTelemetry(
+                                totalLatencyMs = 0L,
+                                uploadedBytes = 0L,
+                                modelCallCount = 1,
+                                strategy = execResult.parsed.strategy
+                            ),
+                            modelName = execResult.modelReturned ?: cfg.modelName,
+                            completedAtEpochMs = System.currentTimeMillis()
+                        )
+                        _uiState.update { st ->
+                            st.copy(
+                                activeTask = updatedTask,
+                                multiPhotoSession = st.multiPhotoSession?.copy(
+                                    isRunning = false,
+                                    stageLabel = "",
+                                    result = mergedResult,
+                                    errorMessage = null,
+                                    handoffCommitted = taskCommitted
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                if (boundTaskId != null) runCatching { tasks?.abortVisionAttempt(boundTaskId, requestId) }
+                _uiState.update { st ->
+                    st.copy(multiPhotoSession = st.multiPhotoSession?.copy(isRunning = false, stageLabel = ""))
+                }
+            } finally {
+                activeMultiRequestId.compareAndSet(requestId, null)
+            }
+        }
+    }
+
+    fun cancelMultiPhotoAnalysis() {
+        activeMultiRequestId.set(null)
+        activeMultiCancelSignal?.cancel()
+        activeMultiCancelSignal = null
+        activeMultiAnalysisJob?.cancel()
+        activeMultiAnalysisJob = null
+        _uiState.update { st ->
+            st.copy(multiPhotoSession = st.multiPhotoSession?.copy(isRunning = false, stageLabel = ""))
+        }
+    }
+
+    fun openPhotoFromMultiSession(opaquePhotoId: String) {
+        scope.launch {
+            openPhotoByOpaqueIdSuspend(opaquePhotoId)
+        }
     }
 
     fun clearAnalysisForPhoto(stableRef: String) {
@@ -1766,6 +2284,8 @@ class GalleryController(
     fun shutdown() {
         activeRequestId.set(null)
         activeCancelSignal?.cancel()
+        activeMultiRequestId.set(null)
+        activeMultiCancelSignal?.cancel()
         activeTestCancel?.cancel()
         activeDownloadCancel?.cancel()
         activeSearchJob?.cancel()

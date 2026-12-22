@@ -122,7 +122,10 @@ data class StructuredFieldEntry(
     val end: String? = null,
     val location: String? = null,
     val zone: String? = null,
-    val due: String? = null
+    val due: String? = null,
+    val sourcePhotoIndex: Int? = null,
+    val sourceOpaqueId: String? = null,
+    val conflict: Boolean = false
 )
 
 data class PhotoAnalysisRecord(
@@ -452,3 +455,99 @@ data class OrganizeJobProgress(
     val total: Int = 0,
     val lastError: String? = null
 )
+
+// =====================================================================
+// PAOS AI Gallery 0.4 — Multi-Photo Comprehensive Understanding & Cross-APP
+// =====================================================================
+
+enum class MultiPhotoExecutionStrategy {
+    SINGLE_PHOTO,
+    NATIVE_MULTI_IMAGE,
+    BATCH_AND_SYNTHESIZE
+}
+
+enum class MultiPhotoItemStatus {
+    PENDING,
+    UPLOADING,
+    COMPLETED,
+    FAILED,
+    STALE
+}
+
+data class MultiPhotoSourceRef(
+    val pageOrder: Int,
+    val stableRef: String,
+    val opaquePhotoId: String,
+    val sourceId: String,
+    val version: Int,
+    val versionFingerprint: String
+)
+
+data class MultiPhotoItemState(
+    val pageOrder: Int,
+    val photo: PhotoItem,
+    val opaquePhotoId: String,
+    val status: MultiPhotoItemStatus = MultiPhotoItemStatus.PENDING,
+    val perPhotoSourceId: String? = null,
+    val perPhotoVersion: Int = 0,
+    val errorMessage: String? = null,
+    val summarySnippet: String? = null
+)
+
+data class MultiPhotoTelemetry(
+    val totalLatencyMs: Long,
+    val uploadedBytes: Long,
+    val modelCallCount: Int,
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val totalTokens: Int = 0,
+    val reusedCompletedPhotos: Int = 0,
+    val strategy: MultiPhotoExecutionStrategy = MultiPhotoExecutionStrategy.NATIVE_MULTI_IMAGE
+)
+
+data class MultiPhotoDuplicateWarning(
+    val duplicatePageGroups: List<List<Int>>
+) {
+    val hasDuplicates: Boolean get() = duplicatePageGroups.isNotEmpty()
+}
+
+data class MultiPhotoMergedResult(
+    val sessionId: String,
+    val sourceId: String,
+    val version: Int,
+    val strategy: MultiPhotoExecutionStrategy,
+    val description: String,
+    val scene: String,
+    val objects: List<String>,
+    val ocrText: String,
+    val tags: List<String>,
+    val fields: List<StructuredFieldEntry>,
+    val uncertainty: String,
+    val conflicts: List<String>,
+    val needsConfirmation: Boolean,
+    val sources: List<MultiPhotoSourceRef>,
+    val telemetry: MultiPhotoTelemetry,
+    val modelName: String,
+    val completedAtEpochMs: Long
+)
+
+data class MultiPhotoSessionState(
+    val sessionId: String,
+    val boundTaskId: String? = null,
+    val allowCrossAppWritesRequested: Boolean = false,
+    val items: List<MultiPhotoItemState> = emptyList(),
+    val goal: GalleryVisionGoal = GalleryVisionGoal.EXTRACT,
+    val userQuestion: String = "",
+    val duplicateWarning: MultiPhotoDuplicateWarning? = null,
+    val isRunning: Boolean = false,
+    val stageLabel: String = "",
+    val pendingUploadConfirmation: Boolean = false,
+    val estimatedUploadBytes: Long = 0L,
+    val result: MultiPhotoMergedResult? = null,
+    val errorMessage: String? = null,
+    val handoffCommitted: Boolean = false
+) {
+    val completedCount: Int get() = items.count { it.status == MultiPhotoItemStatus.COMPLETED }
+    val failedCount: Int get() = items.count { it.status == MultiPhotoItemStatus.FAILED }
+    val canRetryFailedOnly: Boolean get() = !isRunning && failedCount > 0 && completedCount > 0
+}

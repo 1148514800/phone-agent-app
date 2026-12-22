@@ -2195,21 +2195,47 @@ class AgentRuntime(
         val toolTail = tool.aapToolName.substringAfterLast('.')
         // Never block foreground handoff preparation or task cancellation tools (e.g., capturing a follow-up page or cancelling).
         if (toolTail in setOf("prepare_vision", "prepare", "cancel_task")) return WriteGuardOutcome.Allowed
-        if (activeSources.any { it.readOnlyEvidenceOnly }) {
+
+        // Gallery 0.4 Section 7: Separate read-only discovery/search evidence (`readOnlyEvidenceOnly=true`) from
+        // explicitly write-authorized handoff vision sources (`readOnlyEvidenceOnly=false`).
+        // Read-only search/similar/categories/duplicates ALONE MUST ALWAYS block downstream business writes!
+        val writeAuthorizedSources = activeSources.filter { !it.readOnlyEvidenceOnly }
+        if (writeAuthorizedSources.isEmpty()) {
             return WriteGuardOutcome.ReadOnlyEvidenceBlocked(
-                "Active visual evidence is marked read-only (readOnlyVisionOnly=true); downstream business writes are disabled. Answer the user's visual question directly without writing to other apps."
+                "Active visual evidence is marked read-only (readOnlyVisionOnly=true); downstream business writes are disabled. Answer the user's visual question directly or prepare an explicit user-confirmed vision handoff first."
             )
         }
-        val liveVersions = activeSources.associate { it.handoffTaskId to it.versionToken }
-        val relatedIds = activeSources.map { it.handoffTaskId }.distinct()
+        // Fail-closed pre-write expiry check: expired vision sources MUST NEVER drive business writes!
+        val nowMs = System.currentTimeMillis()
+        if (writeAuthorizedSources.any { it.expiresAtMs != null && nowMs >= it.expiresAtMs }) {
+            return WriteGuardOutcome.ReadOnlyEvidenceBlocked(
+                "Visual analysis source has expired (VISION_SOURCE_EXPIRED); re-verify the visual source before performing business writes."
+            )
+        }
+
+        val liveVersions = writeAuthorizedSources.associate { it.handoffTaskId to it.versionToken }
+        val relatedIds = writeAuthorizedSources.map { it.handoffTaskId }.distinct()
+
+        // Match this specific write call to a specific VisionEvidenceItemRef when multi-item evidence exists,
+        // isolating confirmations per photo/event so Meeting A's confirmation NEVER satisfies Meeting B!
+        val allItems = writeAuthorizedSources.flatMap { it.itemEvidence }
+        val matchedItem = matchWriteToEvidenceItem(parsedArgs, allItems, committedVisionWrites, tool)
+        val effectiveItemKey = matchedItem?.itemKey
+
         val merged = ClarificationMatcher.activeConfirmationsForSources(
             entries = userClarifications,
-            activeSources = activeSources,
-            taskId = taskId
+            activeSources = writeAuthorizedSources,
+            taskId = taskId,
+            targetItemKey = effectiveItemKey
         )
         val confirmedFields = merged.confirmedFields
 
-        fun pause(reasonCode: String, missing: List<String>, targetObj: String? = null): WriteGuardOutcome.PauseForClarification =
+        fun pause(
+            reasonCode: String,
+            missing: List<String>,
+            targetObj: String? = null,
+            itemKey: String? = effectiveItemKey
+        ): WriteGuardOutcome.PauseForClarification =
             WriteGuardOutcome.PauseForClarification(
                 PendingClarificationRef(
                     stepId = stepId,
@@ -2224,7 +2250,8 @@ class AgentRuntime(
                     taskId = taskId,
                     boundSourceVersions = liveVersions,
                     targetToolName = tool.aapToolName,
-                    targetObjectId = targetObj
+                    targetObjectId = targetObj,
+                    targetItemKey = itemKey
                 )
             )
 
@@ -2269,8 +2296,8 @@ class AgentRuntime(
             }
         }
 
-        // 1. Prompt injection flagged alongside needsConfirmation -> ALWAYS pause unless user explicitly confirmed for THIS version!
-        if (activeSources.any { it.injectionDetected && it.needsConfirmation } &&
+        // 1. Prompt injection & inter-photo conflicts -> ALWAYS pause unless user explicitly confirmed for THIS version/item!
+        if (writeAuthorizedSources.any { it.injectionDetected && it.needsConfirmation } &&
             ClarificationMatcher.FIELD_USER_CONFIRMATION !in confirmedFields
         ) {
             return pause(
@@ -2278,14 +2305,43 @@ class AgentRuntime(
                 missing = listOf(ClarificationMatcher.FIELD_USER_CONFIRMATION)
             )
         }
+        val hasConflictForWrite = matchedItem?.hasConflict == true ||
+            (matchedItem == null && writeAuthorizedSources.any { it.hasConflicts })
+        if (hasConflictForWrite && ClarificationMatcher.FIELD_CONFLICT_RESOLUTION !in confirmedFields) {
+            return pause(
+                reasonCode = "CONFLICT_RESOLUTION_REQUIRED",
+                missing = listOf(ClarificationMatcher.FIELD_CONFLICT_RESOLUTION)
+            )
+        }
 
-        val hasGeneralUncertainty = activeSources.any { it.hasGeneralUncertainty }
-        val hasAnyStructuredFields = activeSources.any { it.hasStructuredFields }
-        val hasCompleteDateTimeInVision = activeSources.any { it.hasCompleteDateTime }
-        val hasCompleteDateInVision = activeSources.any { it.hasCompleteDate }
-        val hasIncompleteDateInVision = activeSources.any { it.hasIncompleteDate }
-        val anyNeedsConfirmation = activeSources.any { it.needsConfirmation }
-        val allSourceMissingCodes = activeSources.flatMap { it.missingFieldCodes }.toSet()
+        val hasGeneralUncertainty = writeAuthorizedSources.any { it.hasGeneralUncertainty }
+        val hasAnyStructuredFields = writeAuthorizedSources.any { it.hasStructuredFields }
+        // Per-item precision (Gallery 0.4 Section 7): One complete item in Photo 1 MUST NEVER mask
+        // an incomplete item in Photo 2!
+        val hasCompleteDateTimeInVision = if (matchedItem != null) {
+            matchedItem.hasCompleteDateTime
+        } else if (allItems.isNotEmpty()) {
+            allItems.all { it.hasCompleteDateTime || !it.hasIncompleteDate && it.missingFieldCodes.isEmpty() } &&
+                allItems.any { it.hasCompleteDateTime }
+        } else {
+            writeAuthorizedSources.any { it.hasCompleteDateTime }
+        }
+        val hasCompleteDateInVision = if (matchedItem != null) {
+            matchedItem.hasCompleteDate
+        } else {
+            writeAuthorizedSources.any { it.hasCompleteDate }
+        }
+        val hasIncompleteDateInVision = if (matchedItem != null) {
+            matchedItem.hasIncompleteDate
+        } else {
+            writeAuthorizedSources.any { it.hasIncompleteDate }
+        }
+        val anyNeedsConfirmation = writeAuthorizedSources.any { it.needsConfirmation }
+        val allSourceMissingCodes = if (matchedItem != null) {
+            matchedItem.missingFieldCodes
+        } else {
+            writeAuthorizedSources.flatMap { it.missingFieldCodes }.toSet()
+        }
 
         fun filterUnconfirmed(required: List<String>): List<String> = required.distinct().filter { req ->
             when (req) {
@@ -2393,6 +2449,59 @@ class AgentRuntime(
         }
 
         return WriteGuardOutcome.Allowed
+    }
+
+    /**
+     * Matches a downstream business write call (`parsedArgs`) to its most specific [VisionEvidenceItemRef]
+     * when multi-item / multi-photo evidence is present so confirmations stay isolated per object/event.
+     */
+    private fun matchWriteToEvidenceItem(
+        parsedArgs: JsonObject,
+        items: List<com.paos.agent.core.autonomous.VisionEvidenceItemRef>,
+        committedVisionWrites: List<CommittedVisionWriteRef>,
+        tool: AgentCallableTool
+    ): com.paos.agent.core.autonomous.VisionEvidenceItemRef? {
+        if (items.isEmpty()) return null
+        if (items.size == 1) return items.first()
+        val startAt = (parsedArgs["startAt"] as? JsonPrimitive)?.contentOrNull?.trim()
+        val dueDate = (parsedArgs["dueDate"] as? JsonPrimitive)?.contentOrNull?.trim()
+        val argDate = dueDate ?: startAt?.substringBefore('T')
+        val argTime = startAt?.substringAfter('T', "")?.take(5)?.takeIf { it.length == 5 && it[2] == ':' }
+
+        // 1a. Exact (date + time) match first so a timed event (e.g. 2026-12-30 15:00) NEVER falsely binds to a date-only todo on 2026-12-30!
+        if (argDate != null && argTime != null) {
+            items.firstOrNull { item ->
+                val dateOk = (item.knownDate != null && argDate.startsWith(item.knownDate)) ||
+                    (item.partialMonthDay != null && argDate.endsWith("-${item.partialMonthDay}"))
+                dateOk && item.knownTime == argTime
+            }?.let { return it }
+            // 1b. If caller is writing a timed event, prefer timed items on that date before date-only items
+            items.firstOrNull { item ->
+                val dateOk = (item.knownDate != null && argDate.startsWith(item.knownDate)) ||
+                    (item.partialMonthDay != null && argDate.endsWith("-${item.partialMonthDay}"))
+                dateOk && (item.knownTime != null || item.hasCompleteDateTime)
+            }?.let { return it }
+        }
+        // 1c. Exact date-only match (preferring date-only items when write has no clock time)
+        if (argDate != null) {
+            if (argTime == null) {
+                items.firstOrNull { item ->
+                    val dateOk = (item.knownDate != null && argDate.startsWith(item.knownDate)) ||
+                        (item.partialMonthDay != null && argDate.endsWith("-${item.partialMonthDay}"))
+                    dateOk && item.knownTime == null
+                }?.let { return it }
+            }
+            items.firstOrNull { item ->
+                (item.knownDate != null && argDate.startsWith(item.knownDate)) ||
+                    (item.partialMonthDay != null && argDate.endsWith("-${item.partialMonthDay}"))
+            }?.let { return it }
+        }
+        if (argTime != null) {
+            items.firstOrNull { it.knownTime == argTime }?.let { return it }
+        }
+        // 2. Fallback to positional matching for sequential multi-item writes of the same tool
+        val priorSameToolCount = committedVisionWrites.count { it.aapToolName == tool.aapToolName }
+        return items.getOrNull(priorSameToolCount)
     }
 
     private fun looksLikeClarificationQuestion(text: String): Boolean {

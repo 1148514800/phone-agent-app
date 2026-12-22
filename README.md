@@ -42,7 +42,7 @@ phone-agent-app/
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
 │       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.3, zero INTERNET / system calendar perms)
 │       ├── camera/                  # AI Camera APK (com.paos.camera, v0.8.1, frozen — Camera2, foreground commands, versioned visual tasks)
-│       ├── gallery/                 # AI Gallery APK (com.paos.gallery, v0.3.0, AAP paos.gallery — read-only MediaStore/Picker browsing, on-device SigLIP2 INT8 semantic index, NL search, smart categories, image-to-image search, scalable clustering & 3-tier duplicate detection, 10 AAP tools)
+│       ├── gallery/                 # AI Gallery APK (com.paos.gallery, v0.4.0, AAP paos.gallery — read-only MediaStore/Picker browsing, on-device SigLIP2 INT8 semantic index, NL search, smart categories, image-to-image search, scalable clustering & 3-tier duplicate detection, multi-photo understanding & authorized cross-APP collaboration, 10 AAP tools)
 │       ├── untrusted-caller/        # Differently signed test APK for negative security tests
 │       └── test-fixtures/           # Same-signed fixture APK for Binder/lifecycle/identity tests
 ├── scripts/                         # Isolated macOS dev environment, desktop.sh, build/test/emulator/e2e scripts
@@ -79,7 +79,7 @@ Built artifacts:
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
 - **AI Camera (`v0.8.1`, `versionCode=10`, frozen, AAP `paos.camera`)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
-- **AI Gallery (`v0.3.0`, `versionCode=3`, AAP `paos.gallery`, read-only keyset-paged browsing, pinned-SHA-256 SigLIP 2 INT8 local semantic index, bilingual NL search, 11-category zero-shot smart albums, image-to-image search, scalable 3-tier duplicate/similar clustering & local quality best-photo picks, 10 AAP tools with opaque photo tokens & read-only vision guard)**: `android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk`
+- **AI Gallery (`v0.4.0`, `versionCode=4`, AAP `paos.gallery`, read-only keyset-paged browsing, pinned-SHA-256 SigLIP 2 INT8 local semantic index, bilingual NL search, 11-category zero-shot smart albums, image-to-image search, scalable 3-tier duplicate/similar clustering & dynamic best-photo picks, multi-photo comprehensive understanding [up to 8 photos, native/batch fallback, safe partial retry, single-photo re-analysis, conflict detection] & explicitly user-confirmed cross-APP collaboration across Notes/Todo/Calendar, 10 AAP tools)**: `android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk`
 - **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 

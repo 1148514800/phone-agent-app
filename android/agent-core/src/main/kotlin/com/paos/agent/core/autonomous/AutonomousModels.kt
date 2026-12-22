@@ -62,7 +62,26 @@ data class PendingHandoffRef(
 )
 
 /**
- * Privacy-safe metadata reference to a completed vision/external capture source bound to a task (Phase 0.8 & 0.8.1).
+ * Privacy-safe per-item structural evidence metadata extracted from multi-item / multi-photo vision results
+ * (Gallery 0.4 Section 7). Strictly stores structural codes & ISO fragments — NEVER raw prose!
+ * Ensures uncertainties, conflicts, and confirmations stay isolated per business object / photo item!
+ */
+@Serializable
+data class VisionEvidenceItemRef(
+    val itemKey: String,
+    val sourcePhotoToken: String? = null,
+    val hasCompleteDate: Boolean = false,
+    val hasIncompleteDate: Boolean = false,
+    val hasCompleteDateTime: Boolean = false,
+    val hasConflict: Boolean = false,
+    val missingFieldCodes: Set<String> = emptySet(),
+    val partialMonthDay: String? = null,
+    val knownDate: String? = null,
+    val knownTime: String? = null
+)
+
+/**
+ * Privacy-safe metadata reference to a completed vision/external capture source bound to a task (Phase 0.8 & 0.8.1 & Gallery 0.4).
  * Strictly stores IDs/versions/timestamps and structural uncertainty flags — NEVER raw sensitive vision text!
  */
 @Serializable
@@ -88,14 +107,18 @@ data class VisionSourceRef(
     /** Optional structural month-day fragment (e.g. "12-28") when a date lacks a year — zero raw prose. */
     val partialMonthDay: String? = null,
     /** Generic capability flag: when true, downstream autonomous business writes from this visual evidence are disabled. */
-    val readOnlyEvidenceOnly: Boolean = false
+    val readOnlyEvidenceOnly: Boolean = false,
+    /** Gallery 0.4 Section 7: Per-item structural uncertainty & cross-photo conflict flags (zero raw prose). */
+    val itemEvidence: List<VisionEvidenceItemRef> = emptyList(),
+    val hasConflicts: Boolean = false,
+    val subSourceVersions: Map<String, String> = emptyMap()
 ) {
     val versionToken: String
         get() = "$sourceId#v$version"
 }
 
 /**
- * Structured, privacy-safe field values explicitly extracted from user clarification replies (Phase 0.8.1).
+ * Structured, privacy-safe field values explicitly extracted from user clarification replies (Phase 0.8.1 & Gallery 0.4).
  * Model guesses MUST NEVER be written here.
  */
 @Serializable
@@ -107,12 +130,13 @@ data class ConfirmedFieldValues(
     val timeZone: String? = null,
     val contentConfirmed: Boolean = false,
     val injectionConfirmed: Boolean = false,
-    val versionDriftConfirmed: Boolean = false
+    val versionDriftConfirmed: Boolean = false,
+    val conflictResolved: Boolean = false
 )
 
 /**
  * Structured pause descriptor when missing or ambiguous fields require explicit user clarification
- * before executing downstream writes (Phase 0.8 & 0.8.1).
+ * before executing downstream writes (Phase 0.8 & 0.8.1 & Gallery 0.4).
  * Privacy invariant: [question] MUST be built from canonical field codes only — NEVER raw sensitive vision prose!
  */
 @Serializable
@@ -126,12 +150,14 @@ data class PendingClarificationRef(
     val taskId: String = "",
     val boundSourceVersions: Map<String, String> = emptyMap(),
     val targetToolName: String? = null,
-    val targetObjectId: String? = null
+    val targetObjectId: String? = null,
+    /** Gallery 0.4 Section 7: Optional per-item / per-object key isolating confirmations across multiple photos/events. */
+    val targetItemKey: String? = null
 )
 
 /**
  * Explicit user-confirmed clarification bound to a specific task, step, vision source, result version,
- * and confirmed field subset (Phase 0.8 & 0.8.1).
+ * optional item key, and confirmed field subset (Phase 0.8 & 0.8.1 & Gallery 0.4).
  * Model guesses MUST NEVER be recorded here.
  */
 @Serializable
@@ -146,7 +172,8 @@ data class UserClarificationEntry(
     val boundSourceVersions: Map<String, String> = emptyMap(),
     val confirmedFields: Set<String> = emptySet(),
     val confirmedValues: ConfirmedFieldValues = ConfirmedFieldValues(),
-    val supersededByVersionChange: Boolean = false
+    val supersededByVersionChange: Boolean = false,
+    val targetItemKey: String? = null
 )
 
 /**

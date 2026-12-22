@@ -841,13 +841,14 @@ class AutonomousTaskOrchestrator(
                                 taskId = checkpoint.taskId,
                                 boundSourceVersions = boundVersions,
                                 confirmedFields = assessment.confirmedFields,
-                                confirmedValues = assessment.confirmedValues
+                                confirmedValues = assessment.confirmedValues,
+                                targetItemKey = pendingClar.targetItemKey
                             )
                         )
                         if (assessment.remainingMissingFields.isNotEmpty()) {
                             // Partial clarification: persist confirmed subset & re-ask ONLY remaining missing fields!
                             val mergedNow = ClarificationMatcher.activeConfirmationsForSources(
-                                updatedClarifications, checkpoint.visionSources, checkpoint.taskId
+                                updatedClarifications, checkpoint.visionSources, checkpoint.taskId, pendingClar.targetItemKey
                             )
                             val followUpQuestion = ClarificationMatcher.buildSafeClarificationQuestion(
                                 missingFields = assessment.remainingMissingFields,
@@ -922,7 +923,7 @@ class AutonomousTaskOrchestrator(
             } else {
                 // Resumed without providing clarification text -> verify if ALL missing fields are already confirmed!
                 val mergedExisting = ClarificationMatcher.activeConfirmationsForSources(
-                    updatedClarifications, checkpoint.visionSources, checkpoint.taskId
+                    updatedClarifications, checkpoint.visionSources, checkpoint.taskId, pendingClar.targetItemKey
                 )
                 val stillMissing = pendingClar.missingFields.filter { req ->
                     when (req) {

@@ -131,6 +131,7 @@ fun GalleryHomeScreen(
     onPhotoClick: (PhotoItem) -> Unit,
     onToggleSelectionMode: () -> Unit,
     onIndexSelected: () -> Unit,
+    onAnalyzeSelected: () -> Unit = {},
     onLoadMore: () -> Unit,
     onRequestPermission: () -> Unit,
     onPickWithSystemPicker: () -> Unit,
@@ -164,6 +165,15 @@ fun GalleryHomeScreen(
                         Text(stringResource(R.string.gallery_selection_title, state.multiSelectedRefs.size))
                     },
                     actions = {
+                        OutlinedButton(
+                            enabled = state.multiSelectedRefs.isNotEmpty() && state.multiSelectedRefs.size <= 8,
+                            onClick = onAnalyzeSelected,
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .testTag("btn_analyze_selected")
+                        ) {
+                            Text(stringResource(R.string.gallery_selection_analyze_btn))
+                        }
                         Button(
                             enabled = state.multiSelectedRefs.isNotEmpty(),
                             onClick = onIndexSelected,

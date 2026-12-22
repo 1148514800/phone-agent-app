@@ -425,11 +425,10 @@ class MediaStorePhotoRepository(
     ): Result<List<PhotoItem>> = runCatching {
         val projection = mediaStoreProjection()
         val (selection, selectionArgs) = if (cursor != null) {
-            val dateExpr = "COALESCE(${MediaStore.Images.Media.DATE_TAKEN}, ${MediaStore.Images.Media.DATE_MODIFIED} * 1000)"
-            val sel = "($dateExpr < ?) OR ($dateExpr = ? AND (${MediaStore.Images.Media.DATE_MODIFIED} < ? OR (${MediaStore.Images.Media.DATE_MODIFIED} = ? AND ${MediaStore.Images.Media._ID} < ?)))"
+            // 0.3 Audit Fix #3: Align keyset cursor strictly with non-null (DATE_MODIFIED DESC, _ID DESC) sort
+            // so photos with NULL DATE_TAKEN (screenshots/downloads) NEVER cause skipped or duplicate pages!
+            val sel = "(${MediaStore.Images.Media.DATE_MODIFIED} < ?) OR (${MediaStore.Images.Media.DATE_MODIFIED} = ? AND ${MediaStore.Images.Media._ID} < ?)"
             val args = arrayOf(
-                cursor.lastDateTakenMs.toString(),
-                cursor.lastDateTakenMs.toString(),
                 cursor.lastDateModifiedSec.toString(),
                 cursor.lastDateModifiedSec.toString(),
                 cursor.lastMediaId.toString()
@@ -452,7 +451,6 @@ class MediaStorePhotoRepository(
                 putStringArray(
                     android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS,
                     arrayOf(
-                        MediaStore.Images.Media.DATE_TAKEN,
                         MediaStore.Images.Media.DATE_MODIFIED,
                         MediaStore.Images.Media._ID
                     )
@@ -464,7 +462,7 @@ class MediaStorePhotoRepository(
             }
             contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, queryArgs, null)
         } else {
-            val sortOrder = "${MediaStore.Images.Media.DATE_TAKEN} DESC, ${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media._ID} DESC"
+            val sortOrder = "${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media._ID} DESC"
             contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, selection, selectionArgs, sortOrder)
         } ?: throw IllegalStateException("MediaStore returned null cursor.")
 

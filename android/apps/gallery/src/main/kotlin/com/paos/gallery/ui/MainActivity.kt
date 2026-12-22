@@ -256,6 +256,31 @@ class MainActivity : AppCompatActivity() {
                             onReturnToPhoneAgent = returnToPhoneAgent
                         )
                     }
+                    uiState.multiPhotoSession != null -> {
+                        val session = uiState.multiPhotoSession!!
+                        MultiPhotoVisionScreen(
+                            session = session,
+                            modelConfig = uiState.modelConfig,
+                            photoRepository = app.photoRepository,
+                            onBack = { controller.closeMultiPhotoSession() },
+                            onMoveItem = { from, to -> controller.moveMultiPhotoItem(from, to) },
+                            onRemoveItem = { ref -> controller.removeMultiPhotoItem(ref) },
+                            onGoalChange = { controller.updateMultiPhotoGoal(it) },
+                            onQuestionChange = { controller.updateMultiPhotoQuestion(it) },
+                            onRequestConfirmUpload = { controller.requestMultiPhotoUploadConfirmation() },
+                            onDismissConfirmUpload = { controller.dismissMultiPhotoUploadConfirmation() },
+                            onConfirmRun = { retryFailedOnly, singleRef ->
+                                controller.confirmAndRunMultiPhotoAnalysis(
+                                    retryFailedOnly = retryFailedOnly,
+                                    reanalyzeSingleRef = singleRef
+                                )
+                            },
+                            onCancelRun = { controller.cancelMultiPhotoAnalysis() },
+                            onOpenPhotoByOpaqueId = { opaque -> controller.openPhotoFromMultiSession(opaque) },
+                            onOpenSettings = { showSettings = true },
+                            onReturnToPhoneAgent = returnToPhoneAgent
+                        )
+                    }
                     showSimilarSearch -> {
                         SimilarPhotosSearchScreen(
                             state = uiState,
@@ -324,6 +349,9 @@ class MainActivity : AppCompatActivity() {
                             onIndexSelected = {
                                 controller.startIndexSelectedPhotos()
                                 showSemanticIndex = true
+                            },
+                            onAnalyzeSelected = {
+                                controller.startMultiPhotoSessionFromSelection()
                             },
                             onLoadMore = { controller.loadNextPage() },
                             onRequestPermission = launchPermissionRequest,

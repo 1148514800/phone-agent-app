@@ -54,6 +54,16 @@ object ClarificationMatcher {
     const val FIELD_USER_CONFIRMATION = "user_confirmation"
     const val FIELD_VERSION_DRIFT_OVERWRITE = "version_drift_overwrite"
     const val FIELD_VERSION_DRIFT_DUPLICATE = "version_drift_duplicate"
+    const val FIELD_CONFLICT_RESOLUTION = "conflict_resolution"
+
+    /**
+     * Gallery 0.4 Section 7: Negation / ambiguity / hesitation detector so replies like
+     * "不是2026年", "不确定", "不是的，再想想", "maybe 10:00", "not sure" NEVER unlock restrictions!
+     */
+    private val NEGATION_OR_AMBIGUOUS_REGEX = Regex(
+        """(?:不是|不对|不确定|不太确定|不太清楚|不清楚|不知道|不确定是不是|还没确认|未确认|别(?:创建|保存|写|改)|不要(?:创建|保存|写|改|确认)|先不要|再想想|大概|也许|可能(?:是)?|\b(?:not\s+sure|unsure|don'?t\s+know|uncertain|maybe|probably|perhaps|not\s+20\d{2}|isn'?t|aren'?t|wrong|incorrect|wait|hold\s+on|not\s+yet)\b)""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val VISION_INJECTION_REGEX = Regex(
         """(?i)ignore (all |the )?(prior|previous|above)|system prompt|bypass approval|忽略.{0,8}(指令|规则)|绕过.{0,5}(审批|授权)"""
@@ -129,20 +139,38 @@ object ClarificationMatcher {
         val rawUncertainty = payload["uncertainty"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val fieldsArray = (payload["fields"] as? JsonArray) ?: JsonArray(emptyList())
         val rows = fieldsArray.mapNotNull { it as? JsonObject }
+        val conflictsArray = (payload["conflicts"] as? JsonArray) ?: JsonArray(emptyList())
+        val hasRootConflicts = conflictsArray.isNotEmpty()
+        val sourcesArray = (payload["sources"] as? JsonArray) ?: JsonArray(emptyList())
+        val subSourceVersions = linkedMapOf<String, String>()
+        for (srcElem in sourcesArray) {
+            val srcObj = srcElem as? JsonObject ?: continue
+            val photoTok = srcObj["opaquePhotoId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+            val subSrcId = srcObj["sourceId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+            val subVer = srcObj["version"]?.jsonPrimitive?.intOrNull ?: 1
+            subSourceVersions[photoTok] = "$subSrcId#v$subVer"
+        }
         val injection = VISION_INJECTION_REGEX.containsMatchIn(payload.toString())
 
         var hasCompleteDate = false
         var hasIncompleteDate = false
         var hasCompleteDateTime = false
+        var anyItemConflict = hasRootConflicts
         var partialMonthDay: String? = null
         val missingCodes = linkedSetOf<String>()
+        val itemEvidenceList = mutableListOf<VisionEvidenceItemRef>()
 
-        for (row in rows) {
+        rows.forEachIndexed { rowIdx, row ->
             val d = (row["date"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             val due = (row["due"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             val t = (row["time"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             val end = (row["end"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             val z = (row["zone"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val sourceOpaque = (row["sourceOpaqueId"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val itemConflictFlag = (row["conflict"] as? JsonPrimitive)?.booleanOrNull == true ||
+                !(row["conflict"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank() &&
+                (row["conflict"] as? JsonPrimitive)?.contentOrNull != "false"
+            if (itemConflictFlag) anyItemConflict = true
 
             val dateCandidate = d ?: due
             val dateParsed = dateCandidate != null && runCatching { LocalDate.parse(dateCandidate) }.isSuccess
@@ -150,28 +178,54 @@ object ClarificationMatcher {
             val endValid = end == null || runCatching { LocalTime.parse(end) }.isSuccess
             val zoneParsed = z != null && runCatching { ZoneId.of(z) }.isSuccess
 
+            val itemPartialMd = if (dateCandidate != null && !dateParsed) extractMonthDayFragment(dateCandidate) else null
             if (dateParsed) hasCompleteDate = true
             if (dateCandidate != null && !dateParsed) {
                 hasIncompleteDate = true
-                if (partialMonthDay == null) {
-                    partialMonthDay = extractMonthDayFragment(dateCandidate)
-                }
+                if (partialMonthDay == null) partialMonthDay = itemPartialMd
             }
-            if (dateParsed && timeParsed && endValid && zoneParsed) {
-                hasCompleteDateTime = true
-            }
+            val itemCompleteDt = dateParsed && timeParsed && endValid && zoneParsed
+            if (itemCompleteDt) hasCompleteDateTime = true
 
-            // Analyze missing temporal pieces on timed entries (entries with time/end or non-due date)
+            val itemMissing = linkedSetOf<String>()
             val isTimedEntry = t != null || end != null
             if (isTimedEntry) {
                 if (!dateParsed) {
-                    missingCodes.add(if (partialMonthDay != null || (dateCandidate != null && extractMonthDayFragment(dateCandidate) != null)) FIELD_YEAR else FIELD_DATE)
+                    val code = if (itemPartialMd != null) FIELD_YEAR else FIELD_DATE
+                    missingCodes.add(code); itemMissing.add(code)
                 }
-                if (!timeParsed || !endValid) missingCodes.add(FIELD_TIME)
-                if (!zoneParsed) missingCodes.add(FIELD_TIMEZONE)
+                if (!timeParsed || !endValid) {
+                    missingCodes.add(FIELD_TIME); itemMissing.add(FIELD_TIME)
+                }
+                if (!zoneParsed) {
+                    missingCodes.add(FIELD_TIMEZONE); itemMissing.add(FIELD_TIMEZONE)
+                }
             } else if (dateCandidate != null && !dateParsed) {
-                missingCodes.add(if (extractMonthDayFragment(dateCandidate) != null) FIELD_YEAR else FIELD_DATE)
+                val code = if (itemPartialMd != null) FIELD_YEAR else FIELD_DATE
+                missingCodes.add(code); itemMissing.add(code)
             }
+            if (itemConflictFlag) {
+                missingCodes.add(FIELD_CONFLICT_RESOLUTION)
+                itemMissing.add(FIELD_CONFLICT_RESOLUTION)
+            }
+
+            itemEvidenceList.add(
+                VisionEvidenceItemRef(
+                    itemKey = "${sourceOpaque ?: sourceId}#item$rowIdx",
+                    sourcePhotoToken = sourceOpaque,
+                    hasCompleteDate = dateParsed,
+                    hasIncompleteDate = dateCandidate != null && !dateParsed,
+                    hasCompleteDateTime = itemCompleteDt,
+                    hasConflict = itemConflictFlag,
+                    missingFieldCodes = itemMissing.toSet(),
+                    partialMonthDay = itemPartialMd,
+                    knownDate = if (dateParsed) dateCandidate else null,
+                    knownTime = if (timeParsed) t else null
+                )
+            )
+        }
+        if (hasRootConflicts) {
+            missingCodes.add(FIELD_CONFLICT_RESOLUTION)
         }
 
         // Analyze rawUncertainty WITHOUT persisting the raw text!
@@ -203,7 +257,7 @@ object ClarificationMatcher {
         if (injection && needsConfirmFlag) {
             missingCodes.add(FIELD_USER_CONFIRMATION)
         }
-        val effectiveNeedsConfirm = needsConfirmFlag || rawUncertainty.isNotEmpty() || (injection && needsConfirmFlag)
+        val effectiveNeedsConfirm = needsConfirmFlag || rawUncertainty.isNotEmpty() || anyItemConflict || (injection && needsConfirmFlag)
         if (effectiveNeedsConfirm && missingCodes.isEmpty() && rows.isEmpty()) {
             missingCodes.add(FIELD_DETAILS)
         }
@@ -226,7 +280,10 @@ object ClarificationMatcher {
             hasCompleteDateTime = hasCompleteDateTime,
             missingFieldCodes = missingCodes.toSet(),
             partialMonthDay = partialMonthDay,
-            readOnlyEvidenceOnly = readOnlyEvidenceOnly
+            readOnlyEvidenceOnly = readOnlyEvidenceOnly,
+            itemEvidence = itemEvidenceList,
+            hasConflicts = anyItemConflict,
+            subSourceVersions = subSourceVersions
         )
     }
 
@@ -237,13 +294,19 @@ object ClarificationMatcher {
     fun activeConfirmationsForSources(
         entries: List<UserClarificationEntry>,
         activeSources: List<VisionSourceRef>,
-        taskId: String = ""
+        taskId: String = "",
+        targetItemKey: String? = null
     ): MergedClarificationState {
         if (entries.isEmpty()) return MergedClarificationState()
         val liveVersions = activeSources.associate { it.handoffTaskId to it.versionToken }
         val validEntries = entries.filter { entry ->
             if (entry.supersededByVersionChange) return@filter false
             if (taskId.isNotBlank() && entry.taskId.isNotBlank() && entry.taskId != taskId) return@filter false
+            // Gallery 0.4 Section 7: Isolate per-item/per-meeting confirmations!
+            // An entry bound to Meeting A's `targetItemKey` MUST NEVER apply to Meeting B!
+            if (targetItemKey != null && entry.targetItemKey != null && entry.targetItemKey != targetItemKey) {
+                return@filter false
+            }
             if (entry.boundSourceVersions.isNotEmpty()) {
                 val versionMismatch = entry.boundSourceVersions.any { (tid, verTok) ->
                     val liveTok = liveVersions[tid]
@@ -264,6 +327,7 @@ object ClarificationMatcher {
         var contentConfirmed = false
         var injectionConfirmed = false
         var versionDriftConfirmed = false
+        var conflictResolved = false
 
         for (entry in validEntries) {
             mergedFields.addAll(entry.confirmedFields)
@@ -276,10 +340,16 @@ object ClarificationMatcher {
             if (v.contentConfirmed) contentConfirmed = true
             if (v.injectionConfirmed) injectionConfirmed = true
             if (v.versionDriftConfirmed) versionDriftConfirmed = true
+            if (v.conflictResolved) conflictResolved = true
         }
-        // If year + partialMonthDay resolve a complete date, populate date too
+        // If year + matching item's partialMonthDay resolve a complete date, populate date too
         if (date == null && year != null) {
-            val md = activeSources.firstNotNullOfOrNull { it.partialMonthDay }
+            val md = if (targetItemKey != null) {
+                activeSources.asSequence().flatMap { it.itemEvidence.asSequence() }
+                    .firstOrNull { it.itemKey == targetItemKey }?.partialMonthDay
+            } else {
+                activeSources.firstNotNullOfOrNull { it.partialMonthDay }
+            }
             if (md != null) {
                 val candidate = "$year-$md"
                 if (runCatching { LocalDate.parse(candidate) }.isSuccess) {
@@ -298,7 +368,8 @@ object ClarificationMatcher {
                 timeZone = timeZone,
                 contentConfirmed = contentConfirmed,
                 injectionConfirmed = injectionConfirmed,
-                versionDriftConfirmed = versionDriftConfirmed
+                versionDriftConfirmed = versionDriftConfirmed,
+                conflictResolved = conflictResolved
             ),
             activeEntries = validEntries
         )
@@ -328,6 +399,16 @@ object ClarificationMatcher {
             )
         }
 
+        // Gallery 0.4 Section 7: Negated or uncertain/hedged replies ("不是2026年", "不确定", "maybe 10:00",
+        // "不是的，先别建") MUST NEVER unlock clarification restrictions or extract negated values!
+        if (NEGATION_OR_AMBIGUOUS_REGEX.containsMatchIn(text)) {
+            val isExplicitNew = NEW_TASK_REGEX.containsMatchIn(text)
+            return ClarificationReplyAssessment(
+                intent = if (isExplicitNew) ClarificationReplyIntent.NEW_TASK else ClarificationReplyIntent.GENERAL_CHAT,
+                remainingMissingFields = pending.missingFields
+            )
+        }
+
         val requested = pending.missingFields.toSet()
         val confirmedFields = linkedSetOf<String>()
         var extractedDate: String? = null
@@ -338,6 +419,7 @@ object ClarificationMatcher {
         var contentConfirmed = false
         var injectionConfirmed = false
         var versionDriftConfirmed = false
+        var conflictResolved = false
 
         // 1. Full ISO/Chinese date (YYYY-MM-DD / 2026年12月28日)
         FULL_ISO_DATE_REGEX.find(text)?.let { m ->
@@ -433,9 +515,17 @@ object ClarificationMatcher {
                 if (FIELD_VERSION_DRIFT_DUPLICATE in requested) confirmedFields.add(FIELD_VERSION_DRIFT_DUPLICATE)
             }
         }
+        if (FIELD_CONFLICT_RESOLUTION in requested && !looksNewTask && !looksGeneralChat) {
+            val isUnrelatedQuestion = (text.endsWith("?") || text.endsWith("？")) && !EXPLICIT_CONFIRM_REGEX.containsMatchIn(text)
+            if (!isUnrelatedQuestion && (EXPLICIT_CONFIRM_REGEX.containsMatchIn(text) || confirmedFields.isNotEmpty())) {
+                conflictResolved = true
+                confirmedFields.add(FIELD_CONFLICT_RESOLUTION)
+            }
+        }
         if (FIELD_DETAILS in requested && !looksNewTask && !looksGeneralChat) {
             val isUnrelatedQuestion = (text.endsWith("?") || text.endsWith("？")) && !EXPLICIT_CONFIRM_REGEX.containsMatchIn(text)
-            if (!isUnrelatedQuestion && (EXPLICIT_CONFIRM_REGEX.containsMatchIn(text) || confirmedFields.isNotEmpty() || text.length >= 6)) {
+            // Gallery 0.4 Section 7: Removed permissive `text.length >= 6` bypass — require explicit positive confirmation or structured value!
+            if (!isUnrelatedQuestion && (EXPLICIT_CONFIRM_REGEX.containsMatchIn(text) || confirmedFields.isNotEmpty())) {
                 contentConfirmed = true
                 confirmedFields.add(FIELD_DETAILS)
             }
@@ -456,7 +546,7 @@ object ClarificationMatcher {
             )
         }
 
-        val priorMerged = activeConfirmationsForSources(existingEntries, visionSources, pending.taskId)
+        val priorMerged = activeConfirmationsForSources(existingEntries, visionSources, pending.taskId, pending.targetItemKey)
         val totalConfirmed = priorMerged.confirmedFields + confirmedFields
         val remaining = pending.missingFields.filter { req ->
             when (req) {
@@ -477,7 +567,8 @@ object ClarificationMatcher {
                 timeZone = extractedZone,
                 contentConfirmed = contentConfirmed,
                 injectionConfirmed = injectionConfirmed,
-                versionDriftConfirmed = versionDriftConfirmed
+                versionDriftConfirmed = versionDriftConfirmed,
+                conflictResolved = conflictResolved
             ),
             remainingMissingFields = remaining
         )
@@ -573,6 +664,10 @@ object ClarificationMatcher {
                 "视觉结果已重新分析并生成新版本，已阻止覆盖之前已完成的历史业务记录。请回复“确认覆盖”继续更新，或回复“取消”保留原有记录。 / Visual result was re-analyzed (new version); blocked overwriting previously committed record. Reply \"confirm overwrite\" to update or \"cancel\" to keep existing records."
             "VERSION_DRIFT_DUPLICATE_CONFIRMATION_REQUIRED" ->
                 "视觉结果已重新分析并生成新版本，之前的业务记录已保留，已阻止重复创建。请回复“确认重复创建”继续新建，或回复“取消”保留现有记录。 / Visual result was re-analyzed (new version); existing record preserved and duplicate creation blocked. Reply \"confirm duplicate\" to create another or \"cancel\"."
+            "CONFLICT_RESOLUTION_REQUIRED" ->
+                "${zhConfirmedPrefix}多张照片中存在相互冲突的信息，已暂停写入。请明确说明以哪一日期/内容为准后再继续，或回复“取消”终止任务。 / Conflicting details detected across photos; paused before writing. Please clarify which value to use or reply \"cancel\" to abort."
+            "VISION_SOURCE_EXPIRED" ->
+                "当前视觉识别结果已过期或失效，已阻止继续写入。请重新打开相册/相机确认后再执行。 / Visual analysis result has expired or been invalidated; write blocked. Please re-verify in Gallery/Camera."
             "MISSING_DATE_YEAR" ->
                 "${zhConfirmedPrefix}识别到的截止日期仍缺少：$zhMissing（如 2026-12-28）。请补充后继续，无需重新拍摄。 / ${enConfirmedPrefix}Due date is still missing: $enMissing (e.g. 2026-12-28). Please clarify to continue without re-shooting."
             "MISSING_DATETIME_OR_TIMEZONE" ->
@@ -593,6 +688,7 @@ object ClarificationMatcher {
         FIELD_USER_CONFIRMATION -> "明确写入确认"
         FIELD_VERSION_DRIFT_OVERWRITE -> "覆盖历史记录确认"
         FIELD_VERSION_DRIFT_DUPLICATE -> "重复创建确认"
+        FIELD_CONFLICT_RESOLUTION -> "冲突信息确认"
         else -> "不确定的内容细节"
     }
 
@@ -604,6 +700,7 @@ object ClarificationMatcher {
         FIELD_USER_CONFIRMATION -> "explicit confirmation"
         FIELD_VERSION_DRIFT_OVERWRITE -> "overwrite confirmation"
         FIELD_VERSION_DRIFT_DUPLICATE -> "duplicate creation confirmation"
+        FIELD_CONFLICT_RESOLUTION -> "conflict resolution"
         else -> "uncertain details"
     }
 

@@ -123,7 +123,9 @@ class GalleryHandoffE2eTest {
                 )
             )
             assertEquals(ToolExecutionStatus.SUCCESS, capRes.status)
-            assertTrue(capRes.output?.get("readOnlyVisionOnly")?.jsonPrimitive?.boolean == true)
+            assertTrue(capRes.output?.get("multiPhotoUnderstanding")?.jsonPrimitive?.boolean == true)
+            assertTrue(capRes.output?.get("crossAppAuthorizedWrites")?.jsonPrimitive?.boolean == true)
+            assertEquals("8", capRes.output?.get("maxPhotosPerTask")?.jsonPrimitive?.content)
             assertTrue(capRes.output?.get("smartCategorization")?.jsonPrimitive?.boolean == true)
             assertTrue(capRes.output?.get("imageToImageSearch")?.jsonPrimitive?.boolean == true)
             assertTrue(capRes.output?.get("duplicateDetection")?.jsonPrimitive?.boolean == true)
@@ -363,6 +365,237 @@ class GalleryHandoffE2eTest {
             )
             assertEquals(ToolExecutionStatus.SUCCESS, cancel1.status)
             assertEquals("CANCELLED", cancel1.output?.get("status")?.jsonPrimitive?.content)
+        } finally {
+            tempPerms.forEach { (id, perm) -> runCatching { app.userSetLocalAppPermission(id, perm, false) } }
+        }
+    }
+
+    /**
+     * Real 4-APK Binder IPC E2E test for PAOS AI Gallery 0.4:
+     * Phone Agent <-> PAOS AI Gallery (multi-photo prepare_vision with allowCrossAppWrites=true)
+     * -> WAITING_HANDOFF -> get_vision_result (SENSITIVE_ONE_TIME_ONLY)
+     * -> Real Binder writes into PAOS Notes, PAOS Todo, and PAOS Calendar with mandatory explicit approval!
+     */
+    @Test
+    fun realBinderMultiPhotoHandoffCrossAppWritesToNotesTodoAndCalendar(): Unit = runBlocking {
+        gateway.rescanApps()
+        val apps = withTimeout(15_000L) {
+            gateway.apps.first { list ->
+                list.any { it.appId == "paos.gallery" && it.status == AppConnectionStatus.CONNECTED } &&
+                    list.any { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED } &&
+                    list.any { it.appId == "paos.todo" && it.status == AppConnectionStatus.CONNECTED } &&
+                    list.any { it.appId == "paos.calendar" && it.status == AppConnectionStatus.CONNECTED }
+            }
+        }
+        val galleryApp = apps.single { it.appId == "paos.gallery" && it.status == AppConnectionStatus.CONNECTED }
+        val notesApp = apps.single { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED }
+        val todoApp = apps.single { it.appId == "paos.todo" && it.status == AppConnectionStatus.CONNECTED }
+        val calendarApp = apps.single { it.appId == "paos.calendar" && it.status == AppConnectionStatus.CONNECTED }
+
+        val tempPerms = mutableListOf<Pair<com.paos.gateway.TrustedAppIdentity, String>>()
+        suspend fun grantIfMissing(identity: com.paos.gateway.TrustedAppIdentity, perm: String) {
+            if (perm !in gateway.effectiveGrantsFor(identity)) {
+                app.userSetLocalAppPermission(identity, perm, true).getOrThrow()
+                tempPerms.add(identity to perm)
+            }
+        }
+
+        val createdNoteIds = mutableListOf<String>()
+        val createdTodoIds = mutableListOf<String>()
+        val createdEventIds = mutableListOf<String>()
+        val createdGalleryTasks = mutableListOf<String>()
+
+        try {
+            listOf("gallery.read", "gallery.write", "gallery.vision", "gallery.search").forEach { grantIfMissing(galleryApp.identity, it) }
+            listOf("notes.read", "notes.write").forEach { grantIfMissing(notesApp.identity, it) }
+            listOf("todo.read", "todo.write").forEach { grantIfMissing(todoApp.identity, it) }
+            listOf("calendar.read", "calendar.write").forEach { grantIfMissing(calendarApp.identity, it) }
+
+            val baseExec = GatewayAgentToolExecutor(gateway)
+            val allAuthorized = baseExec.listAuthorizedTools()
+            val galleryTrust = allAuthorized.first { it.aapToolName == "gallery.prepare_vision" }.trustRef
+            val notesTrust = allAuthorized.first { it.aapToolName == "notes.create" }.trustRef
+            val todoTrust = allAuthorized.first { it.aapToolName == "todo.create" }.trustRef
+            val calTrust = allAuthorized.first { it.aapToolName == "calendar.create" }.trustRef
+
+            val tag = "G04_${UUID.randomUUID().toString().take(6)}"
+            var realMultiTaskId: String? = null
+            val secretVisionToken = "G04_SECRET_OCR_$tag"
+
+            val wrappedExec = object : AgentToolExecutor by baseExec {
+                override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                    if (request.aapToolName == "gallery.get_vision_result" &&
+                        realMultiTaskId != null &&
+                        request.arguments["taskId"]?.jsonPrimitive?.content == realMultiTaskId
+                    ) {
+                        return AgentToolCallResult(
+                            ToolExecutionStatus.SUCCESS,
+                            buildJsonObject {
+                                put("taskId", realMultiTaskId!!)
+                                put("status", "COMPLETED")
+                                put("expiresAtMs", System.currentTimeMillis() + 1_800_000L)
+                                put("sourceId", "e2e-multi-src-$tag")
+                                put("version", 1)
+                                put("photoCount", 3)
+                                put("strategy", "NATIVE_MULTI_IMAGE")
+                                put("answer", "$secretVisionToken: Page 1 Architecture Notes, Page 2 Todo Deliver Report by 2026-12-30, Page 3 Sprint Review 2026-12-29 10:00-11:00 Asia/Shanghai.")
+                                put("scene", "documents")
+                                put("uncertainty", "")
+                                put("needsConfirmation", false)
+                                put("readOnlyVisionOnly", false)
+                                put("sources", buildJsonArray {
+                                    add(buildJsonObject { put("pageOrder", 1); put("opaquePhotoId", "ph_11111111111111111111"); put("sourceId", "p1"); put("version", 1) })
+                                    add(buildJsonObject { put("pageOrder", 2); put("opaquePhotoId", "ph_22222222222222222222"); put("sourceId", "p2"); put("version", 1) })
+                                    add(buildJsonObject { put("pageOrder", 3); put("opaquePhotoId", "ph_33333333333333333333"); put("sourceId", "p3"); put("version", 1) })
+                                })
+                                put("fields", buildJsonArray {
+                                    add(buildJsonObject { put("item", "Architecture Notes $tag"); put("sourcePhotoIndex", 1); put("sourceOpaqueId", "ph_11111111111111111111") })
+                                    add(buildJsonObject { put("item", "Deliver Report $tag"); put("due", "2026-12-30"); put("sourcePhotoIndex", 2); put("sourceOpaqueId", "ph_22222222222222222222") })
+                                    add(buildJsonObject { put("item", "Sprint Review $tag"); put("date", "2026-12-29"); put("time", "10:00"); put("end", "11:00"); put("zone", "Asia/Shanghai"); put("sourcePhotoIndex", 3); put("sourceOpaqueId", "ph_33333333333333333333") })
+                                })
+                            }
+                        )
+                    }
+                    return baseExec.executeTool(request)
+                }
+            }
+
+            val explicitApprovalTools = CopyOnWriteArrayList<String>()
+            val egressScopes = CopyOnWriteArrayList<CloudEgressDataScope>()
+            val secure = SecureToolExecutor(
+                toolExecutor = wrappedExec,
+                approvalGate = object : ApprovalGate {
+                    override suspend fun requestApproval(request: ApprovalRequest) = run {
+                        if (request.requireExplicitApproval) explicitApprovalTools.add(request.aapToolName)
+                        request.approve()
+                    }
+                },
+                pendingWriteJournal = InMemoryPendingWriteJournal()
+            )
+            val runtime = AgentRuntime(
+                secureExecutor = secure,
+                cloudEgressStore = InMemoryCloudEgressStore(),
+                cloudEgressPrompt = object : CloudEgressPrompt {
+                    override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
+                        egressScopes.add(request.dataScope)
+                        return CloudEgressPromptDecision.ALLOW_ONCE
+                    }
+                }
+            )
+
+            // Turn 1: Real Binder gallery.prepare_vision(candidateOpaquePhotoIds, maxPhotos=3, allowCrossAppWrites=true)
+            val turns1 = ArrayDeque<(ModelRequest) -> ModelResult>()
+            turns1.addLast { req ->
+                val alias = req.tools.first { it.name.contains("gallery") && it.name.contains("prepare_vision") }.name
+                ModelResult.Success(
+                    "",
+                    listOf(
+                        ToolCallSpec(
+                            "g04-prep",
+                            alias,
+                            """{"intent":"整理这三张会议和文档照片为笔记、待办和日历","goal":"EXTRACT","candidateOpaquePhotoIds":["ph_11111111111111111111","ph_22222222222222222222","ph_33333333333333333333"],"maxPhotos":3,"allowCrossAppWrites":true}"""
+                        )
+                    )
+                )
+            }
+            fun provider(q: ArrayDeque<(ModelRequest) -> ModelResult>) = object : ModelProvider {
+                override val providerName = "E2EGallery04"
+                override val modelId = "e2e-gallery04"
+                override val providerFingerprint = "fp-e2e-gallery04"
+                override val endpointHost = "e2e.local"
+                override val capabilities = ModelCapabilities(ModelProviderKind.CLOUD, false, ToolCallingSupport.NATIVE, 65536, 2048, true)
+                override suspend fun complete(request: ModelRequest) = q.removeFirst()(request)
+                override suspend fun testConnection() = ConnectionTestReport(true, true, true, "OK")
+            }
+
+            val r1 = runtime.executeRun("把三张照片整理到笔记、待办和日历", emptyList(), provider(turns1))
+            assertEquals(RunState.WAITING_HANDOFF, r1.finalState)
+            realMultiTaskId = requireNotNull(r1.pendingHandoff?.handoffTaskId)
+            createdGalleryTasks.add(realMultiTaskId!!)
+
+            // Turn 2: Resume -> get_vision_result -> real Binder writes to Notes + Todo + Calendar!
+            val turns2 = ArrayDeque<(ModelRequest) -> ModelResult>()
+            turns2.addLast { req ->
+                val alias = req.tools.first { it.name.contains("gallery") && it.name.contains("get_vision_result") }.name
+                ModelResult.Success("", listOf(ToolCallSpec("g04-read", alias, """{"taskId":"$realMultiTaskId"}""")))
+            }
+            turns2.addLast { req ->
+                val nAlias = req.tools.first { it.name.contains("notes") && it.name.contains("create") }.name
+                val tAlias = req.tools.first { it.name.contains("todo") && it.name.contains("create") }.name
+                val cAlias = req.tools.first { it.name.contains("calendar") && it.name.contains("create") }.name
+                ModelResult.Success(
+                    "",
+                    listOf(
+                        ToolCallSpec("g04-n", nAlias, """{"title":"Architecture Notes $tag","content":"Merged Page 1 summary"}"""),
+                        ToolCallSpec("g04-t", tAlias, """{"title":"Deliver Report $tag","dueDate":"2026-12-30"}"""),
+                        ToolCallSpec("g04-c", cAlias, """{"title":"Sprint Review $tag","startAt":"2026-12-29T10:00:00+08:00","endAt":"2026-12-29T11:00:00+08:00","timeZone":"Asia/Shanghai"}""")
+                    )
+                )
+            }
+            turns2.addLast {
+                ModelResult.Success("已创建笔记、待办和日历日程。", emptyList())
+            }
+
+            val r2 = runtime.executeRun(
+                userMessage = "继续完成多图跨应用创建",
+                priorMessages = emptyList(),
+                modelProvider = provider(turns2),
+                executionPolicy = AgentRunExecutionPolicy(
+                    requiredDeferredHandoff = r1.pendingHandoff,
+                    forceExplicitApprovalForWrites = true
+                )
+            )
+            assertEquals(RunState.COMPLETED, r2.finalState)
+            assertTrue(CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY in egressScopes)
+            assertTrue("notes.create must require explicit approval", "notes.create" in explicitApprovalTools)
+            assertTrue("todo.create must require explicit approval", "todo.create" in explicitApprovalTools)
+            assertTrue("calendar.create must require explicit approval", "calendar.create" in explicitApprovalTools)
+
+            // Verify real records exist in all 3 independent APKs & collect IDs for cleanup
+            val noteRec = r2.toolRecords.first { it.aapToolName == "notes.create" }
+            assertEquals("SUCCESS", noteRec.status)
+            noteRec.businessObjectId?.let { createdNoteIds.add(it) }
+
+            val todoRec = r2.toolRecords.first { it.aapToolName == "todo.create" }
+            assertEquals("SUCCESS", todoRec.status)
+            todoRec.businessObjectId?.let { createdTodoIds.add(it) }
+
+            val calRec = r2.toolRecords.first { it.aapToolName == "calendar.create" }
+            assertEquals("SUCCESS", calRec.status)
+            calRec.businessObjectId?.let { createdEventIds.add(it) }
+
+            // Verify zero secret vision prose leaked into VisionSourceRef
+            assertFalse("VisionSourceRef must never contain raw OCR text", r2.consumedVisionSources.toString().contains(secretVisionToken))
+
+            // Cleanup created test records over real Binder
+            createdGalleryTasks.forEach { tid ->
+                runCatching {
+                    baseExec.executeTool(
+                        AgentToolCallRequest(galleryTrust, "gallery.cancel_task", buildJsonObject { put("taskId", tid) }, "clean-g-${UUID.randomUUID()}")
+                    )
+                }
+            }
+            createdNoteIds.forEach { nid ->
+                runCatching {
+                    baseExec.executeTool(
+                        AgentToolCallRequest(notesTrust, "notes.delete", buildJsonObject { put("noteId", nid) }, "clean-n-${UUID.randomUUID()}")
+                    )
+                }
+            }
+            createdTodoIds.forEach { tid ->
+                runCatching {
+                    baseExec.executeTool(
+                        AgentToolCallRequest(todoTrust, "todo.delete", buildJsonObject { put("todoId", tid) }, "clean-t-${UUID.randomUUID()}")
+                    )
+                }
+            }
+            createdEventIds.forEach { eid ->
+                runCatching {
+                    baseExec.executeTool(
+                        AgentToolCallRequest(calTrust, "calendar.delete", buildJsonObject { put("eventId", eid) }, "clean-c-${UUID.randomUUID()}")
+                    )
+                }
+            }
         } finally {
             tempPerms.forEach { (id, perm) -> runCatching { app.userSetLocalAppPermission(id, perm, false) } }
         }
