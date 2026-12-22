@@ -192,6 +192,28 @@ object CheckpointRecoveryValidator {
             val hasUnfinishedSteps = plan.steps.any { !it.isTerminalSuccess }
             if (hasUnfinishedSteps || checkpoint.pendingClarification != null) {
                 for (src in checkpoint.visionSources) {
+                    if (!src.readOnlyEvidenceOnly) {
+                        if (src.expiresAtMs != null && nowMs >= src.expiresAtMs) {
+                            return CheckpointRecoveryValidation.Blocked(
+                                reasonCode = "VISION_SOURCE_EXPIRED",
+                                message = "Visual capture source '${src.sourceId}' has expired and cannot drive resumed writes.",
+                                verificationStatus = GoalVerificationStatus.CANCELLED
+                            )
+                        }
+                        if (src.handoffTaskId.isBlank() ||
+                            src.resultTool.isBlank() ||
+                            src.targetGrantScopeKey.isBlank() ||
+                            src.sourceId.isBlank() ||
+                            src.sourceId == "src-unknown" ||
+                            src.version < 1
+                        ) {
+                            return CheckpointRecoveryValidation.Blocked(
+                                reasonCode = "VISION_SOURCE_METADATA_MISSING",
+                                message = "Persisted visual source lacks verifiable task/version metadata; refusing unsafe resume.",
+                                verificationStatus = GoalVerificationStatus.FAILED
+                            )
+                        }
+                    }
                     val liveToolOk = ctx.liveCatalog.registry.registeredTools.any {
                         it.tool.trustRef.grantScopeKey == src.targetGrantScopeKey &&
                             it.tool.aapToolName == src.resultTool

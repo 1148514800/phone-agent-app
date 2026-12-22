@@ -103,6 +103,7 @@ object GalleryToolsFactory {
         input: JsonObject = schema(),
         write: Boolean = false,
         sensitiveOutput: Boolean = false,
+        privateOutput: Boolean = false,
         permission: String? = null
     ) = ToolDescriptor(
         name = "gallery.$name",
@@ -112,7 +113,11 @@ object GalleryToolsFactory {
         requiredPermissions = listOfNotNull(if (write) "gallery.write" else "gallery.read", permission),
         sideEffect = if (write) SideEffect.WRITE else SideEffect.READ_ONLY,
         idempotency = IdempotencySpec(required = write, scope = if (write) "caller_and_tool" else "none"),
-        outputDataClassification = if (sensitiveOutput) DataClassification.SENSITIVE else DataClassification.METADATA
+        outputDataClassification = when {
+            sensitiveOutput -> DataClassification.SENSITIVE
+            privateOutput -> DataClassification.PRIVATE_CONTENT
+            else -> DataClassification.METADATA
+        }
     )
 
     fun createDispatcher(app: GalleryApplication, instance: String): AapDispatcher {
@@ -509,7 +514,8 @@ object GalleryToolsFactory {
                     "albumId" to field("string") { put("minLength", 1); put("maxLength", 64) },
                     "limit" to field("integer") { put("minimum", 1); put("maximum", 200) }
                 )
-            )
+            ),
+            privateOutput = true
         )
 
         val manageAlbum = tool(
@@ -549,6 +555,7 @@ object GalleryToolsFactory {
                 )
             ),
             write = true,
+            privateOutput = true,
             permission = "gallery.album"
         )
 
@@ -581,6 +588,7 @@ object GalleryToolsFactory {
                 )
             ),
             write = true,
+            privateOutput = true,
             permission = "gallery.album"
         )
 
@@ -606,6 +614,7 @@ object GalleryToolsFactory {
                 )
             ),
             write = true,
+            privateOutput = true,
             permission = "gallery.album"
         )
 
@@ -982,7 +991,11 @@ object GalleryToolsFactory {
                         operation = operation,
                         opaquePhotoIds = opaqueIds
                     ).getOrElse { err ->
-                        val type = if (err is IllegalArgumentException) AapErrorType.INVALID_ARGUMENTS else AapErrorType.APP_UNAVAILABLE
+                        val type = when (err) {
+                            is IllegalArgumentException -> AapErrorType.INVALID_ARGUMENTS
+                            is IllegalStateException -> AapErrorType.BUSINESS_REJECTED
+                            else -> AapErrorType.APP_UNAVAILABLE
+                        }
                         throw AapException(type, err.message ?: "Album photo update failed.")
                     }
                     val a = requireNotNull(res.album)

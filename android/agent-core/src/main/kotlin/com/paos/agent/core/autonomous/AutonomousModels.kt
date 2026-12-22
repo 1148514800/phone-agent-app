@@ -78,6 +78,8 @@ data class VisionEvidenceItemRef(
     val partialMonthDay: String? = null,
     val knownDate: String? = null,
     val knownTime: String? = null,
+    val knownEndTime: String? = null,
+    val knownZone: String? = null,
     /** Gallery 0.5 Section 2: Explicit vision item ID & privacy-safe title hash (zero raw prose) for exact object binding! */
     val visionItemId: String = itemKey,
     val itemTitleHash: String? = null,

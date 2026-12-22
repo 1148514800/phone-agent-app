@@ -2090,13 +2090,20 @@ class GalleryController(
                         }
                     },
                     onItemChanged = { outcome ->
+                        // Gallery 0.5.1 Section 2.2: Re-verify live task grant & foreground state BEFORE persisting
+                        // per-photo cache so revoked/cancelled requests NEVER save stale outcomes!
+                        val taskStillValid = boundTaskId == null || tasks == null || tasks.validVision(boundTaskId, requestId)
                         if (outcome.status == MultiPhotoItemStatus.COMPLETED || outcome.status == MultiPhotoItemStatus.FAILED) {
-                            analysisRepository.upsertMultiPhotoItem(
-                                sessionId = session.sessionId,
-                                outcome = outcome,
-                                expectedAnalysisEpoch = capturedAnalysisEpoch,
-                                canCommit = { stillAuthorizedInForeground() }
-                            )
+                            if (stillAuthorizedInForeground() && taskStillValid) {
+                                analysisRepository.upsertMultiPhotoItem(
+                                    sessionId = session.sessionId,
+                                    outcome = outcome,
+                                    expectedAnalysisEpoch = capturedAnalysisEpoch,
+                                    canCommit = { stillAuthorizedInForeground() }
+                                )
+                            } else {
+                                signal.cancel()
+                            }
                         }
                         _uiState.update { st ->
                             val cur = st.multiPhotoSession ?: return@update st
@@ -2144,7 +2151,15 @@ class GalleryController(
                         }
                     }
                     is MultiPhotoExecutionResult.Success -> {
-                        // Post-upload live access check for ALL selected photos before committing
+                        // Post-upload live access & task grant check for ALL selected photos before committing
+                        val preCommitTaskOk = boundTaskId == null || tasks == null || tasks.validVision(boundTaskId, requestId)
+                        if (!preCommitTaskOk || !stillAuthorizedInForeground()) {
+                            if (boundTaskId != null) tasks?.abortVisionAttempt(boundTaskId, requestId)
+                            _uiState.update { st ->
+                                st.copy(multiPhotoSession = st.multiPhotoSession?.copy(isRunning = false, stageLabel = ""))
+                            }
+                            return@launch
+                        }
                         for (photo in orderedPhotos) {
                             val postCheck = photoRepository.checkPhotoVersion(photo.stableRef, photo.versionFingerprint, pickerUris.toList())
                             if (postCheck != PhotoAccessCheckResult.ACCESSIBLE_MATCH || !stillAuthorizedInForeground()) {

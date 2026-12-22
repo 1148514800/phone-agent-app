@@ -883,10 +883,10 @@ adb -s "$SERIAL" install -r "$FIXTURES_TEST_APK"
 run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByCameraAgentService
 
 echo ""
-echo "=== [AI Gallery 0.5] Independent Gallery App, Keystore, Keyset Paging, Local Semantic Indexing, Hybrid NL Search, Smart Categories/Clusters, Multi-Photo Security Closure, Virtual Albums & Real 4-APK Binder Collaboration ==="
+echo "=== [AI Gallery 0.5.1] Independent Gallery App, Keystore, Keyset Paging, Local Semantic Indexing, Hybrid NL Search, Smart Categories/Clusters, Multi-Photo Fail-Closed Cache Isolation, Revision-Guarded Virtual Albums & Real 4-APK Binder Collaboration ==="
 adb -s "$SERIAL" install -r "$GALLERY_APK"
 adb -s "$SERIAL" install -r "$GALLERY_TEST_APK"
-run_instrument 19 com.paos.gallery.GalleryAppInstrumentedTest
+run_instrument 21 com.paos.gallery.GalleryAppInstrumentedTest
 run_instrument 3 com.paos.phoneagent.GalleryHandoffE2eTest
 run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByGalleryAgentService
 safe_uninstall "$SERIAL" com.paos.test.fixtures

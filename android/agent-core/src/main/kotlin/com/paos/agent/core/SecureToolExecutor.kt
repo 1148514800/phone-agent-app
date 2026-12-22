@@ -593,6 +593,15 @@ class SecureToolExecutor(
                 }
             }
 
+            // Gallery 0.5.1 Section 2.1: Re-verify bound live vision source BEFORE safe retry dispatch!
+            retry.preDispatchGuard?.invoke()?.let { guardReason ->
+                return@withLock AgentToolCallResult(
+                    status = ToolExecutionStatus.DENIED_PERMISSION,
+                    errorType = "VISION_SOURCE_INVALIDATED",
+                    safeErrorMessage = guardReason
+                )
+            }
+
             val result = try {
                 withTimeout(defaultToolTimeoutMs) {
                     toolExecutor.executeTool(
@@ -1518,7 +1527,8 @@ class SecureToolExecutor(
             approvedDataClassification = liveTool.outputDataClassification,
             idempotencyRequired = liveTool.idempotencyRequired,
             callerNamespace = request.caller.callerNamespace,
-            appInstanceGeneration = liveInstanceGen
+            appInstanceGeneration = liveInstanceGen,
+            preDispatchGuard = request.preDispatchGuard
         )
         val summary = preRecordedWrite.toPersistedSummary()
         if (!pendingWriteJournal.save(summary)) {
@@ -1827,7 +1837,14 @@ class SecureToolExecutor(
         trustRef: AgentAppTrustRef,
         aapToolName: String
     ): AgentCallableTool? {
-        return toolExecutor.listAuthorizedTools().firstOrNull {
+        val list = try {
+            toolExecutor.listAuthorizedTools()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            return null
+        }
+        return list.firstOrNull {
             it.trustRef.grantScopeKey == trustRef.grantScopeKey && it.aapToolName == aapToolName
         }
     }

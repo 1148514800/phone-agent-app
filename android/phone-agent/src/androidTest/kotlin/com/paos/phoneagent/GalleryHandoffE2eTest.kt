@@ -655,24 +655,30 @@ class GalleryHandoffE2eTest {
                 baseExec.listAuthorizedTools().any { it.aapToolName == "gallery.manage_album" }
             )
 
-            // 2. Grant `gallery.album` -> all 4 album tools become authorized
+            // 2. Grant `gallery.album` -> all 4 album tools become authorized & MUST declare PRIVATE_CONTENT!
             app.userSetLocalAppPermission(galleryApp.identity, "gallery.album", true).getOrThrow()
             if (!hadAlbumInitially) tempPerms.add(galleryApp.identity to "gallery.album")
             val authTools = baseExec.listAuthorizedTools()
-            assertTrue(authTools.any { it.aapToolName == "gallery.list_albums" })
-            assertTrue(authTools.any { it.aapToolName == "gallery.manage_album" })
-            assertTrue(authTools.any { it.aapToolName == "gallery.update_album_photos" })
-            assertTrue(authTools.any { it.aapToolName == "gallery.undo_album_change" })
-            galleryTrustRef = authTools.first { it.aapToolName == "gallery.manage_album" }.trustRef
+            val listTool = authTools.first { it.aapToolName == "gallery.list_albums" }
+            val manageTool = authTools.first { it.aapToolName == "gallery.manage_album" }
+            val updateTool = authTools.first { it.aapToolName == "gallery.update_album_photos" }
+            val undoTool = authTools.first { it.aapToolName == "gallery.undo_album_change" }
+            assertEquals(com.paos.protocol.DataClassification.PRIVATE_CONTENT, listTool.outputDataClassification)
+            assertEquals(com.paos.protocol.DataClassification.PRIVATE_CONTENT, manageTool.outputDataClassification)
+            assertEquals(com.paos.protocol.DataClassification.PRIVATE_CONTENT, updateTool.outputDataClassification)
+            assertEquals(com.paos.protocol.DataClassification.PRIVATE_CONTENT, undoTool.outputDataClassification)
+            assertEquals(com.paos.protocol.DataClassification.METADATA, authTools.first { it.aapToolName == "gallery.get_status" }.outputDataClassification)
+            galleryTrustRef = manageTool.trustRef
 
-            // 3. AgentRuntime flow: search_photos (discovery-only) -> manage_album(CREATE) succeeds with approval,
+            // 3. AgentRuntime flow: search_photos (discovery-only) -> manage_album(CREATE) succeeds with MANDATORY explicit approval,
             //    while external notes.create is STILL blocked by DENIED_READ_ONLY_VISION_SOURCE!
-            val approvalLog = CopyOnWriteArrayList<String>()
+            val approvalLog = CopyOnWriteArrayList<Pair<String, Boolean>>()
+            val egressScopesSeen = CopyOnWriteArrayList<CloudEgressDataScope>()
             val secure = SecureToolExecutor(
                 toolExecutor = baseExec,
                 approvalGate = object : ApprovalGate {
                     override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
-                        approvalLog.add(request.aapToolName)
+                        approvalLog.add(request.aapToolName to request.requireExplicitApproval)
                         return request.approve()
                     }
                 },
@@ -682,8 +688,10 @@ class GalleryHandoffE2eTest {
                 secureExecutor = secure,
                 cloudEgressStore = InMemoryCloudEgressStore(),
                 cloudEgressPrompt = object : CloudEgressPrompt {
-                    override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest) =
-                        CloudEgressPromptDecision.ALLOW_ONCE
+                    override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
+                        egressScopesSeen.add(request.dataScope)
+                        return CloudEgressPromptDecision.ALLOW_ONCE
+                    }
                 }
             )
             val tag = "E2E_${UUID.randomUUID().toString().take(6)}"
@@ -720,7 +728,8 @@ class GalleryHandoffE2eTest {
             assertEquals(RunState.COMPLETED, run.finalState)
             val albumRec = run.toolRecords.first { it.aapToolName == "gallery.manage_album" }
             assertEquals("SUCCESS", albumRec.status)
-            assertTrue("gallery.manage_album MUST require user approval", "gallery.manage_album" in approvalLog)
+            assertTrue("gallery.manage_album MUST require explicit user approval (even in Full Autonomous)!", approvalLog.any { it.first == "gallery.manage_album" && it.second })
+            assertTrue("gallery.manage_album output MUST request PRIVATE_CONTENT cloud egress!", CloudEgressDataScope.PRIVATE_CONTENT in egressScopesSeen)
             val noteRec = run.toolRecords.first { it.aapToolName == "notes.create" }
             assertEquals(
                 "External notes.create from discovery-only gallery search MUST remain blocked",
@@ -766,7 +775,23 @@ class GalleryHandoffE2eTest {
             )
             assertEquals(ToolExecutionStatus.IDEMPOTENCY_CONFLICT, updConflict.status)
 
-            // 1-tap UNDO restores original name "Travel $tag"!
+            // 1-tap UNDO of stale CREATE change while album is at rev=2 MUST be rejected (BUSINESS_REJECTED) to protect later rename!
+            val createChangeId = listRes.output!!.getValue("recentChanges")
+                .let { it as kotlinx.serialization.json.JsonArray }
+                .map { it as kotlinx.serialization.json.JsonObject }
+                .first { it["albumId"]?.jsonPrimitive?.content == albumId && it["actionType"]?.jsonPrimitive?.content == "CREATE_ALBUM" }
+                .getValue("changeId").jsonPrimitive.content
+            val staleUndo = baseExec.executeTool(
+                AgentToolCallRequest(
+                    galleryTrustRef,
+                    "gallery.undo_album_change",
+                    buildJsonObject { put("changeId", createChangeId) },
+                    "e2e-stale-undo-${UUID.randomUUID()}"
+                )
+            )
+            assertEquals(ToolExecutionStatus.BUSINESS_REJECTED, staleUndo.status)
+
+            // 1-tap UNDO of latest UPDATE change restores original name "Travel $tag"!
             val undoRes = baseExec.executeTool(
                 AgentToolCallRequest(
                     galleryTrustRef,

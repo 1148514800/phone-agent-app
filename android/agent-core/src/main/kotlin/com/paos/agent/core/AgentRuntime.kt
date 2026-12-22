@@ -128,7 +128,9 @@ data class PendingWriteRetry(
     val approvedDataClassification: DataClassification? = null,
     val idempotencyRequired: Boolean = true,
     val callerNamespace: String = "local:agent",
-    val appInstanceGeneration: String? = null
+    val appInstanceGeneration: String? = null,
+    /** Gallery 0.5.1 Section 2.1: Live fail-closed guard re-verified on Safe Retry before re-dispatching! */
+    val preDispatchGuard: (suspend () -> String?)? = null
 ) {
     fun toPersistedSummary(): PersistedPendingWriteSummary = PersistedPendingWriteSummary(
         operationId = operationId,
@@ -1440,6 +1442,15 @@ class AgentRuntime(
                                 null
                             }
 
+                            // Gallery 0.5.1 Section 2.5: ALL Agent-initiated virtual album mutations require explicit user approval,
+                            // INCLUDING under Full Autonomous mode!
+                            val isAlbumMutation = tool.requiredPermissions.any { it.endsWith(".album") } ||
+                                tool.aapToolName in setOf(
+                                    "gallery.manage_album",
+                                    "gallery.update_album_photos",
+                                    "gallery.undo_album_change"
+                                )
+
                             val outcome = secureExecutor.execute(
                                 SecureToolExecutionRequest(
                                     caller = localCaller,
@@ -1454,7 +1465,7 @@ class AgentRuntime(
                                     approvalTimeoutMs = limits.approvalTimeoutMs,
                                     allowDestructive = limits.allowDestructiveTools,
                                     autonomousContext = autoOpCtx,
-                                    requireExplicitApproval = untrustedResult,
+                                    requireExplicitApproval = untrustedResult || executionPolicy.forceExplicitApprovalForWrites || isAlbumMutation,
                                     preDispatchGuard = liveVisionPreDispatchGuard,
                                     onStateChanged = { phase, msg ->
                                         when (phase) {
@@ -2227,44 +2238,53 @@ class AgentRuntime(
         val readOnlyVisionResultSources = activeSources.filter { it.readOnlyEvidenceOnly && !it.isDiscoveryOnly }
         val discoveryOnlySources = activeSources.filter { it.readOnlyEvidenceOnly && it.isDiscoveryOnly }
 
-        // Local same-app metadata organization tools (e.g., virtual album reference management inside the same app
-        // returning METADATA only and NOT using *.vision) may operate on discovery-only opaque photo tokens under explicit user approval,
-        // while external cross-APP business writes (Notes/Todo/Calendar) ALWAYS require an authorized vision handoff!
-        val isSameAppMetadataOrgWrite = discoveryOnlySources.isNotEmpty() &&
+        // Local same-app virtual album organization tools (requiring `*.album`, NOT `*.vision`) may operate on
+        // discovery-only opaque photo tokens under mandatory explicit user approval, while external cross-APP
+        // business writes (Notes/Todo/Calendar) ALWAYS require an authorized vision handoff!
+        val isSameAppAlbumOrgWrite = discoveryOnlySources.isNotEmpty() &&
             readOnlyVisionResultSources.isEmpty() &&
             tool.trustRef.appId in discoveryOnlySources.map { it.appId }.toSet() &&
-            tool.outputDataClassification == DataClassification.METADATA &&
+            tool.requiredPermissions.any { it.endsWith(".album") } &&
             tool.requiredPermissions.none { it.endsWith(".vision") }
 
         if (writeAuthorizedSources.isEmpty()) {
-            if (isSameAppMetadataOrgWrite) {
+            if (isSameAppAlbumOrgWrite) {
                 return WriteGuardOutcome.Allowed
             }
             return WriteGuardOutcome.ReadOnlyEvidenceBlocked(
                 "Active visual evidence is marked read-only (readOnlyVisionOnly=true); downstream business writes are disabled. Answer the user's visual question directly or prepare an explicit user-confirmed vision handoff first."
             )
         }
-        // Fail-closed pre-write expiry check: expired vision sources MUST NEVER drive business writes!
+        // Fail-closed pre-write expiry & metadata check: expired or unverifiable vision sources MUST NEVER drive business writes!
         val nowMs = System.currentTimeMillis()
         if (writeAuthorizedSources.any { it.expiresAtMs != null && nowMs >= it.expiresAtMs }) {
             return WriteGuardOutcome.ReadOnlyEvidenceBlocked(
                 "Visual analysis source has expired (VISION_SOURCE_EXPIRED); re-verify the visual source before performing business writes."
             )
         }
+        if (writeAuthorizedSources.any {
+                it.handoffTaskId.isBlank() || it.resultTool.isBlank() || it.sourceId.isBlank() || it.sourceId == "src-unknown" || it.version < 1
+            }
+        ) {
+            return WriteGuardOutcome.ReadOnlyEvidenceBlocked(
+                "Visual analysis source lacks verifiable identity or version metadata (VISION_SOURCE_METADATA_MISSING); write blocked fail-closed."
+            )
+        }
 
         val liveVersions = writeAuthorizedSources.associate { it.handoffTaskId to it.versionToken }
         val relatedIds = writeAuthorizedSources.map { it.handoffTaskId }.distinct()
 
-        // Gallery 0.5 Section 2: Match this specific write call using explicit visionItemId / itemTitleHash first!
+        // Gallery 0.5 / 0.5.1 Section 2.1: Match this specific write call using explicit visionItemId / itemTitleHash first!
         val allAuthorizedItems = writeAuthorizedSources.flatMap { it.itemEvidence }
         val allReadOnlyVisionItems = readOnlyVisionResultSources.flatMap { it.itemEvidence }
 
-        // Mixed-source bypass protection: if a read-only vision result is ALSO active in this run,
-        // an authorized vision source MUST NEVER grant write permission to items from the read-only source!
+        // Strict mixed-source bypass protection (fail-closed): if a read-only vision result is ALSO active in this run,
+        // an authorized vision source MUST NEVER grant write permission to items from the read-only source,
+        // NOR when items cannot be cleanly separated (including empty allAuthorizedItems)!
         if (readOnlyVisionResultSources.isNotEmpty()) {
             val matchedReadOnly = matchWriteToEvidenceItem(parsedArgs, allReadOnlyVisionItems, tool)
             val matchedAuthorized = matchWriteToEvidenceItem(parsedArgs, allAuthorizedItems, tool)
-            if (matchedReadOnly != null || (matchedAuthorized == null && allAuthorizedItems.isNotEmpty())) {
+            if (allAuthorizedItems.isEmpty() || matchedReadOnly != null || matchedAuthorized == null) {
                 return WriteGuardOutcome.ReadOnlyEvidenceBlocked(
                     "Mixed visual sources detected: write matches or cannot be separated from a read-only vision source (READ_ONLY_VISION_SOURCE_MIXED_BLOCKED)."
                 )
@@ -2368,6 +2388,22 @@ class AgentRuntime(
         if (hasConflictForWrite && !hasConcreteConflictResolution) {
             return pause(
                 reasonCode = "CONFLICT_RESOLUTION_REQUIRED",
+                missing = listOf(ClarificationMatcher.FIELD_CONFLICT_RESOLUTION)
+            )
+        }
+
+        // Gallery 0.5.1 Section 2.4: When multiple structured visual items exist and this write CANNOT be uniquely
+        // matched to a single item, FAIL CLOSED and pause for explicit user confirmation — NEVER silently fall back
+        // to whole-source heuristics and write directly!
+        val actionKindForAmbiguity = GoalRequirementExtractor.inferToolActionKind(tool.aapToolName, tool.sideEffect)
+        val isPlainNoteOrSummaryWrite = !("startAt" in parsedArgs || "endAt" in parsedArgs || "timeZone" in parsedArgs || "dueDate" in parsedArgs) &&
+            tool.aapToolName.startsWith("notes.")
+        if (allAuthorizedItems.size > 1 && matchedItem == null && !isPlainNoteOrSummaryWrite &&
+            actionKindForAmbiguity != BusinessActionKind.READ &&
+            !hasConcreteConflictResolution
+        ) {
+            return pause(
+                reasonCode = "AMBIGUOUS_VISION_ITEM_CONFIRMATION_REQUIRED",
                 missing = listOf(ClarificationMatcher.FIELD_CONFLICT_RESOLUTION)
             )
         }
@@ -2492,11 +2528,18 @@ class AgentRuntime(
             }
         }
 
-        // 3. Enforce parameter consistency between final business write args and user-confirmed values!
+        // 3. Enforce parameter consistency between final business write args and user-confirmed values
+        //    (including concrete photo index & explicit conflict values — Gallery 0.5.1 Section 2.4)!
         if (merged.activeEntries.isNotEmpty()) {
-            val mismatch = ClarificationMatcher.validateWriteArgsAgainstClarifications(parsedArgs, merged.confirmedValues)
+            val mismatch = ClarificationMatcher.validateWriteArgsAgainstClarifications(
+                parsedArgs = parsedArgs,
+                confirmed = merged.confirmedValues,
+                activeSources = writeAuthorizedSources,
+                matchedItem = matchedItem
+            )
             if (mismatch != null) {
                 val fields = buildList {
+                    if (merged.confirmedValues.conflictResolved) add(ClarificationMatcher.FIELD_CONFLICT_RESOLUTION)
                     if (merged.confirmedValues.date != null) add(ClarificationMatcher.FIELD_DATE)
                     else if (merged.confirmedValues.year != null) add(ClarificationMatcher.FIELD_YEAR)
                     if (merged.confirmedValues.startTime != null || merged.confirmedValues.endTime != null) add(ClarificationMatcher.FIELD_TIME)
@@ -2510,9 +2553,9 @@ class AgentRuntime(
     }
 
     /**
-     * Gallery 0.5 Section 2: Live pre-approval AND post-approval / pre-dispatch verification of
-     * vision source status, version, expiry, and write-authorization over the local tool executor
-     * (read-only metadata check — zero cloud upload!).
+     * Gallery 0.5 / 0.5.1 Section 2.1: Strictly FAIL-CLOSED live pre-approval, post-approval/pre-dispatch,
+     * resume, and safe-retry verification of vision source status, version, expiry, and write-authorization
+     * over the local tool executor (read-only metadata check — zero cloud upload!).
      */
     private suspend fun verifyLiveVisionSourcesBeforeDispatch(
         sources: List<VisionSourceRef>
@@ -2522,8 +2565,18 @@ class AgentRuntime(
             if (src.expiresAtMs != null && nowMs >= src.expiresAtMs) {
                 return "Visual analysis source '${src.sourceId}' expired before dispatch (VISION_SOURCE_EXPIRED); write was NOT executed."
             }
-            if (src.handoffTaskId.isBlank() || src.resultTool.isBlank()) continue
-            val liveTools = runCatching { secureExecutor.liveToolExecutor.listAuthorizedTools() }.getOrNull() ?: continue
+            if (src.handoffTaskId.isBlank() ||
+                src.resultTool.isBlank() ||
+                src.targetGrantScopeKey.isBlank() ||
+                src.sourceId.isBlank() ||
+                src.sourceId == "src-unknown" ||
+                src.version < 1
+            ) {
+                return "Visual analysis source lacks required task/version metadata (VISION_SOURCE_METADATA_MISSING); write blocked fail-closed."
+            }
+            val liveTools = runCatching { secureExecutor.liveToolExecutor.listAuthorizedTools() }.getOrElse {
+                return "Unable to query authorized tools to verify visual source '${src.sourceId}' (VISION_SOURCE_UNVERIFIABLE); write blocked fail-closed."
+            }
             val resultToolDesc = liveTools.firstOrNull {
                 it.trustRef.grantScopeKey == src.targetGrantScopeKey && it.aapToolName == src.resultTool
             } ?: return "Visual source permission '${src.resultTool}' was revoked before dispatch (VISION_SOURCE_REVOKED); write was NOT executed."
@@ -2553,10 +2606,11 @@ class AgentRuntime(
             }
             val liveSourceId = payload["sourceId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             val liveVersion = payload["version"]?.jsonPrimitive?.intOrNull
-            if ((liveSourceId != null && liveSourceId != src.sourceId) ||
-                (liveVersion != null && liveVersion != src.version)
-            ) {
-                return "Visual source changed to a newer version (${liveSourceId ?: src.sourceId}#v${liveVersion ?: src.version}) while awaiting approval (VISION_SOURCE_VERSION_CHANGED); write was NOT executed."
+            if (liveSourceId == null || liveVersion == null || liveVersion < 1) {
+                return "Live visual source response is missing required sourceId/version (VISION_SOURCE_METADATA_MISSING); write blocked fail-closed."
+            }
+            if (liveSourceId != src.sourceId || liveVersion != src.version) {
+                return "Visual source changed to a newer version ($liveSourceId#v$liveVersion) while awaiting approval (VISION_SOURCE_VERSION_CHANGED); write was NOT executed."
             }
             val liveExpires = payload["expiresAtMs"]?.jsonPrimitive?.longOrNull
             if (liveExpires != null && System.currentTimeMillis() >= liveExpires) {

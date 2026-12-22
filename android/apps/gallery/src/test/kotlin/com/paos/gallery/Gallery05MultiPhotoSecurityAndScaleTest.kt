@@ -151,7 +151,7 @@ class Gallery05MultiPhotoSecurityAndScaleTest {
             onItemChanged = { out ->
                 persisted[out.stableRef] = PersistedMultiPhotoItemSnapshot(
                     out.stableRef, out.versionFingerprint, out.status, out.perPhotoSourceId, out.perPhotoVersion,
-                    out.resultJson, out.errorMessage, out.extractionScope, out.goal, out.modelFingerprint
+                    out.resultJson, out.errorMessage, out.extractionScope, out.goal, out.modelFingerprint, out.questionHash
                 )
             }
         )
@@ -180,7 +180,7 @@ class Gallery05MultiPhotoSecurityAndScaleTest {
             onItemChanged = { out ->
                 persisted[out.stableRef] = PersistedMultiPhotoItemSnapshot(
                     out.stableRef, out.versionFingerprint, out.status, out.perPhotoSourceId, out.perPhotoVersion,
-                    out.resultJson, out.errorMessage, out.extractionScope, out.goal, out.modelFingerprint
+                    out.resultJson, out.errorMessage, out.extractionScope, out.goal, out.modelFingerprint, out.questionHash
                 )
             }
         )

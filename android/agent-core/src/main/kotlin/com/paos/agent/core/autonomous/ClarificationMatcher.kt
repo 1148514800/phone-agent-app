@@ -256,6 +256,8 @@ object ClarificationMatcher {
                     partialMonthDay = itemPartialMd,
                     knownDate = if (dateParsed) dateCandidate else null,
                     knownTime = if (timeParsed) t else null,
+                    knownEndTime = if (end != null && endValid) end else null,
+                    knownZone = if (zoneParsed) z else null,
                     visionItemId = stableItemId,
                     itemTitleHash = hashNormalizedTitle(rawItemTitle),
                     sourcePhotoIndex = rawPhotoIdx
@@ -563,14 +565,23 @@ object ClarificationMatcher {
             }
         }
         if (FIELD_CONFLICT_RESOLUTION in requested && !looksNewTask && !looksGeneralChat) {
-            // Gallery 0.5 Section 2: Multi-photo conflicts MUST record the user's ACTUAL chosen value or photo index.
-            // Generic affirmations ("yes", "confirm", "确认", "好的") alone MUST NOT unlock conflict restrictions!
+            // Gallery 0.5 / 0.5.1 Section 2.4: Multi-photo conflicts MUST record ONE concrete, unambiguous chosen value
+            // or photo index. Generic affirmations ("yes", "confirm", "确认", "好的") AND ambiguous multi-option replies
+            // ("第1张或第2张", "10:00还是14:00", two conflicting dates) MUST NOT unlock conflict restrictions!
             val isUnrelatedQuestion = (text.endsWith("?") || text.endsWith("？")) && !EXPLICIT_CONFIRM_REGEX.containsMatchIn(text)
-            if (!isUnrelatedQuestion) {
-                val photoChoiceMatch = CONFLICT_PHOTO_INDEX_REGEX.find(text)
-                val chosenPhotoIdx = photoChoiceMatch?.let { m ->
-                    parseChineseOrDigitIndex(m.groupValues[1].ifEmpty { m.groupValues[2] })
-                }
+            val allPhotoIndices = CONFLICT_PHOTO_INDEX_REGEX.findAll(text).mapNotNull { m ->
+                parseChineseOrDigitIndex(m.groupValues[1].ifEmpty { m.groupValues[2] })
+            }.distinct().toList()
+            val allDatesInReply = FULL_ISO_DATE_REGEX.findAll(text).mapNotNull { m ->
+                val y = m.groupValues[1].toIntOrNull()
+                val mo = m.groupValues[2].toIntOrNull()
+                val d = m.groupValues[3].toIntOrNull()
+                if (y != null && mo != null && d != null) runCatching { LocalDate.of(y, mo, d).toString() }.getOrNull() else null
+            }.distinct().toList()
+            val hasAmbiguousDisjunction = Regex("""(?:还是|或者|或是|二者之一|\bor\b)""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+            val hasMultipleConflictingValues = allPhotoIndices.size > 1 || allDatesInReply.size > 1 || hasAmbiguousDisjunction
+            if (!isUnrelatedQuestion && !hasMultipleConflictingValues) {
+                val chosenPhotoIdx = allPhotoIndices.singleOrNull()
                 val explicitTemporalChoice = listOfNotNull(
                     extractedDate,
                     extractedStartTime?.let { st -> if (extractedEndTime != null) "$st-$extractedEndTime" else st },
@@ -654,12 +665,15 @@ object ClarificationMatcher {
     }
 
     /**
-     * Verifies that final business write arguments match every user-confirmed field value.
+     * Verifies that final business write arguments match every user-confirmed field value,
+     * including concrete photo-index and conflict-value choices (Gallery 0.5.1 Section 2.4).
      * Returns `null` when consistent, or a privacy-safe mismatch explanation when inconsistent!
      */
     fun validateWriteArgsAgainstClarifications(
         parsedArgs: JsonObject,
-        confirmed: ConfirmedFieldValues
+        confirmed: ConfirmedFieldValues,
+        activeSources: List<VisionSourceRef> = emptyList(),
+        matchedItem: VisionEvidenceItemRef? = null
     ): String? {
         val startAt = (parsedArgs["startAt"] as? JsonPrimitive)?.contentOrNull?.trim()
         val endAt = (parsedArgs["endAt"] as? JsonPrimitive)?.contentOrNull?.trim()
@@ -713,6 +727,63 @@ object ClarificationMatcher {
                 }
             }
         }
+
+        // Gallery 0.5.1 Section 2.4: Enforce user-chosen photo index consistency!
+        val chosenIdx = confirmed.resolvedConflictSourceIndex
+        if (chosenIdx != null) {
+            if (matchedItem != null && matchedItem.sourcePhotoIndex != null && matchedItem.sourcePhotoIndex != chosenIdx) {
+                return "Write matched photo #${matchedItem.sourcePhotoIndex} instead of user-chosen photo #$chosenIdx"
+            }
+            val chosenPhotoItems = activeSources.flatMap { it.itemEvidence }.filter { it.sourcePhotoIndex == chosenIdx }
+            if (chosenPhotoItems.size == 1) {
+                val chosenItem = chosenPhotoItems.first()
+                if (chosenItem.knownDate != null) {
+                    if (dueDate != null && !dueDate.startsWith(chosenItem.knownDate)) {
+                        return "dueDate '$dueDate' does not match user-chosen photo #$chosenIdx date '${chosenItem.knownDate}'"
+                    }
+                    if (startAt != null && !startAt.startsWith(chosenItem.knownDate)) {
+                        return "startAt '$startAt' does not match user-chosen photo #$chosenIdx date '${chosenItem.knownDate}'"
+                    }
+                }
+                if (chosenItem.knownTime != null && startAt != null && !startAt.contains("T${chosenItem.knownTime}")) {
+                    return "startAt '$startAt' does not match user-chosen photo #$chosenIdx time '${chosenItem.knownTime}'"
+                }
+                if (chosenItem.knownEndTime != null && endAt != null && !endAt.contains("T${chosenItem.knownEndTime}")) {
+                    return "endAt '$endAt' does not match user-chosen photo #$chosenIdx end time '${chosenItem.knownEndTime}'"
+                }
+                val rawWriteTitle = ((parsedArgs["title"] ?: parsedArgs["name"] ?: parsedArgs["subject"]) as? JsonPrimitive)
+                    ?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val writeTitleHash = hashNormalizedTitle(rawWriteTitle)
+                val otherHashes = activeSources.flatMap { it.itemEvidence }
+                    .filter { it.sourcePhotoIndex != null && it.sourcePhotoIndex != chosenIdx }
+                    .mapNotNull { it.itemTitleHash }
+                    .toSet()
+                if (writeTitleHash != null &&
+                    chosenItem.itemTitleHash != null &&
+                    writeTitleHash != chosenItem.itemTitleHash &&
+                    writeTitleHash in otherHashes
+                ) {
+                    return "Write title matches another photo instead of user-chosen photo #$chosenIdx"
+                }
+            }
+        }
+
+        // Gallery 0.5.1 Section 2.4: Enforce explicit non-temporal conflict value consistency!
+        val chosenVal = confirmed.resolvedConflictValue?.trim()
+        if (!chosenVal.isNullOrBlank() &&
+            !chosenVal.matches(Regex("""^photo#[1-8]$""", RegexOption.IGNORE_CASE)) &&
+            confirmed.date == null && confirmed.startTime == null && confirmed.timeZone == null
+        ) {
+            val normChosen = chosenVal.lowercase().replace(Regex("""\s+"""), "")
+            val allArgText = parsedArgs.values
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                .joinToString(" ")
+                .lowercase()
+                .replace(Regex("""\s+"""), "")
+            if (normChosen.length >= 2 && normChosen !in allArgText) {
+                return "Write arguments do not match user-confirmed conflict value"
+            }
+        }
         return null
     }
 
@@ -745,7 +816,9 @@ object ClarificationMatcher {
                 "视觉结果已重新分析并生成新版本，之前的业务记录已保留，已阻止重复创建。请回复“确认重复创建”继续新建，或回复“取消”保留现有记录。 / Visual result was re-analyzed (new version); existing record preserved and duplicate creation blocked. Reply \"confirm duplicate\" to create another or \"cancel\"."
             "CONFLICT_RESOLUTION_REQUIRED" ->
                 "${zhConfirmedPrefix}多张照片中存在相互冲突的信息，已暂停写入。请明确说明以哪一日期/内容为准后再继续，或回复“取消”终止任务。 / Conflicting details detected across photos; paused before writing. Please clarify which value to use or reply \"cancel\" to abort."
-            "VISION_SOURCE_EXPIRED" ->
+            "AMBIGUOUS_VISION_ITEM_CONFIRMATION_REQUIRED" ->
+                "${zhConfirmedPrefix}无法唯一匹配本次写入对应的视觉条目，已暂停写入。请明确说明要采用第几张照片或具体条目名称/时间后再继续，或回复“取消”终止任务。 / Could not uniquely match this write to a specific visual item; paused before writing. Please specify which photo or exact item/value to use, or reply \"cancel\" to abort."
+            "VISION_SOURCE_EXPIRED", "VISION_SOURCE_INVALIDATED" ->
                 "当前视觉识别结果已过期或失效，已阻止继续写入。请重新打开相册/相机确认后再执行。 / Visual analysis result has expired or been invalidated; write blocked. Please re-verify in Gallery/Camera."
             "MISSING_DATE_YEAR" ->
                 "${zhConfirmedPrefix}识别到的截止日期仍缺少：$zhMissing（如 2026-12-28）。请补充后继续，无需重新拍摄。 / ${enConfirmedPrefix}Due date is still missing: $enMissing (e.g. 2026-12-28). Please clarify to continue without re-shooting."

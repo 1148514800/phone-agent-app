@@ -264,7 +264,8 @@ class Gallery04MultiVisionAndAuditTest {
             cancelSignal = CancelSignal(),
             onItemChanged = { out ->
                 persisted[out.stableRef] = PersistedMultiPhotoItemSnapshot(
-                    out.stableRef, out.versionFingerprint, out.status, out.perPhotoSourceId, out.perPhotoVersion, out.resultJson, out.errorMessage
+                    out.stableRef, out.versionFingerprint, out.status, out.perPhotoSourceId, out.perPhotoVersion,
+                    out.resultJson, out.errorMessage, out.extractionScope, out.goal, out.modelFingerprint, out.questionHash
                 )
             }
         )
@@ -289,7 +290,8 @@ class Gallery04MultiVisionAndAuditTest {
             cancelSignal = CancelSignal(),
             onItemChanged = { out ->
                 persisted[out.stableRef] = PersistedMultiPhotoItemSnapshot(
-                    out.stableRef, out.versionFingerprint, out.status, out.perPhotoSourceId, out.perPhotoVersion, out.resultJson, out.errorMessage
+                    out.stableRef, out.versionFingerprint, out.status, out.perPhotoSourceId, out.perPhotoVersion,
+                    out.resultJson, out.errorMessage, out.extractionScope, out.goal, out.modelFingerprint, out.questionHash
                 )
             }
         )
@@ -317,7 +319,8 @@ class Gallery04MultiVisionAndAuditTest {
             cancelSignal = CancelSignal(),
             onItemChanged = { out ->
                 persisted[out.stableRef] = PersistedMultiPhotoItemSnapshot(
-                    out.stableRef, out.versionFingerprint, out.status, out.perPhotoSourceId, out.perPhotoVersion, out.resultJson, out.errorMessage
+                    out.stableRef, out.versionFingerprint, out.status, out.perPhotoSourceId, out.perPhotoVersion,
+                    out.resultJson, out.errorMessage, out.extractionScope, out.goal, out.modelFingerprint, out.questionHash
                 )
             }
         )

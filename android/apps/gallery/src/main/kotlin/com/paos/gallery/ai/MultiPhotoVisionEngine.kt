@@ -23,10 +23,11 @@ data class PersistedMultiPhotoItemSnapshot(
     val perPhotoVersion: Int,
     val resultJson: String?,
     val errorMessage: String?,
-    /** Gallery 0.5 Section 2: Strictly separates independent single-photo extractions from merged-only outputs! */
+    /** Gallery 0.5 / 0.5.1 Section 2.2: Strictly separates independent single-photo extractions and binds goal, question & model! */
     val extractionScope: String = MultiPhotoVisionEngine.SCOPE_INDEPENDENT_SINGLE,
     val goal: String = "",
-    val modelFingerprint: String = ""
+    val modelFingerprint: String = "",
+    val questionHash: String = ""
 )
 
 data class MultiPhotoItemOutcome(
@@ -42,7 +43,8 @@ data class MultiPhotoItemOutcome(
     val errorMessage: String?,
     val extractionScope: String = MultiPhotoVisionEngine.SCOPE_INDEPENDENT_SINGLE,
     val goal: String = "",
-    val modelFingerprint: String = ""
+    val modelFingerprint: String = "",
+    val questionHash: String = ""
 )
 
 sealed interface MultiPhotoExecutionResult {
@@ -136,6 +138,7 @@ class MultiPhotoVisionEngine(
         }
 
         val activeModelFingerprint = buildModelFingerprint(credentials)
+        val activeQuestionHash = hashQuestion(userQuestion)
         var modelCalls = 0
         var uploadedBytes = 0L
         var promptTokens = 0
@@ -161,18 +164,20 @@ class MultiPhotoVisionEngine(
             strategy = strategy
         )
 
-        // Gallery 0.5 Section 2: Cache reuse requires ALL of:
-        // (1) Independent single-photo extraction (NEVER merged-only cross-photo OCR!),
+        // Gallery 0.5.1 Section 2.2: Strict cache reuse requires ALL of (fail-closed on blank/legacy metadata!):
+        // (1) Independent single-photo extraction (NEVER merged-only or LEGACY_INVALIDATED 0.4 rows!),
         // (2) Exact photo versionFingerprint match,
-        // (3) Exact analysis goal match,
-        // (4) Exact model configuration fingerprint match,
-        // (5) Not explicitly requested for re-analysis!
+        // (3) Non-blank exact analysis goal match,
+        // (4) Non-blank exact userQuestion hash match,
+        // (5) Non-blank exact model configuration fingerprint match,
+        // (6) Not explicitly requested for re-analysis!
         val outcomes = orderedPhotos.mapIndexed { idx, photo ->
             val page = idx + 1
             val opaqueId = opaqueIdMapper(photo.stableRef)
             val prev = existingItems[photo.stableRef]
-            val goalMatches = prev != null && (prev.goal.isBlank() || prev.goal == goal.name)
-            val modelMatches = prev != null && (prev.modelFingerprint.isBlank() || prev.modelFingerprint == activeModelFingerprint)
+            val goalMatches = prev != null && prev.goal.isNotBlank() && prev.goal == goal.name
+            val modelMatches = prev != null && prev.modelFingerprint.isNotBlank() && prev.modelFingerprint == activeModelFingerprint
+            val questionMatches = prev != null && prev.questionHash.isNotBlank() && prev.questionHash == activeQuestionHash
             val reusable = prev != null &&
                 photo.stableRef !in forceReanalyzeRefs &&
                 prev.status == MultiPhotoItemStatus.COMPLETED &&
@@ -180,6 +185,7 @@ class MultiPhotoVisionEngine(
                 prev.versionFingerprint == photo.versionFingerprint &&
                 goalMatches &&
                 modelMatches &&
+                questionMatches &&
                 !prev.resultJson.isNullOrBlank() &&
                 !prev.perPhotoSourceId.isNullOrBlank()
             if (reusable) {
@@ -197,7 +203,8 @@ class MultiPhotoVisionEngine(
                     errorMessage = null,
                     extractionScope = SCOPE_INDEPENDENT_SINGLE,
                     goal = goal.name,
-                    modelFingerprint = activeModelFingerprint
+                    modelFingerprint = activeModelFingerprint,
+                    questionHash = activeQuestionHash
                 )
             } else {
                 MultiPhotoItemOutcome(
@@ -213,7 +220,8 @@ class MultiPhotoVisionEngine(
                     errorMessage = null,
                     extractionScope = SCOPE_INDEPENDENT_SINGLE,
                     goal = goal.name,
-                    modelFingerprint = activeModelFingerprint
+                    modelFingerprint = activeModelFingerprint,
+                    questionHash = activeQuestionHash
                 )
             }
         }.toMutableList()
@@ -239,6 +247,9 @@ class MultiPhotoVisionEngine(
             checkBudget()?.let { reason ->
                 return MultiPhotoExecutionResult.Failed(reason, cancelled = reason == "CANCELLED")
             }
+            if (!verifyPhotoAccessible(photo)) {
+                return MultiPhotoExecutionResult.Failed("Photo is no longer accessible or was modified; upload aborted.")
+            }
 
             uploadedBytes += bytes.size.toLong()
             modelCalls++
@@ -251,6 +262,9 @@ class MultiPhotoVisionEngine(
                 outcomes[0] = failed
                 onItemChanged(failed)
                 return MultiPhotoExecutionResult.Failed(err.message ?: "Cloud analysis failed.", cancelled = cancelled)
+            }
+            if (!stillAuthorized() || cancelSignal.isCancelled || !verifyPhotoAccessible(photo)) {
+                return MultiPhotoExecutionResult.Failed("Authorization or photo access revoked before persisting result.", cancelled = true)
             }
             promptTokens += raw.promptTokens
             completionTokens += raw.completionTokens
@@ -317,6 +331,11 @@ class MultiPhotoVisionEngine(
                 checkBudget()?.let { reason ->
                     return MultiPhotoExecutionResult.Failed(reason, cancelled = reason == "CANCELLED")
                 }
+                for (p in orderedPhotos) {
+                    if (!verifyPhotoAccessible(p)) {
+                        return MultiPhotoExecutionResult.Failed("One or more photos lost access or changed before upload; aborted.")
+                    }
+                }
                 onStageChanged("uploading_native_batch")
                 for (i in outcomes.indices) {
                     outcomes[i] = outcomes[i].copy(status = MultiPhotoItemStatus.UPLOADING, errorMessage = null)
@@ -361,8 +380,11 @@ class MultiPhotoVisionEngine(
                         )
                     }
                     if (parsedMulti.isSuccess) {
+                        if (!stillAuthorized() || cancelSignal.isCancelled || orderedPhotos.any { !verifyPhotoAccessible(it) }) {
+                            return MultiPhotoExecutionResult.Failed("Authorization or photo access revoked before saving result.", cancelled = true)
+                        }
                         val parsed = parsedMulti.getOrThrow()
-                        // Gallery 0.5 Section 2: Strictly separate merged multi-photo output from independent per-photo cache!
+                        // Gallery 0.5 / 0.5.1 Section 2.2: Strictly separate merged multi-photo output from independent per-photo cache!
                         // NEVER copy merged multi-photo OCR or description into individual per-photo resultJson!
                         for (i in outcomes.indices) {
                             val src = sourceRefs[i]
@@ -377,7 +399,8 @@ class MultiPhotoVisionEngine(
                                 errorMessage = null,
                                 extractionScope = SCOPE_MERGED_ONLY,
                                 goal = goal.name,
-                                modelFingerprint = activeModelFingerprint
+                                modelFingerprint = activeModelFingerprint,
+                                questionHash = activeQuestionHash
                             )
                             onItemChanged(outcomes[i])
                         }
@@ -489,6 +512,10 @@ class MultiPhotoVisionEngine(
             }
 
             val raw = singleRes.getOrThrow()
+            // Gallery 0.5.1 Section 2.2: Re-check authorization & photo access BEFORE persisting per-photo result!
+            if (!stillAuthorized() || cancelSignal.isCancelled || !verifyPhotoAccessible(photo)) {
+                return MultiPhotoExecutionResult.Failed("Authorization or photo access revoked before persisting photo #$page.", cancelled = true)
+            }
             lastModelReturned = raw.modelReturned ?: lastModelReturned
             promptTokens += raw.promptTokens
             completionTokens += raw.completionTokens
@@ -574,6 +601,10 @@ class MultiPhotoVisionEngine(
         }
 
         val synthRaw = synthRes.getOrThrow()
+        // Gallery 0.5.1 Section 2.2: Re-check authorization & all photos AFTER synthesis before committing!
+        if (!stillAuthorized() || cancelSignal.isCancelled || orderedPhotos.any { !verifyPhotoAccessible(it) }) {
+            return MultiPhotoExecutionResult.Failed("Authorization or photo access revoked before committing synthesis.", cancelled = true)
+        }
         promptTokens += synthRaw.promptTokens
         completionTokens += synthRaw.completionTokens
         totalTokens += synthRaw.totalTokens
@@ -620,6 +651,7 @@ class MultiPhotoVisionEngine(
     companion object {
         const val SCOPE_INDEPENDENT_SINGLE = "INDEPENDENT_SINGLE"
         const val SCOPE_MERGED_ONLY = "MERGED_ONLY"
+        const val SCOPE_LEGACY_INVALIDATED = "LEGACY_INVALIDATED"
         const val MAX_PHOTOS = 8
         const val NATIVE_MULTI_IMAGE_MAX_PHOTOS = 4
         const val NATIVE_MULTI_IMAGE_MAX_BYTES = 2_200_000L
@@ -630,5 +662,12 @@ class MultiPhotoVisionEngine(
 
         fun buildModelFingerprint(credentials: GalleryModelCredentials): String =
             "${credentials.baseUrl.trim().trimEnd('/').lowercase()}|${credentials.modelName.trim()}"
+
+        fun hashQuestion(userQuestion: String?): String {
+            val norm = userQuestion?.trim()?.replace(Regex("""\s+"""), " ")?.lowercase().orEmpty()
+            if (norm.isEmpty()) return "q_empty"
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(norm.toByteArray(Charsets.UTF_8))
+            return "q_" + digest.take(8).joinToString("") { "%02x".format(it) }
+        }
     }
 }

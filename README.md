@@ -36,13 +36,13 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.5.1, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.5.2, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
 │       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.3, zero INTERNET / system calendar perms)
 │       ├── camera/                  # AI Camera APK (com.paos.camera, v0.8.1, frozen — Camera2, foreground commands, versioned visual tasks)
-│       ├── gallery/                 # AI Gallery APK (com.paos.gallery, v0.5.0, AAP paos.gallery — read-only MediaStore/Picker browsing, on-device SigLIP2 INT8 semantic index, NL search, smart categories, image-to-image search, scalable clustering & 3-tier duplicate detection, multi-photo understanding & authorized cross-APP collaboration, persistent custom virtual albums with 1-tap undo, 14 AAP tools)
+│       ├── gallery/                 # AI Gallery APK (com.paos.gallery, v0.5.1, frozen — AAP paos.gallery, read-only MediaStore/Picker browsing, on-device SigLIP2 INT8 semantic index, NL search, smart categories, image-to-image search, scalable clustering & 3-tier duplicate detection, hardened multi-photo understanding & cross-APP collaboration, revision-guarded custom virtual albums with PRIVATE_CONTENT privacy & mandatory explicit approval, 14 AAP tools)
 │       ├── untrusted-caller/        # Differently signed test APK for negative security tests
 │       └── test-fixtures/           # Same-signed fixture APK for Binder/lifecycle/identity tests
 ├── scripts/                         # Isolated macOS dev environment, desktop.sh, build/test/emulator/e2e scripts
@@ -74,12 +74,12 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.5.1`, `versionCode=23`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.5.2`, `versionCode=24`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
 - **AI Camera (`v0.8.1`, `versionCode=10`, frozen, AAP `paos.camera`)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
-- **AI Gallery (`v0.5.0`, `versionCode=5`, AAP `paos.gallery`, read-only keyset-paged browsing, pinned-SHA-256 SigLIP 2 INT8 local semantic index, bilingual NL search, 11-category zero-shot smart albums, image-to-image search, scalable 3-tier duplicate/similar clustering & dynamic best-photo picks, hardened multi-photo comprehensive understanding [up to 8 photos, live mid-batch revocation, strict cache isolation, explicit retry/re-analyze upload confirmation, explicit `itemId` + `itemTitleHash` object binding, concrete conflict choices] & explicitly user-confirmed cross-APP collaboration, persistent custom virtual albums [many-to-many reference-only, change audit log, 1-tap undo], 14 AAP tools)**: `android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk` (see [`docs/AI_GALLERY_0_5_REPORT.md`](docs/AI_GALLERY_0_5_REPORT.md))
+- **AI Gallery (`v0.5.1`, `versionCode=6`, frozen, AAP `paos.gallery`, read-only keyset-paged browsing, pinned-SHA-256 SigLIP 2 INT8 local semantic index, bilingual NL search, 11-category zero-shot smart albums, image-to-image search, scalable 3-tier duplicate/similar clustering & dynamic best-photo picks, fail-closed multi-photo understanding [up to 8 photos, Room v6 `questionHash`-bound cache isolation with legacy 0.4/0.5 cache invalidation, live pre/post-upload & pre-dispatch verification across normal/resume/retry paths, ambiguous item pause & conflict-choice value consistency] & explicitly user-confirmed cross-APP collaboration, revision-guarded persistent custom virtual albums [`PRIVATE_CONTENT`, mandatory explicit approval even in Full Autonomous, conflict-checked 1-tap undo], 14 AAP tools)**: `android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk` (see [`docs/AI_GALLERY_0_5_1_REPORT.md`](docs/AI_GALLERY_0_5_1_REPORT.md))
 - **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 

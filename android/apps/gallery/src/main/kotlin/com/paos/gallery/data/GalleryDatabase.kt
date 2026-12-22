@@ -160,10 +160,11 @@ data class MultiPhotoTaskItemEntity(
     val resultJson: String?,
     val errorMessage: String?,
     val updatedAtEpochMs: Long,
-    // Gallery 0.5 Section 2: Strict provenance & cache reuse binding
+    // Gallery 0.5 / 0.5.1 Section 2.2: Strict provenance & cache reuse binding (including questionHash)
     val extractionScope: String = MultiPhotoVisionEngine.SCOPE_INDEPENDENT_SINGLE,
     val goal: String = "",
-    val modelFingerprint: String = ""
+    val modelFingerprint: String = "",
+    val questionHash: String = ""
 )
 
 /**
@@ -538,6 +539,9 @@ interface GalleryDao {
     @Query("SELECT * FROM album_change_logs WHERE changeId = :changeId")
     suspend fun getAlbumChangeLog(changeId: String): AlbumChangeLogEntity?
 
+    @Query("SELECT * FROM album_change_logs WHERE albumId = :albumId ORDER BY createdAtEpochMs DESC, rowid DESC")
+    suspend fun listAlbumChangeLogsForAlbum(albumId: String): List<AlbumChangeLogEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAlbumChangeLog(entity: AlbumChangeLogEntity)
 
@@ -561,7 +565,7 @@ interface GalleryDao {
         VirtualAlbumPhotoEntity::class,
         AlbumChangeLogEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -700,9 +704,12 @@ abstract class GalleryDatabase : RoomDatabase() {
 
         val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE multi_photo_task_items ADD COLUMN extractionScope TEXT NOT NULL DEFAULT 'INDEPENDENT_SINGLE'")
+                // Gallery 0.5.1 Section 2.2: Legacy v4 rows cannot prove independent single-photo origin (may contain merged 0.4 OCR);
+                // mark them LEGACY_INVALIDATED and clear resultJson rather than labeling them INDEPENDENT_SINGLE!
+                db.execSQL("ALTER TABLE multi_photo_task_items ADD COLUMN extractionScope TEXT NOT NULL DEFAULT 'LEGACY_INVALIDATED'")
                 db.execSQL("ALTER TABLE multi_photo_task_items ADD COLUMN goal TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE multi_photo_task_items ADD COLUMN modelFingerprint TEXT NOT NULL DEFAULT ''")
+                db.execSQL("UPDATE multi_photo_task_items SET resultJson = NULL WHERE extractionScope = 'LEGACY_INVALIDATED'")
                 db.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS `virtual_albums` (
@@ -749,9 +756,28 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE multi_photo_task_items ADD COLUMN questionHash TEXT NOT NULL DEFAULT ''")
+                // Gallery 0.5.1 Section 2.2: Invalidate ALL historical multi-photo cache rows lacking full
+                // independent-origin + goal + modelFingerprint + questionHash proof (including 0.4/0.5 upgrades!).
+                // NEVER touches virtual_albums, virtual_album_photos, album_change_logs, or original photos!
+                db.execSQL(
+                    """
+                    UPDATE multi_photo_task_items
+                    SET extractionScope = 'LEGACY_INVALIDATED', resultJson = NULL
+                    WHERE extractionScope != 'INDEPENDENT_SINGLE'
+                       OR goal = ''
+                       OR modelFingerprint = ''
+                       OR questionHash = ''
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context, dbName: String = "gallery-data.db"): GalleryDatabase =
             Room.databaseBuilder(context.applicationContext, GalleryDatabase::class.java, dbName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         // A fresh process cannot inherit an in-flight cloud upload.
@@ -1127,7 +1153,8 @@ class GalleryAnalysisRepository(
                 errorMessage = e.errorMessage,
                 extractionScope = e.extractionScope,
                 goal = e.goal,
-                modelFingerprint = e.modelFingerprint
+                modelFingerprint = e.modelFingerprint,
+                questionHash = e.questionHash
             )
         }
 
@@ -1155,7 +1182,8 @@ class GalleryAnalysisRepository(
                 updatedAtEpochMs = clock(),
                 extractionScope = outcome.extractionScope,
                 goal = outcome.goal,
-                modelFingerprint = outcome.modelFingerprint
+                modelFingerprint = outcome.modelFingerprint,
+                questionHash = outcome.questionHash
             )
         )
         true
@@ -1169,6 +1197,8 @@ class GalleryAnalysisRepository(
     // =========================================================================
     // Persistent Custom Virtual Albums & Undoable Change Audit Log (Gallery 0.5)
     // =========================================================================
+
+    class AlbumUndoConflictException(message: String) : IllegalStateException(message)
 
     data class AlbumMutationResult(
         val album: VirtualAlbum?,
@@ -1252,7 +1282,13 @@ class GalleryAnalysisRepository(
         if (memberRows.isNotEmpty()) dao.upsertVirtualAlbumPhotos(memberRows)
 
         val changeId = UUID.randomUUID().toString()
-        val undoJson = buildJsonObject { put("op", "DELETE_CREATED"); put("albumId", albumId) }.toString()
+        val undoJson = buildJsonObject {
+            put("op", "DELETE_CREATED")
+            put("albumId", albumId)
+            put("baseRevision", 0)
+            put("resultRevision", entity.revision)
+            put("initialRefs", JsonArray(memberRows.map { JsonPrimitive(it.stableRef) }))
+        }.toString()
         dao.upsertAlbumChangeLog(
             AlbumChangeLogEntity(
                 changeId = changeId,
@@ -1306,6 +1342,8 @@ class GalleryAnalysisRepository(
         val undoJson = buildJsonObject {
             put("op", "RESTORE_META")
             put("albumId", albumId)
+            put("baseRevision", existing.revision)
+            put("resultRevision", updated.revision)
             put("prevName", existing.name)
             put("prevDescription", existing.description)
             put("prevThemeTag", existing.themeTag)
@@ -1343,6 +1381,8 @@ class GalleryAnalysisRepository(
         val undoJson = buildJsonObject {
             put("op", "RESTORE_DELETED")
             put("albumId", existing.albumId)
+            put("baseRevision", existing.revision)
+            put("deletedRevision", existing.revision)
             put("name", existing.name)
             put("description", existing.description)
             put("themeTag", existing.themeTag)
@@ -1430,6 +1470,8 @@ class GalleryAnalysisRepository(
             buildJsonObject {
                 put("op", "REMOVE_ADDED_REFS")
                 put("albumId", albumId)
+                put("baseRevision", existing.revision)
+                put("resultRevision", updated.revision)
                 put("refs", JsonArray(newlyAdded.map { JsonPrimitive(it.stableRef) }))
             }.toString()
         } else {
@@ -1487,6 +1529,8 @@ class GalleryAnalysisRepository(
             buildJsonObject {
                 put("op", "RESTORE_REMOVED_REFS")
                 put("albumId", albumId)
+                put("baseRevision", existing.revision)
+                put("resultRevision", updated.revision)
                 put("members", buildJsonArray {
                     actuallyRemoved.forEach { m ->
                         add(buildJsonObject {
@@ -1537,15 +1581,57 @@ class GalleryAnalysisRepository(
         val now = clock()
         var restoredAlbum: VirtualAlbum? = null
 
+        // Gallery 0.5.1 Section 2.3: Strictly verify album revision, original operation revision, and subsequent changes
+        // so undoing an older operation NEVER overwrites later edits, deletes later-added photos, or revives stale state!
+        val albumLogs = dao.listAlbumChangeLogsForAlbum(log.albumId)
+        val targetLogIdx = albumLogs.indexOfFirst { it.changeId == changeId }
+        val newerNonUndoneMutations = if (targetLogIdx > 0) {
+            albumLogs.subList(0, targetLogIdx).filter { it.actionType != "UNDO" && !it.undone }
+        } else {
+            emptyList()
+        }
+        if (newerNonUndoneMutations.isNotEmpty()) {
+            val latest = newerNonUndoneMutations.first()
+            throw AlbumUndoConflictException(
+                "Undo rejected (revision conflict): album '${log.albumNameSnapshot}' has newer change '${latest.actionType}' (${latest.changeId.take(8)}). Undo newer changes first to avoid overwriting later edits."
+            )
+        }
+
+        suspend fun requireLiveAlbumAtExpectedRevision(aid: String): VirtualAlbumEntity {
+            val expectedResultRev = payload["resultRevision"]?.jsonPrimitive?.intOrNull
+                ?: throw AlbumUndoConflictException(
+                    "Undo rejected: change '$changeId' lacks revision binding metadata; refusing unsafe rollback."
+                )
+            val cur = dao.getVirtualAlbum(aid)
+                ?: throw AlbumUndoConflictException(
+                    "Undo rejected: album '${log.albumNameSnapshot}' no longer exists."
+                )
+            if (cur.revision != expectedResultRev) {
+                throw AlbumUndoConflictException(
+                    "Undo rejected (revision conflict): expected album revision $expectedResultRev for '${cur.name}', but current revision is ${cur.revision}. Album was modified after this change."
+                )
+            }
+            return cur
+        }
+
         when (op) {
             "DELETE_CREATED" -> {
                 val aid = payload["albumId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val cur = requireLiveAlbumAtExpectedRevision(aid)
+                val expectedInitialRefs = payload["initialRefs"]?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet()
+                val currentMemberRefs = dao.listVirtualAlbumPhotos(aid).map { it.stableRef }.toSet()
+                if (expectedInitialRefs != null && currentMemberRefs != expectedInitialRefs) {
+                    throw AlbumUndoConflictException(
+                        "Undo rejected (content conflict): album '${cur.name}' membership changed after creation; refusing to delete newer photo references."
+                    )
+                }
                 dao.deleteAllPhotosForAlbum(aid)
                 dao.deleteVirtualAlbum(aid)
             }
             "RESTORE_META" -> {
                 val aid = payload["albumId"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val cur = dao.getVirtualAlbum(aid) ?: throw IllegalStateException("Album '$aid' no longer exists.")
+                val cur = requireLiveAlbumAtExpectedRevision(aid)
                 val reverted = cur.copy(
                     name = payload["prevName"]?.jsonPrimitive?.contentOrNull ?: cur.name,
                     description = payload["prevDescription"]?.jsonPrimitive?.contentOrNull ?: cur.description,
@@ -1558,6 +1644,14 @@ class GalleryAnalysisRepository(
             }
             "RESTORE_DELETED" -> {
                 val aid = payload["albumId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (dao.getVirtualAlbum(aid) != null) {
+                    throw AlbumUndoConflictException(
+                        "Undo rejected (revision conflict): album '${log.albumNameSnapshot}' already exists and cannot be overwritten by an older delete undo."
+                    )
+                }
+                val deletedRev = payload["deletedRevision"]?.jsonPrimitive?.intOrNull
+                    ?: payload["revision"]?.jsonPrimitive?.intOrNull
+                    ?: throw AlbumUndoConflictException("Undo rejected: deleted album record lacks revision metadata.")
                 val recreated = VirtualAlbumEntity(
                     albumId = aid,
                     name = payload["name"]?.jsonPrimitive?.contentOrNull ?: log.albumNameSnapshot,
@@ -1566,7 +1660,7 @@ class GalleryAnalysisRepository(
                     coverPhotoRef = payload["coverPhotoRef"]?.jsonPrimitive?.contentOrNull,
                     createdAtEpochMs = payload["createdAtEpochMs"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: now,
                     updatedAtEpochMs = now,
-                    revision = (payload["revision"]?.jsonPrimitive?.intOrNull ?: 1) + 1
+                    revision = deletedRev + 1
                 )
                 dao.upsertVirtualAlbum(recreated)
                 val restoredMembers = payload["members"]?.jsonArray?.mapNotNull { elem ->
@@ -1586,22 +1680,21 @@ class GalleryAnalysisRepository(
             }
             "REMOVE_ADDED_REFS" -> {
                 val aid = payload["albumId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val cur = requireLiveAlbumAtExpectedRevision(aid)
                 val refs = payload["refs"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
                 if (refs.isNotEmpty()) dao.deleteVirtualAlbumPhotos(aid, refs)
-                dao.getVirtualAlbum(aid)?.let { cur ->
-                    val rem = dao.listVirtualAlbumPhotos(aid)
-                    val updated = cur.copy(
-                        coverPhotoRef = if (cur.coverPhotoRef in refs) rem.firstOrNull()?.stableRef else cur.coverPhotoRef,
-                        updatedAtEpochMs = now,
-                        revision = cur.revision + 1
-                    )
-                    dao.upsertVirtualAlbum(updated)
-                    restoredAlbum = toVirtualAlbumDomain(updated, rem, photosByRef, opaqueIdMapper)
-                }
+                val rem = dao.listVirtualAlbumPhotos(aid)
+                val updated = cur.copy(
+                    coverPhotoRef = if (cur.coverPhotoRef in refs) rem.firstOrNull()?.stableRef else cur.coverPhotoRef,
+                    updatedAtEpochMs = now,
+                    revision = cur.revision + 1
+                )
+                dao.upsertVirtualAlbum(updated)
+                restoredAlbum = toVirtualAlbumDomain(updated, rem, photosByRef, opaqueIdMapper)
             }
             "RESTORE_REMOVED_REFS" -> {
                 val aid = payload["albumId"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val cur = dao.getVirtualAlbum(aid) ?: throw IllegalStateException("Album '$aid' no longer exists.")
+                val cur = requireLiveAlbumAtExpectedRevision(aid)
                 val restoredMembers = payload["members"]?.jsonArray?.mapNotNull { elem ->
                     val o = elem.jsonObject
                     val ref = o["ref"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null

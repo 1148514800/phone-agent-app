@@ -48,7 +48,17 @@ class SharedUiInteractionCoordinator(
     override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
         val isLocalAgent = request.callerNamespace == "local:agent" ||
             request.callerNamespace.startsWith("local:agent:")
-        if (isLocalAgent && request.trustRef.isLocalBinderTransport && !request.isAdditionalDuplicateWarning && !request.requireExplicitApproval) {
+        val isMandatoryExplicitAlbumMutation = request.aapToolName in setOf(
+            "gallery.manage_album",
+            "gallery.update_album_photos",
+            "gallery.undo_album_change"
+        )
+        if (isLocalAgent &&
+            request.trustRef.isLocalBinderTransport &&
+            !request.isAdditionalDuplicateWarning &&
+            !request.requireExplicitApproval &&
+            !isMandatoryExplicitAlbumMutation
+        ) {
             when (authorityLevelProvider()) {
                 ExecutionAuthorityLevel.FULL_AUTONOMOUS -> {
                     val identity = AutonomousGrantLedger.parseIdentity(request.trustRef.grantScopeKey)
