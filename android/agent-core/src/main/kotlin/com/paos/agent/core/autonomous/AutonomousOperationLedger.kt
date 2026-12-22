@@ -284,8 +284,8 @@ object LogicalIdempotencyKeyGenerator {
         return key
     }
 
-    private val idKeys = listOf("id", "eventId", "noteId", "todoId", "itemId", "recordId", "objectId", "taskId", "entityId")
-    private val containers = listOf("item", "record", "entity", "data", "event", "note", "todo")
+    private val idKeys = listOf("id", "eventId", "noteId", "todoId", "albumId", "itemId", "recordId", "objectId", "taskId", "entityId")
+    private val containers = listOf("item", "record", "entity", "data", "event", "note", "todo", "album")
 
     // Optional receipt metadata is not the tool contract. A composite id or revision must not
     // throw after an otherwise successful write, or borrow a revision from a different object.

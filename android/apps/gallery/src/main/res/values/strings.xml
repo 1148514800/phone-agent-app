@@ -207,4 +207,26 @@
     <string name="multi_status_completed">Completed (v%1$d)</string>
     <string name="multi_status_failed">Failed</string>
     <string name="multi_status_stale">Photo modified (stale)</string>
+
+    <string name="multi_vision_confirm_retry_title">Confirm Upload of %1$d Failed Photo(s)</string>
+    <string name="multi_vision_confirm_reanalyze_title">Confirm Single-Photo Re-analysis</string>
+
+    <string name="gallery_nav_albums">Albums</string>
+    <string name="albums_title">Virtual Albums</string>
+    <string name="albums_subtitle">%1$d custom virtual album(s)</string>
+    <string name="albums_detail_subtitle">%1$d photo(s) · %2$s</string>
+    <string name="albums_privacy_note">Virtual albums manage local photo references only. Original files are never copied, moved, modified, or deleted. One photo can belong to multiple albums.</string>
+    <string name="albums_empty_list">No custom virtual albums yet. Tap + to create one, or ask Phone Agent to organize photos into a themed album.</string>
+    <string name="albums_empty_photos">This virtual album has no accessible photos yet.</string>
+    <string name="albums_missing_refs_hint">%1$d referenced photo(s) are currently inaccessible or removed from the device.</string>
+    <string name="albums_btn_create">Create Album</string>
+    <string name="albums_btn_rename">Edit Album</string>
+    <string name="albums_btn_delete">Delete Album</string>
+    <string name="albums_btn_remove_ref">Remove from album</string>
+    <string name="albums_btn_undo">Undo</string>
+    <string name="albums_recent_changes_title">Recent Album Changes</string>
+    <string name="albums_dialog_create_title">Create Virtual Album</string>
+    <string name="albums_dialog_edit_title">Edit Virtual Album</string>
+    <string name="albums_field_name">Album name</string>
+    <string name="albums_field_desc">Description (optional)</string>
 </resources>

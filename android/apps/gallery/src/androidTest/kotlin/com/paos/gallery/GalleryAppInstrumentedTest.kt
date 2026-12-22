@@ -1134,6 +1134,238 @@ class GalleryAppInstrumentedTest {
         )
     }
 
+    @Test
+    fun test17_roomV4ToV5MigrationPreservesRowsAndCreatesVirtualAlbumTables() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dbName = "gallery-mig-v4-v5-${System.nanoTime()}.db"
+        try {
+            val dbFile = context.getDatabasePath(dbName)
+            dbFile.parentFile?.mkdirs()
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { raw ->
+                raw.version = 4
+                raw.execSQL("CREATE TABLE `photo_analyses` (`stableRef` TEXT NOT NULL, `versionFingerprint` TEXT NOT NULL, `goal` TEXT NOT NULL, `status` TEXT NOT NULL, `description` TEXT NOT NULL, `scene` TEXT NOT NULL, `objectsJson` TEXT NOT NULL, `ocrText` TEXT NOT NULL, `tagsJson` TEXT NOT NULL, `fieldsJson` TEXT NOT NULL, `uncertainty` TEXT NOT NULL, `needsConfirmation` INTEGER NOT NULL, `modelName` TEXT NOT NULL, `analyzedAtEpochMs` INTEGER NOT NULL, `sourceId` TEXT NOT NULL, `analysisVersion` INTEGER NOT NULL, PRIMARY KEY(`stableRef`))")
+                raw.execSQL("CREATE TABLE `gallery_tasks` (`id` TEXT NOT NULL, `owner` TEXT NOT NULL, `intent` TEXT NOT NULL, `visionGoal` TEXT NOT NULL, `expires` INTEGER NOT NULL, `phase` TEXT NOT NULL, `resultJson` TEXT, `instance` TEXT NOT NULL, `issued` INTEGER NOT NULL, `attempt` TEXT, `visionVersion` INTEGER NOT NULL, `selectedPhotoRef` TEXT, `selectedPhotoVersion` TEXT, `targetOpaquePhotoId` TEXT, `maxPhotos` INTEGER NOT NULL DEFAULT 1, `allowCrossAppWrites` INTEGER NOT NULL DEFAULT 0, `candidateOpaquePhotoIdsJson` TEXT, `selectedPhotoRefsJson` TEXT, PRIMARY KEY(`id`))")
+                raw.execSQL("CREATE TABLE `gallery_receipts` (`owner` TEXT NOT NULL, `tool` TEXT NOT NULL, `key` TEXT NOT NULL, `hash` TEXT NOT NULL, `output` TEXT NOT NULL, PRIMARY KEY(`owner`, `tool`, `key`))")
+                raw.execSQL("CREATE TABLE `photo_embeddings` (`stableRef` TEXT NOT NULL, `versionFingerprint` TEXT NOT NULL, `modelId` TEXT NOT NULL, `modelVersion` TEXT NOT NULL, `dimensions` INTEGER NOT NULL, `embeddingBlob` BLOB NOT NULL, `status` TEXT NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, `photoDateTakenMs` INTEGER NOT NULL, `photoWidth` INTEGER NOT NULL, `photoHeight` INTEGER NOT NULL, PRIMARY KEY(`stableRef`))")
+                raw.execSQL("CREATE TABLE `persisted_picker_uris` (`uri` TEXT NOT NULL, `addedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`uri`))")
+                raw.execSQL("CREATE TABLE `photo_visual_features` (`stableRef` TEXT NOT NULL, `versionFingerprint` TEXT NOT NULL, `dhash64` INTEGER NOT NULL, `ahash64` INTEGER NOT NULL, `contentSha256` TEXT, `sharpnessScore` REAL NOT NULL, `exposureScore` REAL NOT NULL, `overexposedRatio` REAL NOT NULL, `underexposedRatio` REAL NOT NULL, `resolutionScore` REAL NOT NULL, `qualityScore` REAL NOT NULL, `qualityReasonCode` TEXT NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`stableRef`))")
+                raw.execSQL("CREATE TABLE `photo_categories` (`stableRef` TEXT NOT NULL, `categoryId` TEXT NOT NULL, `versionFingerprint` TEXT NOT NULL, `modelId` TEXT NOT NULL, `modelVersion` TEXT NOT NULL, `confidence` REAL NOT NULL, `source` TEXT NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`stableRef`, `categoryId`))")
+                raw.execSQL("CREATE TABLE `photo_cluster_groups` (`groupId` TEXT NOT NULL, `tier` TEXT NOT NULL, `reasonCode` TEXT NOT NULL, `recommendedBestRef` TEXT NOT NULL, `userSelectedBestRef` TEXT, `reclaimableBytes` INTEGER NOT NULL, `modelId` TEXT NOT NULL, `modelVersion` TEXT NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`groupId`))")
+                raw.execSQL("CREATE TABLE `photo_cluster_members` (`groupId` TEXT NOT NULL, `stableRef` TEXT NOT NULL, `versionFingerprint` TEXT NOT NULL, `similarityToBest` REAL NOT NULL, `dhashHammingToBest` INTEGER NOT NULL, `qualityScore` REAL NOT NULL, `qualityReasonCode` TEXT NOT NULL, PRIMARY KEY(`groupId`, `stableRef`))")
+                raw.execSQL("CREATE TABLE `multi_photo_task_items` (`sessionId` TEXT NOT NULL, `pageOrder` INTEGER NOT NULL, `stableRef` TEXT NOT NULL, `opaquePhotoId` TEXT NOT NULL, `versionFingerprint` TEXT NOT NULL, `status` TEXT NOT NULL, `perPhotoSourceId` TEXT, `perPhotoVersion` INTEGER NOT NULL, `resultJson` TEXT, `errorMessage` TEXT, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `stableRef`))")
+                raw.execSQL("INSERT INTO `multi_photo_task_items` VALUES ('sess-v4', 1, 'ms:99', 'ph_99', 'v1', 'COMPLETED', 'src-99', 1, '{}', NULL, 123456)")
+            }
+            val migrated = com.paos.gallery.data.GalleryDatabase.build(context, dbName)
+            try {
+                runBlocking {
+                    val items = migrated.galleryDao().listAllMultiPhotoItems()
+                    assertEquals(1, items.size)
+                    assertEquals("ms:99", items.first().stableRef)
+                    assertEquals("INDEPENDENT_SINGLE", items.first().extractionScope)
+                    assertTrue(migrated.galleryDao().listVirtualAlbums().isEmpty())
+                    assertTrue(migrated.galleryDao().listAllVirtualAlbumPhotos().isEmpty())
+                    assertTrue(migrated.galleryDao().listRecentAlbumChangeLogs().isEmpty())
+                }
+            } finally {
+                migrated.close()
+            }
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun test18_virtualAlbumsCrudMultiMembershipIdempotencyUndoAndMissingRefResilience() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(app, GalleryDatabase::class.java).build()
+        try {
+            val repo = GalleryAnalysisRepository(db)
+            val p1 = samplePhoto("ms:601", "trip_1.jpg", "2026-10-01T10:00:00Z", "v1-601")
+            val p2 = samplePhoto("ms:602", "trip_2.jpg", "2026-10-02T10:00:00Z", "v1-602")
+            val p3 = samplePhoto("ms:603", "work_1.jpg", "2026-10-03T10:00:00Z", "v1-603")
+            val photoMap = mapOf(p1.stableRef to p1, p2.stableRef to p2, p3.stableRef to p3)
+            val opaque: (String) -> String = { "ph_${it.removePrefix("ms:")}" }
+
+            // 1. Create two virtual albums sharing the SAME photo p1 (many-to-many reference-only!)
+            val tripRes = repo.createVirtualAlbum(
+                name = "Japan Trip",
+                description = "Autumn travel highlights",
+                theme = com.paos.gallery.model.VirtualAlbumTheme.TRAVEL,
+                initialPhotos = listOf(p1, p2),
+                isManualOverride = true,
+                photosByRef = photoMap,
+                opaqueIdMapper = opaque
+            )
+            val tripAlbum = requireNotNull(tripRes.album)
+            assertEquals(2, tripAlbum.photoCount)
+            assertEquals(p1.stableRef, tripAlbum.coverPhoto?.stableRef)
+
+            val favRes = repo.createVirtualAlbum(
+                name = "Favorites",
+                description = "Top picks",
+                theme = com.paos.gallery.model.VirtualAlbumTheme.FAVORITES,
+                initialPhotos = listOf(p1),
+                isManualOverride = true,
+                photosByRef = photoMap,
+                opaqueIdMapper = opaque
+            )
+            assertEquals(1, requireNotNull(favRes.album).photoCount)
+
+            // 2. Rename album -> verify revision increments & undo restores original name!
+            val renamed = repo.updateVirtualAlbum(
+                albumId = tripAlbum.albumId,
+                newName = "Kyoto 2026",
+                newDescription = null,
+                newTheme = null,
+                expectedRevision = tripAlbum.revision,
+                photosByRef = photoMap,
+                opaqueIdMapper = opaque
+            )
+            assertEquals("Kyoto 2026", renamed.album?.name)
+            assertEquals(tripAlbum.revision + 1, renamed.album?.revision)
+            val renameUndo = repo.undoAlbumChange(renamed.changeId, photoMap, opaque)
+            assertEquals("Japan Trip", renameUndo.album?.name)
+
+            // 3. Revision mismatch MUST fail cleanly without mutating
+            var revFailed = false
+            try {
+                repo.updateVirtualAlbum(
+                    albumId = tripAlbum.albumId,
+                    newName = "Stale",
+                    newDescription = null,
+                    newTheme = null,
+                    expectedRevision = 999,
+                    photosByRef = photoMap,
+                    opaqueIdMapper = opaque
+                )
+            } catch (_: IllegalStateException) {
+                revFailed = true
+            }
+            assertTrue("Stale expectedRevision must be rejected", revFailed)
+
+            // 4. Duplicate add is idempotent (skipped=1, added=1), remove + undo restores photo!
+            val addRes = repo.addPhotosToVirtualAlbum(tripAlbum.albumId, listOf(p1, p3), false, photoMap, opaque)
+            assertEquals(1, addRes.addedCount)
+            assertEquals(1, addRes.skippedCount)
+            assertEquals(3, addRes.album?.photoCount)
+
+            val remRes = repo.removePhotosFromVirtualAlbum(tripAlbum.albumId, listOf(p2.stableRef), photoMap, opaque)
+            assertEquals(1, remRes.removedCount)
+            assertEquals(2, remRes.album?.photoCount)
+            val undoRem = repo.undoAlbumChange(remRes.changeId, photoMap, opaque)
+            assertEquals(3, undoRem.album?.photoCount)
+
+            // 5. Missing/revoked photo reference is tracked as missingPhotoCount without breaking album or deleting user refs!
+            val partialPhotoMap = mapOf(p1.stableRef to p1, p3.stableRef to p3) // p2 temporarily revoked
+            val listed = repo.listVirtualAlbums(partialPhotoMap, opaque)
+            val tripListed = listed.first { it.albumId == tripAlbum.albumId }
+            assertEquals(2, tripListed.photoCount)
+            assertEquals(1, tripListed.missingPhotoCount)
+
+            // 6. Delete virtual album + undo restores album AND all 3 photo references!
+            val delRes = repo.deleteVirtualAlbum(tripAlbum.albumId)
+            assertTrue(repo.listVirtualAlbums(photoMap, opaque).none { it.albumId == tripAlbum.albumId })
+            val undoDel = repo.undoAlbumChange(delRes.changeId, photoMap, opaque)
+            assertEquals("Japan Trip", undoDel.album?.name)
+            assertEquals(3, undoDel.album?.photoCount)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun test19_multiPhotoMidBatchLiveGrantRevocationStopsUploadsAndConfirmDialogTracksScope() = runBlocking {
+        val p1 = samplePhoto("ms:701", "doc1.jpg", "2026-12-21T09:00:00Z", "100|1|1000x800|1")
+        val p2 = samplePhoto("ms:702", "doc2.jpg", "2026-12-21T09:01:00Z", "100|2|1000x800|1")
+        val p3 = samplePhoto("ms:703", "doc3.jpg", "2026-12-21T09:02:00Z", "100|3|1000x800|1")
+        val fakeRepo = FakePhotoSourceRepository(PhotoAccessLevel.FULL_ACCESS, listOf(p1, p2, p3))
+        val grantAllowed = AtomicBoolean(true)
+        val uploadCalls = AtomicInteger(0)
+        val synthCalls = AtomicInteger(0)
+
+        val mockProvider = object : com.paos.gallery.ai.GalleryVisionProvider {
+            override fun analyzeMultiplePhotos(
+                request: com.paos.gallery.ai.MultiPhotoVisionRequest,
+                cancelSignal: com.paos.gallery.ai.CancelSignal
+            ): Result<com.paos.gallery.ai.GalleryVisionRawResponse> =
+                Result.failure(com.paos.gallery.ai.CloudApiHttpException(413, "Force sequential batch"))
+
+            override fun analyzePhoto(
+                request: com.paos.gallery.ai.GalleryVisionRequest,
+                cancelSignal: com.paos.gallery.ai.CancelSignal
+            ): Result<com.paos.gallery.ai.GalleryVisionRawResponse> {
+                val n = uploadCalls.incrementAndGet()
+                // Revoke live gallery.vision grant immediately after photo #1 finishes!
+                if (n == 1) grantAllowed.set(false)
+                val raw = """{"description":"Doc $n","scene":"doc","objects":[],"ocrText":"OCR $n","tags":[],"uncertainty":"","fields":[]}"""
+                return Result.success(com.paos.gallery.ai.GalleryVisionRawResponse(raw, 200, 5, 10, "mock-v5", 40, 10, 50))
+            }
+
+            override fun synthesizeMultiPhotoAnalyses(
+                request: com.paos.gallery.ai.MultiPhotoSynthesisRequest,
+                cancelSignal: com.paos.gallery.ai.CancelSignal
+            ): Result<com.paos.gallery.ai.GalleryVisionRawResponse> {
+                synthCalls.incrementAndGet()
+                val raw = """{"description":"Should never run","scene":"doc","objects":[],"ocrText":"","tags":[],"uncertainty":"","fields":[]}"""
+                return Result.success(com.paos.gallery.ai.GalleryVisionRawResponse(raw, 200, 5, 10, "mock-v5", 40, 10, 50))
+            }
+
+            override fun testConnection(
+                credentials: com.paos.gallery.model.GalleryModelCredentials,
+                cancelSignal: com.paos.gallery.ai.CancelSignal
+            ) = com.paos.gallery.ai.GalleryConnectionTestResult(true, 200, 5, "OK")
+        }
+
+        val controller = app.installTestDependencies(
+            photoRepository = fakeRepo,
+            secretStorage = InMemoryGallerySecretStore(),
+            visionProvider = mockProvider,
+            grantCheckerOverride = { _, _, _ -> grantAllowed.get() }
+        )
+        controller.saveModelConfig("https://mock.gallery.local/v1", "mock-v5", 30, "sk-test-v5-revoke").getOrThrow()
+
+        val caller = CallerContext("phone-agent", setOf("gallery.read", "gallery.write", "gallery.vision"))
+        val prepOut = app.tasks.write(
+            ToolExecutionContext(
+                caller = caller,
+                toolName = "gallery.prepare_vision",
+                arguments = buildJsonObject {
+                    put("intent", "Analyze 3 pages")
+                    put("goal", "EXTRACT")
+                    put("maxPhotos", 3)
+                    put("allowCrossAppWrites", true)
+                },
+                idempotencyKey = "v5-rev-${java.util.UUID.randomUUID()}",
+                canonicalArgsHash = "hash-v5-rev"
+            ),
+            instance = "inst-v5"
+        )
+        val taskId = prepOut.output.getValue("taskId").jsonPrimitive.content
+        val claimed = requireNotNull(app.tasks.claim(taskId))
+
+        controller.openMultiPhotoSessionWithPhotos(listOf(p1, p2, p3), boundTask = claimed)
+        delay(150)
+
+        // Verify explicit confirmation scope tracking for FULL_RUN and REANALYZE_SINGLE
+        controller.requestMultiPhotoUploadConfirmation(com.paos.gallery.model.MultiPhotoConfirmMode.REANALYZE_SINGLE, p2.stableRef)
+        val confirmSnap = controller.uiState.value.multiPhotoSession!!
+        assertTrue(confirmSnap.pendingUploadConfirmation)
+        assertEquals(com.paos.gallery.model.MultiPhotoConfirmMode.REANALYZE_SINGLE, confirmSnap.pendingConfirmMode)
+        assertEquals(1, confirmSnap.pendingUploadCount)
+        assertEquals(p2.stableRef, confirmSnap.pendingReanalyzeRef)
+        controller.dismissMultiPhotoUploadConfirmation()
+
+        // Execute multi-photo batch: grant revokes right after photo #1 -> photos #2/#3 & synthesis MUST NOT run!
+        controller.confirmAndRunMultiPhotoAnalysis(retryFailedOnly = false)
+        var waited = 0
+        while (controller.uiState.value.multiPhotoSession?.isRunning == true && waited < 6000) {
+            delay(50); waited += 50
+        }
+        assertEquals("Mid-batch grant revocation MUST immediately block photo #2 & #3 uploads!", 1, uploadCalls.get())
+        assertEquals("Mid-batch grant revocation MUST immediately block text synthesis!", 0, synthCalls.get())
+        val finalSession = controller.uiState.value.multiPhotoSession!!
+        assertFalse("Revoked task MUST NOT commit handoff", finalSession.handoffCommitted)
+    }
+
     private fun startLoopbackJsonServer(bodyProvider: () -> String): Pair<ServerSocket, () -> Unit> {
         val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         val running = AtomicBoolean(true)

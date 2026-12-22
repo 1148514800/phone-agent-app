@@ -180,6 +180,7 @@ class GalleryTasks(
                     val updated = if (existing.phase in setOf(GalleryTaskPhase.CANCELLED, GalleryTaskPhase.EXPIRED)) {
                         existing
                     } else {
+                        dao.deleteMultiPhotoItemsForSession(existing.id)
                         existing.copy(
                             phase = GalleryTaskPhase.CANCELLED,
                             intent = "",
@@ -299,6 +300,7 @@ class GalleryTasks(
     suspend fun cancelFromUi(id: String) {
         transaction {
             val task = dao.getTask(id) ?: return@transaction
+            dao.deleteMultiPhotoItemsForSession(id)
             if (task.phase !in setOf(GalleryTaskPhase.CANCELLED, GalleryTaskPhase.EXPIRED)) {
                 dao.updateTask(
                     task.copy(
@@ -307,12 +309,48 @@ class GalleryTasks(
                         resultJson = null,
                         attempt = null,
                         selectedPhotoRef = null,
-                        selectedPhotoVersion = null
+                        selectedPhotoVersion = null,
+                        selectedPhotoRefsJson = null
                     )
                 )
             }
         }
         onTaskChanged()
+    }
+
+    /**
+     * Gallery 0.5: Unified transactional idempotency wrapper for virtual album write tools,
+     * sharing `gallery_receipts` `(owner, tool, idempotencyKey)` and `IDEMPOTENCY_CONFLICT` enforcement!
+     */
+    suspend fun executeIdempotentWrite(
+        ctx: ToolExecutionContext,
+        block: suspend () -> JsonObject
+    ): ToolExecutionOutcome {
+        val owner = ctx.caller.callerId
+        val key = ctx.idempotencyKey
+            ?: throw AapException(AapErrorType.INVALID_ARGUMENTS, "Missing idempotency key")
+        return transaction {
+            dao.getReceipt(owner, ctx.toolName, key)?.let { existing ->
+                if (existing.hash != ctx.canonicalArgsHash) {
+                    throw AapException(AapErrorType.IDEMPOTENCY_CONFLICT, "Different arguments for existing idempotency key")
+                }
+                return@transaction ToolExecutionOutcome(
+                    AapCodec.json.parseToJsonElement(existing.output).jsonObject,
+                    replayed = true
+                )
+            }
+            val output = block()
+            dao.insertReceipt(
+                GalleryReceiptEntity(
+                    owner = owner,
+                    tool = ctx.toolName,
+                    key = key,
+                    hash = ctx.canonicalArgsHash,
+                    output = output.toString()
+                )
+            )
+            ToolExecutionOutcome(output)
+        }
     }
 
     /**
@@ -323,13 +361,15 @@ class GalleryTasks(
         val initial = transaction {
             val task = owned(id, owner)
             if (task.phase !in setOf(GalleryTaskPhase.CANCELLED, GalleryTaskPhase.EXPIRED) && !isVisionGranted(task)) {
+                dao.deleteMultiPhotoItemsForSession(task.id)
                 val cancelled = task.copy(
                     phase = GalleryTaskPhase.CANCELLED,
                     intent = "",
                     resultJson = null,
                     attempt = null,
                     selectedPhotoRef = null,
-                    selectedPhotoVersion = null
+                    selectedPhotoVersion = null,
+                    selectedPhotoRefsJson = null
                 )
                 dao.updateTask(cancelled)
                 cancelled

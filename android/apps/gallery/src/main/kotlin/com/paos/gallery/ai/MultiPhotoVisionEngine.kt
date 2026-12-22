@@ -22,7 +22,11 @@ data class PersistedMultiPhotoItemSnapshot(
     val perPhotoSourceId: String?,
     val perPhotoVersion: Int,
     val resultJson: String?,
-    val errorMessage: String?
+    val errorMessage: String?,
+    /** Gallery 0.5 Section 2: Strictly separates independent single-photo extractions from merged-only outputs! */
+    val extractionScope: String = MultiPhotoVisionEngine.SCOPE_INDEPENDENT_SINGLE,
+    val goal: String = "",
+    val modelFingerprint: String = ""
 )
 
 data class MultiPhotoItemOutcome(
@@ -35,7 +39,10 @@ data class MultiPhotoItemOutcome(
     val perPhotoVersion: Int,
     val resultJson: String?,
     val summarySnippet: String?,
-    val errorMessage: String?
+    val errorMessage: String?,
+    val extractionScope: String = MultiPhotoVisionEngine.SCOPE_INDEPENDENT_SINGLE,
+    val goal: String = "",
+    val modelFingerprint: String = ""
 )
 
 sealed interface MultiPhotoExecutionResult {
@@ -111,7 +118,8 @@ class MultiPhotoVisionEngine(
         forceReanalyzeRefs: Set<String> = emptySet(),
         forceStrategy: MultiPhotoExecutionStrategy? = null,
         encodePhoto: suspend (PhotoItem, Int, Int) -> Result<ByteArray>,
-        stillAuthorized: () -> Boolean,
+        stillAuthorized: suspend () -> Boolean,
+        verifyPhotoAccessible: suspend (PhotoItem) -> Boolean = { true },
         cancelSignal: CancelSignal,
         onStageChanged: (String) -> Unit = {},
         onItemChanged: suspend (MultiPhotoItemOutcome) -> Unit = {}
@@ -127,6 +135,7 @@ class MultiPhotoVisionEngine(
             return MultiPhotoExecutionResult.Failed("Cancelled before start.", cancelled = true)
         }
 
+        val activeModelFingerprint = buildModelFingerprint(credentials)
         var modelCalls = 0
         var uploadedBytes = 0L
         var promptTokens = 0
@@ -134,7 +143,7 @@ class MultiPhotoVisionEngine(
         var totalTokens = 0
         var reusedCount = 0
 
-        fun checkBudget(): String? {
+        suspend fun checkBudget(): String? {
             if (!stillAuthorized() || cancelSignal.isCancelled) return "CANCELLED"
             if (clock() - tStart > MAX_TASK_DURATION_MS) return "Multi-photo analysis exceeded time limit (${MAX_TASK_DURATION_MS / 1000}s)."
             if (modelCalls >= MAX_MODEL_CALLS) return "Multi-photo analysis exceeded model call limit ($MAX_MODEL_CALLS)."
@@ -152,15 +161,25 @@ class MultiPhotoVisionEngine(
             strategy = strategy
         )
 
-        // Classify which photos already have valid persisted per-photo extractions vs need upload
+        // Gallery 0.5 Section 2: Cache reuse requires ALL of:
+        // (1) Independent single-photo extraction (NEVER merged-only cross-photo OCR!),
+        // (2) Exact photo versionFingerprint match,
+        // (3) Exact analysis goal match,
+        // (4) Exact model configuration fingerprint match,
+        // (5) Not explicitly requested for re-analysis!
         val outcomes = orderedPhotos.mapIndexed { idx, photo ->
             val page = idx + 1
             val opaqueId = opaqueIdMapper(photo.stableRef)
             val prev = existingItems[photo.stableRef]
+            val goalMatches = prev != null && (prev.goal.isBlank() || prev.goal == goal.name)
+            val modelMatches = prev != null && (prev.modelFingerprint.isBlank() || prev.modelFingerprint == activeModelFingerprint)
             val reusable = prev != null &&
                 photo.stableRef !in forceReanalyzeRefs &&
                 prev.status == MultiPhotoItemStatus.COMPLETED &&
+                prev.extractionScope == SCOPE_INDEPENDENT_SINGLE &&
                 prev.versionFingerprint == photo.versionFingerprint &&
+                goalMatches &&
+                modelMatches &&
                 !prev.resultJson.isNullOrBlank() &&
                 !prev.perPhotoSourceId.isNullOrBlank()
             if (reusable) {
@@ -175,7 +194,10 @@ class MultiPhotoVisionEngine(
                     perPhotoVersion = prev.perPhotoVersion.coerceAtLeast(1),
                     resultJson = prev.resultJson,
                     summarySnippet = extractSnippet(prev.resultJson),
-                    errorMessage = null
+                    errorMessage = null,
+                    extractionScope = SCOPE_INDEPENDENT_SINGLE,
+                    goal = goal.name,
+                    modelFingerprint = activeModelFingerprint
                 )
             } else {
                 MultiPhotoItemOutcome(
@@ -188,7 +210,10 @@ class MultiPhotoVisionEngine(
                     perPhotoVersion = prev?.perPhotoVersion ?: 0,
                     resultJson = null,
                     summarySnippet = null,
-                    errorMessage = null
+                    errorMessage = null,
+                    extractionScope = SCOPE_INDEPENDENT_SINGLE,
+                    goal = goal.name,
+                    modelFingerprint = activeModelFingerprint
                 )
             }
         }.toMutableList()
@@ -337,18 +362,22 @@ class MultiPhotoVisionEngine(
                     }
                     if (parsedMulti.isSuccess) {
                         val parsed = parsedMulti.getOrThrow()
+                        // Gallery 0.5 Section 2: Strictly separate merged multi-photo output from independent per-photo cache!
+                        // NEVER copy merged multi-photo OCR or description into individual per-photo resultJson!
                         for (i in outcomes.indices) {
                             val src = sourceRefs[i]
                             val pageFields = parsed.fields.filter { it.sourcePhotoIndex == src.pageOrder }
-                            val snippet = pageFields.firstOrNull()?.item ?: parsed.description.take(100)
-                            val perJson = buildPerPhotoSliceJson(src.pageOrder, parsed, pageFields)
+                            val snippet = pageFields.firstOrNull()?.item
                             outcomes[i] = outcomes[i].copy(
                                 status = MultiPhotoItemStatus.COMPLETED,
                                 perPhotoSourceId = src.sourceId,
                                 perPhotoVersion = src.version,
-                                resultJson = perJson,
+                                resultJson = null,
                                 summarySnippet = snippet,
-                                errorMessage = null
+                                errorMessage = null,
+                                extractionScope = SCOPE_MERGED_ONLY,
+                                goal = goal.name,
+                                modelFingerprint = activeModelFingerprint
                             )
                             onItemChanged(outcomes[i])
                         }
@@ -407,6 +436,10 @@ class MultiPhotoVisionEngine(
 
             val photo = orderedPhotos[i]
             val page = i + 1
+            // Gallery 0.5 Section 2: Re-verify live photo access & version right before EACH individual upload!
+            if (!verifyPhotoAccessible(photo)) {
+                return MultiPhotoExecutionResult.Failed("Photo #$page is no longer accessible or was modified; upload aborted.")
+            }
             onStageChanged("uploading_${page}_of_${orderedPhotos.size}")
             outcomes[i] = outcomes[i].copy(status = MultiPhotoItemStatus.UPLOADING, errorMessage = null)
             onItemChanged(outcomes[i])
@@ -493,8 +526,14 @@ class MultiPhotoVisionEngine(
         }
 
         // All per-photo items are COMPLETED -> text-only synthesis (ZERO image bytes re-uploaded!)
+        // Gallery 0.5 Section 2: Re-verify live task/user authorization AND all photo versions right before synthesis!
         checkBudget()?.let { reason ->
             return MultiPhotoExecutionResult.Failed(reason, cancelled = reason == "CANCELLED")
+        }
+        for (p in orderedPhotos) {
+            if (!verifyPhotoAccessible(p)) {
+                return MultiPhotoExecutionResult.Failed("One or more photos changed or lost access before synthesis; aborted.")
+            }
         }
         onStageChanged("synthesizing")
         val synthesisInputs = outcomes.map { item ->
@@ -572,31 +611,6 @@ class MultiPhotoVisionEngine(
         put("fields", parsed.fieldsJsonArray)
     }.toString()
 
-    private fun buildPerPhotoSliceJson(
-        pageOrder: Int,
-        merged: ParsedGalleryVisionOutput,
-        pageFields: List<com.paos.gallery.model.StructuredFieldEntry>
-    ): String = buildJsonObject {
-        put("description", merged.description.take(800))
-        put("scene", merged.scene)
-        put("objects", JsonArray(merged.objects.take(8).map(::JsonPrimitive)))
-        put("ocrText", merged.ocrText.take(1500))
-        put("tags", JsonArray(merged.tags.take(8).map(::JsonPrimitive)))
-        put("uncertainty", merged.uncertainty)
-        put("pageOrder", pageOrder)
-        put("fields", JsonArray(pageFields.map { f ->
-            buildJsonObject {
-                put("item", f.item)
-                f.date?.let { put("date", it) }
-                f.time?.let { put("time", it) }
-                f.end?.let { put("end", it) }
-                f.location?.let { put("location", it) }
-                f.zone?.let { put("zone", it) }
-                f.due?.let { put("due", it) }
-            }
-        }))
-    }.toString()
-
     private fun extractSnippet(resultJson: String?): String? {
         if (resultJson.isNullOrBlank()) return null
         val match = Regex(""""description"\s*:\s*"([^"]{1,120})"""").find(resultJson)
@@ -604,6 +618,8 @@ class MultiPhotoVisionEngine(
     }
 
     companion object {
+        const val SCOPE_INDEPENDENT_SINGLE = "INDEPENDENT_SINGLE"
+        const val SCOPE_MERGED_ONLY = "MERGED_ONLY"
         const val MAX_PHOTOS = 8
         const val NATIVE_MULTI_IMAGE_MAX_PHOTOS = 4
         const val NATIVE_MULTI_IMAGE_MAX_BYTES = 2_200_000L
@@ -611,5 +627,8 @@ class MultiPhotoVisionEngine(
         const val MULTI_IMAGE_MAX_EDGE_PX = 1440
         const val MAX_MODEL_CALLS = 10
         const val MAX_TASK_DURATION_MS = 180_000L
+
+        fun buildModelFingerprint(credentials: GalleryModelCredentials): String =
+            "${credentials.baseUrl.trim().trimEnd('/').lowercase()}|${credentials.modelName.trim()}"
     }
 }

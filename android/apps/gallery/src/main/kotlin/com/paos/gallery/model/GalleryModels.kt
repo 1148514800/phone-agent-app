@@ -125,7 +125,8 @@ data class StructuredFieldEntry(
     val due: String? = null,
     val sourcePhotoIndex: Int? = null,
     val sourceOpaqueId: String? = null,
-    val conflict: Boolean = false
+    val conflict: Boolean = false,
+    val itemId: String? = null
 )
 
 data class PhotoAnalysisRecord(
@@ -531,6 +532,12 @@ data class MultiPhotoMergedResult(
     val completedAtEpochMs: Long
 )
 
+enum class MultiPhotoConfirmMode {
+    FULL_RUN,
+    RETRY_FAILED_ONLY,
+    REANALYZE_SINGLE
+}
+
 data class MultiPhotoSessionState(
     val sessionId: String,
     val boundTaskId: String? = null,
@@ -542,6 +549,9 @@ data class MultiPhotoSessionState(
     val isRunning: Boolean = false,
     val stageLabel: String = "",
     val pendingUploadConfirmation: Boolean = false,
+    val pendingConfirmMode: MultiPhotoConfirmMode = MultiPhotoConfirmMode.FULL_RUN,
+    val pendingReanalyzeRef: String? = null,
+    val pendingUploadCount: Int = 0,
     val estimatedUploadBytes: Long = 0L,
     val result: MultiPhotoMergedResult? = null,
     val errorMessage: String? = null,
@@ -551,3 +561,51 @@ data class MultiPhotoSessionState(
     val failedCount: Int get() = items.count { it.status == MultiPhotoItemStatus.FAILED }
     val canRetryFailedOnly: Boolean get() = !isRunning && failedCount > 0 && completedCount > 0
 }
+
+// =====================================================================
+// PAOS AI Gallery 0.5 — Custom Persistent Virtual Albums & Change Audit
+// =====================================================================
+
+enum class VirtualAlbumTheme(
+    val id: String,
+    val enLabel: String,
+    val zhLabel: String
+) {
+    CUSTOM("custom", "Custom", "自定义"),
+    TRAVEL("travel", "Travel", "旅行"),
+    WORK("work", "Work", "工作"),
+    WALLPAPER("wallpaper", "Wallpaper", "壁纸"),
+    FAVORITES("favorites", "Favorites", "精选"),
+    DOCUMENTS("documents", "Documents", "文档");
+
+    companion object {
+        fun fromId(raw: String?): VirtualAlbumTheme =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: CUSTOM
+    }
+}
+
+data class VirtualAlbum(
+    val albumId: String,
+    val name: String,
+    val description: String,
+    val theme: VirtualAlbumTheme,
+    val coverPhoto: PhotoItem? = null,
+    val coverOpaquePhotoId: String? = null,
+    val photoCount: Int = 0,
+    val missingPhotoCount: Int = 0,
+    val revision: Int = 1,
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L,
+    val photos: List<PhotoItem> = emptyList()
+)
+
+data class AlbumChangeLogRecord(
+    val changeId: String,
+    val albumId: String,
+    val albumNameSnapshot: String,
+    val actionType: String,
+    val summary: String,
+    val undoAvailable: Boolean,
+    val undone: Boolean,
+    val createdAtEpochMs: Long
+)

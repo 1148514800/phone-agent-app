@@ -14,15 +14,19 @@ import com.paos.gallery.data.GalleryTaskPhase
 import com.paos.gallery.data.GalleryVisionTaskEntity
 import com.paos.gallery.media.PhotoGrouping
 import com.paos.gallery.media.PhotoSourceRepository
+import com.paos.gallery.model.AlbumChangeLogRecord
 import com.paos.gallery.model.GalleryModelConfig
 import com.paos.gallery.model.GalleryModelCredentials
 import com.paos.gallery.model.GalleryVisionGoal
+import com.paos.gallery.model.MultiPhotoConfirmMode
 import com.paos.gallery.model.MultiPhotoExecutionStrategy
 import com.paos.gallery.model.MultiPhotoItemState
 import com.paos.gallery.model.MultiPhotoItemStatus
 import com.paos.gallery.model.MultiPhotoMergedResult
 import com.paos.gallery.model.MultiPhotoSessionState
 import com.paos.gallery.model.OrganizeJobProgress
+import com.paos.gallery.model.VirtualAlbum
+import com.paos.gallery.model.VirtualAlbumTheme
 import com.paos.gallery.model.OrganizeJobState
 import com.paos.gallery.model.ParsedTimeRange
 import com.paos.gallery.model.PhotoAccessCheckResult
@@ -126,8 +130,14 @@ data class GalleryUiState(
     val clusterGroups: List<PhotoClusterGroup> = emptyList(),
     val organizeProgress: OrganizeJobProgress = OrganizeJobProgress(),
     // Gallery 0.4 — Multi-Photo Comprehensive Understanding Session
-    val multiPhotoSession: MultiPhotoSessionState? = null
+    val multiPhotoSession: MultiPhotoSessionState? = null,
+    // Gallery 0.5 — Persistent Custom Virtual Albums & Undoable Change Log
+    val virtualAlbums: List<VirtualAlbum> = emptyList(),
+    val albumChangeLogs: List<AlbumChangeLogRecord> = emptyList(),
+    val selectedAlbumId: String? = null
 ) {
+    val selectedAlbum: VirtualAlbum?
+        get() = selectedAlbumId?.let { id -> virtualAlbums.firstOrNull { it.albumId == id } }
     val allPhotos: List<PhotoItem> get() = loadedPhotos
 
     val selectedPhoto: PhotoItem?
@@ -262,6 +272,22 @@ class GalleryController(
         scope.launch {
             analysisRepository.observeClusterGroups().collect {
                 refreshOrganizationViews()
+            }
+        }
+        scope.launch {
+            analysisRepository.observeVirtualAlbums().collect {
+                refreshVirtualAlbums()
+            }
+        }
+        scope.launch {
+            analysisRepository.observeAllVirtualAlbumPhotos().collect {
+                refreshVirtualAlbums()
+            }
+        }
+        scope.launch {
+            analysisRepository.observeRecentAlbumChangeLogs().collect {
+                val logs = runCatching { analysisRepository.listRecentAlbumChangeLogs() }.getOrDefault(emptyList())
+                _uiState.update { it.copy(albumChangeLogs = logs) }
             }
         }
     }
@@ -448,6 +474,7 @@ class GalleryController(
                     isAuthoritativeComplete = true
                 )
                 refreshOrganizationViews(pageRes.photos)
+                refreshVirtualAlbums(pageRes.photos)
             }
             is PhotoLoadResult.Partial -> {
                 applyLoadedPhotos(
@@ -464,6 +491,7 @@ class GalleryController(
                         runCatching { analysisRepository.reconcileWithSnapshot(full) }
                         refreshIndexCoverage(full.photos)
                         refreshOrganizationViews(full.photos)
+                        refreshVirtualAlbums(full.photos)
                     }
                 }
             }
@@ -1847,6 +1875,7 @@ class GalleryController(
     }
 
     fun removeMultiPhotoItem(stableRef: String) {
+        val currentSessionId = _uiState.value.multiPhotoSession?.sessionId
         _uiState.update { state ->
             val session = state.multiPhotoSession ?: return@update state
             if (session.isRunning) return@update state
@@ -1856,6 +1885,12 @@ class GalleryController(
                 state.copy(multiPhotoSession = null)
             } else {
                 state.copy(multiPhotoSession = session.copy(items = kept, result = null, handoffCommitted = false))
+            }
+        }
+        // Gallery 0.5 Section 2: Invalidate removed photo's cached extraction & any stale merged result!
+        if (!currentSessionId.isNullOrBlank()) {
+            scope.launch {
+                runCatching { analysisRepository.deleteAnalysisAndInvalidateTasks(stableRef) }
             }
         }
     }
@@ -1874,18 +1909,31 @@ class GalleryController(
         }
     }
 
-    fun requestMultiPhotoUploadConfirmation() {
+    fun requestMultiPhotoUploadConfirmation(
+        mode: MultiPhotoConfirmMode = MultiPhotoConfirmMode.FULL_RUN,
+        reanalyzeSingleRef: String? = null
+    ) {
         val session = _uiState.value.multiPhotoSession ?: return
         if (session.isRunning || session.items.isEmpty()) return
-        val estimatedBytes = session.items.sumOf { item ->
-            if (item.status == MultiPhotoItemStatus.COMPLETED) 0L
-            else minOf(item.photo.sizeBytes.coerceAtLeast(120_000L), 480_000L)
+        val itemsToUpload = when (mode) {
+            MultiPhotoConfirmMode.REANALYZE_SINGLE ->
+                session.items.filter { it.photo.stableRef == reanalyzeSingleRef }
+            MultiPhotoConfirmMode.RETRY_FAILED_ONLY ->
+                session.items.filter { it.status != MultiPhotoItemStatus.COMPLETED }
+            MultiPhotoConfirmMode.FULL_RUN ->
+                session.items.filter { it.status != MultiPhotoItemStatus.COMPLETED }.ifEmpty { session.items }
+        }
+        val estimatedBytes = itemsToUpload.sumOf { item ->
+            minOf(item.photo.sizeBytes.coerceAtLeast(120_000L), 480_000L)
         }
         _uiState.update {
             it.copy(
                 modelConfig = modelConfigStore.load(),
                 multiPhotoSession = session.copy(
                     pendingUploadConfirmation = true,
+                    pendingConfirmMode = mode,
+                    pendingReanalyzeRef = reanalyzeSingleRef,
+                    pendingUploadCount = itemsToUpload.size,
                     estimatedUploadBytes = estimatedBytes,
                     errorMessage = null
                 )
@@ -1896,7 +1944,12 @@ class GalleryController(
     fun dismissMultiPhotoUploadConfirmation() {
         _uiState.update { state ->
             val session = state.multiPhotoSession ?: return@update state
-            state.copy(multiPhotoSession = session.copy(pendingUploadConfirmation = false))
+            state.copy(
+                multiPhotoSession = session.copy(
+                    pendingUploadConfirmation = false,
+                    pendingReanalyzeRef = null
+                )
+            )
         }
     }
 
@@ -2016,11 +2069,19 @@ class GalleryController(
                         photoRepository.encodePhotoForUpload(photo, edge, quality)
                     },
                     stillAuthorized = {
-                        stillAuthorizedInForeground() &&
-                            (boundTaskId == null || tasks == null || runCatching {
-                                // Lightweight in-memory foreground & signal gate; full live DB grant verified at commit!
-                                true
-                            }.getOrDefault(false))
+                        // Gallery 0.5 Section 2: Live foreground, epoch, cancel AND live DB/GrantCheckProvider
+                        // verification BEFORE every upload and before text-only synthesis!
+                        val ok = stillAuthorizedInForeground() &&
+                            (boundTaskId == null || tasks == null || tasks.validVision(boundTaskId, requestId))
+                        if (!ok) signal.cancel()
+                        ok
+                    },
+                    verifyPhotoAccessible = { photo ->
+                        photoRepository.checkPhotoVersion(
+                            photo.stableRef,
+                            photo.versionFingerprint,
+                            pickerUris.toList()
+                        ) == PhotoAccessCheckResult.ACCESSIBLE_MATCH
                     },
                     cancelSignal = signal,
                     onStageChanged = { stage ->
@@ -2159,11 +2220,15 @@ class GalleryController(
     }
 
     fun cancelMultiPhotoAnalysis() {
-        activeMultiRequestId.set(null)
+        val prevReqId = activeMultiRequestId.getAndSet(null)
+        val boundTaskId = _uiState.value.multiPhotoSession?.boundTaskId
         activeMultiCancelSignal?.cancel()
         activeMultiCancelSignal = null
         activeMultiAnalysisJob?.cancel()
         activeMultiAnalysisJob = null
+        if (!boundTaskId.isNullOrBlank() && !prevReqId.isNullOrBlank()) {
+            scope.launch { runCatching { tasks?.abortVisionAttempt(boundTaskId, prevReqId) } }
+        }
         _uiState.update { st ->
             st.copy(multiPhotoSession = st.multiPhotoSession?.copy(isRunning = false, stageLabel = ""))
         }
@@ -2172,6 +2237,289 @@ class GalleryController(
     fun openPhotoFromMultiSession(opaquePhotoId: String) {
         scope.launch {
             openPhotoByOpaqueIdSuspend(opaquePhotoId)
+        }
+    }
+
+    // =========================================================================
+    // Gallery 0.5 — Persistent Custom Virtual Albums & Undoable Change Log
+    // =========================================================================
+
+    private suspend fun refreshVirtualAlbums(overrideAllPhotos: List<PhotoItem>? = null) {
+        val photos = overrideAllPhotos ?: run {
+            val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+            when (snap) {
+                is PhotoLoadResult.Complete -> snap.photos
+                is PhotoLoadResult.Partial -> snap.photos
+                is PhotoLoadResult.QueryFailed -> _uiState.value.loadedPhotos
+            }
+        }
+        val photoMap = photos.associateBy { it.stableRef }
+        val albums = runCatching {
+            analysisRepository.listVirtualAlbums(photoMap, opaqueTokenMapper::toOpaqueId)
+        }.getOrDefault(emptyList())
+        val logs = runCatching { analysisRepository.listRecentAlbumChangeLogs() }.getOrDefault(emptyList())
+        _uiState.update { st ->
+            val keptSelectedId = st.selectedAlbumId?.takeIf { id -> albums.any { it.albumId == id } }
+            st.copy(
+                virtualAlbums = albums,
+                albumChangeLogs = logs,
+                selectedAlbumId = keptSelectedId
+            )
+        }
+    }
+
+    fun openVirtualAlbum(albumId: String?) {
+        _uiState.update { it.copy(selectedAlbumId = albumId) }
+    }
+
+    fun createVirtualAlbum(
+        name: String,
+        description: String = "",
+        theme: VirtualAlbumTheme = VirtualAlbumTheme.CUSTOM,
+        initialPhotos: List<PhotoItem> = emptyList(),
+        onDone: (Result<VirtualAlbum>) -> Unit = {}
+    ) {
+        scope.launch {
+            val res = runCatching {
+                val r = analysisRepository.createVirtualAlbum(
+                    name = name,
+                    description = description,
+                    theme = theme,
+                    initialPhotos = initialPhotos,
+                    isManualOverride = true,
+                    opaqueIdMapper = opaqueTokenMapper::toOpaqueId
+                )
+                refreshVirtualAlbums()
+                requireNotNull(r.album)
+            }
+            withContext(Dispatchers.Main.immediate) { onDone(res) }
+        }
+    }
+
+    fun addSelectedPhotosToNewOrExistingAlbum(
+        existingAlbumId: String?,
+        newAlbumName: String? = null,
+        theme: VirtualAlbumTheme = VirtualAlbumTheme.CUSTOM
+    ) {
+        val selectedRefs = _uiState.value.multiSelectedRefs
+        if (selectedRefs.isEmpty()) return
+        val selectedPhotos = _uiState.value.loadedPhotos.filter { it.stableRef in selectedRefs }
+        _uiState.update { it.copy(selectionMode = false, multiSelectedRefs = emptySet()) }
+        scope.launch {
+            if (!existingAlbumId.isNullOrBlank()) {
+                runCatching {
+                    analysisRepository.addPhotosToVirtualAlbum(
+                        albumId = existingAlbumId,
+                        photosToAdd = selectedPhotos,
+                        isManualOverride = true,
+                        opaqueIdMapper = opaqueTokenMapper::toOpaqueId
+                    )
+                }
+            } else if (!newAlbumName.isNullOrBlank()) {
+                runCatching {
+                    analysisRepository.createVirtualAlbum(
+                        name = newAlbumName,
+                        theme = theme,
+                        initialPhotos = selectedPhotos,
+                        isManualOverride = true,
+                        opaqueIdMapper = opaqueTokenMapper::toOpaqueId
+                    )
+                }
+            }
+            refreshVirtualAlbums()
+        }
+    }
+
+    fun renameOrUpdateVirtualAlbum(
+        albumId: String,
+        newName: String,
+        newDescription: String,
+        newTheme: VirtualAlbumTheme
+    ) {
+        scope.launch {
+            runCatching {
+                analysisRepository.updateVirtualAlbum(
+                    albumId = albumId,
+                    newName = newName,
+                    newDescription = newDescription,
+                    newTheme = newTheme,
+                    opaqueIdMapper = opaqueTokenMapper::toOpaqueId
+                )
+            }
+            refreshVirtualAlbums()
+        }
+    }
+
+    fun deleteVirtualAlbum(albumId: String) {
+        scope.launch {
+            runCatching { analysisRepository.deleteVirtualAlbum(albumId) }
+            _uiState.update { st ->
+                if (st.selectedAlbumId == albumId) st.copy(selectedAlbumId = null) else st
+            }
+            refreshVirtualAlbums()
+        }
+    }
+
+    fun removePhotoFromVirtualAlbum(albumId: String, stableRef: String) {
+        scope.launch {
+            runCatching {
+                analysisRepository.removePhotosFromVirtualAlbum(
+                    albumId = albumId,
+                    refsToRemove = listOf(stableRef),
+                    opaqueIdMapper = opaqueTokenMapper::toOpaqueId
+                )
+            }
+            refreshVirtualAlbums()
+        }
+    }
+
+    fun undoAlbumChange(changeId: String) {
+        scope.launch {
+            runCatching {
+                analysisRepository.undoAlbumChange(changeId, opaqueIdMapper = opaqueTokenMapper::toOpaqueId)
+            }
+            refreshVirtualAlbums()
+        }
+    }
+
+    // AAP 0.5 Virtual Album Helpers (Local reference-only, ZERO file delete/modify/upload!)
+    data class AapVirtualAlbumsReport(
+        val albums: List<VirtualAlbum>,
+        val recentChanges: List<AlbumChangeLogRecord>
+    )
+
+    suspend fun listVirtualAlbumsForAap(
+        albumId: String? = null,
+        memberLimit: Int = 100
+    ): Result<AapVirtualAlbumsReport> {
+        restorePersistedPickerUris()
+        val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+        val allPhotos = when (snap) {
+            is PhotoLoadResult.Complete -> snap.photos
+            is PhotoLoadResult.Partial -> snap.photos
+            is PhotoLoadResult.QueryFailed -> return Result.failure(IllegalStateException(snap.reason))
+        }
+        val photoMap = allPhotos.associateBy { it.stableRef }
+        val albums = if (!albumId.isNullOrBlank()) {
+            listOfNotNull(analysisRepository.getVirtualAlbum(albumId, photoMap, opaqueTokenMapper::toOpaqueId))
+        } else {
+            analysisRepository.listVirtualAlbums(photoMap, opaqueTokenMapper::toOpaqueId)
+        }
+        val boundedAlbums = albums.map { a -> a.copy(photos = a.photos.take(memberLimit.coerceIn(1, 200))) }
+        val logs = analysisRepository.listRecentAlbumChangeLogs(20)
+        return Result.success(AapVirtualAlbumsReport(boundedAlbums, logs))
+    }
+
+    suspend fun manageVirtualAlbumForAap(
+        action: String,
+        albumId: String?,
+        name: String?,
+        description: String?,
+        theme: VirtualAlbumTheme?,
+        expectedRevision: Int?,
+        initialOpaquePhotoIds: List<String>
+    ): Result<GalleryAnalysisRepository.AlbumMutationResult> {
+        restorePersistedPickerUris()
+        val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+        val allPhotos = when (snap) {
+            is PhotoLoadResult.Complete -> snap.photos
+            is PhotoLoadResult.Partial -> snap.photos
+            is PhotoLoadResult.QueryFailed -> return Result.failure(IllegalStateException(snap.reason))
+        }
+        val photoMap = allPhotos.associateBy { it.stableRef }
+        return runCatching {
+            val result = when (action) {
+                "CREATE" -> {
+                    val cleanName = name?.takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException("name is required for action=CREATE.")
+                    val resolvedPhotos = initialOpaquePhotoIds.mapNotNull { id ->
+                        opaqueTokenMapper.resolveStableRef(id, allPhotos)
+                    }
+                    analysisRepository.createVirtualAlbum(
+                        name = cleanName,
+                        description = description.orEmpty(),
+                        theme = theme ?: VirtualAlbumTheme.CUSTOM,
+                        initialPhotos = resolvedPhotos,
+                        isManualOverride = false,
+                        photosByRef = photoMap,
+                        opaqueIdMapper = opaqueTokenMapper::toOpaqueId
+                    )
+                }
+                "UPDATE" -> {
+                    val id = albumId?.takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException("albumId is required for action=UPDATE.")
+                    analysisRepository.updateVirtualAlbum(
+                        albumId = id,
+                        newName = name,
+                        newDescription = description,
+                        newTheme = theme,
+                        expectedRevision = expectedRevision,
+                        photosByRef = photoMap,
+                        opaqueIdMapper = opaqueTokenMapper::toOpaqueId
+                    )
+                }
+                "DELETE" -> {
+                    val id = albumId?.takeIf { it.isNotBlank() }
+                        ?: throw IllegalArgumentException("albumId is required for action=DELETE.")
+                    analysisRepository.deleteVirtualAlbum(id, expectedRevision = expectedRevision)
+                }
+                else -> throw IllegalArgumentException("Unsupported album action: $action")
+            }
+            refreshVirtualAlbums(allPhotos)
+            result
+        }
+    }
+
+    suspend fun updateVirtualAlbumPhotosForAap(
+        albumId: String,
+        operation: String,
+        opaquePhotoIds: List<String>
+    ): Result<GalleryAnalysisRepository.AlbumMutationResult> {
+        restorePersistedPickerUris()
+        val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+        val allPhotos = when (snap) {
+            is PhotoLoadResult.Complete -> snap.photos
+            is PhotoLoadResult.Partial -> snap.photos
+            is PhotoLoadResult.QueryFailed -> return Result.failure(IllegalStateException(snap.reason))
+        }
+        val photoMap = allPhotos.associateBy { it.stableRef }
+        val resolved = opaquePhotoIds.mapNotNull { id -> opaqueTokenMapper.resolveStableRef(id, allPhotos) }
+        val unresolvedCount = (opaquePhotoIds.distinct().size - resolved.size).coerceAtLeast(0)
+        return runCatching {
+            val raw = when (operation) {
+                "ADD" -> analysisRepository.addPhotosToVirtualAlbum(
+                    albumId = albumId,
+                    photosToAdd = resolved,
+                    isManualOverride = false,
+                    photosByRef = photoMap,
+                    opaqueIdMapper = opaqueTokenMapper::toOpaqueId
+                )
+                "REMOVE" -> analysisRepository.removePhotosFromVirtualAlbum(
+                    albumId = albumId,
+                    refsToRemove = resolved.map { it.stableRef },
+                    photosByRef = photoMap,
+                    opaqueIdMapper = opaqueTokenMapper::toOpaqueId
+                )
+                else -> throw IllegalArgumentException("Unsupported operation: $operation")
+            }
+            refreshVirtualAlbums(allPhotos)
+            raw.copy(skippedCount = raw.skippedCount + unresolvedCount)
+        }
+    }
+
+    suspend fun undoAlbumChangeForAap(changeId: String): Result<GalleryAnalysisRepository.AlbumMutationResult> {
+        restorePersistedPickerUris()
+        val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+        val allPhotos = when (snap) {
+            is PhotoLoadResult.Complete -> snap.photos
+            is PhotoLoadResult.Partial -> snap.photos
+            is PhotoLoadResult.QueryFailed -> return Result.failure(IllegalStateException(snap.reason))
+        }
+        val photoMap = allPhotos.associateBy { it.stableRef }
+        return runCatching {
+            val res = analysisRepository.undoAlbumChange(changeId, photoMap, opaqueTokenMapper::toOpaqueId)
+            refreshVirtualAlbums(allPhotos)
+            res
         }
     }
 

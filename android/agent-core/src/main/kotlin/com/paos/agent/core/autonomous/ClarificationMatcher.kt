@@ -8,6 +8,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -93,6 +94,36 @@ object ClarificationMatcher {
         """(?:确认(?:覆盖|更新|重复创建|再次创建|继续)|同意(?:覆盖|更新|重复)|覆盖历史|\b(?:confirm\s+(?:overwrite|update|duplicate)|overwrite|proceed\s+anyway)\b)""",
         RegexOption.IGNORE_CASE
     )
+
+    // Gallery 0.5 Section 2: Concrete conflict choice extractors (bare "yes"/"确认" alone MUST NOT unlock conflicts!)
+    private val CONFLICT_PHOTO_INDEX_REGEX = Regex(
+        """(?:(?:以|按|用|选|选择|采用)?\s*第\s*([1-8一二三四五六七八])\s*(?:张|页|幅|图|个)|(?:photo|image|page|option)\s*#?\s*([1-8])\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CONFLICT_EXPLICIT_VALUE_REGEX = Regex(
+        """(?:(?:改为|改成|以|按|采用|选用|选定|使用)\s*([^，,。；;！!\n]{2,40}?)(?:为准|吧|即可|$)|\b(?:use|choose|pick|select|keep)\s+([A-Za-z0-9:/_.\- ]{2,40}))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun hashNormalizedTitle(raw: String?): String? {
+        val norm = raw?.trim()?.lowercase()?.replace(Regex("""[\s\-_:：，,。.!！?？/\\()（）\[\]【】"']+"""), "")
+            .orEmpty()
+        if (norm.isEmpty()) return null
+        val bytes = MessageDigest.getInstance("SHA-256").digest(norm.toByteArray(Charsets.UTF_8))
+        return bytes.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun parseChineseOrDigitIndex(token: String): Int? = when (token.trim()) {
+        "1", "一" -> 1
+        "2", "二" -> 2
+        "3", "三" -> 3
+        "4", "四" -> 4
+        "5", "五" -> 5
+        "6", "六" -> 6
+        "7", "七" -> 7
+        "8", "八" -> 8
+        else -> token.toIntOrNull()?.takeIf { it in 1..8 }
+    }
 
     private val FULL_ISO_DATE_REGEX = Regex("""(?<![0-9])(20[2-9][0-9])[-/.年](0?[1-9]|1[0-2])[-/.月](0?[1-9]|[12][0-9]|3[01])[日号]?(?![0-9])""")
     private val MONTH_DAY_ONLY_REGEX = Regex("""(?<![0-9-])(0?[1-9]|1[0-2])[-/月](0?[1-9]|[12][0-9]|3[01])[日号]?(?![0-9])""")
@@ -209,9 +240,13 @@ object ClarificationMatcher {
                 itemMissing.add(FIELD_CONFLICT_RESOLUTION)
             }
 
+            val rawItemId = (row["itemId"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val rawItemTitle = (row["item"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val rawPhotoIdx = (row["sourcePhotoIndex"] as? JsonPrimitive)?.intOrNull
+            val stableItemId = rawItemId ?: "${sourceOpaque ?: sourceId}#item$rowIdx"
             itemEvidenceList.add(
                 VisionEvidenceItemRef(
-                    itemKey = "${sourceOpaque ?: sourceId}#item$rowIdx",
+                    itemKey = stableItemId,
                     sourcePhotoToken = sourceOpaque,
                     hasCompleteDate = dateParsed,
                     hasIncompleteDate = dateCandidate != null && !dateParsed,
@@ -220,7 +255,10 @@ object ClarificationMatcher {
                     missingFieldCodes = itemMissing.toSet(),
                     partialMonthDay = itemPartialMd,
                     knownDate = if (dateParsed) dateCandidate else null,
-                    knownTime = if (timeParsed) t else null
+                    knownTime = if (timeParsed) t else null,
+                    visionItemId = stableItemId,
+                    itemTitleHash = hashNormalizedTitle(rawItemTitle),
+                    sourcePhotoIndex = rawPhotoIdx
                 )
             )
         }
@@ -283,7 +321,8 @@ object ClarificationMatcher {
             readOnlyEvidenceOnly = readOnlyEvidenceOnly,
             itemEvidence = itemEvidenceList,
             hasConflicts = anyItemConflict,
-            subSourceVersions = subSourceVersions
+            subSourceVersions = subSourceVersions,
+            isDiscoveryOnly = readOnlyEvidenceOnly && !resultTool.contains("vision_result")
         )
     }
 
@@ -328,6 +367,8 @@ object ClarificationMatcher {
         var injectionConfirmed = false
         var versionDriftConfirmed = false
         var conflictResolved = false
+        var resolvedConflictSourceIndex: Int? = null
+        var resolvedConflictValue: String? = null
 
         for (entry in validEntries) {
             mergedFields.addAll(entry.confirmedFields)
@@ -341,6 +382,8 @@ object ClarificationMatcher {
             if (v.injectionConfirmed) injectionConfirmed = true
             if (v.versionDriftConfirmed) versionDriftConfirmed = true
             if (v.conflictResolved) conflictResolved = true
+            if (v.resolvedConflictSourceIndex != null) resolvedConflictSourceIndex = v.resolvedConflictSourceIndex
+            if (v.resolvedConflictValue != null) resolvedConflictValue = v.resolvedConflictValue
         }
         // If year + matching item's partialMonthDay resolve a complete date, populate date too
         if (date == null && year != null) {
@@ -369,7 +412,9 @@ object ClarificationMatcher {
                 contentConfirmed = contentConfirmed,
                 injectionConfirmed = injectionConfirmed,
                 versionDriftConfirmed = versionDriftConfirmed,
-                conflictResolved = conflictResolved
+                conflictResolved = conflictResolved,
+                resolvedConflictSourceIndex = resolvedConflictSourceIndex,
+                resolvedConflictValue = resolvedConflictValue
             ),
             activeEntries = validEntries
         )
@@ -420,6 +465,8 @@ object ClarificationMatcher {
         var injectionConfirmed = false
         var versionDriftConfirmed = false
         var conflictResolved = false
+        var resolvedConflictSourceIndex: Int? = null
+        var resolvedConflictValue: String? = null
 
         // 1. Full ISO/Chinese date (YYYY-MM-DD / 2026年12月28日)
         FULL_ISO_DATE_REGEX.find(text)?.let { m ->
@@ -516,10 +563,40 @@ object ClarificationMatcher {
             }
         }
         if (FIELD_CONFLICT_RESOLUTION in requested && !looksNewTask && !looksGeneralChat) {
+            // Gallery 0.5 Section 2: Multi-photo conflicts MUST record the user's ACTUAL chosen value or photo index.
+            // Generic affirmations ("yes", "confirm", "确认", "好的") alone MUST NOT unlock conflict restrictions!
             val isUnrelatedQuestion = (text.endsWith("?") || text.endsWith("？")) && !EXPLICIT_CONFIRM_REGEX.containsMatchIn(text)
-            if (!isUnrelatedQuestion && (EXPLICIT_CONFIRM_REGEX.containsMatchIn(text) || confirmedFields.isNotEmpty())) {
-                conflictResolved = true
-                confirmedFields.add(FIELD_CONFLICT_RESOLUTION)
+            if (!isUnrelatedQuestion) {
+                val photoChoiceMatch = CONFLICT_PHOTO_INDEX_REGEX.find(text)
+                val chosenPhotoIdx = photoChoiceMatch?.let { m ->
+                    parseChineseOrDigitIndex(m.groupValues[1].ifEmpty { m.groupValues[2] })
+                }
+                val explicitTemporalChoice = listOfNotNull(
+                    extractedDate,
+                    extractedStartTime?.let { st -> if (extractedEndTime != null) "$st-$extractedEndTime" else st },
+                    extractedZone
+                ).joinToString(" ").takeIf { it.isNotBlank() }
+                val genericChoiceRegex = Regex(
+                    """(?i)^(?:这个|以上|原文|默认|它|当前|原来|刚才|前面|继续|创建|保存|执行)+(?:继续|创建|保存|执行|即可|吧)?$|^(?:it|this|that|default|same|current|proceed|continue|above|original|yes|ok|okay|confirm)(?:\s+(?:one|value|please|now|ahead))?$"""
+                )
+                val explicitTextChoice = if (EXPLICIT_CONFIRM_REGEX.matches(text)) {
+                    null
+                } else {
+                    CONFLICT_EXPLICIT_VALUE_REGEX.find(text)?.let { m ->
+                        val candidate = m.groupValues[1].ifEmpty { m.groupValues[2] }.trim()
+                        candidate.takeIf { c ->
+                            c.length >= 2 && !genericChoiceRegex.matches(c)
+                        }
+                    }
+                }
+                if (chosenPhotoIdx != null || explicitTemporalChoice != null || explicitTextChoice != null) {
+                    conflictResolved = true
+                    resolvedConflictSourceIndex = chosenPhotoIdx
+                    resolvedConflictValue = explicitTemporalChoice
+                        ?: chosenPhotoIdx?.let { "photo#$it" }
+                        ?: explicitTextChoice
+                    confirmedFields.add(FIELD_CONFLICT_RESOLUTION)
+                }
             }
         }
         if (FIELD_DETAILS in requested && !looksNewTask && !looksGeneralChat) {
@@ -568,7 +645,9 @@ object ClarificationMatcher {
                 contentConfirmed = contentConfirmed,
                 injectionConfirmed = injectionConfirmed,
                 versionDriftConfirmed = versionDriftConfirmed,
-                conflictResolved = conflictResolved
+                conflictResolved = conflictResolved,
+                resolvedConflictSourceIndex = resolvedConflictSourceIndex,
+                resolvedConflictValue = resolvedConflictValue
             ),
             remainingMissingFields = remaining
         )

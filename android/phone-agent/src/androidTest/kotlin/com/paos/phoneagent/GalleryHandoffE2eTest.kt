@@ -89,7 +89,11 @@ class GalleryHandoffE2eTest {
                 "gallery.get_duplicate_groups",
                 "gallery.prepare_vision",
                 "gallery.get_vision_result",
-                "gallery.cancel_task"
+                "gallery.cancel_task",
+                "gallery.list_albums",
+                "gallery.manage_album",
+                "gallery.update_album_photos",
+                "gallery.undo_album_change"
             ),
             toolNames
         )
@@ -129,6 +133,8 @@ class GalleryHandoffE2eTest {
             assertTrue(capRes.output?.get("smartCategorization")?.jsonPrimitive?.boolean == true)
             assertTrue(capRes.output?.get("imageToImageSearch")?.jsonPrimitive?.boolean == true)
             assertTrue(capRes.output?.get("duplicateDetection")?.jsonPrimitive?.boolean == true)
+            assertTrue(capRes.output?.get("virtualAlbums")?.jsonPrimitive?.boolean == true)
+            assertTrue(capRes.output?.get("albumManagementUndo")?.jsonPrimitive?.boolean == true)
             assertFalse(capRes.output?.get("allowsPhotoModification")?.jsonPrimitive?.boolean == true)
             assertFalse(capRes.output?.get("allowsPhotoDeletion")?.jsonPrimitive?.boolean == true)
 
@@ -597,6 +603,212 @@ class GalleryHandoffE2eTest {
                 }
             }
         } finally {
+            tempPerms.forEach { (id, perm) -> runCatching { app.userSetLocalAppPermission(id, perm, false) } }
+        }
+    }
+
+    /**
+     * Real Cross-APK Binder IPC E2E test for PAOS AI Gallery 0.5:
+     * 1. Permission boundary: `gallery.album` is strictly separated from `gallery.read`/`gallery.search`/`gallery.vision`.
+     * 2. Agent autonomous virtual album workflow via `AgentRuntime` + `SecureToolExecutor`:
+     *    - `gallery.search_photos` (discovery-only) -> `gallery.manage_album(CREATE)` succeeds under explicit user approval
+     *    - While attempting `notes.create` from discovery-only output STILL fails with `DENIED_READ_ONLY_VISION_SOURCE`!
+     * 3. Real Binder transactional idempotency (replay + conflict), rename, 1-tap `gallery.undo_album_change`,
+     *    and delete + undo restore with zero `content://` URI leakage!
+     */
+    @Test
+    fun realBinderAutonomousVirtualAlbumLifecycleIdempotencyAndUndo(): Unit = runBlocking {
+        gateway.rescanApps()
+        val apps = withTimeout(15_000L) {
+            gateway.apps.first { list ->
+                list.any { it.appId == "paos.gallery" && it.status == AppConnectionStatus.CONNECTED } &&
+                    list.any { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED }
+            }
+        }
+        val galleryApp = apps.single { it.appId == "paos.gallery" && it.status == AppConnectionStatus.CONNECTED }
+        val notesApp = apps.single { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED }
+
+        val tempPerms = mutableListOf<Pair<com.paos.gateway.TrustedAppIdentity, String>>()
+        suspend fun grantIfMissing(identity: com.paos.gateway.TrustedAppIdentity, perm: String) {
+            if (perm !in gateway.effectiveGrantsFor(identity)) {
+                app.userSetLocalAppPermission(identity, perm, true).getOrThrow()
+                tempPerms.add(identity to perm)
+            }
+        }
+
+        val createdAlbumIds = mutableListOf<String>()
+        var galleryTrustRef: AgentAppTrustRef? = null
+        val baseExec = GatewayAgentToolExecutor(gateway)
+
+        try {
+            // Ensure gallery.album is NOT granted initially, while read/write/search ARE granted
+            val hadAlbumInitially = "gallery.album" in gateway.effectiveGrantsFor(galleryApp.identity)
+            if (hadAlbumInitially) {
+                app.userSetLocalAppPermission(galleryApp.identity, "gallery.album", false).getOrThrow()
+            }
+            listOf("gallery.read", "gallery.write", "gallery.search").forEach { grantIfMissing(galleryApp.identity, it) }
+            listOf("notes.read", "notes.write").forEach { grantIfMissing(notesApp.identity, it) }
+
+            // 1. Without `gallery.album`, `gallery.manage_album` MUST NOT appear in authorized tools!
+            assertFalse(
+                "gallery.manage_album must require gallery.album permission",
+                baseExec.listAuthorizedTools().any { it.aapToolName == "gallery.manage_album" }
+            )
+
+            // 2. Grant `gallery.album` -> all 4 album tools become authorized
+            app.userSetLocalAppPermission(galleryApp.identity, "gallery.album", true).getOrThrow()
+            if (!hadAlbumInitially) tempPerms.add(galleryApp.identity to "gallery.album")
+            val authTools = baseExec.listAuthorizedTools()
+            assertTrue(authTools.any { it.aapToolName == "gallery.list_albums" })
+            assertTrue(authTools.any { it.aapToolName == "gallery.manage_album" })
+            assertTrue(authTools.any { it.aapToolName == "gallery.update_album_photos" })
+            assertTrue(authTools.any { it.aapToolName == "gallery.undo_album_change" })
+            galleryTrustRef = authTools.first { it.aapToolName == "gallery.manage_album" }.trustRef
+
+            // 3. AgentRuntime flow: search_photos (discovery-only) -> manage_album(CREATE) succeeds with approval,
+            //    while external notes.create is STILL blocked by DENIED_READ_ONLY_VISION_SOURCE!
+            val approvalLog = CopyOnWriteArrayList<String>()
+            val secure = SecureToolExecutor(
+                toolExecutor = baseExec,
+                approvalGate = object : ApprovalGate {
+                    override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
+                        approvalLog.add(request.aapToolName)
+                        return request.approve()
+                    }
+                },
+                pendingWriteJournal = InMemoryPendingWriteJournal()
+            )
+            val runtime = AgentRuntime(
+                secureExecutor = secure,
+                cloudEgressStore = InMemoryCloudEgressStore(),
+                cloudEgressPrompt = object : CloudEgressPrompt {
+                    override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest) =
+                        CloudEgressPromptDecision.ALLOW_ONCE
+                }
+            )
+            val tag = "E2E_${UUID.randomUUID().toString().take(6)}"
+            val turns = ArrayDeque<(ModelRequest) -> ModelResult>()
+            turns.addLast { req ->
+                val searchAlias = req.tools.first { it.name.contains("gallery") && it.name.contains("search_photos") }.name
+                ModelResult.Success("", listOf(ToolCallSpec("v5-s", searchAlias, """{"query":"2026 travel","limit":5}""")))
+            }
+            turns.addLast { req ->
+                val albumAlias = req.tools.first { it.name.contains("gallery") && it.name.contains("manage_album") }.name
+                val notesAlias = req.tools.first { it.name.contains("notes") && it.name.contains("create") }.name
+                ModelResult.Success(
+                    "",
+                    listOf(
+                        ToolCallSpec("v5-a", albumAlias, """{"action":"CREATE","name":"Travel $tag","theme":"travel","description":"Agent created"}"""),
+                        ToolCallSpec("v5-n", notesAlias, """{"title":"ShouldBlock $tag","content":"From discovery only"}""")
+                    )
+                )
+            }
+            turns.addLast {
+                ModelResult.Success("已创建虚拟相册 Travel $tag。", emptyList())
+            }
+            val provider = object : ModelProvider {
+                override val providerName = "E2EGallery05"
+                override val modelId = "e2e-gallery05"
+                override val providerFingerprint = "fp-e2e-gallery05"
+                override val endpointHost = "e2e.local"
+                override val capabilities = ModelCapabilities(ModelProviderKind.CLOUD, false, ToolCallingSupport.NATIVE, 65536, 2048, true)
+                override suspend fun complete(request: ModelRequest) = turns.removeFirst()(request)
+                override suspend fun testConnection() = ConnectionTestReport(true, true, true, "OK")
+            }
+
+            val run = runtime.executeRun("把搜索到的旅行照片整理成一个虚拟相册", emptyList(), provider)
+            assertEquals(RunState.COMPLETED, run.finalState)
+            val albumRec = run.toolRecords.first { it.aapToolName == "gallery.manage_album" }
+            assertEquals("SUCCESS", albumRec.status)
+            assertTrue("gallery.manage_album MUST require user approval", "gallery.manage_album" in approvalLog)
+            val noteRec = run.toolRecords.first { it.aapToolName == "notes.create" }
+            assertEquals(
+                "External notes.create from discovery-only gallery search MUST remain blocked",
+                "DENIED_READ_ONLY_VISION_SOURCE",
+                noteRec.status
+            )
+
+            // 4. Real Binder list_albums -> find created album, verify zero URI leakage
+            val listRes = baseExec.executeTool(
+                AgentToolCallRequest(galleryTrustRef, "gallery.list_albums", buildJsonObject { put("limit", 50) }, null)
+            )
+            assertEquals(ToolExecutionStatus.SUCCESS, listRes.status)
+            assertFalse("list_albums must NEVER leak content:// URIs", listRes.output.toString().contains("content://"))
+            val albumId = requireNotNull(albumRec.businessObjectId)
+            createdAlbumIds.add(albumId)
+
+            // 5. Real Binder UPDATE + idempotent replay + conflict + UNDO restoring original name!
+            val updKey = "e2e-upd-${UUID.randomUUID()}"
+            val updArgs = buildJsonObject {
+                put("action", "UPDATE")
+                put("albumId", albumId)
+                put("name", "Renamed $tag")
+                put("expectedRevision", 1)
+            }
+            val upd1 = baseExec.executeTool(AgentToolCallRequest(galleryTrustRef, "gallery.manage_album", updArgs, updKey))
+            assertEquals(ToolExecutionStatus.SUCCESS, upd1.status)
+            val changeId = upd1.output!!.getValue("changeId").jsonPrimitive.content
+            assertEquals("Renamed $tag", upd1.output!!.getValue("name").jsonPrimitive.content)
+
+            // Same key + same args -> idempotent replay!
+            val updReplay = baseExec.executeTool(AgentToolCallRequest(galleryTrustRef, "gallery.manage_album", updArgs, updKey))
+            assertEquals(ToolExecutionStatus.REPLAYED, updReplay.status)
+            assertEquals(changeId, updReplay.output!!.getValue("changeId").jsonPrimitive.content)
+
+            // Same key + DIFFERENT args -> IDEMPOTENCY_CONFLICT!
+            val updConflict = baseExec.executeTool(
+                AgentToolCallRequest(
+                    galleryTrustRef,
+                    "gallery.manage_album",
+                    buildJsonObject { put("action", "UPDATE"); put("albumId", albumId); put("name", "Different $tag") },
+                    updKey
+                )
+            )
+            assertEquals(ToolExecutionStatus.IDEMPOTENCY_CONFLICT, updConflict.status)
+
+            // 1-tap UNDO restores original name "Travel $tag"!
+            val undoRes = baseExec.executeTool(
+                AgentToolCallRequest(
+                    galleryTrustRef,
+                    "gallery.undo_album_change",
+                    buildJsonObject { put("changeId", changeId) },
+                    "e2e-undo-${UUID.randomUUID()}"
+                )
+            )
+            assertEquals(ToolExecutionStatus.SUCCESS, undoRes.status)
+            assertEquals("Travel $tag", undoRes.output!!.getValue("name").jsonPrimitive.content)
+
+            // Delete album & verify undo restores it, then clean up
+            val delRes = baseExec.executeTool(
+                AgentToolCallRequest(
+                    galleryTrustRef,
+                    "gallery.manage_album",
+                    buildJsonObject { put("action", "DELETE"); put("albumId", albumId) },
+                    "e2e-del-${UUID.randomUUID()}"
+                )
+            )
+            assertEquals(ToolExecutionStatus.SUCCESS, delRes.status)
+            val delChangeId = delRes.output!!.getValue("changeId").jsonPrimitive.content
+            val undoDel = baseExec.executeTool(
+                AgentToolCallRequest(
+                    galleryTrustRef,
+                    "gallery.undo_album_change",
+                    buildJsonObject { put("changeId", delChangeId) },
+                    "e2e-undodel-${UUID.randomUUID()}"
+                )
+            )
+            assertEquals(ToolExecutionStatus.SUCCESS, undoDel.status)
+            assertEquals("Travel $tag", undoDel.output!!.getValue("name").jsonPrimitive.content)
+        } finally {
+            galleryTrustRef?.let { trust ->
+                createdAlbumIds.forEach { aid ->
+                    runCatching {
+                        baseExec.executeTool(
+                            AgentToolCallRequest(trust, "gallery.manage_album", buildJsonObject { put("action", "DELETE"); put("albumId", aid) }, "clean-a-${UUID.randomUUID()}")
+                        )
+                    }
+                }
+            }
             tempPerms.forEach { (id, perm) -> runCatching { app.userSetLocalAppPermission(id, perm, false) } }
         }
     }

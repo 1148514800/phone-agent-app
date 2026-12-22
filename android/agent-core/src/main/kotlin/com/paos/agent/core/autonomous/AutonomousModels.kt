@@ -77,7 +77,11 @@ data class VisionEvidenceItemRef(
     val missingFieldCodes: Set<String> = emptySet(),
     val partialMonthDay: String? = null,
     val knownDate: String? = null,
-    val knownTime: String? = null
+    val knownTime: String? = null,
+    /** Gallery 0.5 Section 2: Explicit vision item ID & privacy-safe title hash (zero raw prose) for exact object binding! */
+    val visionItemId: String = itemKey,
+    val itemTitleHash: String? = null,
+    val sourcePhotoIndex: Int? = null
 )
 
 /**
@@ -111,7 +115,9 @@ data class VisionSourceRef(
     /** Gallery 0.4 Section 7: Per-item structural uncertainty & cross-photo conflict flags (zero raw prose). */
     val itemEvidence: List<VisionEvidenceItemRef> = emptyList(),
     val hasConflicts: Boolean = false,
-    val subSourceVersions: Map<String, String> = emptyMap()
+    val subSourceVersions: Map<String, String> = emptyMap(),
+    /** Gallery 0.5 Section 2: Distinguishes read-only discovery tools (search/similar/categories/duplicates) from read-only vision results. */
+    val isDiscoveryOnly: Boolean = false
 ) {
     val versionToken: String
         get() = "$sourceId#v$version"
@@ -131,7 +137,10 @@ data class ConfirmedFieldValues(
     val contentConfirmed: Boolean = false,
     val injectionConfirmed: Boolean = false,
     val versionDriftConfirmed: Boolean = false,
-    val conflictResolved: Boolean = false
+    val conflictResolved: Boolean = false,
+    /** Gallery 0.5 Section 2: Concrete user-chosen conflict resolution value/photo index (generic "yes" alone is rejected!). */
+    val resolvedConflictSourceIndex: Int? = null,
+    val resolvedConflictValue: String? = null
 )
 
 /**

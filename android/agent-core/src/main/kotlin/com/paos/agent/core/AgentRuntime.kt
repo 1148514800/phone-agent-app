@@ -1420,6 +1420,26 @@ class AgentRuntime(
                             val canonicalArgsHash = CanonicalJson.sha256Hex(parsedArgs)
                             val targetIdArg = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(parsedArgs).businessObjectId
 
+                            // Gallery 0.5 Section 2: Live pre-approval AND post-approval/pre-dispatch verification of
+                            // active vision sources (catches revocation, expiry, or re-analysis version drift during approval!).
+                            val liveSourcesForPreDispatch = if (isWriteOp) {
+                                val toolTailPre = tool.aapToolName.substringAfterLast('.')
+                                if (toolTailPre in setOf("prepare_vision", "prepare", "cancel_task")) {
+                                    emptyList()
+                                } else {
+                                    effectiveVisionSources().filter { !it.readOnlyEvidenceOnly }
+                                }
+                            } else {
+                                emptyList()
+                            }
+                            val liveVisionPreDispatchGuard: (suspend () -> String?)? = if (liveSourcesForPreDispatch.isNotEmpty()) {
+                                {
+                                    verifyLiveVisionSourcesBeforeDispatch(liveSourcesForPreDispatch)
+                                }
+                            } else {
+                                null
+                            }
+
                             val outcome = secureExecutor.execute(
                                 SecureToolExecutionRequest(
                                     caller = localCaller,
@@ -1435,6 +1455,7 @@ class AgentRuntime(
                                     allowDestructive = limits.allowDestructiveTools,
                                     autonomousContext = autoOpCtx,
                                     requireExplicitApproval = untrustedResult,
+                                    preDispatchGuard = liveVisionPreDispatchGuard,
                                     onStateChanged = { phase, msg ->
                                         when (phase) {
                                             SecureExecutionPhase.WAITING_APPROVAL -> {
@@ -1856,7 +1877,8 @@ class AgentRuntime(
                                                 targetGrantScopeKey = tool.trustRef.grantScopeKey,
                                                 resultTool = tool.aapToolName,
                                                 stepId = executionPolicy.autonomousStepBinding?.stepId ?: "fast",
-                                                readOnlyEvidenceOnly = true
+                                                readOnlyEvidenceOnly = true,
+                                                isDiscoveryOnly = !tool.aapToolName.contains("vision_result")
                                             )
                                         )
                                     }
@@ -2196,11 +2218,28 @@ class AgentRuntime(
         // Never block foreground handoff preparation or task cancellation tools (e.g., capturing a follow-up page or cancelling).
         if (toolTail in setOf("prepare_vision", "prepare", "cancel_task")) return WriteGuardOutcome.Allowed
 
-        // Gallery 0.4 Section 7: Separate read-only discovery/search evidence (`readOnlyEvidenceOnly=true`) from
-        // explicitly write-authorized handoff vision sources (`readOnlyEvidenceOnly=false`).
-        // Read-only search/similar/categories/duplicates ALONE MUST ALWAYS block downstream business writes!
+        // Gallery 0.5 Section 2: Strict mixed-source isolation!
+        // Separate:
+        // 1. Write-authorized vision handoff sources (`!readOnlyEvidenceOnly`)
+        // 2. Read-only vision result sources (`readOnlyEvidenceOnly && !isDiscoveryOnly`, e.g., Q&A-only get_vision_result)
+        // 3. Discovery-only sources (`readOnlyEvidenceOnly && isDiscoveryOnly`, e.g., search_photos / find_similar / get_categories / get_duplicate_groups)
         val writeAuthorizedSources = activeSources.filter { !it.readOnlyEvidenceOnly }
+        val readOnlyVisionResultSources = activeSources.filter { it.readOnlyEvidenceOnly && !it.isDiscoveryOnly }
+        val discoveryOnlySources = activeSources.filter { it.readOnlyEvidenceOnly && it.isDiscoveryOnly }
+
+        // Local same-app metadata organization tools (e.g., virtual album reference management inside the same app
+        // returning METADATA only and NOT using *.vision) may operate on discovery-only opaque photo tokens under explicit user approval,
+        // while external cross-APP business writes (Notes/Todo/Calendar) ALWAYS require an authorized vision handoff!
+        val isSameAppMetadataOrgWrite = discoveryOnlySources.isNotEmpty() &&
+            readOnlyVisionResultSources.isEmpty() &&
+            tool.trustRef.appId in discoveryOnlySources.map { it.appId }.toSet() &&
+            tool.outputDataClassification == DataClassification.METADATA &&
+            tool.requiredPermissions.none { it.endsWith(".vision") }
+
         if (writeAuthorizedSources.isEmpty()) {
+            if (isSameAppMetadataOrgWrite) {
+                return WriteGuardOutcome.Allowed
+            }
             return WriteGuardOutcome.ReadOnlyEvidenceBlocked(
                 "Active visual evidence is marked read-only (readOnlyVisionOnly=true); downstream business writes are disabled. Answer the user's visual question directly or prepare an explicit user-confirmed vision handoff first."
             )
@@ -2216,11 +2255,24 @@ class AgentRuntime(
         val liveVersions = writeAuthorizedSources.associate { it.handoffTaskId to it.versionToken }
         val relatedIds = writeAuthorizedSources.map { it.handoffTaskId }.distinct()
 
-        // Match this specific write call to a specific VisionEvidenceItemRef when multi-item evidence exists,
-        // isolating confirmations per photo/event so Meeting A's confirmation NEVER satisfies Meeting B!
-        val allItems = writeAuthorizedSources.flatMap { it.itemEvidence }
-        val matchedItem = matchWriteToEvidenceItem(parsedArgs, allItems, committedVisionWrites, tool)
-        val effectiveItemKey = matchedItem?.itemKey
+        // Gallery 0.5 Section 2: Match this specific write call using explicit visionItemId / itemTitleHash first!
+        val allAuthorizedItems = writeAuthorizedSources.flatMap { it.itemEvidence }
+        val allReadOnlyVisionItems = readOnlyVisionResultSources.flatMap { it.itemEvidence }
+
+        // Mixed-source bypass protection: if a read-only vision result is ALSO active in this run,
+        // an authorized vision source MUST NEVER grant write permission to items from the read-only source!
+        if (readOnlyVisionResultSources.isNotEmpty()) {
+            val matchedReadOnly = matchWriteToEvidenceItem(parsedArgs, allReadOnlyVisionItems, tool)
+            val matchedAuthorized = matchWriteToEvidenceItem(parsedArgs, allAuthorizedItems, tool)
+            if (matchedReadOnly != null || (matchedAuthorized == null && allAuthorizedItems.isNotEmpty())) {
+                return WriteGuardOutcome.ReadOnlyEvidenceBlocked(
+                    "Mixed visual sources detected: write matches or cannot be separated from a read-only vision source (READ_ONLY_VISION_SOURCE_MIXED_BLOCKED)."
+                )
+            }
+        }
+
+        val matchedItem = matchWriteToEvidenceItem(parsedArgs, allAuthorizedItems, tool)
+        val effectiveItemKey = matchedItem?.visionItemId ?: matchedItem?.itemKey
 
         val merged = ClarificationMatcher.activeConfirmationsForSources(
             entries = userClarifications,
@@ -2307,7 +2359,13 @@ class AgentRuntime(
         }
         val hasConflictForWrite = matchedItem?.hasConflict == true ||
             (matchedItem == null && writeAuthorizedSources.any { it.hasConflicts })
-        if (hasConflictForWrite && ClarificationMatcher.FIELD_CONFLICT_RESOLUTION !in confirmedFields) {
+        val hasConcreteConflictResolution = ClarificationMatcher.FIELD_CONFLICT_RESOLUTION in confirmedFields &&
+            merged.confirmedValues.conflictResolved &&
+            (merged.confirmedValues.resolvedConflictSourceIndex != null ||
+                !merged.confirmedValues.resolvedConflictValue.isNullOrBlank() ||
+                merged.confirmedValues.date != null ||
+                merged.confirmedValues.startTime != null)
+        if (hasConflictForWrite && !hasConcreteConflictResolution) {
             return pause(
                 reasonCode = "CONFLICT_RESOLUTION_REQUIRED",
                 missing = listOf(ClarificationMatcher.FIELD_CONFLICT_RESOLUTION)
@@ -2316,13 +2374,13 @@ class AgentRuntime(
 
         val hasGeneralUncertainty = writeAuthorizedSources.any { it.hasGeneralUncertainty }
         val hasAnyStructuredFields = writeAuthorizedSources.any { it.hasStructuredFields }
-        // Per-item precision (Gallery 0.4 Section 7): One complete item in Photo 1 MUST NEVER mask
+        // Per-item precision (Gallery 0.4 & 0.5): One complete item in Photo 1 MUST NEVER mask
         // an incomplete item in Photo 2!
         val hasCompleteDateTimeInVision = if (matchedItem != null) {
             matchedItem.hasCompleteDateTime
-        } else if (allItems.isNotEmpty()) {
-            allItems.all { it.hasCompleteDateTime || !it.hasIncompleteDate && it.missingFieldCodes.isEmpty() } &&
-                allItems.any { it.hasCompleteDateTime }
+        } else if (allAuthorizedItems.isNotEmpty()) {
+            allAuthorizedItems.all { it.hasCompleteDateTime || !it.hasIncompleteDate && it.missingFieldCodes.isEmpty() } &&
+                allAuthorizedItems.any { it.hasCompleteDateTime }
         } else {
             writeAuthorizedSources.any { it.hasCompleteDateTime }
         }
@@ -2452,56 +2510,142 @@ class AgentRuntime(
     }
 
     /**
-     * Matches a downstream business write call (`parsedArgs`) to its most specific [VisionEvidenceItemRef]
-     * when multi-item / multi-photo evidence is present so confirmations stay isolated per object/event.
+     * Gallery 0.5 Section 2: Live pre-approval AND post-approval / pre-dispatch verification of
+     * vision source status, version, expiry, and write-authorization over the local tool executor
+     * (read-only metadata check — zero cloud upload!).
+     */
+    private suspend fun verifyLiveVisionSourcesBeforeDispatch(
+        sources: List<VisionSourceRef>
+    ): String? {
+        val nowMs = System.currentTimeMillis()
+        for (src in sources) {
+            if (src.expiresAtMs != null && nowMs >= src.expiresAtMs) {
+                return "Visual analysis source '${src.sourceId}' expired before dispatch (VISION_SOURCE_EXPIRED); write was NOT executed."
+            }
+            if (src.handoffTaskId.isBlank() || src.resultTool.isBlank()) continue
+            val liveTools = runCatching { secureExecutor.liveToolExecutor.listAuthorizedTools() }.getOrNull() ?: continue
+            val resultToolDesc = liveTools.firstOrNull {
+                it.trustRef.grantScopeKey == src.targetGrantScopeKey && it.aapToolName == src.resultTool
+            } ?: return "Visual source permission '${src.resultTool}' was revoked before dispatch (VISION_SOURCE_REVOKED); write was NOT executed."
+
+            val liveCheck = runCatching {
+                secureExecutor.liveToolExecutor.executeTool(
+                    AgentToolCallRequest(
+                        trustRef = resultToolDesc.trustRef,
+                        aapToolName = resultToolDesc.aapToolName,
+                        arguments = buildJsonObject { put("taskId", src.handoffTaskId) },
+                        idempotencyKey = null,
+                        timeoutMs = 5_000L
+                    )
+                )
+            }.getOrNull() ?: return "Unable to verify live visual source '${src.sourceId}' before dispatch (VISION_SOURCE_UNAVAILABLE); write blocked fail-closed."
+
+            if (!liveCheck.isSuccess || liveCheck.output == null) {
+                return "Live visual source verification failed (${liveCheck.errorType ?: liveCheck.status}); write blocked fail-closed."
+            }
+            val payload = liveCheck.output
+            val liveStatus = payload["status"]?.jsonPrimitive?.contentOrNull
+            if (liveStatus != "COMPLETED") {
+                return "Visual source task is no longer COMPLETED (status=$liveStatus); write was NOT executed."
+            }
+            if (payload["readOnlyVisionOnly"]?.jsonPrimitive?.booleanOrNull == true) {
+                return "Visual source is now marked read-only (readOnlyVisionOnly=true); write was NOT executed."
+            }
+            val liveSourceId = payload["sourceId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val liveVersion = payload["version"]?.jsonPrimitive?.intOrNull
+            if ((liveSourceId != null && liveSourceId != src.sourceId) ||
+                (liveVersion != null && liveVersion != src.version)
+            ) {
+                return "Visual source changed to a newer version (${liveSourceId ?: src.sourceId}#v${liveVersion ?: src.version}) while awaiting approval (VISION_SOURCE_VERSION_CHANGED); write was NOT executed."
+            }
+            val liveExpires = payload["expiresAtMs"]?.jsonPrimitive?.longOrNull
+            if (liveExpires != null && System.currentTimeMillis() >= liveExpires) {
+                return "Visual source expired during approval (VISION_SOURCE_EXPIRED); write was NOT executed."
+            }
+        }
+        return null
+    }
+
+    /**
+     * Gallery 0.5 Section 2: Matches a downstream business write call (`parsedArgs`) to its exact [VisionEvidenceItemRef]
+     * using explicit `visionItemId` / privacy-safe `itemTitleHash` FIRST — NOT relying only on date/time/order!
+     * Safely distinguishes two objects with the EXACT SAME date & time but different titles/contents,
+     * and fails closed (returns null) when multiple ambiguous items share the same timestamp!
      */
     private fun matchWriteToEvidenceItem(
         parsedArgs: JsonObject,
         items: List<com.paos.agent.core.autonomous.VisionEvidenceItemRef>,
-        committedVisionWrites: List<CommittedVisionWriteRef>,
         tool: AgentCallableTool
     ): com.paos.agent.core.autonomous.VisionEvidenceItemRef? {
         if (items.isEmpty()) return null
         if (items.size == 1) return items.first()
+
+        // 1. Explicit visionItemId / sourceItemId binding
+        val explicitItemId = ((parsedArgs["visionItemId"] ?: parsedArgs["sourceItemId"] ?: parsedArgs["itemId"]) as? JsonPrimitive)
+            ?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicitItemId != null) {
+            items.firstOrNull { it.visionItemId == explicitItemId || it.itemKey == explicitItemId }?.let { return it }
+        }
+
+        // 2. Exact privacy-safe title/item hash match (disambiguates identical date & time with different content!)
+        val rawWriteTitle = ((parsedArgs["title"] ?: parsedArgs["name"] ?: parsedArgs["subject"]) as? JsonPrimitive)
+            ?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val writeTitleHash = ClarificationMatcher.hashNormalizedTitle(rawWriteTitle)
+        if (writeTitleHash != null) {
+            val hashMatches = items.filter { it.itemTitleHash == writeTitleHash }
+            if (hashMatches.size == 1) return hashMatches.first()
+        }
+
         val startAt = (parsedArgs["startAt"] as? JsonPrimitive)?.contentOrNull?.trim()
         val dueDate = (parsedArgs["dueDate"] as? JsonPrimitive)?.contentOrNull?.trim()
         val argDate = dueDate ?: startAt?.substringBefore('T')
         val argTime = startAt?.substringAfter('T', "")?.take(5)?.takeIf { it.length == 5 && it[2] == ':' }
 
-        // 1a. Exact (date + time) match first so a timed event (e.g. 2026-12-30 15:00) NEVER falsely binds to a date-only todo on 2026-12-30!
+        // 3. Unique (date + time) match only (NEVER guess arbitrarily if 2+ distinct objects share the exact same date & time!)
         if (argDate != null && argTime != null) {
-            items.firstOrNull { item ->
+            val exactDtMatches = items.filter { item ->
                 val dateOk = (item.knownDate != null && argDate.startsWith(item.knownDate)) ||
                     (item.partialMonthDay != null && argDate.endsWith("-${item.partialMonthDay}"))
                 dateOk && item.knownTime == argTime
-            }?.let { return it }
-            // 1b. If caller is writing a timed event, prefer timed items on that date before date-only items
-            items.firstOrNull { item ->
+            }
+            if (exactDtMatches.size == 1) return exactDtMatches.first()
+            if (exactDtMatches.size > 1) return null // Ambiguous same-date+time collision -> fail closed!
+
+            val timedDateMatches = items.filter { item ->
                 val dateOk = (item.knownDate != null && argDate.startsWith(item.knownDate)) ||
                     (item.partialMonthDay != null && argDate.endsWith("-${item.partialMonthDay}"))
                 dateOk && (item.knownTime != null || item.hasCompleteDateTime)
-            }?.let { return it }
+            }
+            if (timedDateMatches.size == 1) return timedDateMatches.first()
+            if (timedDateMatches.size > 1) return null
         }
-        // 1c. Exact date-only match (preferring date-only items when write has no clock time)
+
+        // 4. Unique date-only match (when write has no clock time)
         if (argDate != null) {
             if (argTime == null) {
-                items.firstOrNull { item ->
+                val dateOnlyMatches = items.filter { item ->
                     val dateOk = (item.knownDate != null && argDate.startsWith(item.knownDate)) ||
                         (item.partialMonthDay != null && argDate.endsWith("-${item.partialMonthDay}"))
                     dateOk && item.knownTime == null
-                }?.let { return it }
+                }
+                if (dateOnlyMatches.size == 1) return dateOnlyMatches.first()
+                if (dateOnlyMatches.size > 1) return null
             }
-            items.firstOrNull { item ->
+            val anyDateMatches = items.filter { item ->
                 (item.knownDate != null && argDate.startsWith(item.knownDate)) ||
                     (item.partialMonthDay != null && argDate.endsWith("-${item.partialMonthDay}"))
-            }?.let { return it }
+            }
+            if (anyDateMatches.size == 1) return anyDateMatches.first()
+            if (anyDateMatches.size > 1) return null
         }
+
         if (argTime != null) {
-            items.firstOrNull { it.knownTime == argTime }?.let { return it }
+            val timeMatches = items.filter { it.knownTime == argTime }
+            if (timeMatches.size == 1) return timeMatches.first()
         }
-        // 2. Fallback to positional matching for sequential multi-item writes of the same tool
-        val priorSameToolCount = committedVisionWrites.count { it.aapToolName == tool.aapToolName }
-        return items.getOrNull(priorSameToolCount)
+
+        // Fail closed when multiple items cannot be unambiguously identified!
+        return null
     }
 
     private fun looksLikeClarificationQuestion(text: String): Boolean {

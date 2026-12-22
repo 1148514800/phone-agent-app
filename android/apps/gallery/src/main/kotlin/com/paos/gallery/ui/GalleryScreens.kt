@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
@@ -138,6 +139,7 @@ fun GalleryHomeScreen(
     onOpenAppSettings: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSemanticIndex: () -> Unit,
+    onOpenVirtualAlbums: () -> Unit = {},
     onOpenCategories: () -> Unit = {},
     onOpenSimilarGroups: () -> Unit = {},
     onOpenCleanup: () -> Unit = {},
@@ -378,6 +380,12 @@ fun GalleryHomeScreen(
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    AssistChip(
+                        onClick = onOpenVirtualAlbums,
+                        leadingIcon = { Icon(Icons.Default.FolderSpecial, null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(stringResource(R.string.gallery_nav_albums)) },
+                        modifier = Modifier.testTag("chip_nav_albums")
+                    )
                     AssistChip(
                         onClick = onOpenCategories,
                         leadingIcon = { Icon(Icons.Default.Category, null, modifier = Modifier.size(16.dp)) },

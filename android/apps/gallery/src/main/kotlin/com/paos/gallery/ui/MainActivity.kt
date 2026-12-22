@@ -78,6 +78,7 @@ class MainActivity : AppCompatActivity() {
 
                 var showSettings by rememberSaveable { mutableStateOf(false) }
                 var showSemanticIndex by rememberSaveable { mutableStateOf(false) }
+                var showVirtualAlbums by rememberSaveable { mutableStateOf(false) }
                 var showCategories by rememberSaveable { mutableStateOf(false) }
                 var showSimilarGroups by rememberSaveable { mutableStateOf(false) }
                 var showCleanup by rememberSaveable { mutableStateOf(false) }
@@ -267,7 +268,9 @@ class MainActivity : AppCompatActivity() {
                             onRemoveItem = { ref -> controller.removeMultiPhotoItem(ref) },
                             onGoalChange = { controller.updateMultiPhotoGoal(it) },
                             onQuestionChange = { controller.updateMultiPhotoQuestion(it) },
-                            onRequestConfirmUpload = { controller.requestMultiPhotoUploadConfirmation() },
+                            onRequestConfirmUpload = { mode, singleRef ->
+                                controller.requestMultiPhotoUploadConfirmation(mode, singleRef)
+                            },
                             onDismissConfirmUpload = { controller.dismissMultiPhotoUploadConfirmation() },
                             onConfirmRun = { retryFailedOnly, singleRef ->
                                 controller.confirmAndRunMultiPhotoAnalysis(
@@ -295,6 +298,31 @@ class MainActivity : AppCompatActivity() {
                                 }
                             },
                             onOpenPhoto = { photo -> controller.openPhoto(photo) }
+                        )
+                    }
+                    showVirtualAlbums -> {
+                        VirtualAlbumsScreen(
+                            state = uiState,
+                            photoRepository = app.photoRepository,
+                            onBack = {
+                                controller.openVirtualAlbum(null)
+                                showVirtualAlbums = false
+                            },
+                            onSelectAlbum = { controller.openVirtualAlbum(it) },
+                            onCreateAlbum = { name, desc, theme ->
+                                controller.createVirtualAlbum(name, desc, theme)
+                            },
+                            onUpdateAlbum = { id, name, desc, theme ->
+                                controller.renameOrUpdateVirtualAlbum(id, name, desc, theme)
+                            },
+                            onDeleteAlbum = { controller.deleteVirtualAlbum(it) },
+                            onRemovePhotoFromAlbum = { aid, ref -> controller.removePhotoFromVirtualAlbum(aid, ref) },
+                            onOpenPhoto = { photo -> controller.openPhoto(photo) },
+                            onAnalyzeAlbumPhotos = { photos ->
+                                showVirtualAlbums = false
+                                controller.openMultiPhotoSessionWithPhotos(photos)
+                            },
+                            onUndoChange = { controller.undoAlbumChange(it) }
                         )
                     }
                     showCategories -> {
@@ -359,6 +387,7 @@ class MainActivity : AppCompatActivity() {
                             onOpenAppSettings = openAppSettings,
                             onRefresh = { controller.refreshPhotos() },
                             onOpenSemanticIndex = { showSemanticIndex = true },
+                            onOpenVirtualAlbums = { showVirtualAlbums = true },
                             onOpenCategories = { showCategories = true },
                             onOpenSimilarGroups = { showSimilarGroups = true },
                             onOpenCleanup = { showCleanup = true },

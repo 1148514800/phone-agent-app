@@ -15,8 +15,10 @@ import androidx.room.migration.Migration
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.paos.gallery.ai.MultiPhotoItemOutcome
+import com.paos.gallery.ai.MultiPhotoVisionEngine
 import com.paos.gallery.ai.ParsedGalleryVisionOutput
 import com.paos.gallery.ai.PersistedMultiPhotoItemSnapshot
+import com.paos.gallery.model.AlbumChangeLogRecord
 import com.paos.gallery.model.AnalysisRecordStatus
 import com.paos.gallery.model.CategoryAssignmentSource
 import com.paos.gallery.model.GalleryVisionGoal
@@ -32,7 +34,10 @@ import com.paos.gallery.model.PhotoLoadResult
 import com.paos.gallery.model.PhotoVisualFeatureRecord
 import com.paos.gallery.model.SemanticIndexRecordStatus
 import com.paos.gallery.model.StructuredFieldEntry
+import com.paos.gallery.model.VirtualAlbum
+import com.paos.gallery.model.VirtualAlbumTheme
 import com.paos.gallery.organize.SmartCategoryEngine
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -154,7 +159,55 @@ data class MultiPhotoTaskItemEntity(
     val perPhotoVersion: Int,
     val resultJson: String?,
     val errorMessage: String?,
-    val updatedAtEpochMs: Long
+    val updatedAtEpochMs: Long,
+    // Gallery 0.5 Section 2: Strict provenance & cache reuse binding
+    val extractionScope: String = MultiPhotoVisionEngine.SCOPE_INDEPENDENT_SINGLE,
+    val goal: String = "",
+    val modelFingerprint: String = ""
+)
+
+/**
+ * Persistent custom virtual album header (Room v5).
+ * Manages ONLY local photo references — NEVER copies, moves, edits, or deletes original files!
+ */
+@Entity(tableName = "virtual_albums")
+data class VirtualAlbumEntity(
+    @PrimaryKey val albumId: String,
+    val name: String,
+    val description: String,
+    val themeTag: String,
+    val coverPhotoRef: String?,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val revision: Int
+)
+
+/**
+ * Many-to-many virtual album membership row (one photo can belong to multiple virtual albums) (Room v5).
+ */
+@Entity(tableName = "virtual_album_photos", primaryKeys = ["albumId", "stableRef"])
+data class VirtualAlbumPhotoEntity(
+    val albumId: String,
+    val stableRef: String,
+    val addedAtEpochMs: Long,
+    val sortOrder: Int,
+    val versionAtAdd: String,
+    val isManualOverride: Boolean
+)
+
+/**
+ * Privacy-safe virtual album change audit log with deterministic 1-tap undo payload (Room v5).
+ */
+@Entity(tableName = "album_change_logs")
+data class AlbumChangeLogEntity(
+    @PrimaryKey val changeId: String,
+    val albumId: String,
+    val albumNameSnapshot: String,
+    val actionType: String,
+    val summary: String,
+    val undoPayloadJson: String?,
+    val undone: Boolean,
+    val createdAtEpochMs: Long
 )
 
 @Entity(tableName = "gallery_receipts", primaryKeys = ["owner", "tool", "key"])
@@ -441,6 +494,55 @@ interface GalleryDao {
 
     @Query("DELETE FROM photo_cluster_groups")
     suspend fun deleteAllClusterGroups(): Int
+
+    // Custom Virtual Albums & Audit Log (v5)
+    @Query("SELECT * FROM virtual_albums ORDER BY updatedAtEpochMs DESC, name ASC")
+    fun observeVirtualAlbums(): Flow<List<VirtualAlbumEntity>>
+
+    @Query("SELECT * FROM virtual_albums ORDER BY updatedAtEpochMs DESC, name ASC")
+    suspend fun listVirtualAlbums(): List<VirtualAlbumEntity>
+
+    @Query("SELECT * FROM virtual_albums WHERE albumId = :albumId")
+    suspend fun getVirtualAlbum(albumId: String): VirtualAlbumEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertVirtualAlbum(entity: VirtualAlbumEntity)
+
+    @Query("DELETE FROM virtual_albums WHERE albumId = :albumId")
+    suspend fun deleteVirtualAlbum(albumId: String): Int
+
+    @Query("SELECT * FROM virtual_album_photos ORDER BY sortOrder ASC, addedAtEpochMs ASC")
+    fun observeAllVirtualAlbumPhotos(): Flow<List<VirtualAlbumPhotoEntity>>
+
+    @Query("SELECT * FROM virtual_album_photos ORDER BY sortOrder ASC, addedAtEpochMs ASC")
+    suspend fun listAllVirtualAlbumPhotos(): List<VirtualAlbumPhotoEntity>
+
+    @Query("SELECT * FROM virtual_album_photos WHERE albumId = :albumId ORDER BY sortOrder ASC, addedAtEpochMs ASC")
+    suspend fun listVirtualAlbumPhotos(albumId: String): List<VirtualAlbumPhotoEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertVirtualAlbumPhotos(entities: List<VirtualAlbumPhotoEntity>)
+
+    @Query("DELETE FROM virtual_album_photos WHERE albumId = :albumId AND stableRef IN (:refs)")
+    suspend fun deleteVirtualAlbumPhotos(albumId: String, refs: List<String>): Int
+
+    @Query("DELETE FROM virtual_album_photos WHERE albumId = :albumId")
+    suspend fun deleteAllPhotosForAlbum(albumId: String): Int
+
+    @Query("SELECT * FROM album_change_logs ORDER BY createdAtEpochMs DESC LIMIT :limit")
+    fun observeRecentAlbumChangeLogs(limit: Int = 30): Flow<List<AlbumChangeLogEntity>>
+
+    @Query("SELECT * FROM album_change_logs ORDER BY createdAtEpochMs DESC LIMIT :limit")
+    suspend fun listRecentAlbumChangeLogs(limit: Int = 30): List<AlbumChangeLogEntity>
+
+    @Query("SELECT * FROM album_change_logs WHERE changeId = :changeId")
+    suspend fun getAlbumChangeLog(changeId: String): AlbumChangeLogEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAlbumChangeLog(entity: AlbumChangeLogEntity)
+
+    @Query("UPDATE album_change_logs SET undone = 1 WHERE changeId = :changeId")
+    suspend fun markAlbumChangeUndone(changeId: String): Int
 }
 
 @Database(
@@ -454,9 +556,12 @@ interface GalleryDao {
         PhotoCategoryEntity::class,
         PhotoClusterGroupEntity::class,
         PhotoClusterMemberEntity::class,
-        MultiPhotoTaskItemEntity::class
+        MultiPhotoTaskItemEntity::class,
+        VirtualAlbumEntity::class,
+        VirtualAlbumPhotoEntity::class,
+        AlbumChangeLogEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -593,9 +698,60 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE multi_photo_task_items ADD COLUMN extractionScope TEXT NOT NULL DEFAULT 'INDEPENDENT_SINGLE'")
+                db.execSQL("ALTER TABLE multi_photo_task_items ADD COLUMN goal TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE multi_photo_task_items ADD COLUMN modelFingerprint TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `virtual_albums` (
+                        `albumId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `themeTag` TEXT NOT NULL,
+                        `coverPhotoRef` TEXT,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        `revision` INTEGER NOT NULL,
+                        PRIMARY KEY(`albumId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `virtual_album_photos` (
+                        `albumId` TEXT NOT NULL,
+                        `stableRef` TEXT NOT NULL,
+                        `addedAtEpochMs` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `versionAtAdd` TEXT NOT NULL,
+                        `isManualOverride` INTEGER NOT NULL,
+                        PRIMARY KEY(`albumId`, `stableRef`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `album_change_logs` (
+                        `changeId` TEXT NOT NULL,
+                        `albumId` TEXT NOT NULL,
+                        `albumNameSnapshot` TEXT NOT NULL,
+                        `actionType` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `undoPayloadJson` TEXT,
+                        `undone` INTEGER NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`changeId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context, dbName: String = "gallery-data.db"): GalleryDatabase =
             Room.databaseBuilder(context.applicationContext, GalleryDatabase::class.java, dbName)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         // A fresh process cannot inherit an in-flight cloud upload.
@@ -664,6 +820,9 @@ class GalleryAnalysisRepository(
     fun observeAllCategories(): Flow<List<PhotoCategoryEntity>> = dao.observeAllCategories()
     fun observeClusterGroups(): Flow<List<PhotoClusterGroupEntity>> = dao.observeClusterGroups()
     fun observeClusterMembers(): Flow<List<PhotoClusterMemberEntity>> = dao.observeClusterMembers()
+    fun observeVirtualAlbums(): Flow<List<VirtualAlbumEntity>> = dao.observeVirtualAlbums()
+    fun observeAllVirtualAlbumPhotos(): Flow<List<VirtualAlbumPhotoEntity>> = dao.observeAllVirtualAlbumPhotos()
+    fun observeRecentAlbumChangeLogs(): Flow<List<AlbumChangeLogEntity>> = dao.observeRecentAlbumChangeLogs()
 
     suspend fun listValidAnalyses(): List<PhotoAnalysisRecord> =
         dao.listAllAnalyses()
@@ -965,7 +1124,10 @@ class GalleryAnalysisRepository(
                 perPhotoSourceId = e.perPhotoSourceId,
                 perPhotoVersion = e.perPhotoVersion,
                 resultJson = e.resultJson,
-                errorMessage = e.errorMessage
+                errorMessage = e.errorMessage,
+                extractionScope = e.extractionScope,
+                goal = e.goal,
+                modelFingerprint = e.modelFingerprint
             )
         }
 
@@ -990,14 +1152,529 @@ class GalleryAnalysisRepository(
                 perPhotoVersion = outcome.perPhotoVersion,
                 resultJson = outcome.resultJson,
                 errorMessage = outcome.errorMessage,
-                updatedAtEpochMs = clock()
+                updatedAtEpochMs = clock(),
+                extractionScope = outcome.extractionScope,
+                goal = outcome.goal,
+                modelFingerprint = outcome.modelFingerprint
             )
         )
         true
     }
 
-    suspend fun clearMultiPhotoSessionItems(sessionId: String): Int =
+    suspend fun clearMultiPhotoSessionItems(sessionId: String): Int = db.withTransaction {
+        analysisEpoch.incrementAndGet()
         dao.deleteMultiPhotoItemsForSession(sessionId)
+    }
+
+    // =========================================================================
+    // Persistent Custom Virtual Albums & Undoable Change Audit Log (Gallery 0.5)
+    // =========================================================================
+
+    data class AlbumMutationResult(
+        val album: VirtualAlbum?,
+        val changeId: String,
+        val addedCount: Int = 0,
+        val removedCount: Int = 0,
+        val skippedCount: Int = 0,
+        val undoAvailable: Boolean = true
+    )
+
+    suspend fun listVirtualAlbums(
+        photosByRef: Map<String, PhotoItem>,
+        opaqueIdMapper: (String) -> String
+    ): List<VirtualAlbum> {
+        val albums = dao.listVirtualAlbums()
+        if (albums.isEmpty()) return emptyList()
+        val membersByAlbum = dao.listAllVirtualAlbumPhotos().groupBy { it.albumId }
+        return albums.map { a -> toVirtualAlbumDomain(a, membersByAlbum[a.albumId].orEmpty(), photosByRef, opaqueIdMapper) }
+    }
+
+    suspend fun getVirtualAlbum(
+        albumId: String,
+        photosByRef: Map<String, PhotoItem>,
+        opaqueIdMapper: (String) -> String
+    ): VirtualAlbum? {
+        val album = dao.getVirtualAlbum(albumId) ?: return null
+        val members = dao.listVirtualAlbumPhotos(albumId)
+        return toVirtualAlbumDomain(album, members, photosByRef, opaqueIdMapper)
+    }
+
+    suspend fun listRecentAlbumChangeLogs(limit: Int = 30): List<AlbumChangeLogRecord> =
+        dao.listRecentAlbumChangeLogs(limit).map {
+            AlbumChangeLogRecord(
+                changeId = it.changeId,
+                albumId = it.albumId,
+                albumNameSnapshot = it.albumNameSnapshot,
+                actionType = it.actionType,
+                summary = it.summary,
+                undoAvailable = !it.undone && !it.undoPayloadJson.isNullOrBlank(),
+                undone = it.undone,
+                createdAtEpochMs = it.createdAtEpochMs
+            )
+        }
+
+    suspend fun createVirtualAlbum(
+        name: String,
+        description: String = "",
+        theme: VirtualAlbumTheme = VirtualAlbumTheme.CUSTOM,
+        initialPhotos: List<PhotoItem> = emptyList(),
+        isManualOverride: Boolean = true,
+        photosByRef: Map<String, PhotoItem> = initialPhotos.associateBy { it.stableRef },
+        opaqueIdMapper: (String) -> String = { it }
+    ): AlbumMutationResult = db.withTransaction {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty() && cleanName.length <= 80) { "Album name must be 1..80 characters." }
+        val cleanDesc = description.trim().take(300)
+        val now = clock()
+        val albumId = UUID.randomUUID().toString()
+        val uniquePhotos = initialPhotos.distinctBy { it.stableRef }
+        val entity = VirtualAlbumEntity(
+            albumId = albumId,
+            name = cleanName,
+            description = cleanDesc,
+            themeTag = theme.id,
+            coverPhotoRef = uniquePhotos.firstOrNull()?.stableRef,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            revision = 1
+        )
+        dao.upsertVirtualAlbum(entity)
+        val memberRows = uniquePhotos.mapIndexed { idx, p ->
+            VirtualAlbumPhotoEntity(
+                albumId = albumId,
+                stableRef = p.stableRef,
+                addedAtEpochMs = now,
+                sortOrder = idx,
+                versionAtAdd = p.versionFingerprint,
+                isManualOverride = isManualOverride
+            )
+        }
+        if (memberRows.isNotEmpty()) dao.upsertVirtualAlbumPhotos(memberRows)
+
+        val changeId = UUID.randomUUID().toString()
+        val undoJson = buildJsonObject { put("op", "DELETE_CREATED"); put("albumId", albumId) }.toString()
+        dao.upsertAlbumChangeLog(
+            AlbumChangeLogEntity(
+                changeId = changeId,
+                albumId = albumId,
+                albumNameSnapshot = cleanName,
+                actionType = "CREATE_ALBUM",
+                summary = "Created album '$cleanName' (${memberRows.size} photo refs)",
+                undoPayloadJson = undoJson,
+                undone = false,
+                createdAtEpochMs = now
+            )
+        )
+        val mergedPhotos = photosByRef + uniquePhotos.associateBy { it.stableRef }
+        AlbumMutationResult(
+            album = toVirtualAlbumDomain(entity, memberRows, mergedPhotos, opaqueIdMapper),
+            changeId = changeId,
+            addedCount = memberRows.size,
+            undoAvailable = true
+        )
+    }
+
+    suspend fun updateVirtualAlbum(
+        albumId: String,
+        newName: String? = null,
+        newDescription: String? = null,
+        newTheme: VirtualAlbumTheme? = null,
+        expectedRevision: Int? = null,
+        photosByRef: Map<String, PhotoItem> = emptyMap(),
+        opaqueIdMapper: (String) -> String = { it }
+    ): AlbumMutationResult = db.withTransaction {
+        val existing = dao.getVirtualAlbum(albumId) ?: throw IllegalArgumentException("Unknown albumId: $albumId")
+        if (expectedRevision != null && existing.revision != expectedRevision) {
+            throw IllegalStateException("Revision mismatch: expected $expectedRevision but current is ${existing.revision}")
+        }
+        val cleanName = newName?.trim()?.also {
+            require(it.isNotEmpty() && it.length <= 80) { "Album name must be 1..80 characters." }
+        } ?: existing.name
+        val cleanDesc = newDescription?.trim()?.take(300) ?: existing.description
+        val cleanTheme = newTheme?.id ?: existing.themeTag
+        val now = clock()
+        val updated = existing.copy(
+            name = cleanName,
+            description = cleanDesc,
+            themeTag = cleanTheme,
+            updatedAtEpochMs = now,
+            revision = existing.revision + 1
+        )
+        dao.upsertVirtualAlbum(updated)
+
+        val changeId = UUID.randomUUID().toString()
+        val undoJson = buildJsonObject {
+            put("op", "RESTORE_META")
+            put("albumId", albumId)
+            put("prevName", existing.name)
+            put("prevDescription", existing.description)
+            put("prevThemeTag", existing.themeTag)
+        }.toString()
+        dao.upsertAlbumChangeLog(
+            AlbumChangeLogEntity(
+                changeId = changeId,
+                albumId = albumId,
+                albumNameSnapshot = cleanName,
+                actionType = "UPDATE_ALBUM",
+                summary = "Updated album '${existing.name}' -> '$cleanName'",
+                undoPayloadJson = undoJson,
+                undone = false,
+                createdAtEpochMs = now
+            )
+        )
+        val members = dao.listVirtualAlbumPhotos(albumId)
+        AlbumMutationResult(
+            album = toVirtualAlbumDomain(updated, members, photosByRef, opaqueIdMapper),
+            changeId = changeId,
+            undoAvailable = true
+        )
+    }
+
+    suspend fun deleteVirtualAlbum(
+        albumId: String,
+        expectedRevision: Int? = null
+    ): AlbumMutationResult = db.withTransaction {
+        val existing = dao.getVirtualAlbum(albumId) ?: throw IllegalArgumentException("Unknown albumId: $albumId")
+        if (expectedRevision != null && existing.revision != expectedRevision) {
+            throw IllegalStateException("Revision mismatch: expected $expectedRevision but current is ${existing.revision}")
+        }
+        val members = dao.listVirtualAlbumPhotos(albumId)
+        val now = clock()
+        val undoJson = buildJsonObject {
+            put("op", "RESTORE_DELETED")
+            put("albumId", existing.albumId)
+            put("name", existing.name)
+            put("description", existing.description)
+            put("themeTag", existing.themeTag)
+            existing.coverPhotoRef?.let { put("coverPhotoRef", it) }
+            put("createdAtEpochMs", existing.createdAtEpochMs)
+            put("revision", existing.revision)
+            put("members", buildJsonArray {
+                members.forEach { m ->
+                    add(buildJsonObject {
+                        put("ref", m.stableRef)
+                        put("ver", m.versionAtAdd)
+                        put("order", m.sortOrder)
+                        put("manual", m.isManualOverride)
+                    })
+                }
+            })
+        }.toString()
+
+        dao.deleteAllPhotosForAlbum(albumId)
+        dao.deleteVirtualAlbum(albumId)
+        val changeId = UUID.randomUUID().toString()
+        dao.upsertAlbumChangeLog(
+            AlbumChangeLogEntity(
+                changeId = changeId,
+                albumId = albumId,
+                albumNameSnapshot = existing.name,
+                actionType = "DELETE_ALBUM",
+                summary = "Deleted virtual album '${existing.name}' (${members.size} refs; original photos untouched)",
+                undoPayloadJson = undoJson,
+                undone = false,
+                createdAtEpochMs = now
+            )
+        )
+        AlbumMutationResult(
+            album = null,
+            changeId = changeId,
+            removedCount = members.size,
+            undoAvailable = true
+        )
+    }
+
+    suspend fun addPhotosToVirtualAlbum(
+        albumId: String,
+        photosToAdd: List<PhotoItem>,
+        isManualOverride: Boolean = true,
+        photosByRef: Map<String, PhotoItem> = photosToAdd.associateBy { it.stableRef },
+        opaqueIdMapper: (String) -> String = { it }
+    ): AlbumMutationResult = db.withTransaction {
+        val existing = dao.getVirtualAlbum(albumId) ?: throw IllegalArgumentException("Unknown albumId: $albumId")
+        val currentMembers = dao.listVirtualAlbumPhotos(albumId)
+        val currentRefs = currentMembers.map { it.stableRef }.toSet()
+        val maxOrder = currentMembers.maxOfOrNull { it.sortOrder } ?: -1
+        val now = clock()
+        val newlyAdded = mutableListOf<VirtualAlbumPhotoEntity>()
+        var skipped = 0
+        var nextOrder = maxOrder + 1
+        for (p in photosToAdd.distinctBy { it.stableRef }) {
+            if (p.stableRef in currentRefs) {
+                skipped++
+            } else {
+                newlyAdded.add(
+                    VirtualAlbumPhotoEntity(
+                        albumId = albumId,
+                        stableRef = p.stableRef,
+                        addedAtEpochMs = now,
+                        sortOrder = nextOrder++,
+                        versionAtAdd = p.versionFingerprint,
+                        isManualOverride = isManualOverride
+                    )
+                )
+            }
+        }
+        val updated = if (newlyAdded.isNotEmpty()) {
+            dao.upsertVirtualAlbumPhotos(newlyAdded)
+            existing.copy(
+                coverPhotoRef = existing.coverPhotoRef ?: newlyAdded.first().stableRef,
+                updatedAtEpochMs = now,
+                revision = existing.revision + 1
+            ).also { dao.upsertVirtualAlbum(it) }
+        } else {
+            existing
+        }
+        val changeId = UUID.randomUUID().toString()
+        val undoJson = if (newlyAdded.isNotEmpty()) {
+            buildJsonObject {
+                put("op", "REMOVE_ADDED_REFS")
+                put("albumId", albumId)
+                put("refs", JsonArray(newlyAdded.map { JsonPrimitive(it.stableRef) }))
+            }.toString()
+        } else {
+            null
+        }
+        dao.upsertAlbumChangeLog(
+            AlbumChangeLogEntity(
+                changeId = changeId,
+                albumId = albumId,
+                albumNameSnapshot = updated.name,
+                actionType = "ADD_PHOTOS",
+                summary = "Added ${newlyAdded.size} photo ref(s) to '${updated.name}' (skipped $skipped duplicate)",
+                undoPayloadJson = undoJson,
+                undone = false,
+                createdAtEpochMs = now
+            )
+        )
+        val allMembers = dao.listVirtualAlbumPhotos(albumId)
+        val mergedPhotos = photosByRef + photosToAdd.associateBy { it.stableRef }
+        AlbumMutationResult(
+            album = toVirtualAlbumDomain(updated, allMembers, mergedPhotos, opaqueIdMapper),
+            changeId = changeId,
+            addedCount = newlyAdded.size,
+            skippedCount = skipped,
+            undoAvailable = undoJson != null
+        )
+    }
+
+    suspend fun removePhotosFromVirtualAlbum(
+        albumId: String,
+        refsToRemove: List<String>,
+        photosByRef: Map<String, PhotoItem> = emptyMap(),
+        opaqueIdMapper: (String) -> String = { it }
+    ): AlbumMutationResult = db.withTransaction {
+        val existing = dao.getVirtualAlbum(albumId) ?: throw IllegalArgumentException("Unknown albumId: $albumId")
+        val currentMembers = dao.listVirtualAlbumPhotos(albumId)
+        val removeSet = refsToRemove.distinct().toSet()
+        val actuallyRemoved = currentMembers.filter { it.stableRef in removeSet }
+        val skipped = (removeSet.size - actuallyRemoved.size).coerceAtLeast(0)
+        val now = clock()
+        val updated = if (actuallyRemoved.isNotEmpty()) {
+            dao.deleteVirtualAlbumPhotos(albumId, actuallyRemoved.map { it.stableRef })
+            val remaining = dao.listVirtualAlbumPhotos(albumId)
+            val newCover = if (existing.coverPhotoRef in removeSet) remaining.firstOrNull()?.stableRef else existing.coverPhotoRef
+            existing.copy(
+                coverPhotoRef = newCover,
+                updatedAtEpochMs = now,
+                revision = existing.revision + 1
+            ).also { dao.upsertVirtualAlbum(it) }
+        } else {
+            existing
+        }
+        val changeId = UUID.randomUUID().toString()
+        val undoJson = if (actuallyRemoved.isNotEmpty()) {
+            buildJsonObject {
+                put("op", "RESTORE_REMOVED_REFS")
+                put("albumId", albumId)
+                put("members", buildJsonArray {
+                    actuallyRemoved.forEach { m ->
+                        add(buildJsonObject {
+                            put("ref", m.stableRef)
+                            put("ver", m.versionAtAdd)
+                            put("order", m.sortOrder)
+                            put("manual", m.isManualOverride)
+                        })
+                    }
+                })
+            }.toString()
+        } else {
+            null
+        }
+        dao.upsertAlbumChangeLog(
+            AlbumChangeLogEntity(
+                changeId = changeId,
+                albumId = albumId,
+                albumNameSnapshot = updated.name,
+                actionType = "REMOVE_PHOTOS",
+                summary = "Removed ${actuallyRemoved.size} photo ref(s) from '${updated.name}' (original files untouched)",
+                undoPayloadJson = undoJson,
+                undone = false,
+                createdAtEpochMs = now
+            )
+        )
+        val remainingMembers = dao.listVirtualAlbumPhotos(albumId)
+        AlbumMutationResult(
+            album = toVirtualAlbumDomain(updated, remainingMembers, photosByRef, opaqueIdMapper),
+            changeId = changeId,
+            removedCount = actuallyRemoved.size,
+            skippedCount = skipped,
+            undoAvailable = undoJson != null
+        )
+    }
+
+    suspend fun undoAlbumChange(
+        changeId: String,
+        photosByRef: Map<String, PhotoItem> = emptyMap(),
+        opaqueIdMapper: (String) -> String = { it }
+    ): AlbumMutationResult = db.withTransaction {
+        val log = dao.getAlbumChangeLog(changeId) ?: throw IllegalArgumentException("Unknown changeId: $changeId")
+        if (log.undone) throw IllegalStateException("Change '$changeId' has already been undone.")
+        val payloadRaw = log.undoPayloadJson?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Change '$changeId' does not support undo.")
+        val payload = json.parseToJsonElement(payloadRaw).jsonObject
+        val op = payload["op"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val now = clock()
+        var restoredAlbum: VirtualAlbum? = null
+
+        when (op) {
+            "DELETE_CREATED" -> {
+                val aid = payload["albumId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                dao.deleteAllPhotosForAlbum(aid)
+                dao.deleteVirtualAlbum(aid)
+            }
+            "RESTORE_META" -> {
+                val aid = payload["albumId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val cur = dao.getVirtualAlbum(aid) ?: throw IllegalStateException("Album '$aid' no longer exists.")
+                val reverted = cur.copy(
+                    name = payload["prevName"]?.jsonPrimitive?.contentOrNull ?: cur.name,
+                    description = payload["prevDescription"]?.jsonPrimitive?.contentOrNull ?: cur.description,
+                    themeTag = payload["prevThemeTag"]?.jsonPrimitive?.contentOrNull ?: cur.themeTag,
+                    updatedAtEpochMs = now,
+                    revision = cur.revision + 1
+                )
+                dao.upsertVirtualAlbum(reverted)
+                restoredAlbum = toVirtualAlbumDomain(reverted, dao.listVirtualAlbumPhotos(aid), photosByRef, opaqueIdMapper)
+            }
+            "RESTORE_DELETED" -> {
+                val aid = payload["albumId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val recreated = VirtualAlbumEntity(
+                    albumId = aid,
+                    name = payload["name"]?.jsonPrimitive?.contentOrNull ?: log.albumNameSnapshot,
+                    description = payload["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    themeTag = payload["themeTag"]?.jsonPrimitive?.contentOrNull ?: VirtualAlbumTheme.CUSTOM.id,
+                    coverPhotoRef = payload["coverPhotoRef"]?.jsonPrimitive?.contentOrNull,
+                    createdAtEpochMs = payload["createdAtEpochMs"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: now,
+                    updatedAtEpochMs = now,
+                    revision = (payload["revision"]?.jsonPrimitive?.intOrNull ?: 1) + 1
+                )
+                dao.upsertVirtualAlbum(recreated)
+                val restoredMembers = payload["members"]?.jsonArray?.mapNotNull { elem ->
+                    val o = elem.jsonObject
+                    val ref = o["ref"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    VirtualAlbumPhotoEntity(
+                        albumId = aid,
+                        stableRef = ref,
+                        addedAtEpochMs = now,
+                        sortOrder = o["order"]?.jsonPrimitive?.intOrNull ?: 0,
+                        versionAtAdd = o["ver"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        isManualOverride = o["manual"]?.jsonPrimitive?.booleanOrNull ?: true
+                    )
+                }.orEmpty()
+                if (restoredMembers.isNotEmpty()) dao.upsertVirtualAlbumPhotos(restoredMembers)
+                restoredAlbum = toVirtualAlbumDomain(recreated, restoredMembers, photosByRef, opaqueIdMapper)
+            }
+            "REMOVE_ADDED_REFS" -> {
+                val aid = payload["albumId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val refs = payload["refs"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                if (refs.isNotEmpty()) dao.deleteVirtualAlbumPhotos(aid, refs)
+                dao.getVirtualAlbum(aid)?.let { cur ->
+                    val rem = dao.listVirtualAlbumPhotos(aid)
+                    val updated = cur.copy(
+                        coverPhotoRef = if (cur.coverPhotoRef in refs) rem.firstOrNull()?.stableRef else cur.coverPhotoRef,
+                        updatedAtEpochMs = now,
+                        revision = cur.revision + 1
+                    )
+                    dao.upsertVirtualAlbum(updated)
+                    restoredAlbum = toVirtualAlbumDomain(updated, rem, photosByRef, opaqueIdMapper)
+                }
+            }
+            "RESTORE_REMOVED_REFS" -> {
+                val aid = payload["albumId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val cur = dao.getVirtualAlbum(aid) ?: throw IllegalStateException("Album '$aid' no longer exists.")
+                val restoredMembers = payload["members"]?.jsonArray?.mapNotNull { elem ->
+                    val o = elem.jsonObject
+                    val ref = o["ref"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    VirtualAlbumPhotoEntity(
+                        albumId = aid,
+                        stableRef = ref,
+                        addedAtEpochMs = now,
+                        sortOrder = o["order"]?.jsonPrimitive?.intOrNull ?: 0,
+                        versionAtAdd = o["ver"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        isManualOverride = o["manual"]?.jsonPrimitive?.booleanOrNull ?: true
+                    )
+                }.orEmpty()
+                if (restoredMembers.isNotEmpty()) dao.upsertVirtualAlbumPhotos(restoredMembers)
+                val updated = cur.copy(
+                    coverPhotoRef = cur.coverPhotoRef ?: restoredMembers.firstOrNull()?.stableRef,
+                    updatedAtEpochMs = now,
+                    revision = cur.revision + 1
+                )
+                dao.upsertVirtualAlbum(updated)
+                restoredAlbum = toVirtualAlbumDomain(updated, dao.listVirtualAlbumPhotos(aid), photosByRef, opaqueIdMapper)
+            }
+            else -> throw IllegalStateException("Unsupported undo op: $op")
+        }
+
+        dao.markAlbumChangeUndone(changeId)
+        val undoLogId = UUID.randomUUID().toString()
+        dao.upsertAlbumChangeLog(
+            AlbumChangeLogEntity(
+                changeId = undoLogId,
+                albumId = log.albumId,
+                albumNameSnapshot = restoredAlbum?.name ?: log.albumNameSnapshot,
+                actionType = "UNDO",
+                summary = "Undid ${log.actionType} on '${log.albumNameSnapshot}'",
+                undoPayloadJson = null,
+                undone = false,
+                createdAtEpochMs = now
+            )
+        )
+        AlbumMutationResult(
+            album = restoredAlbum,
+            changeId = undoLogId,
+            undoAvailable = false
+        )
+    }
+
+    private fun toVirtualAlbumDomain(
+        entity: VirtualAlbumEntity,
+        members: List<VirtualAlbumPhotoEntity>,
+        photosByRef: Map<String, PhotoItem>,
+        opaqueIdMapper: (String) -> String
+    ): VirtualAlbum {
+        val livePhotos = mutableListOf<PhotoItem>()
+        var missing = 0
+        for (m in members) {
+            val p = photosByRef[m.stableRef]
+            if (p != null) livePhotos.add(p) else missing++
+        }
+        val cover = entity.coverPhotoRef?.let { photosByRef[it] } ?: livePhotos.firstOrNull()
+        return VirtualAlbum(
+            albumId = entity.albumId,
+            name = entity.name,
+            description = entity.description,
+            theme = VirtualAlbumTheme.fromId(entity.themeTag),
+            coverPhoto = cover,
+            coverOpaquePhotoId = cover?.let { opaqueIdMapper(it.stableRef) },
+            photoCount = livePhotos.size,
+            missingPhotoCount = missing,
+            revision = entity.revision,
+            createdAtEpochMs = entity.createdAtEpochMs,
+            updatedAtEpochMs = entity.updatedAtEpochMs,
+            photos = livePhotos
+        )
+    }
 
     /**
      * Atomically commits a completed multi-photo analysis into its bound AAP task (when present and authorized).
@@ -1512,7 +2189,8 @@ class GalleryAnalysisRepository(
                     due = obj["due"]?.jsonPrimitive?.contentOrNull,
                     sourcePhotoIndex = obj["sourcePhotoIndex"]?.jsonPrimitive?.intOrNull,
                     sourceOpaqueId = obj["sourceOpaqueId"]?.jsonPrimitive?.contentOrNull,
-                    conflict = obj["conflict"]?.jsonPrimitive?.booleanOrNull ?: false
+                    conflict = obj["conflict"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    itemId = obj["itemId"]?.jsonPrimitive?.contentOrNull
                 )
             }
         }.getOrDefault(emptyList())

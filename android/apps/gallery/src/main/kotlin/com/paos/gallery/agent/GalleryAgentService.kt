@@ -14,7 +14,9 @@ import com.paos.gallery.model.SearchNoMatchReason
 import com.paos.gallery.model.SemanticIndexJobState
 import com.paos.gallery.model.SemanticModelStatus
 import com.paos.gallery.model.SmartPhotoCategory
+import com.paos.gallery.model.VirtualAlbumTheme
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
 import com.paos.protocol.AapDispatcher
 import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapException
@@ -127,6 +129,8 @@ object GalleryToolsFactory {
                     "multiPhotoUnderstanding" to flag,
                     "maxPhotosPerTask" to int,
                     "crossAppAuthorizedWrites" to flag,
+                    "virtualAlbums" to flag,
+                    "albumManagementUndo" to flag,
                     "localAnalysisSearch" to flag,
                     "localSemanticSearch" to flag,
                     "smartCategorization" to flag,
@@ -317,7 +321,8 @@ object GalleryToolsFactory {
                                 optional = GalleryVisionProtocol.allowedFieldKeys.drop(1).associateWith { text } + mapOf(
                                     "sourcePhotoIndex" to int,
                                     "sourceOpaqueId" to opaquePhotoIdField,
-                                    "conflict" to flag
+                                    "conflict" to flag,
+                                    "itemId" to text
                                 )
                             )
                         )
@@ -455,6 +460,155 @@ object GalleryToolsFactory {
             permission = "gallery.vision"
         )
 
+        val listAlbums = tool(
+            name = "list_albums",
+            description = "查询智能相册中的自定义虚拟相册列表（封面不透明 ID、照片数量、主题、修订版本及近期操作记录）；传入 albumId 可查询指定虚拟相册的成员不透明照片 ID。纯本地只读元数据，不暴露路径或 URI。/ List custom virtual albums (counts, theme, revision, recent change logs), or pass albumId to inspect member opaque photo IDs. Local read-only metadata only.",
+            output = schema(
+                required = mapOf(
+                    "albumCount" to int,
+                    "albums" to field("array") {
+                        put(
+                            "items",
+                            schema(
+                                required = mapOf(
+                                    "albumId" to text,
+                                    "name" to text,
+                                    "description" to text,
+                                    "theme" to choices(VirtualAlbumTheme.entries.map { it.id }),
+                                    "photoCount" to int,
+                                    "missingPhotoCount" to int,
+                                    "revision" to int
+                                ),
+                                optional = mapOf(
+                                    "coverOpaquePhotoId" to opaquePhotoIdField,
+                                    "memberOpaquePhotoIds" to stringArray
+                                )
+                            )
+                        )
+                    },
+                    "recentChanges" to field("array") {
+                        put(
+                            "items",
+                            schema(
+                                required = mapOf(
+                                    "changeId" to text,
+                                    "albumId" to text,
+                                    "albumName" to text,
+                                    "actionType" to text,
+                                    "summary" to text,
+                                    "undoAvailable" to flag,
+                                    "undone" to flag
+                                )
+                            )
+                        )
+                    }
+                )
+            ),
+            input = schema(
+                optional = mapOf(
+                    "albumId" to field("string") { put("minLength", 1); put("maxLength", 64) },
+                    "limit" to field("integer") { put("minimum", 1); put("maximum", 200) }
+                )
+            )
+        )
+
+        val manageAlbum = tool(
+            name = "manage_album",
+            description = "创建、重命名/更新或删除本地自定义虚拟相册（仅管理照片引用，绝不移动、复制、修改或删除原始照片文件）。需 gallery.album 权限与用户明确审批，支持幂等与可撤销操作记录。/ Create, rename/update, or delete a local virtual album (references only; NEVER moves, copies, modifies, or deletes original files). Requires gallery.album permission and explicit approval.",
+            output = schema(
+                required = mapOf(
+                    "action" to choices(listOf("CREATE", "UPDATE", "DELETE")),
+                    "albumId" to text,
+                    "name" to text,
+                    "photoCount" to int,
+                    "revision" to int,
+                    "changeId" to text,
+                    "undoAvailable" to flag
+                ),
+                optional = mapOf(
+                    "addedCount" to int,
+                    "removedCount" to int,
+                    "skippedCount" to int
+                )
+            ),
+            input = schema(
+                required = mapOf(
+                    "action" to choices(listOf("CREATE", "UPDATE", "DELETE"))
+                ),
+                optional = mapOf(
+                    "albumId" to field("string") { put("minLength", 1); put("maxLength", 64) },
+                    "name" to field("string") { put("minLength", 1); put("maxLength", 80) },
+                    "description" to field("string") { put("minLength", 0); put("maxLength", 300) },
+                    "theme" to choices(VirtualAlbumTheme.entries.map { it.id }),
+                    "expectedRevision" to field("integer") { put("minimum", 1) },
+                    "opaquePhotoIds" to field("array") {
+                        put("items", opaquePhotoIdField)
+                        put("minItems", 0)
+                        put("maxItems", 200)
+                    }
+                )
+            ),
+            write = true,
+            permission = "gallery.album"
+        )
+
+        val updateAlbumPhotos = tool(
+            name = "update_album_photos",
+            description = "向指定虚拟相册批量添加或移除照片引用（同一张照片可加入多个虚拟相册，绝不触碰原始照片文件）。需 gallery.album 权限与用户审批，支持幂等与撤销。/ Batch ADD or REMOVE opaque photo references in a custom virtual album (reference-only; zero file edits/deletes). Requires gallery.album permission.",
+            output = schema(
+                required = mapOf(
+                    "albumId" to text,
+                    "name" to text,
+                    "operation" to choices(listOf("ADD", "REMOVE")),
+                    "addedCount" to int,
+                    "removedCount" to int,
+                    "skippedCount" to int,
+                    "photoCount" to int,
+                    "revision" to int,
+                    "changeId" to text,
+                    "undoAvailable" to flag
+                )
+            ),
+            input = schema(
+                required = mapOf(
+                    "albumId" to field("string") { put("minLength", 1); put("maxLength", 64) },
+                    "operation" to choices(listOf("ADD", "REMOVE")),
+                    "opaquePhotoIds" to field("array") {
+                        put("items", opaquePhotoIdField)
+                        put("minItems", 1)
+                        put("maxItems", 200)
+                    }
+                )
+            ),
+            write = true,
+            permission = "gallery.album"
+        )
+
+        val undoAlbumChange = tool(
+            name = "undo_album_change",
+            description = "撤销指定 changeId 的虚拟相册管理变更（如误删相册、重命名或批量增删照片引用），原始照片不受影响。/ Undo a previous virtual album change by changeId (reference-only).",
+            output = schema(
+                required = mapOf(
+                    "undoneChangeId" to text,
+                    "newChangeId" to text,
+                    "restoredAlbumExists" to flag
+                ),
+                optional = mapOf(
+                    "albumId" to text,
+                    "name" to text,
+                    "photoCount" to int,
+                    "revision" to int
+                )
+            ),
+            input = schema(
+                required = mapOf(
+                    "changeId" to field("string") { put("minLength", 1); put("maxLength", 64) }
+                )
+            ),
+            write = true,
+            permission = "gallery.album"
+        )
+
         return AgentAppRegistry.builder("paos.gallery", "PAOS AI Gallery", BuildConfig.VERSION_NAME)
             .registerTool(capabilities) {
                 ToolExecutionOutcome(
@@ -465,6 +619,8 @@ object GalleryToolsFactory {
                         put("multiPhotoUnderstanding", true)
                         put("maxPhotosPerTask", GalleryTasks.MAX_PHOTOS_PER_TASK)
                         put("crossAppAuthorizedWrites", true)
+                        put("virtualAlbums", true)
+                        put("albumManagementUndo", true)
                         put("localAnalysisSearch", true)
                         put("localSemanticSearch", true)
                         put("smartCategorization", true)
@@ -729,6 +885,145 @@ object GalleryToolsFactory {
                 ToolExecutionOutcome(tasks.visionResult(taskId, ctx.caller.callerId))
             }
             .registerTool(cancelTask) { ctx -> tasks.write(ctx, instance) }
+            .registerTool(listAlbums) { ctx ->
+                val albumId = ctx.arguments["albumId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val limit = ctx.arguments["limit"]?.let { AapJsonNumbers.requireStrictInt(it, "limit") } ?: 100
+                val report = app.galleryController.listVirtualAlbumsForAap(albumId = albumId, memberLimit = limit.coerceIn(1, 200))
+                    .getOrElse { err -> throw AapException(AapErrorType.APP_UNAVAILABLE, err.message ?: "Virtual albums unavailable.") }
+                ToolExecutionOutcome(
+                    buildJsonObject {
+                        put("albumCount", report.albums.size)
+                        put("albums", buildJsonArray {
+                            report.albums.forEach { a ->
+                                add(buildJsonObject {
+                                    put("albumId", a.albumId)
+                                    put("name", a.name)
+                                    put("description", a.description)
+                                    put("theme", a.theme.id)
+                                    put("photoCount", a.photoCount)
+                                    put("missingPhotoCount", a.missingPhotoCount)
+                                    put("revision", a.revision)
+                                    a.coverOpaquePhotoId?.let { put("coverOpaquePhotoId", it) }
+                                    if (albumId != null) {
+                                        put("memberOpaquePhotoIds", JsonArray(
+                                            a.photos.take(limit.coerceIn(1, 200))
+                                                .map { p -> JsonPrimitive(app.opaquePhotoTokenMapper.toOpaqueId(p.stableRef)) }
+                                        ))
+                                    }
+                                })
+                            }
+                        })
+                        put("recentChanges", buildJsonArray {
+                            report.recentChanges.forEach { c ->
+                                add(buildJsonObject {
+                                    put("changeId", c.changeId)
+                                    put("albumId", c.albumId)
+                                    put("albumName", c.albumNameSnapshot)
+                                    put("actionType", c.actionType)
+                                    put("summary", c.summary)
+                                    put("undoAvailable", c.undoAvailable)
+                                    put("undone", c.undone)
+                                })
+                            }
+                        })
+                    }
+                )
+            }
+            .registerTool(manageAlbum) { ctx ->
+                tasks.executeIdempotentWrite(ctx) {
+                    val action = ctx.arguments.getValue("action").jsonPrimitive.content
+                    val albumId = ctx.arguments["albumId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    val name = ctx.arguments["name"]?.jsonPrimitive?.contentOrNull?.trim()
+                    val description = ctx.arguments["description"]?.jsonPrimitive?.contentOrNull
+                    val theme = ctx.arguments["theme"]?.jsonPrimitive?.contentOrNull?.let { VirtualAlbumTheme.fromId(it) }
+                    val expectedRevision = ctx.arguments["expectedRevision"]?.let { AapJsonNumbers.requireStrictInt(it, "expectedRevision") }
+                    val opaqueIds = ctx.arguments["opaquePhotoIds"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                        ?.filter { it.isNotEmpty() }.orEmpty()
+
+                    val res = app.galleryController.manageVirtualAlbumForAap(
+                        action = action,
+                        albumId = albumId,
+                        name = name,
+                        description = description,
+                        theme = theme,
+                        expectedRevision = expectedRevision,
+                        initialOpaquePhotoIds = opaqueIds
+                    ).getOrElse { err ->
+                        val type = when (err) {
+                            is IllegalArgumentException -> AapErrorType.INVALID_ARGUMENTS
+                            is IllegalStateException -> AapErrorType.BUSINESS_REJECTED
+                            else -> AapErrorType.APP_UNAVAILABLE
+                        }
+                        throw AapException(type, err.message ?: "Album operation failed.")
+                    }
+                    buildJsonObject {
+                        put("action", action)
+                        put("albumId", res.album?.albumId ?: albumId.orEmpty())
+                        put("name", res.album?.name ?: name.orEmpty())
+                        put("photoCount", res.album?.photoCount ?: 0)
+                        put("revision", res.album?.revision ?: 0)
+                        put("changeId", res.changeId)
+                        put("undoAvailable", res.undoAvailable)
+                        put("addedCount", res.addedCount)
+                        put("removedCount", res.removedCount)
+                        put("skippedCount", res.skippedCount)
+                    }
+                }
+            }
+            .registerTool(updateAlbumPhotos) { ctx ->
+                tasks.executeIdempotentWrite(ctx) {
+                    val albumId = ctx.arguments.getValue("albumId").jsonPrimitive.content.trim()
+                    val operation = ctx.arguments.getValue("operation").jsonPrimitive.content.trim()
+                    val opaqueIds = ctx.arguments.getValue("opaquePhotoIds").jsonArray
+                        .mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                        .filter { it.isNotEmpty() }
+                    val res = app.galleryController.updateVirtualAlbumPhotosForAap(
+                        albumId = albumId,
+                        operation = operation,
+                        opaquePhotoIds = opaqueIds
+                    ).getOrElse { err ->
+                        val type = if (err is IllegalArgumentException) AapErrorType.INVALID_ARGUMENTS else AapErrorType.APP_UNAVAILABLE
+                        throw AapException(type, err.message ?: "Album photo update failed.")
+                    }
+                    val a = requireNotNull(res.album)
+                    buildJsonObject {
+                        put("albumId", a.albumId)
+                        put("name", a.name)
+                        put("operation", operation)
+                        put("addedCount", res.addedCount)
+                        put("removedCount", res.removedCount)
+                        put("skippedCount", res.skippedCount)
+                        put("photoCount", a.photoCount)
+                        put("revision", a.revision)
+                        put("changeId", res.changeId)
+                        put("undoAvailable", res.undoAvailable)
+                    }
+                }
+            }
+            .registerTool(undoAlbumChange) { ctx ->
+                tasks.executeIdempotentWrite(ctx) {
+                    val changeId = ctx.arguments.getValue("changeId").jsonPrimitive.content.trim()
+                    val res = app.galleryController.undoAlbumChangeForAap(changeId).getOrElse { err ->
+                        val type = when (err) {
+                            is IllegalArgumentException -> AapErrorType.INVALID_ARGUMENTS
+                            is IllegalStateException -> AapErrorType.BUSINESS_REJECTED
+                            else -> AapErrorType.APP_UNAVAILABLE
+                        }
+                        throw AapException(type, err.message ?: "Undo failed.")
+                    }
+                    buildJsonObject {
+                        put("undoneChangeId", changeId)
+                        put("newChangeId", res.changeId)
+                        put("restoredAlbumExists", res.album != null)
+                        res.album?.let { a ->
+                            put("albumId", a.albumId)
+                            put("name", a.name)
+                            put("photoCount", a.photoCount)
+                            put("revision", a.revision)
+                        }
+                    }
+                }
+            }
             .build()
             .toDispatcher()
     }

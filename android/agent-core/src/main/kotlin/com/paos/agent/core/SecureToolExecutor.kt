@@ -210,7 +210,9 @@ data class SecureToolExecutionRequest(
     val onStateChanged: ((SecureExecutionPhase, String) -> Unit)? = null,
     /** Phase 3.9.1 P1-01 & P1-05: Optional autonomous task operation-ledger & logical idempotency binding. */
     val autonomousContext: AutonomousOperationContext? = null,
-    val requireExplicitApproval: Boolean = false
+    val requireExplicitApproval: Boolean = false,
+    /** Gallery 0.5 Section 2: Optional live pre-dispatch guard invoked BOTH before approval AND immediately after approval before IPC dispatch. */
+    val preDispatchGuard: (suspend () -> String?)? = null
 ) {
     companion object {
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 60_000L
@@ -275,6 +277,8 @@ class SecureToolExecutor(
     private val remoteOperationLedger: RemoteOperationLedger = InMemoryRemoteOperationLedger(),
     @Volatile var autonomousOperationLedger: AutonomousOperationLedger? = null
 ) {
+    val liveToolExecutor: AgentToolExecutor get() = toolExecutor
+
     private val writeMutex = Mutex()
 
     private val _unresolvedWrite = MutableStateFlow<PendingWriteRetry?>(null)
@@ -734,6 +738,18 @@ class SecureToolExecutor(
         val serverIdempotencyKey = buildNamespacedIdempotencyKey(request, liveToolBeforeApproval.trustRef, canonicalArgsHash)
         val liveDefHash = computeToolDefinitionHash(liveToolBeforeApproval)
 
+        // Gallery 0.5 Section 2: Live pre-approval vision source/version verification before prompting user!
+        request.preDispatchGuard?.invoke()?.let { guardReason ->
+            return blockedOutcome(
+                blockedStatus = "VISION_SOURCE_INVALIDATED",
+                status = ToolExecutionStatus.DENIED_PERMISSION,
+                errorType = "VISION_SOURCE_INVALIDATED",
+                message = guardReason,
+                effectiveTool = liveToolBeforeApproval,
+                idempotencyKey = serverIdempotencyKey
+            )
+        }
+
         // Check BOTH in-memory unresolved write AND durable journal!
         val existingInMemory = _unresolvedWrite.value
         val existingSummary = existingInMemory?.toPersistedSummary()
@@ -1135,6 +1151,20 @@ class SecureToolExecutor(
                     status = ToolExecutionStatus.FAILED,
                     errorType = "APP_INSTANCE_CHANGED",
                     message = "Target app '${liveToolAfterApproval.trustRef.appName}' instance generation changed during user approval; write was NOT executed.",
+                    effectiveTool = liveToolAfterApproval,
+                    idempotencyKey = serverIdempotencyKey,
+                    approvalDurationMs = approvalDurationMs
+                )
+            }
+
+            // Gallery 0.5 Section 2: Re-verify live vision source, revocation, expiry & version AFTER user approval,
+            // immediately BEFORE dispatching the business write!
+            request.preDispatchGuard?.invoke()?.let { guardReason ->
+                return blockedOutcome(
+                    blockedStatus = "VISION_SOURCE_INVALIDATED",
+                    status = ToolExecutionStatus.DENIED_PERMISSION,
+                    errorType = "VISION_SOURCE_INVALIDATED",
+                    message = guardReason,
                     effectiveTool = liveToolAfterApproval,
                     idempotencyKey = serverIdempotencyKey,
                     approvalDurationMs = approvalDurationMs

@@ -66,6 +66,7 @@ import com.paos.gallery.R
 import com.paos.gallery.media.PhotoSourceRepository
 import com.paos.gallery.model.GalleryModelConfig
 import com.paos.gallery.model.GalleryVisionGoal
+import com.paos.gallery.model.MultiPhotoConfirmMode
 import com.paos.gallery.model.MultiPhotoItemState
 import com.paos.gallery.model.MultiPhotoItemStatus
 import com.paos.gallery.model.MultiPhotoSessionState
@@ -81,7 +82,7 @@ fun MultiPhotoVisionScreen(
     onRemoveItem: (String) -> Unit,
     onGoalChange: (GalleryVisionGoal) -> Unit,
     onQuestionChange: (String) -> Unit,
-    onRequestConfirmUpload: () -> Unit,
+    onRequestConfirmUpload: (mode: MultiPhotoConfirmMode, reanalyzeSingleRef: String?) -> Unit,
     onDismissConfirmUpload: () -> Unit,
     onConfirmRun: (retryFailedOnly: Boolean, reanalyzeSingleRef: String?) -> Unit,
     onCancelRun: () -> Unit,
@@ -182,7 +183,7 @@ fun MultiPhotoVisionScreen(
                     onMoveDown = { onMoveItem(index, index + 1) },
                     onRemove = { onRemoveItem(item.photo.stableRef) },
                     onOpen = { onOpenPhotoByOpaqueId(item.opaquePhotoId) },
-                    onReanalyzeSingle = { onConfirmRun(false, item.photo.stableRef) }
+                    onReanalyzeSingle = { onRequestConfirmUpload(MultiPhotoConfirmMode.REANALYZE_SINGLE, item.photo.stableRef) }
                 )
             }
 
@@ -251,7 +252,7 @@ fun MultiPhotoVisionScreen(
                 ) {
                     if (session.canRetryFailedOnly) {
                         Button(
-                            onClick = { onConfirmRun(true, null) },
+                            onClick = { onRequestConfirmUpload(MultiPhotoConfirmMode.RETRY_FAILED_ONLY, null) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("btn_multi_retry_failed")
@@ -262,7 +263,7 @@ fun MultiPhotoVisionScreen(
                         }
                     } else {
                         Button(
-                            onClick = onRequestConfirmUpload,
+                            onClick = { onRequestConfirmUpload(MultiPhotoConfirmMode.FULL_RUN, null) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("btn_multi_analyze")
@@ -439,16 +440,25 @@ fun MultiPhotoVisionScreen(
                 }
             )
         } else {
+            val uploadCount = session.pendingUploadCount.coerceAtLeast(1)
             val estKb = (session.estimatedUploadBytes / 1024L).coerceAtLeast(1L)
+            val confirmTitle = when (session.pendingConfirmMode) {
+                MultiPhotoConfirmMode.RETRY_FAILED_ONLY ->
+                    stringResource(R.string.multi_vision_confirm_retry_title, uploadCount)
+                MultiPhotoConfirmMode.REANALYZE_SINGLE ->
+                    stringResource(R.string.multi_vision_confirm_reanalyze_title)
+                MultiPhotoConfirmMode.FULL_RUN ->
+                    stringResource(R.string.multi_vision_confirm_title, uploadCount)
+            }
             AlertDialog(
                 onDismissRequest = onDismissConfirmUpload,
-                title = { Text(stringResource(R.string.multi_vision_confirm_title, session.items.size)) },
+                title = { Text(confirmTitle) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = stringResource(
                                 R.string.multi_vision_confirm_body,
-                                session.items.size,
+                                uploadCount,
                                 estKb,
                                 modelConfig.modelName,
                                 modelConfig.baseUrl
@@ -466,7 +476,13 @@ fun MultiPhotoVisionScreen(
                 },
                 confirmButton = {
                     Button(
-                        onClick = { onConfirmRun(false, null) },
+                        onClick = {
+                            when (session.pendingConfirmMode) {
+                                MultiPhotoConfirmMode.RETRY_FAILED_ONLY -> onConfirmRun(true, null)
+                                MultiPhotoConfirmMode.REANALYZE_SINGLE -> onConfirmRun(false, session.pendingReanalyzeRef)
+                                MultiPhotoConfirmMode.FULL_RUN -> onConfirmRun(false, null)
+                            }
+                        },
                         modifier = Modifier.testTag("btn_multi_confirm_upload")
                     ) {
                         Text(stringResource(R.string.confirm_upload_btn_confirm))

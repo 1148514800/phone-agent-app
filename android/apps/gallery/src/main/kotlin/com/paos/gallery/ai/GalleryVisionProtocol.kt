@@ -112,7 +112,7 @@ data class ParsedGalleryVisionOutput(
  */
 object GalleryVisionProtocol {
     val allowedFieldKeys = listOf("item", "date", "time", "end", "location", "zone", "due")
-    val allowedMultiFieldKeys = allowedFieldKeys + listOf("sourcePhotoIndex", "sourceOpaqueId", "conflict")
+    val allowedMultiFieldKeys = allowedFieldKeys + listOf("sourcePhotoIndex", "sourceOpaqueId", "conflict", "itemId")
     private val requiredRootKeys = setOf("description", "scene", "objects", "ocrText", "tags", "uncertainty", "fields")
     private val multiAllowedRootKeys = requiredRootKeys + "conflicts"
 
@@ -339,8 +339,9 @@ Omit unknown optional keys inside each fields entry. Use [] for empty arrays. At
         val sourceByPage = orderedSources.associateBy { it.pageOrder }
         val validOpaques = orderedSources.map { it.opaquePhotoId }.toSet()
 
+        val resolvedRootSourceId = sourceIdOverride ?: UUID.randomUUID().toString()
         val sanitizedRows = buildJsonArray {
-            for (row in rows) {
+            rows.forEachIndexed { rowIdx, row ->
                 val data = row.jsonObject
                 require("item" in data && allowedMultiFieldKeys.containsAll(data.keys)) {
                     "Invalid multi-photo fields entry keys: ${data.keys}"
@@ -364,6 +365,10 @@ Omit unknown optional keys inside each fields entry. Use [] for empty arrays. At
                 }
                 val isConflict = data["conflict"]?.jsonPrimitive?.booleanOrNull ?: false
                 if (isConflict) ambiguous = true
+
+                // Gallery 0.5 Section 2: Emit deterministic privacy-safe explicit itemId per visual item!
+                val rawItemId = data["itemId"]?.let { it.checkedString(64, allowEmpty = false) }
+                val stableItemId = rawItemId ?: "vis_${resolvedOpaque ?: resolvedRootSourceId.take(12)}_p${validatedPageOrder ?: 0}_i$rowIdx"
 
                 val hasTimed = stringValues.keys.any { it == "time" || it == "end" }
                 val hasDateOrDue = stringValues.keys.any { it == "date" || it == "due" }
@@ -397,11 +402,13 @@ Omit unknown optional keys inside each fields entry. Use [] for empty arrays. At
                         due = stringValues["due"],
                         sourcePhotoIndex = validatedPageOrder,
                         sourceOpaqueId = resolvedOpaque,
-                        conflict = isConflict
+                        conflict = isConflict,
+                        itemId = stableItemId
                     )
                 )
                 add(buildJsonObject {
                     stringValues.forEach { (k, v) -> put(k, v) }
+                    put("itemId", stableItemId)
                     validatedPageOrder?.let { put("sourcePhotoIndex", it) }
                     resolvedOpaque?.let { put("sourceOpaqueId", it) }
                     if (isConflict) put("conflict", true)
@@ -419,7 +426,7 @@ Omit unknown optional keys inside each fields entry. Use [] for empty arrays. At
             fields = parsedFields,
             fieldsJsonArray = sanitizedRows,
             needsConfirmation = ambiguous,
-            sourceId = sourceIdOverride ?: UUID.randomUUID().toString(),
+            sourceId = resolvedRootSourceId,
             conflicts = conflicts,
             strategy = strategy,
             sources = orderedSources,
