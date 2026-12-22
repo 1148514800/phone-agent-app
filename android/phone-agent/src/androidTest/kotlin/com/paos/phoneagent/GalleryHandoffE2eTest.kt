@@ -84,6 +84,9 @@ class GalleryHandoffE2eTest {
                 "gallery.get_status",
                 "gallery.get_index_status",
                 "gallery.search_photos",
+                "gallery.get_categories",
+                "gallery.find_similar",
+                "gallery.get_duplicate_groups",
                 "gallery.prepare_vision",
                 "gallery.get_vision_result",
                 "gallery.cancel_task"
@@ -121,6 +124,9 @@ class GalleryHandoffE2eTest {
             )
             assertEquals(ToolExecutionStatus.SUCCESS, capRes.status)
             assertTrue(capRes.output?.get("readOnlyVisionOnly")?.jsonPrimitive?.boolean == true)
+            assertTrue(capRes.output?.get("smartCategorization")?.jsonPrimitive?.boolean == true)
+            assertTrue(capRes.output?.get("imageToImageSearch")?.jsonPrimitive?.boolean == true)
+            assertTrue(capRes.output?.get("duplicateDetection")?.jsonPrimitive?.boolean == true)
             assertFalse(capRes.output?.get("allowsPhotoModification")?.jsonPrimitive?.boolean == true)
             assertFalse(capRes.output?.get("allowsPhotoDeletion")?.jsonPrimitive?.boolean == true)
 
@@ -159,6 +165,32 @@ class GalleryHandoffE2eTest {
             assertEquals(ToolExecutionStatus.SUCCESS, searchRes.status)
             assertTrue(searchRes.output?.get("readOnlyVisionOnly")?.jsonPrimitive?.boolean == true)
             assertFalse("Search output must NEVER leak content:// URIs", searchRes.output.toString().contains("content://"))
+
+            // 1c. Real Binder IPC: gallery.get_categories & gallery.get_duplicate_groups (read-only, zero URI leak, zero auto-delete)
+            val catRes = baseExec.executeTool(
+                AgentToolCallRequest(
+                    trustRef = galleryTrust,
+                    aapToolName = "gallery.get_categories",
+                    arguments = buildJsonObject {},
+                    idempotencyKey = null
+                )
+            )
+            assertEquals(ToolExecutionStatus.SUCCESS, catRes.status)
+            assertTrue(catRes.output?.get("readOnlyVisionOnly")?.jsonPrimitive?.boolean == true)
+            assertFalse(catRes.output.toString().contains("content://"))
+
+            val dupRes = baseExec.executeTool(
+                AgentToolCallRequest(
+                    trustRef = galleryTrust,
+                    aapToolName = "gallery.get_duplicate_groups",
+                    arguments = buildJsonObject { put("includeSimilarGroups", true); put("limit", 10) },
+                    idempotencyKey = null
+                )
+            )
+            assertEquals(ToolExecutionStatus.SUCCESS, dupRes.status)
+            assertTrue(dupRes.output?.get("readOnlyVisionOnly")?.jsonPrimitive?.boolean == true)
+            assertFalse(dupRes.output?.get("allowsAutoDelete")?.jsonPrimitive?.boolean == true)
+            assertFalse(dupRes.output.toString().contains("content://"))
 
             // 2. Real Binder IPC: prepare_vision -> WAITING_HANDOFF -> encrypted Room checkpoint -> revoke -> blocked!
             var syntheticCompletedTaskId: String? = null

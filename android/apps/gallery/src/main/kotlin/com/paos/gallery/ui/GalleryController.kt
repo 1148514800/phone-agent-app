@@ -15,19 +15,33 @@ import com.paos.gallery.media.PhotoSourceRepository
 import com.paos.gallery.model.GalleryModelConfig
 import com.paos.gallery.model.GalleryModelCredentials
 import com.paos.gallery.model.GalleryVisionGoal
+import com.paos.gallery.model.OrganizeJobProgress
+import com.paos.gallery.model.OrganizeJobState
+import com.paos.gallery.model.ParsedTimeRange
 import com.paos.gallery.model.PhotoAccessCheckResult
 import com.paos.gallery.model.PhotoAccessLevel
 import com.paos.gallery.model.PhotoAnalysisRecord
+import com.paos.gallery.model.PhotoClusterGroup
 import com.paos.gallery.model.PhotoDateGroup
 import com.paos.gallery.model.PhotoItem
 import com.paos.gallery.model.PhotoLoadResult
+import com.paos.gallery.model.PhotoPageCursor
 import com.paos.gallery.model.PhotoSearchHit
 import com.paos.gallery.model.PhotoSearchResponse
-import com.paos.gallery.model.SearchExecutionMode
+import com.paos.gallery.model.PhotoVisualFeatureRecord
 import com.paos.gallery.model.SemanticIndexProgress
 import com.paos.gallery.model.SemanticModelInfo
+import com.paos.gallery.model.SimilarPhotoSearchResponse
+import com.paos.gallery.model.SmartCategorySummary
+import com.paos.gallery.model.SmartPhotoCategory
+import com.paos.gallery.organize.ImageSimilaritySearchEngine
+import com.paos.gallery.organize.PerceptualHashAndQuality
+import com.paos.gallery.organize.PhotoClusteringAndDuplicateEngine
+import com.paos.gallery.organize.SmartCategoryEngine
 import com.paos.gallery.semantic.HybridPhotoSearchEngine
 import com.paos.gallery.semantic.LocalSemanticEmbedder
+import com.paos.gallery.semantic.NaturalLanguageQueryParser
+import com.paos.gallery.semantic.OnnxSigLip2Embedder
 import com.paos.gallery.semantic.OpaquePhotoTokenMapper
 import com.paos.gallery.semantic.SemanticIndexEngine
 import com.paos.gallery.semantic.SemanticModelManager
@@ -37,12 +51,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CancellationException
@@ -56,6 +73,7 @@ data class GalleryUiState(
     val loadedPhotos: List<PhotoItem> = emptyList(),
     val totalAccessibleCount: Int = 0,
     val hasMorePages: Boolean = false,
+    val nextPageCursor: PhotoPageCursor? = null,
     val isLoadingNextPage: Boolean = false,
     val loadError: String? = null,
     val displayedPhotos: List<PhotoItem> = emptyList(),
@@ -68,7 +86,10 @@ data class GalleryUiState(
     val lastSearchResponse: PhotoSearchResponse? = null,
     val searchHitsByRef: Map<String, PhotoSearchHit> = emptyMap(),
     val isLoadingPhotos: Boolean = false,
+    // 0.2 Audit Fix #1: Store selectedPhotoItem directly so search hits, AAP targets, category photos,
+    // similar results, and cluster members open cleanly even when beyond page 1!
     val selectedPhotoRef: String? = null,
+    val selectedPhotoItem: PhotoItem? = null,
     val selectionMode: Boolean = false,
     val multiSelectedRefs: Set<String> = emptySet(),
     val pendingConfirmPhoto: PhotoItem? = null,
@@ -82,12 +103,32 @@ data class GalleryUiState(
     val unclaimedTask: GalleryVisionTaskEntity? = null,
     val semanticModelInfo: SemanticModelInfo = SemanticModelInfo(),
     val localSemanticIndexEnabled: Boolean = false,
-    val indexProgress: SemanticIndexProgress = SemanticIndexProgress()
+    val indexProgress: SemanticIndexProgress = SemanticIndexProgress(),
+    // Gallery 0.3 — Smart Categories, Image-to-Image Search, Similar Clustering & Cleanup
+    val categoriesByPhotoRef: Map<String, Set<SmartPhotoCategory>> = emptyMap(),
+    val categorySummaries: List<SmartCategorySummary> = emptyList(),
+    val uncategorizedCount: Int = 0,
+    val activeCategoryFilter: SmartPhotoCategory? = null,
+    val activeCategoryPhotos: List<PhotoItem> = emptyList(),
+    val showingUncategorized: Boolean = false,
+    val similarSearchResponse: SimilarPhotoSearchResponse? = null,
+    val isSearchingSimilar: Boolean = false,
+    val similarSearchError: String? = null,
+    val similarFilterCategory: SmartPhotoCategory? = null,
+    val similarFilterTimeQuery: String = "",
+    val clusterGroups: List<PhotoClusterGroup> = emptyList(),
+    val organizeProgress: OrganizeJobProgress = OrganizeJobProgress()
 ) {
     val allPhotos: List<PhotoItem> get() = loadedPhotos
 
     val selectedPhoto: PhotoItem?
-        get() = selectedPhotoRef?.let { ref -> loadedPhotos.firstOrNull { it.stableRef == ref } }
+        get() = selectedPhotoItem
+            ?: selectedPhotoRef?.let { ref ->
+                loadedPhotos.firstOrNull { it.stableRef == ref }
+                    ?: searchHitsByRef[ref]?.photo
+                    ?: activeCategoryPhotos.firstOrNull { it.stableRef == ref }
+                    ?: similarSearchResponse?.hits?.firstOrNull { it.photo.stableRef == ref }?.photo
+            }
 
     val selectedAnalysis: PhotoAnalysisRecord?
         get() {
@@ -95,6 +136,9 @@ data class GalleryUiState(
             val rec = analysesByRef[photo.stableRef] ?: return null
             return rec.takeIf { it.versionFingerprint == photo.versionFingerprint }
         }
+
+    val selectedPhotoCategories: Set<SmartPhotoCategory>
+        get() = selectedPhoto?.let { categoriesByPhotoRef[it.stableRef] }.orEmpty()
 
     val analyzedAccessibleCount: Int
         get() = loadedPhotos.count { photo ->
@@ -107,12 +151,22 @@ data class GalleryUiState(
 
     val unindexedAccessibleCount: Int
         get() = (totalAccessibleCount - indexedAccessibleCount).coerceAtLeast(0)
+
+    val duplicateGroups: List<PhotoClusterGroup>
+        get() = clusterGroups.filter { it.isDuplicateTier }
+
+    val similarOnlyGroups: List<PhotoClusterGroup>
+        get() = clusterGroups.filter { !it.isDuplicateTier }
+
+    val totalReclaimableBytes: Long
+        get() = duplicateGroups.sumOf { it.reclaimableBytes.coerceAtLeast(0L) }
 }
 
 /**
- * Coordinates paginated read-only photo browsing (>2,000 photos), persisted Photo Picker grants,
+ * Coordinates keyset-paginated read-only photo browsing (>10,000 photos), persisted Photo Picker grants,
  * foreground-bound single-photo cloud uploads, local semantic indexing, hybrid NL search,
- * and AAP vision/search handoffs.
+ * smart zero-shot categorization, image-to-image search, scalable clustering & 3-tier duplicate detection,
+ * and AAP v0.1 vision/search/organization tools.
  */
 class GalleryController(
     private val photoRepository: PhotoSourceRepository,
@@ -125,15 +179,19 @@ class GalleryController(
     private val semanticIndexEngine: SemanticIndexEngine,
     private val searchEngine: HybridPhotoSearchEngine,
     private val opaqueTokenMapper: OpaquePhotoTokenMapper,
+    private val smartCategoryEngine: SmartCategoryEngine = SmartCategoryEngine(),
+    private val imageSimilarityEngine: ImageSimilaritySearchEngine = ImageSimilaritySearchEngine(opaqueTokenMapper),
+    private val clusteringEngine: PhotoClusteringAndDuplicateEngine = PhotoClusteringAndDuplicateEngine(opaqueTokenMapper),
+    private val foregroundFlag: AtomicBoolean = AtomicBoolean(true),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val pageSize: Int = DEFAULT_PAGE_SIZE
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val pickerUris = CopyOnWriteArrayList<String>()
 
-    private val isInForeground = AtomicBoolean(true)
     private val foregroundGeneration = AtomicLong(1L)
     private val activeRequestId = AtomicReference<String?>(null)
+    private val organizePaused = AtomicBoolean(false)
 
     private val _uiState = MutableStateFlow(
         GalleryUiState(
@@ -152,6 +210,8 @@ class GalleryController(
     private var activeTestCancel: CancelSignal? = null
     private var activeDownloadCancel: CancelSignal? = null
     private var activeSearchJob: Job? = null
+    private var activeSimilarJob: Job? = null
+    private var activeOrganizeJob: Job? = null
 
     init {
         tasks?.onTaskChanged = {
@@ -180,13 +240,20 @@ class GalleryController(
                 refreshIndexCoverage()
             }
         }
+        scope.launch {
+            analysisRepository.observeAllCategories().collect {
+                refreshOrganizationViews()
+            }
+        }
+        scope.launch {
+            analysisRepository.observeClusterGroups().collect {
+                refreshOrganizationViews()
+            }
+        }
     }
 
     fun currentPickerUris(): List<String> = pickerUris.toList()
 
-    /**
-     * Persists System Photo Picker URIs to Room so they survive process restarts.
-     */
     fun addPickedPhotoUris(uris: List<String>) {
         val clean = uris.filter { it.isNotBlank() }.distinct()
         if (clean.isEmpty()) return
@@ -198,40 +265,65 @@ class GalleryController(
     }
 
     fun onForegroundStarted(trustedRequestedTaskId: String?) {
-        isInForeground.set(true)
+        foregroundFlag.set(true)
         foregroundGeneration.incrementAndGet()
         scope.launch {
+            val store = tasks
+            val claimedTask = if (store != null && !trustedRequestedTaskId.isNullOrBlank()) {
+                store.claim(trustedRequestedTaskId).also { claimed ->
+                    _uiState.update { it.copy(activeTask = claimed, unclaimedTask = null) }
+                }
+            } else {
+                null
+            }
             restorePersistedPickerUris()
             refreshPhotosSuspend()
             refreshModelConfig()
-            val store = tasks ?: return@launch
-            if (!trustedRequestedTaskId.isNullOrBlank()) {
-                val claimed = store.claim(trustedRequestedTaskId)
-                _uiState.update { it.copy(activeTask = claimed, unclaimedTask = null) }
-                // If Phone Agent guided to a specific searched opaquePhotoId, highlight/open it cleanly (NO auto-upload!)
-                val targetOpaque = claimed?.targetOpaquePhotoId
+            if (claimedTask != null) {
+                val targetOpaque = claimedTask.targetOpaquePhotoId
                 if (!targetOpaque.isNullOrBlank()) {
-                    val match = opaqueTokenMapper.resolveStableRef(targetOpaque, _uiState.value.loadedPhotos)
-                    if (match != null) {
-                        _uiState.update { it.copy(selectedPhotoRef = match.stableRef) }
-                    }
+                    openPhotoByOpaqueIdSuspend(targetOpaque)
                 }
-            } else {
+            } else if (store != null) {
                 refreshHandoffTaskState()
             }
         }
     }
 
     /**
-     * 0.1 Audit Fix: Leaving foreground immediately cancels any in-flight cloud upload and increments
-     * [foregroundGeneration] so stale responses can NEVER save or commit after exiting foreground!
+     * 0.1 + 0.2 Audit Fixes:
+     * - Immediately cancels any in-flight cloud upload and increments [foregroundGeneration].
+     * - Immediately pauses any active local indexing or clustering/categorization job on background exit!
      */
     fun onForegroundStopped() {
-        isInForeground.set(false)
+        foregroundFlag.set(false)
         foregroundGeneration.incrementAndGet()
         if (activeAnalysisJob?.isActive == true) {
             cancelActiveAnalysis()
         }
+        semanticIndexEngine.pauseForBackground()
+        pauseOrganizeScan()
+    }
+
+    /**
+     * 0.2 Audit Fix #1: Resolves an AAP [opaquePhotoId] across the FULL accessible library
+     * (never restricted to page 1!) and opens it directly in the viewer without auto-uploading.
+     */
+    suspend fun openPhotoByOpaqueIdSuspend(opaquePhotoId: String): Boolean {
+        val quick = opaqueTokenMapper.resolveStableRef(opaquePhotoId, _uiState.value.loadedPhotos)
+        if (quick != null) {
+            _uiState.update { it.copy(selectedPhotoRef = quick.stableRef, selectedPhotoItem = quick, analysisError = null) }
+            return true
+        }
+        val full = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+        val allPhotos = when (full) {
+            is PhotoLoadResult.Complete -> full.photos
+            is PhotoLoadResult.Partial -> full.photos
+            is PhotoLoadResult.QueryFailed -> return false
+        }
+        val match = opaqueTokenMapper.resolveStableRef(opaquePhotoId, allPhotos) ?: return false
+        _uiState.update { it.copy(selectedPhotoRef = match.stableRef, selectedPhotoItem = match, analysisError = null) }
+        return true
     }
 
     private suspend fun restorePersistedPickerUris() {
@@ -264,10 +356,7 @@ class GalleryController(
             _uiState.update { it.copy(activeTask = claimed, unclaimedTask = null) }
             val targetOpaque = claimed?.targetOpaquePhotoId
             if (!targetOpaque.isNullOrBlank()) {
-                val match = opaqueTokenMapper.resolveStableRef(targetOpaque, _uiState.value.loadedPhotos)
-                if (match != null) {
-                    _uiState.update { it.copy(selectedPhotoRef = match.stableRef) }
-                }
+                openPhotoByOpaqueIdSuspend(targetOpaque)
             }
         }
     }
@@ -288,16 +377,16 @@ class GalleryController(
         }
     }
 
-    /**
-     * Loads the first page cleanly (for fast UI on >2,000 photos) AND performs authoritative reconciliation
-     * ONLY when a complete snapshot succeeds — NEVER pruning records on [PhotoLoadResult.QueryFailed] or [PhotoLoadResult.Partial]!
-     */
     private suspend fun refreshPhotosSuspend() {
         _uiState.update { it.copy(isLoadingPhotos = true, loadError = null) }
-        val pageRes = photoRepository.loadPhotoPage(limit = pageSize, offset = 0, pickerUris = pickerUris.toList())
+        val pageRes = photoRepository.loadPhotoPage(
+            limit = pageSize,
+            offset = 0,
+            pickerUris = pickerUris.toList(),
+            cursor = null
+        )
         when (pageRes) {
             is PhotoLoadResult.QueryFailed -> {
-                // CRITICAL 0.1 FIX: Do NOT wipe analyses or embeddings when MediaStore query fails!
                 _uiState.update {
                     it.copy(
                         accessLevel = pageRes.accessLevel,
@@ -309,16 +398,31 @@ class GalleryController(
             }
             is PhotoLoadResult.Complete -> {
                 runCatching { analysisRepository.reconcileWithSnapshot(pageRes) }
-                applyLoadedPhotos(pageRes.accessLevel, pageRes.photos, pageRes.totalCount, hasMore = false)
+                applyLoadedPhotos(
+                    access = pageRes.accessLevel,
+                    photos = pageRes.photos,
+                    totalCount = pageRes.totalCount,
+                    hasMore = false,
+                    nextCursor = null,
+                    isAuthoritativeComplete = true
+                )
+                refreshOrganizationViews(pageRes.photos)
             }
             is PhotoLoadResult.Partial -> {
-                applyLoadedPhotos(pageRes.accessLevel, pageRes.photos, pageRes.totalCount, hasMore = pageRes.hasMore)
-                // Reconcile asynchronously using a full authoritative snapshot so >2,000-photo galleries stay accurate without truncating!
+                applyLoadedPhotos(
+                    access = pageRes.accessLevel,
+                    photos = pageRes.photos,
+                    totalCount = pageRes.totalCount,
+                    hasMore = pageRes.hasMore,
+                    nextCursor = pageRes.nextCursor,
+                    isAuthoritativeComplete = false
+                )
                 scope.launch {
                     val full = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
                     if (full is PhotoLoadResult.Complete) {
                         runCatching { analysisRepository.reconcileWithSnapshot(full) }
                         refreshIndexCoverage(full.photos)
+                        refreshOrganizationViews(full.photos)
                     }
                 }
             }
@@ -331,8 +435,14 @@ class GalleryController(
         if (!state.hasMorePages || state.isLoadingNextPage || state.isLoadingPhotos) return
         scope.launch {
             _uiState.update { it.copy(isLoadingNextPage = true) }
-            val nextOffset = _uiState.value.loadedPhotos.size
-            val res = photoRepository.loadPhotoPage(limit = pageSize, offset = nextOffset, pickerUris = pickerUris.toList())
+            val currentState = _uiState.value
+            val mediaOnlyCount = currentState.loadedPhotos.count { !it.fromPhotoPicker }
+            val res = photoRepository.loadPhotoPage(
+                limit = pageSize,
+                offset = mediaOnlyCount,
+                pickerUris = pickerUris.toList(),
+                cursor = currentState.nextPageCursor
+            )
             when (res) {
                 is PhotoLoadResult.Partial -> {
                     val merged = PhotoGrouping.deduplicatePhotos(_uiState.value.loadedPhotos, res.photos)
@@ -342,6 +452,7 @@ class GalleryController(
                                 loadedPhotos = merged,
                                 totalAccessibleCount = res.totalCount,
                                 hasMorePages = res.hasMore,
+                                nextPageCursor = res.nextCursor,
                                 isLoadingNextPage = false
                             )
                         )
@@ -355,6 +466,7 @@ class GalleryController(
                                 loadedPhotos = merged,
                                 totalAccessibleCount = res.totalCount,
                                 hasMorePages = false,
+                                nextPageCursor = null,
                                 isLoadingNextPage = false
                             )
                         )
@@ -371,7 +483,9 @@ class GalleryController(
         access: PhotoAccessLevel,
         photos: List<PhotoItem>,
         totalCount: Int,
-        hasMore: Boolean
+        hasMore: Boolean,
+        nextCursor: PhotoPageCursor?,
+        isAuthoritativeComplete: Boolean
     ) {
         val liveAnalyses = runCatching {
             analysisRepository.listValidAnalyses().associateBy { it.stableRef }
@@ -387,9 +501,20 @@ class GalleryController(
         }.map { it.stableRef }.toSet()
 
         _uiState.update { state ->
-            val keptSelection = state.selectedPhotoRef?.takeIf { ref -> photos.any { it.stableRef == ref } }
-            val keptPending = state.pendingConfirmPhoto?.takeIf { p ->
-                photos.any { it.stableRef == p.stableRef && it.versionFingerprint == p.versionFingerprint }
+            // 0.2 Audit Fix #1: Never drop selectedPhotoItem merely because it came from page > 1!
+            val currentSel = state.selectedPhotoItem
+            val refreshedSel = when {
+                currentSel == null -> null
+                photos.any { it.stableRef == currentSel.stableRef } -> photos.first { it.stableRef == currentSel.stableRef }
+                isAuthoritativeComplete -> null // Genuinely deleted/revoked in full snapshot
+                else -> currentSel // Keep open photo from search/AAP/page > 1 cleanly!
+            }
+            val keptPending = state.pendingConfirmPhoto?.let { p ->
+                when {
+                    photos.any { it.stableRef == p.stableRef && it.versionFingerprint == p.versionFingerprint } -> p
+                    isAuthoritativeComplete -> null
+                    else -> p
+                }
             }
             recomputeDerived(
                 state.copy(
@@ -397,12 +522,14 @@ class GalleryController(
                     loadedPhotos = photos,
                     totalAccessibleCount = totalCount,
                     hasMorePages = hasMore,
+                    nextPageCursor = nextCursor,
                     analysesByRef = liveAnalyses,
                     indexedRefs = indexedSet,
                     indexedAccessibleCount = minOf(indexedSet.size, totalCount),
                     isLoadingPhotos = false,
                     loadError = null,
-                    selectedPhotoRef = keptSelection,
+                    selectedPhotoRef = refreshedSel?.stableRef,
+                    selectedPhotoItem = refreshedSel,
                     pendingConfirmPhoto = keptPending
                 )
             )
@@ -424,6 +551,45 @@ class GalleryController(
             state.copy(
                 indexedRefs = validSet,
                 indexedAccessibleCount = minOf(validSet.size, state.totalAccessibleCount)
+            )
+        }
+    }
+
+    private suspend fun refreshOrganizationViews(overrideAllPhotos: List<PhotoItem>? = null) {
+        val photos = overrideAllPhotos ?: run {
+            val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+            when (snap) {
+                is PhotoLoadResult.Complete -> snap.photos
+                is PhotoLoadResult.Partial -> snap.photos
+                is PhotoLoadResult.QueryFailed -> _uiState.value.loadedPhotos
+            }
+        }
+        val embedder = embedderProvider()
+        val assignments = runCatching { analysisRepository.listCategoryAssignments() }.getOrDefault(emptyList())
+        val effectiveCats = SmartCategoryEngine.resolveEffectiveCategoriesByPhoto(
+            accessiblePhotos = photos,
+            assignments = assignments,
+            activeModelId = embedder.modelId,
+            activeModelVersion = embedder.modelVersion
+        )
+        val (summaries, uncategorized) = SmartCategoryEngine.buildSummaries(photos, effectiveCats)
+        val photoMap = photos.associateBy { it.stableRef }
+        val clusters = runCatching {
+            analysisRepository.listPersistedClusterGroups(photoMap, opaqueTokenMapper::toOpaqueId)
+        }.getOrDefault(emptyList())
+
+        _uiState.update { st ->
+            val catPhotos = when {
+                st.activeCategoryFilter != null -> photos.filter { st.activeCategoryFilter in effectiveCats[it.stableRef].orEmpty() }
+                st.showingUncategorized -> photos.filter { effectiveCats[it.stableRef].isNullOrEmpty() }
+                else -> emptyList()
+            }
+            st.copy(
+                categoriesByPhotoRef = effectiveCats,
+                categorySummaries = summaries,
+                uncategorizedCount = uncategorized,
+                activeCategoryPhotos = catPhotos,
+                clusterGroups = clusters
             )
         }
     }
@@ -458,6 +624,7 @@ class GalleryController(
                 rawQuery = query,
                 explicitStartDate = null,
                 explicitEndDate = null,
+                categoryFilter = null,
                 limit = 100
             )
             result.fold(
@@ -482,24 +649,23 @@ class GalleryController(
         }
     }
 
-    /**
-     * Used by AAP `gallery.search_photos`: executes strictly locally over currently accessible photos
-     * WITHOUT auto-uploading any photo or starting background indexing!
-     */
     suspend fun executeLocalSearchForAap(
         rawQuery: String,
         explicitStartDate: String? = null,
         explicitEndDate: String? = null,
+        categoryId: String? = null,
         limit: Int = 8
     ): Result<PhotoSearchResponse> {
         restorePersistedPickerUris()
-        return executeLocalSearchInternal(rawQuery, explicitStartDate, explicitEndDate, limit)
+        val cat = categoryId?.takeIf { it.isNotBlank() }?.let { SmartPhotoCategory.fromId(it) }
+        return executeLocalSearchInternal(rawQuery, explicitStartDate, explicitEndDate, cat, limit)
     }
 
     private suspend fun executeLocalSearchInternal(
         rawQuery: String,
         explicitStartDate: String?,
         explicitEndDate: String?,
+        categoryFilter: SmartPhotoCategory?,
         limit: Int
     ): Result<PhotoSearchResponse> {
         val snapshot = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
@@ -519,12 +685,32 @@ class GalleryController(
             emptyMap()
         }
 
-        val parsedPreview = com.paos.gallery.semantic.NaturalLanguageQueryParser.parse(
+        val categoryRefs: Set<String>? = if (categoryFilter != null) {
+            val assignments = analysisRepository.listCategoryAssignments()
+            val eff = SmartCategoryEngine.resolveEffectiveCategoriesByPhoto(
+                allPhotos,
+                assignments,
+                embedder.modelId,
+                embedder.modelVersion
+            )
+            eff.filterValues { categoryFilter in it }.keys
+        } else {
+            null
+        }
+
+        val parsedPreview = NaturalLanguageQueryParser.parse(
             rawQuery = rawQuery,
             explicitStartDate = explicitStartDate,
             explicitEndDate = explicitEndDate
         )
-        val queryVec = if (semEnabled && embedder.isAvailable() && embeddingsMap.isNotEmpty()) {
+        // 0.2 Audit Fix #8: Do NOT encode pure-date strings or invalid date ranges into SigLIP 2!
+        val queryVec = if (!parsedPreview.isPureDateQuery &&
+            !parsedPreview.invalidDateRange &&
+            parsedPreview.semanticText.isNotBlank() &&
+            semEnabled &&
+            embedder.isAvailable() &&
+            embeddingsMap.isNotEmpty()
+        ) {
             embedder.encodeText(parsedPreview.semanticText).getOrNull()
         } else {
             null
@@ -538,9 +724,567 @@ class GalleryController(
             queryVector = queryVec,
             explicitStartDate = explicitStartDate,
             explicitEndDate = explicitEndDate,
+            categoryFilterRefs = categoryRefs,
             limit = limit
         )
         return Result.success(response)
+    }
+
+    // =========================================================================
+    // Gallery 0.3 — Smart Categories, Image-to-Image Search, Clustering & Cleanup
+    // =========================================================================
+
+    fun selectSmartCategory(category: SmartPhotoCategory?) {
+        scope.launch {
+            _uiState.update { it.copy(activeCategoryFilter = category, showingUncategorized = false) }
+            refreshOrganizationViews()
+        }
+    }
+
+    fun selectUncategorized() {
+        scope.launch {
+            _uiState.update { it.copy(activeCategoryFilter = null, showingUncategorized = true) }
+            refreshOrganizationViews()
+        }
+    }
+
+    fun setUserCategoryOverride(photo: PhotoItem, category: SmartPhotoCategory, include: Boolean) {
+        scope.launch {
+            analysisRepository.setUserCategoryOverride(photo, category.id, include)
+            refreshOrganizationViews()
+        }
+    }
+
+    /**
+     * User-initiated image-to-image search from a reference photo.
+     * Reuses existing embedding or encodes ONLY this single photo locally on demand (zero cloud upload!).
+     */
+    fun findSimilarToPhoto(
+        referencePhoto: PhotoItem,
+        categoryFilter: SmartPhotoCategory? = null,
+        timeFilterQuery: String = ""
+    ) {
+        activeSimilarJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isSearchingSimilar = true,
+                similarSearchError = null,
+                similarFilterCategory = categoryFilter,
+                similarFilterTimeQuery = timeFilterQuery
+            )
+        }
+        activeSimilarJob = scope.launch {
+            val res = executeImageToImageSearchInternal(
+                referencePhoto = referencePhoto,
+                allowEncodeReferenceOnDemand = true,
+                categoryFilter = categoryFilter,
+                timeFilterQuery = timeFilterQuery,
+                limit = 40
+            )
+            res.fold(
+                onSuccess = { resp ->
+                    _uiState.update {
+                        it.copy(
+                            isSearchingSimilar = false,
+                            similarSearchResponse = resp,
+                            similarSearchError = null
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSearchingSimilar = false,
+                            similarSearchError = err.message ?: "Similar photo search failed."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun closeSimilarSearch() {
+        activeSimilarJob?.cancel()
+        _uiState.update {
+            it.copy(
+                similarSearchResponse = null,
+                isSearchingSimilar = false,
+                similarSearchError = null,
+                similarFilterCategory = null,
+                similarFilterTimeQuery = ""
+            )
+        }
+    }
+
+    private suspend fun executeImageToImageSearchInternal(
+        referencePhoto: PhotoItem,
+        allowEncodeReferenceOnDemand: Boolean,
+        categoryFilter: SmartPhotoCategory?,
+        timeFilterQuery: String,
+        explicitStartDate: String? = null,
+        explicitEndDate: String? = null,
+        limit: Int = 20
+    ): Result<SimilarPhotoSearchResponse> {
+        val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+        val allPhotos = when (snap) {
+            is PhotoLoadResult.Complete -> snap.photos
+            is PhotoLoadResult.Partial -> snap.photos
+            is PhotoLoadResult.QueryFailed -> return Result.failure(IllegalStateException(snap.reason))
+        }
+        val embedder = embedderProvider()
+        val semEnabled = semanticModelManager.isLocalSemanticIndexEnabled()
+        val embeddingsMap = if (semEnabled) {
+            analysisRepository.listValidEmbeddings(embedder.modelId, embedder.modelVersion).associateBy { it.stableRef }
+        } else {
+            emptyMap()
+        }
+
+        val existingRefEmb = embeddingsMap[referencePhoto.stableRef]
+            ?.takeIf { it.versionFingerprint == referencePhoto.versionFingerprint && it.vector.isNotEmpty() }
+
+        var encodedOnDemand = false
+        val refVector: FloatArray = if (existingRefEmb != null) {
+            existingRefEmb.vector
+        } else {
+            if (!allowEncodeReferenceOnDemand) {
+                return Result.failure(IllegalStateException("Reference photo is not yet locally indexed."))
+            }
+            if (!semEnabled || !embedder.isAvailable()) {
+                return Result.failure(IllegalStateException("Local semantic model must be installed and enabled."))
+            }
+            val bmp = photoRepository.loadSemanticInputBitmap(referencePhoto, OnnxSigLip2Embedder.INPUT_SIZE)
+                .getOrElse { return Result.failure(it) }
+            val vec = try {
+                val feat = PerceptualHashAndQuality.analyzeBitmap(bmp, referencePhoto)
+                val v = embedder.encodeImageBitmap(bmp).getOrElse { return Result.failure(it) }
+                if (foregroundFlag.get() && semanticModelManager.isLocalSemanticIndexEnabled()) {
+                    analysisRepository.upsertEmbedding(referencePhoto, embedder.modelId, embedder.modelVersion, v)
+                    analysisRepository.upsertVisualFeature(feat)
+                }
+                v
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+                runCatching { embedder.releaseVisionSession() }
+            }
+            encodedOnDemand = true
+            vec
+        }
+
+        val parsedTime: ParsedTimeRange? = if (timeFilterQuery.isNotBlank() || !explicitStartDate.isNullOrBlank() || !explicitEndDate.isNullOrBlank()) {
+            val p = NaturalLanguageQueryParser.parse(
+                rawQuery = timeFilterQuery,
+                explicitStartDate = explicitStartDate,
+                explicitEndDate = explicitEndDate
+            )
+            if (p.invalidDateRange) return Result.failure(IllegalArgumentException("Invalid date range."))
+            p.timeRange
+        } else {
+            null
+        }
+
+        val visualMap = analysisRepository.listVisualFeatures()
+        val assignments = analysisRepository.listCategoryAssignments()
+        val effectiveCats = SmartCategoryEngine.resolveEffectiveCategoriesByPhoto(
+            allPhotos,
+            assignments,
+            embedder.modelId,
+            embedder.modelVersion
+        )
+
+        val resp = imageSimilarityEngine.searchByVector(
+            referencePhoto = referencePhoto,
+            referenceVector = refVector,
+            referenceWasEncodedOnDemand = encodedOnDemand,
+            accessiblePhotos = allPhotos,
+            embeddingsByRef = embeddingsMap,
+            visualFeaturesByRef = visualMap,
+            categoriesByRef = effectiveCats,
+            timeRange = parsedTime,
+            categoryFilter = categoryFilter,
+            limit = limit
+        )
+        return Result.success(resp)
+    }
+
+    /**
+     * User-initiated foreground incremental smart categorization + visual quality/hash extraction +
+     * scalable clustering & 3-tier duplicate detection.
+     * Supports Pause, Resume, Cancel, Rebuild, and Background auto-pause!
+     */
+    fun startOrganizeScan(
+        runCategorization: Boolean = true,
+        runClustering: Boolean = true,
+        forceRebuild: Boolean = false
+    ) {
+        if (!semanticModelManager.isLocalSemanticIndexEnabled()) {
+            _uiState.update {
+                it.copy(
+                    organizeProgress = OrganizeJobProgress(
+                        jobState = OrganizeJobState.ERROR,
+                        lastError = "Local semantic indexing permission is disabled."
+                    )
+                )
+            }
+            return
+        }
+        cancelOrganizeScan()
+        organizePaused.set(false)
+        _uiState.update {
+            it.copy(organizeProgress = OrganizeJobProgress(jobState = OrganizeJobState.RUNNING, stage = "preparing"))
+        }
+
+        activeOrganizeJob = scope.launch {
+            val embedder = embedderProvider()
+            val activeModelId = embedder.modelId
+            val activeModelVersion = embedder.modelVersion
+            try {
+                val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+                val photos = when (snap) {
+                    is PhotoLoadResult.Complete -> snap.photos
+                    is PhotoLoadResult.Partial -> snap.photos
+                    is PhotoLoadResult.QueryFailed -> {
+                        _uiState.update {
+                            it.copy(
+                                organizeProgress = OrganizeJobProgress(
+                                    jobState = OrganizeJobState.ERROR,
+                                    lastError = snap.reason
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                }
+                if (forceRebuild) {
+                    if (runCategorization) analysisRepository.clearAllAutoCategories()
+                    if (runClustering) analysisRepository.clearAllClusters()
+                }
+                val capturedIndexEpoch = analysisRepository.currentIndexEpoch()
+                val capturedClusterEpoch = analysisRepository.currentClusterEpoch()
+
+                suspend fun checkPauseOrAbort(): Boolean {
+                    if (!isActive || !semanticModelManager.isLocalSemanticIndexEnabled()) return true
+                    if (!foregroundFlag.get()) organizePaused.set(true)
+                    while (organizePaused.get() && isActive) {
+                        _uiState.update { st -> st.copy(organizeProgress = st.organizeProgress.copy(jobState = OrganizeJobState.PAUSED)) }
+                        delay(150L)
+                    }
+                    if (!isActive || !semanticModelManager.isLocalSemanticIndexEnabled()) return true
+                    _uiState.update { st ->
+                        if (st.organizeProgress.jobState == OrganizeJobState.PAUSED) {
+                            st.copy(organizeProgress = st.organizeProgress.copy(jobState = OrganizeJobState.RUNNING))
+                        } else {
+                            st
+                        }
+                    }
+                    return false
+                }
+
+                val embeddingsMap = analysisRepository
+                    .listValidEmbeddings(activeModelId, activeModelVersion)
+                    .associateBy { it.stableRef }
+                val analysesMap = analysisRepository.listValidAnalyses().associateBy { it.stableRef }
+
+                // Stage 1: Incremental zero-shot multi-label categorization using cached SigLIP 2 embeddings
+                if (runCategorization && embeddingsMap.isNotEmpty() && embedder.isAvailable()) {
+                    _uiState.update {
+                        it.copy(
+                            organizeProgress = OrganizeJobProgress(
+                                jobState = OrganizeJobState.RUNNING,
+                                stage = "categorizing",
+                                processed = 0,
+                                total = photos.size
+                            )
+                        )
+                    }
+                    val prototypes = smartCategoryEngine.getOrBuildPrototypes(embedder).getOrThrow()
+                    val existingCats = analysisRepository.listCategoryAssignments().groupBy { it.stableRef }
+                    var done = 0
+                    for (photo in photos) {
+                        if (checkPauseOrAbort() || analysisRepository.currentIndexEpoch() != capturedIndexEpoch) {
+                            _uiState.update { st -> st.copy(organizeProgress = st.organizeProgress.copy(jobState = OrganizeJobState.CANCELLED)) }
+                            return@launch
+                        }
+                        val emb = embeddingsMap[photo.stableRef]?.takeIf { it.versionFingerprint == photo.versionFingerprint }
+                        if (emb != null) {
+                            val alreadyUpToDate = !forceRebuild && existingCats[photo.stableRef].orEmpty().any {
+                                it.source == com.paos.gallery.model.CategoryAssignmentSource.AUTO &&
+                                    it.versionFingerprint == photo.versionFingerprint &&
+                                    it.modelId == activeModelId &&
+                                    it.modelVersion == activeModelVersion
+                            }
+                            if (!alreadyUpToDate) {
+                                val labels = smartCategoryEngine.classifyPhoto(
+                                    photo = photo,
+                                    embedding = emb,
+                                    prototypes = prototypes,
+                                    analysis = analysesMap[photo.stableRef]
+                                )
+                                analysisRepository.replaceAutoCategoriesForPhoto(
+                                    photo = photo,
+                                    modelId = activeModelId,
+                                    modelVersion = activeModelVersion,
+                                    autoCategories = labels.map { (c, s) -> c.id to s },
+                                    expectedIndexEpoch = capturedIndexEpoch,
+                                    canCommit = {
+                                        isActive && foregroundFlag.get() &&
+                                            semanticModelManager.isLocalSemanticIndexEnabled() &&
+                                            embedder.modelVersion == activeModelVersion
+                                    }
+                                )
+                            }
+                        }
+                        done++
+                        if (done % 10 == 0 || done == photos.size) {
+                            _uiState.update { st ->
+                                st.copy(organizeProgress = st.organizeProgress.copy(processed = done, total = photos.size))
+                            }
+                            yield()
+                        }
+                    }
+                    runCatching { embedder.releaseTextSession() }
+                }
+
+                // Stage 2: Extract missing local perceptual hashes & technical quality metrics (lightweight CPU)
+                if (runClustering) {
+                    val visualMap = analysisRepository.listVisualFeatures().toMutableMap()
+                    val missingVisual = photos.filter { p ->
+                        val f = visualMap[p.stableRef]
+                        f == null || f.versionFingerprint != p.versionFingerprint
+                    }
+                    if (missingVisual.isNotEmpty()) {
+                        _uiState.update {
+                            it.copy(
+                                organizeProgress = OrganizeJobProgress(
+                                    jobState = OrganizeJobState.RUNNING,
+                                    stage = "analyzing_quality",
+                                    processed = 0,
+                                    total = missingVisual.size
+                                )
+                            )
+                        }
+                        var vDone = 0
+                        for (photo in missingVisual) {
+                            if (checkPauseOrAbort() || analysisRepository.currentClusterEpoch() != capturedClusterEpoch) {
+                                _uiState.update { st -> st.copy(organizeProgress = st.organizeProgress.copy(jobState = OrganizeJobState.CANCELLED)) }
+                                return@launch
+                            }
+                            val bmpRes = photoRepository.loadSemanticInputBitmap(photo, targetSize = 160)
+                            bmpRes.onSuccess { bmp ->
+                                try {
+                                    val rec = PerceptualHashAndQuality.analyzeBitmap(bmp, photo)
+                                    val saved = analysisRepository.upsertVisualFeature(
+                                        record = rec,
+                                        expectedEpoch = capturedClusterEpoch,
+                                        canCommit = { isActive && foregroundFlag.get() }
+                                    )
+                                    if (saved) visualMap[photo.stableRef] = rec
+                                } finally {
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                }
+                            }
+                            vDone++
+                            if (vDone % 10 == 0 || vDone == missingVisual.size) {
+                                _uiState.update { st ->
+                                    st.copy(organizeProgress = st.organizeProgress.copy(processed = vDone, total = missingVisual.size))
+                                }
+                                yield()
+                            }
+                        }
+                    }
+
+                    // Stage 3: Scalable multi-index clustering & 3-tier duplicate detection (lazy SHA-256 on same-size only!)
+                    _uiState.update {
+                        it.copy(
+                            organizeProgress = OrganizeJobProgress(
+                                jobState = OrganizeJobState.RUNNING,
+                                stage = "clustering",
+                                processed = 0,
+                                total = photos.size
+                            )
+                        )
+                    }
+                    val groups = clusteringEngine.buildClusters(
+                        accessiblePhotos = photos,
+                        embeddingsByRef = embeddingsMap,
+                        visualFeaturesByRef = visualMap,
+                        modelId = activeModelId,
+                        modelVersion = activeModelVersion,
+                        contentSha256Provider = { photo ->
+                            val sha = photoRepository.computeContentSha256(photo).getOrNull()
+                            if (sha != null) {
+                                visualMap[photo.stableRef]?.let { prev ->
+                                    val updated = prev.copy(contentSha256 = sha)
+                                    analysisRepository.upsertVisualFeature(updated, expectedEpoch = capturedClusterEpoch)
+                                    visualMap[photo.stableRef] = updated
+                                }
+                            }
+                            sha
+                        },
+                        shouldAbort = {
+                            !isActive || !foregroundFlag.get() ||
+                                analysisRepository.currentClusterEpoch() != capturedClusterEpoch
+                        }
+                    )
+                    if (!isActive || !foregroundFlag.get() || analysisRepository.currentClusterEpoch() != capturedClusterEpoch) {
+                        _uiState.update { st -> st.copy(organizeProgress = st.organizeProgress.copy(jobState = OrganizeJobState.CANCELLED)) }
+                        return@launch
+                    }
+                    val versionByRef = photos.associate { it.stableRef to it.versionFingerprint }
+                    analysisRepository.replaceClusters(
+                        groups = groups,
+                        versionByRef = versionByRef,
+                        expectedClusterEpoch = capturedClusterEpoch,
+                        canCommit = { isActive && foregroundFlag.get() }
+                    )
+                }
+
+                refreshOrganizationViews(photos)
+                _uiState.update {
+                    it.copy(
+                        organizeProgress = OrganizeJobProgress(
+                            jobState = OrganizeJobState.COMPLETED,
+                            stage = "done",
+                            processed = photos.size,
+                            total = photos.size
+                        )
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { st -> st.copy(organizeProgress = st.organizeProgress.copy(jobState = OrganizeJobState.CANCELLED)) }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        organizeProgress = OrganizeJobProgress(
+                            jobState = OrganizeJobState.ERROR,
+                            lastError = t.message ?: t::class.java.simpleName
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun pauseOrganizeScan() {
+        if (activeOrganizeJob?.isActive == true) {
+            organizePaused.set(true)
+            _uiState.update { st -> st.copy(organizeProgress = st.organizeProgress.copy(jobState = OrganizeJobState.PAUSED)) }
+        }
+    }
+
+    fun resumeOrganizeScan() {
+        if (activeOrganizeJob?.isActive == true) {
+            organizePaused.set(false)
+            _uiState.update { st -> st.copy(organizeProgress = st.organizeProgress.copy(jobState = OrganizeJobState.RUNNING)) }
+        }
+    }
+
+    fun cancelOrganizeScan() {
+        organizePaused.set(false)
+        activeOrganizeJob?.cancel()
+        activeOrganizeJob = null
+        if (_uiState.value.organizeProgress.jobState in setOf(OrganizeJobState.RUNNING, OrganizeJobState.PAUSED)) {
+            _uiState.update { st -> st.copy(organizeProgress = st.organizeProgress.copy(jobState = OrganizeJobState.CANCELLED)) }
+        }
+    }
+
+    fun clearAllClusters(onCleared: (Int) -> Unit = {}) {
+        cancelOrganizeScan()
+        scope.launch {
+            val removed = analysisRepository.clearAllClusters()
+            refreshOrganizationViews()
+            withContext(Dispatchers.Main.immediate) { runCatching { onCleared(removed) } }
+        }
+    }
+
+    fun selectBestPhotoForGroup(groupId: String, stableRef: String) {
+        scope.launch {
+            analysisRepository.setUserBestPhotoForGroup(groupId, stableRef)
+            refreshOrganizationViews()
+        }
+    }
+
+    // =========================================================================
+    // AAP 0.3 Read-Only Helpers (ZERO auto-indexing, ZERO auto-upload, ZERO auto-delete!)
+    // =========================================================================
+
+    data class AapCategoriesReport(
+        val totalAccessiblePhotos: Int,
+        val categorizedPhotos: Int,
+        val uncategorizedPhotos: Int,
+        val summaries: List<SmartCategorySummary>
+    )
+
+    suspend fun getCategoriesSummaryForAap(): Result<AapCategoriesReport> {
+        restorePersistedPickerUris()
+        val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+        val allPhotos = when (snap) {
+            is PhotoLoadResult.Complete -> snap.photos
+            is PhotoLoadResult.Partial -> snap.photos
+            is PhotoLoadResult.QueryFailed -> return Result.failure(IllegalStateException(snap.reason))
+        }
+        val embedder = embedderProvider()
+        val assignments = analysisRepository.listCategoryAssignments()
+        val effective = SmartCategoryEngine.resolveEffectiveCategoriesByPhoto(
+            allPhotos,
+            assignments,
+            embedder.modelId,
+            embedder.modelVersion
+        )
+        val (summaries, uncat) = SmartCategoryEngine.buildSummaries(allPhotos, effective)
+        val catCount = (allPhotos.size - uncat).coerceAtLeast(0)
+        return Result.success(AapCategoriesReport(allPhotos.size, catCount, uncat, summaries))
+    }
+
+    suspend fun findSimilarForAap(
+        opaquePhotoId: String,
+        categoryId: String? = null,
+        startDate: String? = null,
+        endDate: String? = null,
+        limit: Int = 8
+    ): Result<SimilarPhotoSearchResponse> {
+        restorePersistedPickerUris()
+        val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+        val allPhotos = when (snap) {
+            is PhotoLoadResult.Complete -> snap.photos
+            is PhotoLoadResult.Partial -> snap.photos
+            is PhotoLoadResult.QueryFailed -> return Result.failure(IllegalStateException(snap.reason))
+        }
+        val refPhoto = opaqueTokenMapper.resolveStableRef(opaquePhotoId, allPhotos)
+            ?: return Result.failure(IllegalArgumentException("Unknown or inaccessible opaquePhotoId."))
+        val cat = categoryId?.takeIf { it.isNotBlank() }?.let {
+            SmartPhotoCategory.fromId(it) ?: return Result.failure(IllegalArgumentException("Unknown categoryId: $it"))
+        }
+        // Strictly read-only: NEVER trigger on-demand indexing or upload from AAP!
+        return executeImageToImageSearchInternal(
+            referencePhoto = refPhoto,
+            allowEncodeReferenceOnDemand = false,
+            categoryFilter = cat,
+            timeFilterQuery = "",
+            explicitStartDate = startDate,
+            explicitEndDate = endDate,
+            limit = limit.coerceIn(1, 20)
+        )
+    }
+
+    data class AapDuplicateGroupsReport(
+        val totalAccessiblePhotos: Int,
+        val groups: List<PhotoClusterGroup>,
+        val totalReclaimableBytes: Long
+    )
+
+    suspend fun getDuplicateGroupsForAap(includeSimilarOnly: Boolean = false): Result<AapDuplicateGroupsReport> {
+        restorePersistedPickerUris()
+        val snap = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
+        val allPhotos = when (snap) {
+            is PhotoLoadResult.Complete -> snap.photos
+            is PhotoLoadResult.Partial -> snap.photos
+            is PhotoLoadResult.QueryFailed -> return Result.failure(IllegalStateException(snap.reason))
+        }
+        val photoMap = allPhotos.associateBy { it.stableRef }
+        val allGroups = analysisRepository.listPersistedClusterGroups(photoMap, opaqueTokenMapper::toOpaqueId)
+        val filtered = if (includeSimilarOnly) allGroups else allGroups.filter { it.isDuplicateTier }
+        val reclaimable = filtered.filter { it.isDuplicateTier }.sumOf { it.reclaimableBytes.coerceAtLeast(0L) }
+        return Result.success(AapDuplicateGroupsReport(allPhotos.size, filtered, reclaimable))
     }
 
     // =========================================================================
@@ -569,8 +1313,21 @@ class GalleryController(
         semanticModelManager.setLocalSemanticIndexEnabled(enabled)
         if (!enabled) {
             semanticIndexEngine.cancel()
+            cancelOrganizeScan()
         }
         _uiState.update { it.copy(localSemanticIndexEnabled = enabled) }
+    }
+
+    private suspend fun onSemanticModelBundleChanged() {
+        // 0.2 Audit Fix #5: Release old ONNX sessions, clear cached category prototypes & invalidate old model indexes!
+        semanticIndexEngine.cancel()
+        cancelOrganizeScan()
+        runCatching { embedderProvider().close() }
+        smartCategoryEngine.clearPrototypeCache()
+        val emb = embedderProvider()
+        analysisRepository.invalidateEmbeddingsForModelChange(emb.modelId, emb.modelVersion)
+        refreshIndexCoverage()
+        refreshOrganizationViews()
     }
 
     fun downloadSemanticModel() {
@@ -578,7 +1335,10 @@ class GalleryController(
         val sig = CancelSignal()
         activeDownloadCancel = sig
         scope.launch {
-            semanticModelManager.downloadOfficialModel(sig)
+            val res = semanticModelManager.downloadOfficialModel(sig)
+            if (res.isSuccess) {
+                onSemanticModelBundleChanged()
+            }
         }
     }
 
@@ -587,21 +1347,30 @@ class GalleryController(
         activeDownloadCancel = null
     }
 
-    fun importSemanticModelFromDirectory(dir: File, onDone: (Result<SemanticModelInfo>) -> Unit = {}) {
+    fun importSemanticModelFromDirectory(
+        dir: File,
+        verifyOfficialSha256: Boolean = true,
+        onDone: (Result<SemanticModelInfo>) -> Unit = {}
+    ) {
         scope.launch {
-            val res = semanticModelManager.importFromDirectory(dir)
-            refreshIndexCoverage()
+            val res = semanticModelManager.importFromDirectory(dir, verifyOfficialSha256 = verifyOfficialSha256)
+            if (res.isSuccess) {
+                onSemanticModelBundleChanged()
+            }
             withContext(Dispatchers.Main.immediate) { onDone(res) }
         }
     }
 
     fun deleteSemanticModel() {
         semanticIndexEngine.cancel()
+        cancelOrganizeScan()
         scope.launch {
             runCatching { embedderProvider().close() }
+            smartCategoryEngine.clearPrototypeCache()
             semanticModelManager.deleteModelFiles()
             analysisRepository.clearAllEmbeddings()
             refreshIndexCoverage()
+            refreshOrganizationViews()
         }
     }
 
@@ -638,29 +1407,40 @@ class GalleryController(
 
     fun clearAllSemanticIndex(onCleared: (Int) -> Unit = {}) {
         semanticIndexEngine.resetProgress()
+        cancelOrganizeScan()
         scope.launch {
             val removed = analysisRepository.clearAllEmbeddings()
             refreshIndexCoverage()
+            refreshOrganizationViews()
             withContext(Dispatchers.Main.immediate) { runCatching { onCleared(removed) } }
         }
     }
 
     // =========================================================================
-    // Photo Viewer & Foreground-Bound Single-Photo Cloud Analysis (0.1 Audit Fixes)
+    // Photo Viewer & Foreground-Bound Single-Photo Cloud Analysis
     // =========================================================================
 
     fun openPhoto(photo: PhotoItem) {
-        _uiState.update { it.copy(selectedPhotoRef = photo.stableRef, analysisError = null) }
+        _uiState.update {
+            it.copy(
+                selectedPhotoRef = photo.stableRef,
+                selectedPhotoItem = photo,
+                analysisError = null
+            )
+        }
     }
 
     fun closePhotoViewer() {
-        _uiState.update { it.copy(selectedPhotoRef = null, pendingConfirmPhoto = null, analysisError = null) }
+        _uiState.update {
+            it.copy(
+                selectedPhotoRef = null,
+                selectedPhotoItem = null,
+                pendingConfirmPhoto = null,
+                analysisError = null
+            )
+        }
     }
 
-    /**
-     * Step 1 of explicit two-step single-photo upload confirmation.
-     * NEVER performs any network call!
-     */
     fun requestAnalyzeConfirmation(photo: PhotoItem) {
         _uiState.update {
             it.copy(
@@ -675,14 +1455,9 @@ class GalleryController(
         _uiState.update { it.copy(pendingConfirmPhoto = null) }
     }
 
-    /**
-     * Step 2: ONLY invoked after explicit user confirmation.
-     * Strictly bound to `(requestId, foregroundGeneration, photoStableRef, photoVersionFingerprint, taskId)`.
-     * If an active AAP handoff task fails `beginVision`, ABORTS immediately (zero unattached cloud upload!).
-     */
     fun confirmUploadAndAnalyze(goal: GalleryVisionGoal, userQuestion: String? = null) {
         val photo = _uiState.value.pendingConfirmPhoto ?: return
-        if (!isInForeground.get()) {
+        if (!foregroundFlag.get()) {
             _uiState.update { it.copy(pendingConfirmPhoto = null, analysisError = "App must be in foreground to upload.") }
             return
         }
@@ -701,6 +1476,7 @@ class GalleryController(
         cancelActiveAnalysis()
         val requestId = UUID.randomUUID().toString()
         val capturedFgGen = foregroundGeneration.get()
+        val capturedAnalysisEpoch = analysisRepository.currentAnalysisEpoch()
         activeRequestId.set(requestId)
         val signal = CancelSignal()
         activeCancelSignal = signal
@@ -724,14 +1500,14 @@ class GalleryController(
         }
 
         fun stillAuthorizedInForeground(): Boolean =
-            isInForeground.get() &&
+            foregroundFlag.get() &&
                 foregroundGeneration.get() == capturedFgGen &&
                 activeRequestId.get() == requestId &&
+                analysisRepository.currentAnalysisEpoch() == capturedAnalysisEpoch &&
                 !signal.isCancelled
 
         activeAnalysisJob = scope.launch {
             val boundTaskId = handoffTask?.id
-            // 0.1 Audit Fix: If a handoff task is active, beginVision MUST succeed BEFORE encoding/uploading!
             if (boundTaskId != null && tasks != null) {
                 val started = tasks.beginVision(boundTaskId, requestId)
                 if (!started) {
@@ -748,7 +1524,6 @@ class GalleryController(
             }
 
             try {
-                // Re-verify live photo access & version + foreground binding before reading/uploading
                 val check = photoRepository.checkPhotoVersion(photo.stableRef, photo.versionFingerprint, pickerUris.toList())
                 if (check != PhotoAccessCheckResult.ACCESSIBLE_MATCH || !stillAuthorizedInForeground()) {
                     if (boundTaskId != null) tasks?.abortVisionAttempt(boundTaskId, requestId)
@@ -781,7 +1556,6 @@ class GalleryController(
                     return@launch
                 }
 
-                // Final pre-flight check right before HTTP upload
                 if (!stillAuthorizedInForeground() ||
                     (boundTaskId != null && tasks != null && !tasks.validVision(boundTaskId, requestId))
                 ) {
@@ -814,7 +1588,6 @@ class GalleryController(
                     return@launch
                 }
 
-                // Re-verify foreground, requestId, photo version & live grant BEFORE committing!
                 val postCheck = photoRepository.checkPhotoVersion(photo.stableRef, photo.versionFingerprint, pickerUris.toList())
                 if (!stillAuthorizedInForeground() || postCheck != PhotoAccessCheckResult.ACCESSIBLE_MATCH) {
                     if (boundTaskId != null) tasks?.abortVisionAttempt(boundTaskId, requestId)
@@ -833,7 +1606,7 @@ class GalleryController(
                     return@launch
                 }
 
-                // Unified atomic transaction: persist local analysis + commit AAP task result together!
+                // 0.2 Audit Fix #7: Atomic pre-commit verification INSIDE SQLite transaction!
                 val (savedRecord, _) = analysisRepository.saveAnalysisAndCommitTask(
                     photo = photo,
                     goal = effectiveGoal,
@@ -843,12 +1616,18 @@ class GalleryController(
                     attemptToken = if (boundTaskId != null) requestId else null,
                     canCommitTask = { liveTask ->
                         stillAuthorizedInForeground() && (tasks?.isVisionGranted(liveTask) == true)
-                    }
+                    },
+                    expectedAnalysisEpoch = capturedAnalysisEpoch,
+                    canCommitAnalysis = { stillAuthorizedInForeground() }
                 )
 
                 val updatedTask = boundTaskId?.let { tasks?.getTask(it) } ?: _uiState.value.activeTask
                 _uiState.update { state ->
-                    val nextMap = state.analysesByRef + (savedRecord.stableRef to savedRecord)
+                    val nextMap = if (savedRecord != null) {
+                        state.analysesByRef + (savedRecord.stableRef to savedRecord)
+                    } else {
+                        state.analysesByRef
+                    }
                     recomputeDerived(
                         state.copy(
                             analysesByRef = nextMap,
@@ -889,6 +1668,7 @@ class GalleryController(
     }
 
     fun clearAllAnalyses(onCleared: (Int) -> Unit = {}) {
+        cancelActiveAnalysis()
         scope.launch {
             val count = analysisRepository.clearAllAnalysesAndInvalidateTasks()
             _uiState.update { state ->
@@ -989,6 +1769,8 @@ class GalleryController(
         activeTestCancel?.cancel()
         activeDownloadCancel?.cancel()
         activeSearchJob?.cancel()
+        activeSimilarJob?.cancel()
+        activeOrganizeJob?.cancel()
         scope.cancel()
     }
 

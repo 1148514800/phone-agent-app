@@ -6,10 +6,14 @@ import com.paos.gallery.ai.GalleryVisionProtocol
 import com.paos.gallery.data.GalleryTaskPhase
 import com.paos.gallery.model.GalleryVisionGoal
 import com.paos.gallery.model.PhotoAccessLevel
+import com.paos.gallery.model.PhotoClusterTier
 import com.paos.gallery.model.PhotoLoadResult
 import com.paos.gallery.model.SearchExecutionMode
+import com.paos.gallery.model.SearchNoMatchReason
 import com.paos.gallery.model.SemanticIndexJobState
 import com.paos.gallery.model.SemanticModelStatus
+import com.paos.gallery.model.SmartPhotoCategory
+import kotlinx.serialization.json.booleanOrNull
 import com.paos.protocol.AapDispatcher
 import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapException
@@ -113,7 +117,7 @@ object GalleryToolsFactory {
 
         val capabilities = tool(
             name = "get_capabilities",
-            description = "查询智能相册支持的能力边界（只读浏览、本地语义索引、自然语言检索、单张确认分析、仅视觉问答，不修改或删除照片）/ Query AI Gallery capabilities (read-only browsing, local semantic indexing, natural language photo search, user-confirmed single-photo vision Q&A, zero photo edits or deletions).",
+            description = "查询智能相册支持的能力边界（只读浏览、本地语义索引、自然语言检索、智能分类、以图搜图、相似与重复照片检测、最佳照片推荐、单张确认视觉问答，绝不自动修改或删除照片）/ Query AI Gallery capabilities (read-only browsing, local semantic indexing, NL search, smart categorization, image-to-image search, similarity/duplicate detection, best-photo recommendation, user-confirmed single-photo vision Q&A; zero photo edits or deletions).",
             output = schema(
                 required = mapOf(
                     "localPhotoBrowsing" to flag,
@@ -121,6 +125,11 @@ object GalleryToolsFactory {
                     "userConfirmedSinglePhotoUpload" to flag,
                     "localAnalysisSearch" to flag,
                     "localSemanticSearch" to flag,
+                    "smartCategorization" to flag,
+                    "imageToImageSearch" to flag,
+                    "similarClustering" to flag,
+                    "duplicateDetection" to flag,
+                    "bestPhotoRecommendation" to flag,
                     "readOnlyVisionOnly" to flag,
                     "allowsPhotoModification" to flag,
                     "allowsPhotoDeletion" to flag,
@@ -179,6 +188,7 @@ object GalleryToolsFactory {
                     "indexedPhotos" to int,
                     "unindexedPhotos" to int,
                     "partialCoverageWarning" to text,
+                    "noMatchReason" to choices(SearchNoMatchReason.entries.map { it.name }),
                     "searchLatencyMs" to int,
                     "candidates" to field("array") {
                         put(
@@ -212,6 +222,7 @@ object GalleryToolsFactory {
                 optional = mapOf(
                     "startDate" to isoDateField,
                     "endDate" to isoDateField,
+                    "categoryId" to choices(SmartPhotoCategory.entries.map { it.id }),
                     "limit" to field("integer") {
                         put("minimum", 1)
                         put("maximum", 20)
@@ -275,6 +286,123 @@ object GalleryToolsFactory {
             permission = "gallery.vision"
         )
 
+        val getCategories = tool(
+            name = "get_categories",
+            description = "查询智能相册已完成的本地虚拟智能分类统计及覆盖情况（仅读取已有本地分类结果，不自动触发全量分类，不暴露照片路径或 URI）/ Query completed local virtual smart photo categories and coverage counts. Read-only; never starts indexing or exposes URIs.",
+            output = schema(
+                required = mapOf(
+                    "readOnlyVisionOnly" to flag,
+                    "totalAccessiblePhotos" to int,
+                    "categorizedPhotos" to int,
+                    "uncategorizedPhotos" to int,
+                    "categories" to field("array") {
+                        put(
+                            "items",
+                            schema(
+                                required = mapOf(
+                                    "categoryId" to choices(SmartPhotoCategory.entries.map { it.id }),
+                                    "labelEn" to text,
+                                    "labelZh" to text,
+                                    "photoCount" to int
+                                )
+                            )
+                        )
+                    }
+                )
+            )
+        )
+
+        val findSimilar = tool(
+            name = "find_similar",
+            description = "根据已检索获得的不透明照片标识（opaquePhotoId）在本地语义索引中查找相似照片，支持可选分类与日期过滤。仅读取已有索引，不自动编码、不自动上传，也不暴露原图或 URI。/ Find visually similar photos locally from an opaquePhotoId with optional category/date filters. Uses existing local index only; returns opaque IDs with readOnlyVisionOnly=true.",
+            output = schema(
+                required = mapOf(
+                    "referenceOpaquePhotoId" to opaquePhotoIdField,
+                    "readOnlyVisionOnly" to flag,
+                    "totalAccessiblePhotos" to int,
+                    "indexedPhotos" to int,
+                    "unindexedPhotos" to int,
+                    "noMatchReason" to choices(SearchNoMatchReason.entries.map { it.name }),
+                    "searchLatencyMs" to int,
+                    "candidates" to field("array") {
+                        put(
+                            "items",
+                            schema(
+                                required = mapOf(
+                                    "opaquePhotoId" to opaquePhotoIdField,
+                                    "dateTaken" to text,
+                                    "width" to int,
+                                    "height" to int,
+                                    "similarityScore" to num,
+                                    "categories" to stringArray
+                                ),
+                                optional = mapOf(
+                                    "dhashHamming" to int
+                                )
+                            )
+                        )
+                    }
+                )
+            ),
+            input = schema(
+                required = mapOf(
+                    "opaquePhotoId" to opaquePhotoIdField
+                ),
+                optional = mapOf(
+                    "categoryId" to choices(SmartPhotoCategory.entries.map { it.id }),
+                    "startDate" to isoDateField,
+                    "endDate" to isoDateField,
+                    "limit" to field("integer") {
+                        put("minimum", 1)
+                        put("maximum", 20)
+                    }
+                )
+            ),
+            sensitiveOutput = true,
+            permission = "gallery.search"
+        )
+
+        val getDuplicateGroups = tool(
+            name = "get_duplicate_groups",
+            description = "查询智能相册中已完成检测的重复照片组（完全重复与近重复）及可选相似照片组和整理建议。仅返回不透明照片标识、重复层级、判断依据与预计可释放空间，绝不自动触发扫描或自动删除任何照片。/ Query already-detected duplicate (exact SHA-256 & near-duplicate) and optional similar photo groups with best-photo suggestions. Read-only opaque IDs; never auto-scans or deletes photos.",
+            output = schema(
+                required = mapOf(
+                    "readOnlyVisionOnly" to flag,
+                    "allowsAutoDelete" to flag,
+                    "totalAccessiblePhotos" to int,
+                    "groupCount" to int,
+                    "totalReclaimableBytes" to int,
+                    "groups" to field("array") {
+                        put(
+                            "items",
+                            schema(
+                                required = mapOf(
+                                    "groupId" to text,
+                                    "tier" to choices(PhotoClusterTier.entries.map { it.name }),
+                                    "reasonCode" to text,
+                                    "photoCount" to int,
+                                    "reclaimableBytes" to int,
+                                    "recommendedOpaquePhotoId" to opaquePhotoIdField,
+                                    "memberOpaquePhotoIds" to stringArray
+                                )
+                            )
+                        )
+                    }
+                )
+            ),
+            input = schema(
+                optional = mapOf(
+                    "includeSimilarGroups" to flag,
+                    "limit" to field("integer") {
+                        put("minimum", 1)
+                        put("maximum", 50)
+                    }
+                )
+            ),
+            sensitiveOutput = true,
+            permission = "gallery.search"
+        )
+
         val cancelTask = tool(
             name = "cancel_task",
             description = "取消指定的相册视觉任务并清理临时任务结果，保留原始照片与本地相册数据 / Cancel a Gallery vision task and clear its temporary result without touching original photos.",
@@ -293,6 +421,11 @@ object GalleryToolsFactory {
                         put("userConfirmedSinglePhotoUpload", true)
                         put("localAnalysisSearch", true)
                         put("localSemanticSearch", true)
+                        put("smartCategorization", true)
+                        put("imageToImageSearch", true)
+                        put("similarClustering", true)
+                        put("duplicateDetection", true)
+                        put("bestPhotoRecommendation", true)
                         put("readOnlyVisionOnly", true)
                         put("allowsPhotoModification", false)
                         put("allowsPhotoDeletion", false)
@@ -370,12 +503,14 @@ object GalleryToolsFactory {
                 if (query.isBlank()) throw AapException(AapErrorType.INVALID_ARGUMENTS, "Search query must not be blank.")
                 val startDate = ctx.arguments["startDate"]?.jsonPrimitive?.contentOrNull?.trim()
                 val endDate = ctx.arguments["endDate"]?.jsonPrimitive?.contentOrNull?.trim()
+                val categoryId = ctx.arguments["categoryId"]?.jsonPrimitive?.contentOrNull?.trim()
                 val limit = ctx.arguments["limit"]?.let { AapJsonNumbers.requireStrictInt(it, "limit") } ?: 8
 
                 val response = app.galleryController.executeLocalSearchForAap(
                     rawQuery = query,
                     explicitStartDate = startDate,
                     explicitEndDate = endDate,
+                    categoryId = categoryId,
                     limit = limit.coerceIn(1, 20)
                 ).getOrElse { err ->
                     throw AapException(AapErrorType.APP_UNAVAILABLE, err.message ?: "Local photo search unavailable.")
@@ -396,6 +531,7 @@ object GalleryToolsFactory {
                         put("indexedPhotos", response.indexedAccessiblePhotos)
                         put("unindexedPhotos", response.unindexedAccessiblePhotos)
                         put("partialCoverageWarning", coverageMsg)
+                        put("noMatchReason", response.noMatchReason.name)
                         put("searchLatencyMs", response.searchLatencyMs)
                         response.parsedQuery.timeRange?.let { put("parsedTimeRange", it.label) }
                         put("candidates", buildJsonArray {
@@ -424,6 +560,116 @@ object GalleryToolsFactory {
                                         put("isSemanticallyIndexed", hit.isSemanticallyIndexed)
                                         put("isCloudAnalyzed", hit.isCloudAnalyzed)
                                         put("matchReasons", JsonArray(reasons.map(::JsonPrimitive)))
+                                    }
+                                )
+                            }
+                        })
+                    }
+                )
+            }
+            .registerTool(getCategories) {
+                val report = app.galleryController.getCategoriesSummaryForAap().getOrElse { err ->
+                    throw AapException(AapErrorType.APP_UNAVAILABLE, err.message ?: "Categories unavailable.")
+                }
+                ToolExecutionOutcome(
+                    buildJsonObject {
+                        put("readOnlyVisionOnly", true)
+                        put("totalAccessiblePhotos", report.totalAccessiblePhotos)
+                        put("categorizedPhotos", report.categorizedPhotos)
+                        put("uncategorizedPhotos", report.uncategorizedPhotos)
+                        put("categories", buildJsonArray {
+                            report.summaries.forEach { s ->
+                                add(
+                                    buildJsonObject {
+                                        put("categoryId", s.category.id)
+                                        put("labelEn", s.category.enLabel)
+                                        put("labelZh", s.category.zhLabel)
+                                        put("photoCount", s.photoCount)
+                                    }
+                                )
+                            }
+                        })
+                    }
+                )
+            }
+            .registerTool(findSimilar) { ctx ->
+                val opaqueId = ctx.arguments.getValue("opaquePhotoId").jsonPrimitive.content.trim()
+                val categoryId = ctx.arguments["categoryId"]?.jsonPrimitive?.contentOrNull?.trim()
+                val startDate = ctx.arguments["startDate"]?.jsonPrimitive?.contentOrNull?.trim()
+                val endDate = ctx.arguments["endDate"]?.jsonPrimitive?.contentOrNull?.trim()
+                val limit = ctx.arguments["limit"]?.let { AapJsonNumbers.requireStrictInt(it, "limit") } ?: 8
+
+                val resp = app.galleryController.findSimilarForAap(
+                    opaquePhotoId = opaqueId,
+                    categoryId = categoryId,
+                    startDate = startDate,
+                    endDate = endDate,
+                    limit = limit.coerceIn(1, 20)
+                ).getOrElse { err ->
+                    val errType = if (err is IllegalArgumentException) AapErrorType.INVALID_ARGUMENTS else AapErrorType.APP_UNAVAILABLE
+                    throw AapException(errType, err.message ?: "Similar photo search unavailable.")
+                }
+                val zone = ZoneId.systemDefault()
+                ToolExecutionOutcome(
+                    buildJsonObject {
+                        put("referenceOpaquePhotoId", resp.referenceOpaqueId)
+                        put("readOnlyVisionOnly", true)
+                        put("totalAccessiblePhotos", resp.totalAccessiblePhotos)
+                        put("indexedPhotos", resp.indexedAccessiblePhotos)
+                        put("unindexedPhotos", resp.unindexedAccessiblePhotos)
+                        put("noMatchReason", resp.noMatchReason.name)
+                        put("searchLatencyMs", resp.searchLatencyMs)
+                        put("candidates", buildJsonArray {
+                            resp.hits.forEach { hit ->
+                                val isoDate = if (hit.photo.dateTakenEpochMs > 0L) {
+                                    Instant.ofEpochMilli(hit.photo.dateTakenEpochMs).atZone(zone)
+                                        .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                                } else {
+                                    "unknown"
+                                }
+                                add(
+                                    buildJsonObject {
+                                        put("opaquePhotoId", hit.opaquePhotoId)
+                                        put("dateTaken", isoDate)
+                                        put("width", hit.photo.width)
+                                        put("height", hit.photo.height)
+                                        put("similarityScore", ((hit.similarityScore * 1000f).roundToInt() / 1000.0))
+                                        put("categories", JsonArray(hit.matchedCategories.map(::JsonPrimitive)))
+                                        hit.dhashHamming?.let { put("dhashHamming", it) }
+                                    }
+                                )
+                            }
+                        })
+                    }
+                )
+            }
+            .registerTool(getDuplicateGroups) { ctx ->
+                val includeSimilar = ctx.arguments["includeSimilarGroups"]?.jsonPrimitive?.booleanOrNull ?: false
+                val limit = ctx.arguments["limit"]?.let { AapJsonNumbers.requireStrictInt(it, "limit") } ?: 20
+                val report = app.galleryController.getDuplicateGroupsForAap(includeSimilarOnly = includeSimilar).getOrElse { err ->
+                    throw AapException(AapErrorType.APP_UNAVAILABLE, err.message ?: "Duplicate groups unavailable.")
+                }
+                val bounded = report.groups.take(limit.coerceIn(1, 50))
+                ToolExecutionOutcome(
+                    buildJsonObject {
+                        put("readOnlyVisionOnly", true)
+                        put("allowsAutoDelete", false)
+                        put("totalAccessiblePhotos", report.totalAccessiblePhotos)
+                        put("groupCount", bounded.size)
+                        put("totalReclaimableBytes", report.totalReclaimableBytes)
+                        put("groups", buildJsonArray {
+                            bounded.forEach { g ->
+                                val bestOpaque = g.members.firstOrNull { it.stableRef == g.activeBestRef }?.opaquePhotoId
+                                    ?: g.members.first().opaquePhotoId
+                                add(
+                                    buildJsonObject {
+                                        put("groupId", g.groupId)
+                                        put("tier", g.tier.name)
+                                        put("reasonCode", g.reasonCode)
+                                        put("photoCount", g.members.size)
+                                        put("reclaimableBytes", g.reclaimableBytes)
+                                        put("recommendedOpaquePhotoId", bestOpaque)
+                                        put("memberOpaquePhotoIds", JsonArray(g.members.map { JsonPrimitive(it.opaquePhotoId) }))
                                     }
                                 )
                             }

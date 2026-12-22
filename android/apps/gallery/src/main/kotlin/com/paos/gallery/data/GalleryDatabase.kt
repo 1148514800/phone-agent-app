@@ -16,13 +16,20 @@ import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.paos.gallery.ai.ParsedGalleryVisionOutput
 import com.paos.gallery.model.AnalysisRecordStatus
+import com.paos.gallery.model.CategoryAssignmentSource
 import com.paos.gallery.model.GalleryVisionGoal
 import com.paos.gallery.model.PhotoAnalysisRecord
+import com.paos.gallery.model.PhotoCategoryAssignment
+import com.paos.gallery.model.PhotoClusterGroup
+import com.paos.gallery.model.PhotoClusterMember
+import com.paos.gallery.model.PhotoClusterTier
 import com.paos.gallery.model.PhotoEmbeddingRecord
 import com.paos.gallery.model.PhotoItem
 import com.paos.gallery.model.PhotoLoadResult
+import com.paos.gallery.model.PhotoVisualFeatureRecord
 import com.paos.gallery.model.SemanticIndexRecordStatus
 import com.paos.gallery.model.StructuredFieldEntry
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
@@ -128,6 +135,71 @@ data class PersistedPickerUriEntity(
     val addedAtEpochMs: Long
 )
 
+/**
+ * Local perceptual hashes, optional exact content SHA-256, and lightweight quality metrics (v3).
+ */
+@Entity(tableName = "photo_visual_features")
+data class PhotoVisualFeatureEntity(
+    @PrimaryKey val stableRef: String,
+    val versionFingerprint: String,
+    val dhash64: Long,
+    val ahash64: Long,
+    val contentSha256: String?,
+    val sharpnessScore: Float,
+    val exposureScore: Float,
+    val overexposedRatio: Float,
+    val underexposedRatio: Float,
+    val resolutionScore: Float,
+    val qualityScore: Float,
+    val qualityReasonCode: String,
+    val updatedAtEpochMs: Long
+)
+
+/**
+ * Local virtual multi-label category assignment preserving user overrides (v3).
+ */
+@Entity(tableName = "photo_categories", primaryKeys = ["stableRef", "categoryId"])
+data class PhotoCategoryEntity(
+    val stableRef: String,
+    val categoryId: String,
+    val versionFingerprint: String,
+    val modelId: String,
+    val modelVersion: String,
+    val confidence: Float,
+    val source: String,
+    val updatedAtEpochMs: Long
+)
+
+/**
+ * Persisted similarity / duplicate cluster header (v3).
+ */
+@Entity(tableName = "photo_cluster_groups")
+data class PhotoClusterGroupEntity(
+    @PrimaryKey val groupId: String,
+    val tier: String,
+    val reasonCode: String,
+    val recommendedBestRef: String,
+    val userSelectedBestRef: String?,
+    val reclaimableBytes: Long,
+    val modelId: String,
+    val modelVersion: String,
+    val updatedAtEpochMs: Long
+)
+
+/**
+ * Persisted cluster member row (v3).
+ */
+@Entity(tableName = "photo_cluster_members", primaryKeys = ["groupId", "stableRef"])
+data class PhotoClusterMemberEntity(
+    val groupId: String,
+    val stableRef: String,
+    val versionFingerprint: String,
+    val similarityToBest: Float,
+    val dhashHammingToBest: Int,
+    val qualityScore: Float,
+    val qualityReasonCode: String
+)
+
 @Dao
 interface GalleryDao {
     @Query("SELECT * FROM photo_analyses ORDER BY analyzedAtEpochMs DESC")
@@ -216,6 +288,81 @@ interface GalleryDao {
 
     @Query("DELETE FROM persisted_picker_uris")
     suspend fun deleteAllPersistedPickerUris(): Int
+
+    // Visual Features (dHash / aHash / Quality / lazy content SHA-256) (v3)
+    @Query("SELECT * FROM photo_visual_features")
+    suspend fun listAllVisualFeatures(): List<PhotoVisualFeatureEntity>
+
+    @Query("SELECT * FROM photo_visual_features WHERE stableRef = :stableRef")
+    suspend fun getVisualFeature(stableRef: String): PhotoVisualFeatureEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertVisualFeature(entity: PhotoVisualFeatureEntity)
+
+    @Query("DELETE FROM photo_visual_features WHERE stableRef = :stableRef")
+    suspend fun deleteVisualFeature(stableRef: String): Int
+
+    @Query("DELETE FROM photo_visual_features")
+    suspend fun deleteAllVisualFeatures(): Int
+
+    // Smart Categories (v3)
+    @Query("SELECT * FROM photo_categories")
+    fun observeAllCategories(): Flow<List<PhotoCategoryEntity>>
+
+    @Query("SELECT * FROM photo_categories")
+    suspend fun listAllCategories(): List<PhotoCategoryEntity>
+
+    @Query("SELECT * FROM photo_categories WHERE stableRef = :stableRef")
+    suspend fun listCategoriesForPhoto(stableRef: String): List<PhotoCategoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCategory(entity: PhotoCategoryEntity)
+
+    @Query("DELETE FROM photo_categories WHERE stableRef = :stableRef AND source = 'AUTO'")
+    suspend fun deleteAutoCategoriesForPhoto(stableRef: String): Int
+
+    @Query("DELETE FROM photo_categories WHERE stableRef = :stableRef")
+    suspend fun deleteAllCategoriesForPhoto(stableRef: String): Int
+
+    @Query("DELETE FROM photo_categories WHERE source = 'AUTO' AND (modelId != :modelId OR modelVersion != :modelVersion)")
+    suspend fun deleteAutoCategoriesNotMatchingModel(modelId: String, modelVersion: String): Int
+
+    @Query("DELETE FROM photo_categories WHERE source = 'AUTO'")
+    suspend fun deleteAllAutoCategories(): Int
+
+    @Query("DELETE FROM photo_categories")
+    suspend fun deleteAllCategories(): Int
+
+    // Similarity & Duplicate Cluster Groups (v3)
+    @Query("SELECT * FROM photo_cluster_groups ORDER BY updatedAtEpochMs DESC, groupId ASC")
+    fun observeClusterGroups(): Flow<List<PhotoClusterGroupEntity>>
+
+    @Query("SELECT * FROM photo_cluster_groups ORDER BY updatedAtEpochMs DESC, groupId ASC")
+    suspend fun listClusterGroups(): List<PhotoClusterGroupEntity>
+
+    @Query("SELECT * FROM photo_cluster_members")
+    fun observeClusterMembers(): Flow<List<PhotoClusterMemberEntity>>
+
+    @Query("SELECT * FROM photo_cluster_members")
+    suspend fun listClusterMembers(): List<PhotoClusterMemberEntity>
+
+    @Query("SELECT * FROM photo_cluster_members WHERE groupId = :groupId")
+    suspend fun listClusterMembersForGroup(groupId: String): List<PhotoClusterMemberEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertClusterGroup(entity: PhotoClusterGroupEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertClusterMembers(entities: List<PhotoClusterMemberEntity>)
+
+    @Query("UPDATE photo_cluster_groups SET userSelectedBestRef = :bestRef WHERE groupId = :groupId")
+    suspend fun updateUserSelectedBestForGroup(groupId: String, bestRef: String?): Int
+
+    @Query("DELETE FROM photo_cluster_members")
+    suspend fun deleteAllClusterMembers(): Int
+
+    @Query("DELETE FROM photo_cluster_groups")
+    suspend fun deleteAllClusterGroups(): Int
 }
 
 @Database(
@@ -224,9 +371,13 @@ interface GalleryDao {
         GalleryVisionTaskEntity::class,
         GalleryReceiptEntity::class,
         PhotoEmbeddingEntity::class,
-        PersistedPickerUriEntity::class
+        PersistedPickerUriEntity::class,
+        PhotoVisualFeatureEntity::class,
+        PhotoCategoryEntity::class,
+        PhotoClusterGroupEntity::class,
+        PhotoClusterMemberEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class GalleryDatabase : RoomDatabase() {
@@ -266,9 +417,79 @@ abstract class GalleryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `photo_visual_features` (
+                        `stableRef` TEXT NOT NULL,
+                        `versionFingerprint` TEXT NOT NULL,
+                        `dhash64` INTEGER NOT NULL,
+                        `ahash64` INTEGER NOT NULL,
+                        `contentSha256` TEXT,
+                        `sharpnessScore` REAL NOT NULL,
+                        `exposureScore` REAL NOT NULL,
+                        `overexposedRatio` REAL NOT NULL,
+                        `underexposedRatio` REAL NOT NULL,
+                        `resolutionScore` REAL NOT NULL,
+                        `qualityScore` REAL NOT NULL,
+                        `qualityReasonCode` TEXT NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`stableRef`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `photo_categories` (
+                        `stableRef` TEXT NOT NULL,
+                        `categoryId` TEXT NOT NULL,
+                        `versionFingerprint` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `modelVersion` TEXT NOT NULL,
+                        `confidence` REAL NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`stableRef`, `categoryId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `photo_cluster_groups` (
+                        `groupId` TEXT NOT NULL,
+                        `tier` TEXT NOT NULL,
+                        `reasonCode` TEXT NOT NULL,
+                        `recommendedBestRef` TEXT NOT NULL,
+                        `userSelectedBestRef` TEXT,
+                        `reclaimableBytes` INTEGER NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `modelVersion` TEXT NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`groupId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `photo_cluster_members` (
+                        `groupId` TEXT NOT NULL,
+                        `stableRef` TEXT NOT NULL,
+                        `versionFingerprint` TEXT NOT NULL,
+                        `similarityToBest` REAL NOT NULL,
+                        `dhashHammingToBest` INTEGER NOT NULL,
+                        `qualityScore` REAL NOT NULL,
+                        `qualityReasonCode` TEXT NOT NULL,
+                        PRIMARY KEY(`groupId`, `stableRef`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context, dbName: String = "gallery-data.db"): GalleryDatabase =
             Room.databaseBuilder(context.applicationContext, GalleryDatabase::class.java, dbName)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(object : Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         // A fresh process cannot inherit an in-flight cloud upload.
@@ -308,6 +529,16 @@ class GalleryAnalysisRepository(
     private val dao = db.galleryDao()
     private val json = Json { ignoreUnknownKeys = true }
 
+    // Monotonic clear/invalidation epochs (0.2 Audit Fix #7):
+    // Late commits captured before a clear/delete/model-switch are rejected atomically inside transactions!
+    private val analysisEpoch = AtomicLong(1L)
+    private val indexEpoch = AtomicLong(1L)
+    private val clusterEpoch = AtomicLong(1L)
+
+    fun currentAnalysisEpoch(): Long = analysisEpoch.get()
+    fun currentIndexEpoch(): Long = indexEpoch.get()
+    fun currentClusterEpoch(): Long = clusterEpoch.get()
+
     fun observeValidAnalyses(): Flow<Map<String, PhotoAnalysisRecord>> =
         dao.observeAllAnalyses().map { list ->
             list.filter { it.status == AnalysisRecordStatus.ANALYZED.name }
@@ -315,6 +546,9 @@ class GalleryAnalysisRepository(
         }
 
     fun observeAllEmbeddings(): Flow<List<PhotoEmbeddingEntity>> = dao.observeAllEmbeddings()
+    fun observeAllCategories(): Flow<List<PhotoCategoryEntity>> = dao.observeAllCategories()
+    fun observeClusterGroups(): Flow<List<PhotoClusterGroupEntity>> = dao.observeClusterGroups()
+    fun observeClusterMembers(): Flow<List<PhotoClusterMemberEntity>> = dao.observeClusterMembers()
 
     suspend fun listValidAnalyses(): List<PhotoAnalysisRecord> =
         dao.listAllAnalyses()
@@ -336,19 +570,24 @@ class GalleryAnalysisRepository(
         goal: GalleryVisionGoal,
         parsed: ParsedGalleryVisionOutput,
         modelName: String
-    ): PhotoAnalysisRecord = saveAnalysisAndCommitTask(
-        photo = photo,
-        goal = goal,
-        parsed = parsed,
-        modelName = modelName,
-        taskId = null,
-        attemptToken = null,
-        canCommitTask = { false }
-    ).first
+    ): PhotoAnalysisRecord = requireNotNull(
+        saveAnalysisAndCommitTask(
+            photo = photo,
+            goal = goal,
+            parsed = parsed,
+            modelName = modelName,
+            taskId = null,
+            attemptToken = null,
+            canCommitTask = { false }
+        ).first
+    )
 
     /**
      * Atomically saves the version-bound local analysis record AND (when linked to an active AAP task
      * whose attempt/grant/expiry are still valid) commits the privacy-safe AAP result in ONE SQLite transaction.
+     *
+     * 0.2 Audit Fix #7: Re-verifies [expectedAnalysisEpoch] and [canCommitAnalysis] INSIDE `db.withTransaction`
+     * so late responses after a clear, cancellation, permission revocation, or photo change NEVER re-write!
      */
     suspend fun saveAnalysisAndCommitTask(
         photo: PhotoItem,
@@ -357,8 +596,25 @@ class GalleryAnalysisRepository(
         modelName: String,
         taskId: String?,
         attemptToken: String?,
-        canCommitTask: (GalleryVisionTaskEntity) -> Boolean
-    ): Pair<PhotoAnalysisRecord, Boolean> = db.withTransaction {
+        canCommitTask: (GalleryVisionTaskEntity) -> Boolean,
+        expectedAnalysisEpoch: Long? = null,
+        canCommitAnalysis: () -> Boolean = { true }
+    ): Pair<PhotoAnalysisRecord?, Boolean> = db.withTransaction {
+        if ((expectedAnalysisEpoch != null && analysisEpoch.get() != expectedAnalysisEpoch) || !canCommitAnalysis()) {
+            if (!taskId.isNullOrBlank() && !attemptToken.isNullOrBlank()) {
+                val task = dao.getTask(taskId)
+                if (task != null && task.phase == GalleryTaskPhase.ANALYZING && task.attempt == attemptToken) {
+                    dao.updateTask(
+                        task.copy(
+                            phase = GalleryTaskPhase.WAITING_SELECTION,
+                            resultJson = null,
+                            attempt = null
+                        )
+                    )
+                }
+            }
+            return@withTransaction null to false
+        }
         val prev = dao.getAnalysis(photo.stableRef)
         val nextVersion = if (prev != null && prev.versionFingerprint == photo.versionFingerprint) {
             prev.analysisVersion + 1
@@ -440,6 +696,10 @@ class GalleryAnalysisRepository(
         if (liveVersions.isEmpty()) {
             removed += dao.deleteAllAnalyses()
             dao.deleteAllEmbeddings()
+            dao.deleteAllVisualFeatures()
+            dao.deleteAllCategories()
+            dao.deleteAllClusterMembers()
+            dao.deleteAllClusterGroups()
         } else {
             val allStored = dao.listAllAnalyses()
             for (row in allStored) {
@@ -454,6 +714,39 @@ class GalleryAnalysisRepository(
                 if (liveVer == null || liveVer != emb.versionFingerprint) {
                     dao.deleteEmbedding(emb.stableRef)
                 }
+            }
+            val allVisual = dao.listAllVisualFeatures()
+            for (vf in allVisual) {
+                val liveVer = liveVersions[vf.stableRef]
+                if (liveVer == null || liveVer != vf.versionFingerprint) {
+                    dao.deleteVisualFeature(vf.stableRef)
+                }
+            }
+            val allCats = dao.listAllCategories()
+            val catRefs = allCats.map { it.stableRef }.toSet()
+            for (ref in catRefs) {
+                val liveVer = liveVersions[ref]
+                if (liveVer == null) {
+                    dao.deleteAllCategoriesForPhoto(ref)
+                } else {
+                    val staleAuto = allCats.any {
+                        it.stableRef == ref &&
+                            it.source == CategoryAssignmentSource.AUTO.name &&
+                            it.versionFingerprint != liveVer
+                    }
+                    if (staleAuto) {
+                        dao.deleteAutoCategoriesForPhoto(ref)
+                    }
+                }
+            }
+            val allMembers = dao.listClusterMembers()
+            val hasStaleClusterMember = allMembers.any { m ->
+                val liveVer = liveVersions[m.stableRef]
+                liveVer == null || liveVer != m.versionFingerprint
+            }
+            if (hasStaleClusterMember) {
+                dao.deleteAllClusterMembers()
+                dao.deleteAllClusterGroups()
             }
         }
         val completedTasks = dao.listCompletedTasksWithPhoto()
@@ -480,6 +773,7 @@ class GalleryAnalysisRepository(
 
     /** Atomically removes local analysis record AND wipes any completed AAP task backed by that photo. */
     suspend fun deleteAnalysisAndInvalidateTasks(stableRef: String): Int = db.withTransaction {
+        analysisEpoch.incrementAndGet()
         val deleted = dao.deleteAnalysis(stableRef)
         val linkedTasks = dao.listCompletedTasksForPhoto(stableRef)
         for (task in linkedTasks) {
@@ -501,6 +795,7 @@ class GalleryAnalysisRepository(
 
     /** Atomically clears all local analysis records AND wipes all photo-backed completed AAP tasks. */
     suspend fun clearAllAnalysesAndInvalidateTasks(): Int = db.withTransaction {
+        analysisEpoch.incrementAndGet()
         val count = dao.deleteAllAnalyses()
         val completedTasks = dao.listCompletedTasksWithPhoto()
         for (task in completedTasks) {
@@ -526,8 +821,13 @@ class GalleryAnalysisRepository(
         photo: PhotoItem,
         modelId: String,
         modelVersion: String,
-        vector: FloatArray
-    ) {
+        vector: FloatArray,
+        expectedIndexEpoch: Long? = null,
+        canCommit: () -> Boolean = { true }
+    ): Boolean = db.withTransaction {
+        if ((expectedIndexEpoch != null && indexEpoch.get() != expectedIndexEpoch) || !canCommit()) {
+            return@withTransaction false
+        }
         dao.upsertEmbedding(
             PhotoEmbeddingEntity(
                 stableRef = photo.stableRef,
@@ -543,9 +843,19 @@ class GalleryAnalysisRepository(
                 photoHeight = photo.height
             )
         )
+        true
     }
 
-    suspend fun markEmbeddingFailed(photo: PhotoItem, modelId: String, modelVersion: String) {
+    suspend fun markEmbeddingFailed(
+        photo: PhotoItem,
+        modelId: String,
+        modelVersion: String,
+        expectedIndexEpoch: Long? = null,
+        canCommit: () -> Boolean = { true }
+    ): Boolean = db.withTransaction {
+        if ((expectedIndexEpoch != null && indexEpoch.get() != expectedIndexEpoch) || !canCommit()) {
+            return@withTransaction false
+        }
         dao.upsertEmbedding(
             PhotoEmbeddingEntity(
                 stableRef = photo.stableRef,
@@ -561,6 +871,7 @@ class GalleryAnalysisRepository(
                 photoHeight = photo.height
             )
         )
+        true
     }
 
     suspend fun listValidEmbeddings(modelId: String, modelVersion: String): List<PhotoEmbeddingRecord> =
@@ -583,12 +894,274 @@ class GalleryAnalysisRepository(
         }
 
     suspend fun invalidateEmbeddingsForModelChange(activeModelId: String, activeModelVersion: String): Int =
-        dao.deleteEmbeddingsNotMatchingModel(activeModelId, activeModelVersion)
+        db.withTransaction {
+            val removed = dao.deleteEmbeddingsNotMatchingModel(activeModelId, activeModelVersion)
+            dao.deleteAutoCategoriesNotMatchingModel(activeModelId, activeModelVersion)
+            val groups = dao.listClusterGroups()
+            if (groups.any { it.modelId != activeModelId || it.modelVersion != activeModelVersion }) {
+                dao.deleteAllClusterMembers()
+                dao.deleteAllClusterGroups()
+            }
+            if (removed > 0) indexEpoch.incrementAndGet()
+            removed
+        }
 
-    suspend fun clearAllEmbeddings(): Int = dao.deleteAllEmbeddings()
+    suspend fun clearAllEmbeddings(): Int = db.withTransaction {
+        indexEpoch.incrementAndGet()
+        clusterEpoch.incrementAndGet()
+        dao.deleteAllAutoCategories()
+        dao.deleteAllClusterMembers()
+        dao.deleteAllClusterGroups()
+        dao.deleteAllEmbeddings()
+    }
 
     suspend fun countValidEmbeddings(modelId: String, modelVersion: String): Int =
         dao.countValidEmbeddingsForModel(modelId, modelVersion)
+
+    // =========================================================================
+    // Visual Features (dHash / aHash / Quality / Lazy Content SHA-256) (v3)
+    // =========================================================================
+
+    suspend fun upsertVisualFeature(
+        record: PhotoVisualFeatureRecord,
+        expectedEpoch: Long? = null,
+        canCommit: () -> Boolean = { true }
+    ): Boolean = db.withTransaction {
+        if ((expectedEpoch != null && clusterEpoch.get() != expectedEpoch) || !canCommit()) {
+            return@withTransaction false
+        }
+        dao.upsertVisualFeature(
+            PhotoVisualFeatureEntity(
+                stableRef = record.stableRef,
+                versionFingerprint = record.versionFingerprint,
+                dhash64 = record.dhash64,
+                ahash64 = record.ahash64,
+                contentSha256 = record.contentSha256,
+                sharpnessScore = record.sharpnessScore,
+                exposureScore = record.exposureScore,
+                overexposedRatio = record.overexposedRatio,
+                underexposedRatio = record.underexposedRatio,
+                resolutionScore = record.resolutionScore,
+                qualityScore = record.qualityScore,
+                qualityReasonCode = record.qualityReasonCode,
+                updatedAtEpochMs = record.updatedAtEpochMs
+            )
+        )
+        true
+    }
+
+    suspend fun listVisualFeatures(): Map<String, PhotoVisualFeatureRecord> =
+        dao.listAllVisualFeatures().associate { e ->
+            e.stableRef to PhotoVisualFeatureRecord(
+                stableRef = e.stableRef,
+                versionFingerprint = e.versionFingerprint,
+                dhash64 = e.dhash64,
+                ahash64 = e.ahash64,
+                contentSha256 = e.contentSha256,
+                sharpnessScore = e.sharpnessScore,
+                exposureScore = e.exposureScore,
+                overexposedRatio = e.overexposedRatio,
+                underexposedRatio = e.underexposedRatio,
+                resolutionScore = e.resolutionScore,
+                qualityScore = e.qualityScore,
+                qualityReasonCode = e.qualityReasonCode,
+                updatedAtEpochMs = e.updatedAtEpochMs
+            )
+        }
+
+    // =========================================================================
+    // Smart Categories & User Overrides (v3)
+    // =========================================================================
+
+    suspend fun listCategoryAssignments(): List<PhotoCategoryAssignment> =
+        dao.listAllCategories().map { it.toDomain() }
+
+    /**
+     * Replaces ONLY `AUTO` category labels for [photo] while preserving `USER_ADDED` and `USER_REMOVED` overrides!
+     */
+    suspend fun replaceAutoCategoriesForPhoto(
+        photo: PhotoItem,
+        modelId: String,
+        modelVersion: String,
+        autoCategories: List<Pair<String, Float>>,
+        expectedIndexEpoch: Long? = null,
+        canCommit: () -> Boolean = { true }
+    ): Boolean = db.withTransaction {
+        if ((expectedIndexEpoch != null && indexEpoch.get() != expectedIndexEpoch) || !canCommit()) {
+            return@withTransaction false
+        }
+        val existing = dao.listCategoriesForPhoto(photo.stableRef)
+        val userLocked = existing.filter {
+            it.source == CategoryAssignmentSource.USER_ADDED.name ||
+                it.source == CategoryAssignmentSource.USER_REMOVED.name
+        }.map { it.categoryId }.toSet()
+
+        dao.deleteAutoCategoriesForPhoto(photo.stableRef)
+        val now = clock()
+        for ((catId, conf) in autoCategories) {
+            if (catId in userLocked) continue
+            dao.upsertCategory(
+                PhotoCategoryEntity(
+                    stableRef = photo.stableRef,
+                    categoryId = catId,
+                    versionFingerprint = photo.versionFingerprint,
+                    modelId = modelId,
+                    modelVersion = modelVersion,
+                    confidence = conf,
+                    source = CategoryAssignmentSource.AUTO.name,
+                    updatedAtEpochMs = now
+                )
+            )
+        }
+        true
+    }
+
+    suspend fun setUserCategoryOverride(
+        photo: PhotoItem,
+        categoryId: String,
+        include: Boolean
+    ) = db.withTransaction {
+        dao.upsertCategory(
+            PhotoCategoryEntity(
+                stableRef = photo.stableRef,
+                categoryId = categoryId,
+                versionFingerprint = photo.versionFingerprint,
+                modelId = "user",
+                modelVersion = "manual",
+                confidence = if (include) 1f else 0f,
+                source = if (include) CategoryAssignmentSource.USER_ADDED.name else CategoryAssignmentSource.USER_REMOVED.name,
+                updatedAtEpochMs = clock()
+            )
+        )
+    }
+
+    suspend fun clearAllAutoCategories(): Int = db.withTransaction {
+        indexEpoch.incrementAndGet()
+        dao.deleteAllAutoCategories()
+    }
+
+    // =========================================================================
+    // Similarity & Duplicate Cluster Persistence (v3)
+    // =========================================================================
+
+    suspend fun replaceClusters(
+        groups: List<PhotoClusterGroup>,
+        versionByRef: Map<String, String>,
+        expectedClusterEpoch: Long? = null,
+        canCommit: () -> Boolean = { true }
+    ): Boolean = db.withTransaction {
+        if ((expectedClusterEpoch != null && clusterEpoch.get() != expectedClusterEpoch) || !canCommit()) {
+            return@withTransaction false
+        }
+        // Preserve previous user-selected best photo when a group's member set is still compatible
+        val prevGroups = dao.listClusterGroups()
+        val prevUserPicks = prevGroups.mapNotNull { g ->
+            g.userSelectedBestRef?.let { g.groupId to it }
+        }.toMap()
+
+        dao.deleteAllClusterMembers()
+        dao.deleteAllClusterGroups()
+        for (g in groups) {
+            val keptPick = g.userSelectedBestRef
+                ?: prevUserPicks[g.groupId]?.takeIf { pick -> g.members.any { it.stableRef == pick } }
+            dao.upsertClusterGroup(
+                PhotoClusterGroupEntity(
+                    groupId = g.groupId,
+                    tier = g.tier.name,
+                    reasonCode = g.reasonCode,
+                    recommendedBestRef = g.recommendedBestRef,
+                    userSelectedBestRef = keptPick,
+                    reclaimableBytes = g.reclaimableBytes,
+                    modelId = g.modelId,
+                    modelVersion = g.modelVersion,
+                    updatedAtEpochMs = g.updatedAtEpochMs
+                )
+            )
+            dao.upsertClusterMembers(
+                g.members.map { m ->
+                    PhotoClusterMemberEntity(
+                        groupId = g.groupId,
+                        stableRef = m.stableRef,
+                        versionFingerprint = m.photo?.versionFingerprint ?: versionByRef[m.stableRef].orEmpty(),
+                        similarityToBest = m.similarityToBest,
+                        dhashHammingToBest = m.dhashHammingToBest,
+                        qualityScore = m.qualityScore,
+                        qualityReasonCode = m.qualityReasonCode
+                    )
+                }
+            )
+        }
+        true
+    }
+
+    suspend fun listPersistedClusterGroups(
+        photosByRef: Map<String, PhotoItem>,
+        opaqueIdMapper: (String) -> String
+    ): List<PhotoClusterGroup> {
+        val groups = dao.listClusterGroups()
+        if (groups.isEmpty()) return emptyList()
+        val membersByGroup = dao.listClusterMembers().groupBy { it.groupId }
+        return groups.mapNotNull { ge ->
+            val tier = runCatching { PhotoClusterTier.valueOf(ge.tier) }.getOrNull() ?: return@mapNotNull null
+            val rawMembers = membersByGroup[ge.groupId].orEmpty()
+            val liveMembers = rawMembers.mapNotNull { me ->
+                val photo = photosByRef[me.stableRef] ?: return@mapNotNull null
+                if (me.versionFingerprint.isNotEmpty() && photo.versionFingerprint != me.versionFingerprint) {
+                    return@mapNotNull null
+                }
+                PhotoClusterMember(
+                    groupId = ge.groupId,
+                    stableRef = me.stableRef,
+                    photo = photo,
+                    opaquePhotoId = opaqueIdMapper(me.stableRef),
+                    similarityToBest = me.similarityToBest,
+                    dhashHammingToBest = me.dhashHammingToBest,
+                    qualityScore = me.qualityScore,
+                    qualityReasonCode = me.qualityReasonCode,
+                    isRecommendedBest = me.stableRef == ge.recommendedBestRef,
+                    isUserSelectedBest = me.stableRef == ge.userSelectedBestRef
+                )
+            }.sortedWith(
+                compareByDescending<PhotoClusterMember> { it.isUserSelectedBest }
+                    .thenByDescending { it.isRecommendedBest }
+                    .thenByDescending { it.qualityScore }
+                    .thenBy { it.stableRef }
+            )
+            if (liveMembers.size < 2) return@mapNotNull null
+            PhotoClusterGroup(
+                groupId = ge.groupId,
+                tier = tier,
+                reasonCode = ge.reasonCode,
+                recommendedBestRef = ge.recommendedBestRef,
+                userSelectedBestRef = ge.userSelectedBestRef?.takeIf { pick -> liveMembers.any { it.stableRef == pick } },
+                reclaimableBytes = ge.reclaimableBytes,
+                modelId = ge.modelId,
+                modelVersion = ge.modelVersion,
+                updatedAtEpochMs = ge.updatedAtEpochMs,
+                members = liveMembers
+            )
+        }
+    }
+
+    suspend fun setUserBestPhotoForGroup(groupId: String, stableRef: String?): Int =
+        dao.updateUserSelectedBestForGroup(groupId, stableRef)
+
+    suspend fun clearAllClusters(): Int = db.withTransaction {
+        clusterEpoch.incrementAndGet()
+        dao.deleteAllClusterMembers()
+        dao.deleteAllClusterGroups()
+    }
+
+    private fun PhotoCategoryEntity.toDomain(): PhotoCategoryAssignment = PhotoCategoryAssignment(
+        stableRef = stableRef,
+        categoryId = categoryId,
+        versionFingerprint = versionFingerprint,
+        modelId = modelId,
+        modelVersion = modelVersion,
+        confidence = confidence,
+        source = runCatching { CategoryAssignmentSource.valueOf(source) }.getOrDefault(CategoryAssignmentSource.AUTO),
+        updatedAtEpochMs = updatedAtEpochMs
+    )
 
     // =========================================================================
     // Persisted System Photo Picker URI Grants (0.1 Audit Fix)

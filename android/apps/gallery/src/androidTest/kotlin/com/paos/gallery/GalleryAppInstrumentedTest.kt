@@ -24,11 +24,15 @@ import com.paos.gallery.media.MediaStorePhotoRepository
 import com.paos.gallery.media.PhotoGrouping
 import com.paos.gallery.media.PhotoSourceRepository
 import com.paos.gallery.model.GalleryVisionGoal
+import com.paos.gallery.model.OrganizeJobState
 import com.paos.gallery.model.PhotoAccessCheckResult
 import com.paos.gallery.model.PhotoAccessLevel
+import com.paos.gallery.model.PhotoClusterTier
 import com.paos.gallery.model.PhotoItem
 import com.paos.gallery.model.PhotoLoadResult
+import com.paos.gallery.model.PhotoPageCursor
 import com.paos.gallery.model.SemanticIndexJobState
+import com.paos.gallery.model.SmartPhotoCategory
 import com.paos.gallery.semantic.LocalSemanticEmbedder
 import com.paos.gallery.semantic.VectorMath
 import com.paos.gallery.ui.MainActivity
@@ -111,18 +115,44 @@ class GalleryAppInstrumentedTest {
             return PhotoLoadResult.Complete(list, list.size, accessRef.get())
         }
 
-        override suspend fun loadPhotoPage(limit: Int, offset: Int, pickerUris: List<String>): PhotoLoadResult {
+        val contentShaByRef = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+        override suspend fun loadPhotoPage(
+            limit: Int,
+            offset: Int,
+            pickerUris: List<String>,
+            cursor: PhotoPageCursor?
+        ): PhotoLoadResult {
             if (simulateQueryFailure.get()) {
                 return PhotoLoadResult.QueryFailed("Simulated MediaStore page failure", accessRef.get())
             }
             val list = photosRef.get()
-            val slice = list.drop(offset).take(limit)
-            val hasMore = offset + slice.size < list.size
-            return if (offset == 0 && !hasMore) {
+            val startIndex = if (cursor != null) {
+                val idx = list.indexOfFirst { it.stableRef == "ms:${cursor.lastMediaId}" }
+                if (idx >= 0) idx + 1 else offset
+            } else {
+                offset
+            }
+            val slice = list.drop(startIndex).take(limit)
+            val hasMore = startIndex + slice.size < list.size
+            val nextCursor = slice.lastOrNull()?.let { last ->
+                last.stableRef.removePrefix("ms:").toLongOrNull()?.let { id ->
+                    PhotoPageCursor(last.dateTakenEpochMs, last.dateModifiedEpochSec, id)
+                }
+            }
+            return if (startIndex == 0 && !hasMore) {
                 PhotoLoadResult.Complete(slice, list.size, accessRef.get())
             } else {
-                PhotoLoadResult.Partial(slice, list.size, offset, hasMore, accessRef.get())
+                PhotoLoadResult.Partial(slice, list.size, startIndex, hasMore, accessRef.get(), nextCursor)
             }
+        }
+
+        override suspend fun computeContentSha256(photo: PhotoItem): Result<String> {
+            val sha = contentShaByRef[photo.stableRef]
+                ?: java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(photo.stableRef.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+            return Result.success(sha)
         }
 
         override suspend fun filterReadablePickerUris(persistedUris: List<String>): Pair<List<String>, List<String>> {
@@ -535,7 +565,7 @@ class GalleryAppInstrumentedTest {
             grantAllowed.set(true)
             val caller = CallerContext("phone-agent", setOf("gallery.read", "gallery.write", "gallery.vision"))
             val prep = app.tasks.write(
-                ToolExecutionContext(caller, "gallery.prepare_vision", buildJsonObject { put("intent", "q"); put("goal", "READ") }, "fg-idem-1", "h1"),
+                ToolExecutionContext(caller, "gallery.prepare_vision", buildJsonObject { put("intent", "q"); put("goal", "READ") }, "fg-idem-${java.util.UUID.randomUUID()}", "h1"),
                 instance = "inst-fg"
             )
             val taskId = prep.output.getValue("taskId").jsonPrimitive.content
@@ -637,6 +667,242 @@ class GalleryAppInstrumentedTest {
             assertEquals(0, cloudHits.get())
         } finally {
             stopServer()
+        }
+    }
+
+    @Test
+    fun test10_openPhotoBeyondFirstPageViaSearchAndAapOpaqueId(): Unit = runBlocking {
+        // 0.2 Audit Fix #1: Create 250 photos (> DEFAULT_PAGE_SIZE=180); target photo #240 is beyond page 1!
+        val baseMs = Instant.parse("2026-06-01T12:00:00Z").toEpochMilli()
+        val allPhotos = (1..250).map { i ->
+            PhotoItem(
+                stableRef = "ms:$i",
+                contentUri = "content://media/external/images/media/$i",
+                displayName = if (i == 240) "deep_target_snow.jpg" else "IMG_$i.jpg",
+                mimeType = "image/jpeg",
+                width = 1920,
+                height = 1080,
+                sizeBytes = 400_000L,
+                dateTakenEpochMs = baseMs - i * 60_000L,
+                dateModifiedEpochSec = (baseMs - i * 60_000L) / 1000L,
+                versionFingerprint = "v1-$i"
+            )
+        }
+        val fakeRepo = FakePhotoSourceRepository(PhotoAccessLevel.FULL_ACCESS, allPhotos)
+        val controller = app.installTestDependencies(fakeRepo, InMemoryGallerySecretStore())
+        controller.refreshPhotos()
+        delay(250)
+
+        // Page 1 loaded only 180 photos — ms:240 is NOT in loadedPhotos!
+        assertEquals(180, controller.uiState.value.loadedPhotos.size)
+        assertTrue(controller.uiState.value.loadedPhotos.none { it.stableRef == "ms:240" })
+
+        // 1. Opening directly via search hit / PhotoItem MUST succeed!
+        val targetPhoto = allPhotos.first { it.stableRef == "ms:240" }
+        controller.openPhoto(targetPhoto)
+        assertEquals("ms:240", controller.uiState.value.selectedPhoto?.stableRef)
+        controller.closePhotoViewer()
+
+        // 2. Opening via AAP opaquePhotoId MUST resolve across full gallery beyond page 1!
+        val opaqueId = app.opaquePhotoTokenMapper.toOpaqueId("ms:240")
+        val opened = controller.openPhotoByOpaqueIdSuspend(opaqueId)
+        assertTrue("AAP opaquePhotoId beyond page 1 must open directly", opened)
+        assertEquals("ms:240", controller.uiState.value.selectedPhoto?.stableRef)
+    }
+
+    @Test
+    fun test11_foregroundExitPausesLocalIndexingAndClearEpochBlocksLateCommit(): Unit = runBlocking {
+        val photos = (1..25).map { i ->
+            samplePhoto("ms:fg_$i", "photo_$i.jpg", "2026-07-01T10:00:00Z", "v1-$i")
+        }
+        val fakeRepo = FakePhotoSourceRepository(PhotoAccessLevel.FULL_ACCESS, photos)
+        val slowEmbedder = object : LocalSemanticEmbedder {
+            override val modelId = "siglip2-base-patch16-224-int8"
+            override val modelVersion = "1.0-slow"
+            override val embeddingDimensions = 768
+            override val hardwareAcceleration = "CPU"
+            override fun isAvailable() = true
+            override fun encodeImageBitmap(bitmap224: Bitmap): Result<FloatArray> {
+                Thread.sleep(30)
+                val v = FloatArray(768); v[0] = 1f
+                return Result.success(v)
+            }
+            override fun encodeImageChwFloat(chwFloat: FloatArray, width: Int, height: Int) = Result.success(FloatArray(768))
+            override fun encodeText(query: String) = Result.success(FloatArray(768))
+            override fun releaseVisionSession() = Unit
+            override fun releaseTextSession() = Unit
+            override fun close() = Unit
+        }
+        app.semanticModelManager.setLocalSemanticIndexEnabled(true)
+        app.analysisRepository.clearAllEmbeddings()
+        val controller = app.installTestDependencies(fakeRepo, InMemoryGallerySecretStore(), embedderOverride = slowEmbedder)
+        controller.onForegroundStarted(null)
+        delay(200)
+
+        // Start indexing then simulate exiting foreground -> MUST pause cleanly!
+        controller.startIndexAllAccessible(forceRebuild = true)
+        delay(120)
+        controller.onForegroundStopped()
+        delay(200)
+        assertEquals(SemanticIndexJobState.PAUSED, controller.uiState.value.indexProgress.jobState)
+
+        // Clear all semantic index -> bumps indexClearEpoch and cancels job; no late writes occur!
+        controller.clearAllSemanticIndex()
+        delay(250)
+        assertEquals(0, app.analysisRepository.countValidEmbeddings(slowEmbedder.modelId, slowEmbedder.modelVersion))
+
+        // Verify clear-epoch guard on saveAnalysisAndCommitTask
+        val staleEpoch = app.analysisRepository.currentAnalysisEpoch()
+        app.analysisRepository.clearAllAnalysesAndInvalidateTasks()
+        val parsed = com.paos.gallery.ai.GalleryVisionProtocol.parse(
+            """{"description":"Late write","scene":"office","objects":[],"ocrText":"","tags":[],"uncertainty":"","fields":[]}"""
+        )
+        val (savedLate, _) = app.analysisRepository.saveAnalysisAndCommitTask(
+            photo = photos.first(),
+            goal = GalleryVisionGoal.DESCRIBE,
+            parsed = parsed,
+            modelName = "m",
+            taskId = null,
+            attemptToken = null,
+            canCommitTask = { false },
+            expectedAnalysisEpoch = staleEpoch
+        )
+        assertNull("Late analysis write after clearAllAnalyses MUST be rejected atomically", savedLate)
+    }
+
+    @Test
+    fun test12_smartCategoriesUserOverrideImageSimilarityAnd3TierDuplicates(): Unit = runBlocking {
+        val pMtn1 = samplePhoto("ms:301", "mountain_1.jpg", "2026-08-01T10:00:00Z", "v1").copy(sizeBytes = 900_000L)
+        val pMtnExactCopy = samplePhoto("ms:302", "mountain_copy.jpg", "2026-08-01T10:01:00Z", "v1").copy(sizeBytes = 900_000L)
+        val pMtnNearCopy = samplePhoto("ms:303", "mountain_small.jpg", "2026-08-02T10:00:00Z", "v1").copy(width = 1280, height = 720, sizeBytes = 420_000L)
+        val pFood = samplePhoto("ms:304", "coffee_food.jpg", "2026-08-03T12:00:00Z", "v1").copy(sizeBytes = 650_000L)
+
+        val fakeRepo = FakePhotoSourceRepository(PhotoAccessLevel.FULL_ACCESS, listOf(pMtn1, pMtnExactCopy, pMtnNearCopy, pFood))
+        val exactSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        fakeRepo.contentShaByRef["ms:301"] = exactSha
+        fakeRepo.contentShaByRef["ms:302"] = exactSha
+        fakeRepo.contentShaByRef["ms:303"] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        fakeRepo.contentShaByRef["ms:304"] = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+        val fakeEmbedder = object : LocalSemanticEmbedder {
+            override val modelId = "siglip2-base-patch16-224-int8"
+            override val modelVersion = "1.0-cat-test"
+            override val embeddingDimensions = 768
+            override val hardwareAcceleration = "CPU"
+            override fun isAvailable() = true
+            override fun encodeImageBitmap(bitmap224: Bitmap): Result<FloatArray> {
+                val px = bitmap224.getPixel(bitmap224.width / 2, bitmap224.height / 2)
+                val v = FloatArray(768)
+                // FakePhotoSourceRepository colors: default green (80,140,90) vs others; distinguish via R/G/B
+                v[0] = 0.99f
+                return Result.success(v)
+            }
+            override fun encodeImageChwFloat(chwFloat: FloatArray, width: Int, height: Int) = Result.success(FloatArray(768))
+            override fun encodeText(query: String): Result<FloatArray> {
+                val v = FloatArray(768)
+                when {
+                    query.contains("landscape", true) || query.contains("风景") -> v[0] = 1f
+                    query.contains("food", true) || query.contains("美食") -> v[1] = 1f
+                    else -> v[5] = 1f
+                }
+                return Result.success(v)
+            }
+            override fun releaseVisionSession() = Unit
+            override fun releaseTextSession() = Unit
+            override fun close() = Unit
+        }
+
+        app.semanticModelManager.setLocalSemanticIndexEnabled(true)
+        app.analysisRepository.clearAllEmbeddings()
+        app.analysisRepository.clearAllClusters()
+        val controller = app.installTestDependencies(fakeRepo, InMemoryGallerySecretStore(), embedderOverride = fakeEmbedder)
+        controller.onForegroundStarted(null)
+        delay(200)
+
+        // Seed distinct embeddings directly (mtn -> dim 0, food -> dim 1)
+        val mtnVec = FloatArray(768).apply { this[0] = 1f }
+        val foodVec = FloatArray(768).apply { this[1] = 1f }
+        app.analysisRepository.upsertEmbedding(pMtn1, fakeEmbedder.modelId, fakeEmbedder.modelVersion, mtnVec)
+        app.analysisRepository.upsertEmbedding(pMtnExactCopy, fakeEmbedder.modelId, fakeEmbedder.modelVersion, mtnVec)
+        app.analysisRepository.upsertEmbedding(pMtnNearCopy, fakeEmbedder.modelId, fakeEmbedder.modelVersion, mtnVec)
+        app.analysisRepository.upsertEmbedding(pFood, fakeEmbedder.modelId, fakeEmbedder.modelVersion, foodVec)
+
+        // Run Smart Categorization + Clustering Scan
+        controller.startOrganizeScan(runCategorization = true, runClustering = true, forceRebuild = true)
+        var waited = 0
+        while (controller.uiState.value.organizeProgress.jobState != OrganizeJobState.COMPLETED && waited < 6000) {
+            delay(100)
+            waited += 100
+        }
+        assertEquals(OrganizeJobState.COMPLETED, controller.uiState.value.organizeProgress.jobState)
+
+        // Verify smart categories + user override preservation
+        val catReport = controller.getCategoriesSummaryForAap().getOrThrow()
+        assertEquals(4, catReport.categorizedPhotos)
+        assertEquals(3, catReport.summaries.first { it.category == SmartPhotoCategory.LANDSCAPE }.photoCount)
+        assertEquals(1, catReport.summaries.first { it.category == SmartPhotoCategory.FOOD }.photoCount)
+
+        // User overrides pFood: remove FOOD, add ARCHITECTURE -> survives rescan!
+        controller.setUserCategoryOverride(pFood, SmartPhotoCategory.FOOD, include = false)
+        controller.setUserCategoryOverride(pFood, SmartPhotoCategory.ARCHITECTURE, include = true)
+        delay(200)
+        val afterOverride = controller.getCategoriesSummaryForAap().getOrThrow()
+        assertEquals(0, afterOverride.summaries.first { it.category == SmartPhotoCategory.FOOD }.photoCount)
+        assertEquals(1, afterOverride.summaries.first { it.category == SmartPhotoCategory.ARCHITECTURE }.photoCount)
+
+        // Verify Image-to-Image Search excludes reference photo and finds mountain siblings!
+        val refOpaque = app.opaquePhotoTokenMapper.toOpaqueId("ms:301")
+        val simResp = controller.findSimilarForAap(refOpaque, categoryId = SmartPhotoCategory.LANDSCAPE.id).getOrThrow()
+        assertTrue(simResp.hits.none { it.photo.stableRef == "ms:301" })
+        assertEquals(setOf("ms:302", "ms:303"), simResp.hits.map { it.photo.stableRef }.toSet())
+
+        // Verify EXACT_DUPLICATE group (ms:301 + ms:302) detected with reclaimable bytes = 900_000 and user best-pick override
+        val dupReport = controller.getDuplicateGroupsForAap(includeSimilarOnly = true).getOrThrow()
+        val exactGroup = dupReport.groups.firstOrNull { it.tier == PhotoClusterTier.EXACT_DUPLICATE }
+        assertNotNull("Exact SHA-256 duplicate group must exist", exactGroup)
+        assertEquals(setOf("ms:301", "ms:302"), exactGroup!!.members.map { it.stableRef }.toSet())
+        assertEquals(900_000L, exactGroup.reclaimableBytes)
+
+        // User changes recommended best photo inside the group -> persisted!
+        controller.selectBestPhotoForGroup(exactGroup.groupId, "ms:302")
+        delay(200)
+        val updatedGroups = controller.getDuplicateGroupsForAap(includeSimilarOnly = true).getOrThrow().groups
+        assertEquals("ms:302", updatedGroups.first { it.groupId == exactGroup.groupId }.activeBestRef)
+    }
+
+    @Test
+    fun test13_roomV2ToV3MigrationPreservesExistingRowsAndCreatesNewTables() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dbName = "gallery-mig-v2-v3-${System.nanoTime()}.db"
+        try {
+            // Create a real v2 SQLite database manually, seed v2 data, then open via Room v3 with MIGRATION_2_3!
+            val dbFile = context.getDatabasePath(dbName)
+            dbFile.parentFile?.mkdirs()
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { raw ->
+                raw.version = 2
+                raw.execSQL("CREATE TABLE `photo_analyses` (`stableRef` TEXT NOT NULL, `versionFingerprint` TEXT NOT NULL, `goal` TEXT NOT NULL, `status` TEXT NOT NULL, `description` TEXT NOT NULL, `scene` TEXT NOT NULL, `objectsJson` TEXT NOT NULL, `ocrText` TEXT NOT NULL, `tagsJson` TEXT NOT NULL, `fieldsJson` TEXT NOT NULL, `uncertainty` TEXT NOT NULL, `needsConfirmation` INTEGER NOT NULL, `modelName` TEXT NOT NULL, `analyzedAtEpochMs` INTEGER NOT NULL, `sourceId` TEXT NOT NULL, `analysisVersion` INTEGER NOT NULL, PRIMARY KEY(`stableRef`))")
+                raw.execSQL("CREATE TABLE `gallery_tasks` (`id` TEXT NOT NULL, `owner` TEXT NOT NULL, `intent` TEXT NOT NULL, `visionGoal` TEXT NOT NULL, `expires` INTEGER NOT NULL, `phase` TEXT NOT NULL, `resultJson` TEXT, `instance` TEXT NOT NULL, `issued` INTEGER NOT NULL, `attempt` TEXT, `visionVersion` INTEGER NOT NULL, `selectedPhotoRef` TEXT, `selectedPhotoVersion` TEXT, `targetOpaquePhotoId` TEXT, PRIMARY KEY(`id`))")
+                raw.execSQL("CREATE TABLE `gallery_receipts` (`owner` TEXT NOT NULL, `tool` TEXT NOT NULL, `key` TEXT NOT NULL, `hash` TEXT NOT NULL, `output` TEXT NOT NULL, PRIMARY KEY(`owner`, `tool`, `key`))")
+                raw.execSQL("CREATE TABLE `photo_embeddings` (`stableRef` TEXT NOT NULL, `versionFingerprint` TEXT NOT NULL, `modelId` TEXT NOT NULL, `modelVersion` TEXT NOT NULL, `dimensions` INTEGER NOT NULL, `embeddingBlob` BLOB NOT NULL, `status` TEXT NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, `photoDateTakenMs` INTEGER NOT NULL, `photoWidth` INTEGER NOT NULL, `photoHeight` INTEGER NOT NULL, PRIMARY KEY(`stableRef`))")
+                raw.execSQL("CREATE TABLE `persisted_picker_uris` (`uri` TEXT NOT NULL, `addedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`uri`))")
+                raw.execSQL("INSERT INTO `persisted_picker_uris` VALUES ('content://media/picker/0/media/77', 123456)")
+            }
+            val migrated = com.paos.gallery.data.GalleryDatabase.build(context, dbName)
+            try {
+                runBlocking {
+                    val uris = migrated.galleryDao().listPersistedPickerUris()
+                    assertEquals(listOf("content://media/picker/0/media/77"), uris.map { it.uri })
+                    // Confirm all 4 new v3 tables work cleanly after migration
+                    assertTrue(migrated.galleryDao().listAllVisualFeatures().isEmpty())
+                    assertTrue(migrated.galleryDao().listAllCategories().isEmpty())
+                    assertTrue(migrated.galleryDao().listClusterGroups().isEmpty())
+                    assertTrue(migrated.galleryDao().listClusterMembers().isEmpty())
+                }
+            } finally {
+                migrated.close()
+            }
+        } finally {
+            context.deleteDatabase(dbName)
         }
     }
 

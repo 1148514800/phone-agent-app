@@ -36,6 +36,7 @@ class SemanticIndexEngine(
     private val analysisRepository: GalleryAnalysisRepository,
     private val embedderProvider: () -> LocalSemanticEmbedder,
     private val isConsentGranted: () -> Boolean,
+    private val isInForeground: () -> Boolean = { true },
     private val workerDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
     private val scope = CoroutineScope(SupervisorJob() + workerDispatcher)
@@ -76,13 +77,16 @@ class SemanticIndexEngine(
         activeJob = scope.launch {
             try {
                 // Purge embeddings from older/different models automatically on version change
-                analysisRepository.invalidateEmbeddingsForModelChange(embedder.modelId, embedder.modelVersion)
+                val activeModelId = embedder.modelId
+                val activeModelVersion = embedder.modelVersion
+                analysisRepository.invalidateEmbeddingsForModelChange(activeModelId, activeModelVersion)
                 if (forceRebuild) {
                     analysisRepository.clearAllEmbeddings()
                 }
+                val capturedIndexEpoch = analysisRepository.currentIndexEpoch()
 
                 val existingMap = analysisRepository
-                    .listValidEmbeddings(embedder.modelId, embedder.modelVersion)
+                    .listValidEmbeddings(activeModelId, activeModelVersion)
                     .associateBy { it.stableRef }
 
                 var processed = 0
@@ -92,15 +96,21 @@ class SemanticIndexEngine(
                 var totalEncodeMs = 0L
 
                 for (photo in targetPhotos) {
-                    if (!isActive || !isConsentGranted()) {
+                    if (!isActive || !isConsentGranted() || analysisRepository.currentIndexEpoch() != capturedIndexEpoch) {
                         _progress.update { it.copy(jobState = SemanticIndexJobState.CANCELLED) }
                         return@launch
+                    }
+                    if (!isInForeground()) {
+                        paused.set(true)
                     }
                     while (paused.get() && isActive) {
                         _progress.update { it.copy(jobState = SemanticIndexJobState.PAUSED) }
                         delay(150L)
                     }
-                    if (!isActive) return@launch
+                    if (!isActive || !isConsentGranted() || analysisRepository.currentIndexEpoch() != capturedIndexEpoch) {
+                        _progress.update { it.copy(jobState = SemanticIndexJobState.CANCELLED) }
+                        return@launch
+                    }
                     if (_progress.value.jobState == SemanticIndexJobState.PAUSED) {
                         _progress.update { it.copy(jobState = SemanticIndexJobState.INDEXING) }
                     }
@@ -124,7 +134,10 @@ class SemanticIndexEngine(
                     val vecRes = bmpRes.fold(
                         onSuccess = { bmp ->
                             try {
-                                embedder.encodeImageBitmap(bmp)
+                                val visualFeatures = com.paos.gallery.organize.PerceptualHashAndQuality
+                                    .analyzeBitmap(bmp, photo)
+                                val vec = embedder.encodeImageBitmap(bmp)
+                                vec.map { it to visualFeatures }
                             } finally {
                                 if (!bmp.isRecycled) bmp.recycle()
                             }
@@ -133,13 +146,46 @@ class SemanticIndexEngine(
                     )
                     val encodeMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(0L)
 
+                    val canCommitNow: () -> Boolean = {
+                        isActive &&
+                            isConsentGranted() &&
+                            isInForeground() &&
+                            embedder.modelId == activeModelId &&
+                            embedder.modelVersion == activeModelVersion &&
+                            analysisRepository.currentIndexEpoch() == capturedIndexEpoch
+                    }
+
+                    // 0.2 Audit Fix #7: Re-verify request, consent, foreground, model version & clear epoch before commit!
+                    if (!canCommitNow()) {
+                        _progress.update {
+                            it.copy(
+                                jobState = if (!isInForeground() && isActive && isConsentGranted()) {
+                                    SemanticIndexJobState.PAUSED
+                                } else {
+                                    SemanticIndexJobState.CANCELLED
+                                }
+                            )
+                        }
+                        return@launch
+                    }
+
                     vecRes.fold(
-                        onSuccess = { vector ->
-                            analysisRepository.upsertEmbedding(
+                        onSuccess = { (vector, visualFeat) ->
+                            val committed = analysisRepository.upsertEmbedding(
                                 photo = photo,
-                                modelId = embedder.modelId,
-                                modelVersion = embedder.modelVersion,
-                                vector = vector
+                                modelId = activeModelId,
+                                modelVersion = activeModelVersion,
+                                vector = vector,
+                                expectedIndexEpoch = capturedIndexEpoch,
+                                canCommit = canCommitNow
+                            )
+                            if (!committed) {
+                                _progress.update { it.copy(jobState = SemanticIndexJobState.CANCELLED) }
+                                return@launch
+                            }
+                            analysisRepository.upsertVisualFeature(
+                                record = visualFeat,
+                                canCommit = canCommitNow
                             )
                             newlyIndexed++
                             totalEncodeMs += encodeMs
@@ -147,8 +193,10 @@ class SemanticIndexEngine(
                         onFailure = {
                             analysisRepository.markEmbeddingFailed(
                                 photo = photo,
-                                modelId = embedder.modelId,
-                                modelVersion = embedder.modelVersion
+                                modelId = activeModelId,
+                                modelVersion = activeModelVersion,
+                                expectedIndexEpoch = capturedIndexEpoch,
+                                canCommit = canCommitNow
                             )
                             failed++
                         }
@@ -194,6 +242,11 @@ class SemanticIndexEngine(
             paused.set(true)
             _progress.update { it.copy(jobState = SemanticIndexJobState.PAUSED) }
         }
+    }
+
+    /** 0.2 Audit Fix #6: Pause active local indexing immediately when leaving foreground. */
+    fun pauseForBackground() {
+        pause()
     }
 
     fun resume() {

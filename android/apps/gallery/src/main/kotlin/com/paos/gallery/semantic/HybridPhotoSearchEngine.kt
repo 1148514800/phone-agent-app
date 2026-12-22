@@ -7,6 +7,7 @@ import com.paos.gallery.model.PhotoItem
 import com.paos.gallery.model.PhotoSearchHit
 import com.paos.gallery.model.PhotoSearchResponse
 import com.paos.gallery.model.SearchExecutionMode
+import com.paos.gallery.model.SearchNoMatchReason
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
@@ -55,6 +56,7 @@ class HybridPhotoSearchEngine(
         queryVector: FloatArray? = null,
         explicitStartDate: String? = null,
         explicitEndDate: String? = null,
+        categoryFilterRefs: Set<String>? = null,
         limit: Int = 50,
         minSemanticThreshold: Float = DEFAULT_MIN_SEMANTIC_SCORE
     ): PhotoSearchResponse {
@@ -81,15 +83,30 @@ class HybridPhotoSearchEngine(
             }
         }
 
-        val useSemantic = queryVector != null && queryVector.isNotEmpty() && validIndexedRefs.isNotEmpty()
+        val useSemantic = !parsed.isPureDateQuery && queryVector != null && queryVector.isNotEmpty() && validIndexedRefs.isNotEmpty()
         val mode = if (useSemantic) SearchExecutionMode.HYBRID_SEMANTIC else SearchExecutionMode.ANALYSIS_TEXT_ONLY
+
+        if (parsed.invalidDateRange) {
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+            return PhotoSearchResponse(
+                parsedQuery = parsed,
+                hits = emptyList(),
+                mode = mode,
+                totalAccessiblePhotos = accessiblePhotos.size,
+                indexedAccessiblePhotos = validIndexedRefs.size,
+                analyzedAccessiblePhotos = validAnalyzedRefs.size,
+                unindexedAccessiblePhotos = (accessiblePhotos.size - validIndexedRefs.size).coerceAtLeast(0),
+                searchLatencyMs = elapsedMs,
+                noMatchReason = SearchNoMatchReason.INVALID_DATE_RANGE
+            )
+        }
 
         val hits = ArrayList<PhotoSearchHit>()
         for (photo in accessiblePhotos) {
+            if (categoryFilterRefs != null && photo.stableRef !in categoryFilterRefs) continue
+
             val isIndexed = photo.stableRef in validIndexedRefs
             val isAnalyzed = photo.stableRef in validAnalyzedRefs
-            // Never claim unindexed AND unanalyzed photos match semantic/text search!
-            if (!isIndexed && !isAnalyzed) continue
 
             // Strict local-timezone time filter
             val range = parsed.timeRange
@@ -98,6 +115,28 @@ class HybridPhotoSearchEngine(
                     continue
                 }
             }
+
+            // 0.2 Audit Fix #8: Pure-date queries (e.g. "去年", "2025年12月", "2025-12-15") match directly by timestamp!
+            if (parsed.isPureDateQuery) {
+                hits.add(
+                    PhotoSearchHit(
+                        photo = photo,
+                        opaquePhotoId = tokenMapper.toOpaqueId(photo.stableRef),
+                        relevanceScore = 1f,
+                        semanticScore = 0f,
+                        textMatchScore = 0f,
+                        metadataBonus = 0f,
+                        matchedTags = emptyList(),
+                        hasOcrMatch = false,
+                        isSemanticallyIndexed = isIndexed,
+                        isCloudAnalyzed = isAnalyzed
+                    )
+                )
+                continue
+            }
+
+            // Never claim unindexed AND unanalyzed photos match semantic/text search!
+            if (!isIndexed && !isAnalyzed) continue
 
             // 1. Vector cosine similarity (if locally indexed & query encoded)
             var semanticScore = 0f
@@ -203,16 +242,25 @@ class HybridPhotoSearchEngine(
                 .thenBy { it.photo.stableRef }
         )
 
+        val boundedHits = hits.take(limit.coerceIn(1, 200))
+        val noMatchReason = when {
+            boundedHits.isNotEmpty() -> SearchNoMatchReason.NONE
+            accessiblePhotos.isEmpty() -> SearchNoMatchReason.EMPTY_GALLERY
+            !parsed.isPureDateQuery && validIndexedRefs.isEmpty() && validAnalyzedRefs.isEmpty() -> SearchNoMatchReason.NOT_INDEXED
+            else -> SearchNoMatchReason.NO_MATCHING_PHOTOS
+        }
+
         val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
         return PhotoSearchResponse(
             parsedQuery = parsed,
-            hits = hits.take(limit.coerceIn(1, 200)),
+            hits = boundedHits,
             mode = mode,
             totalAccessiblePhotos = accessiblePhotos.size,
             indexedAccessiblePhotos = validIndexedRefs.size,
             analyzedAccessiblePhotos = validAnalyzedRefs.size,
             unindexedAccessiblePhotos = (accessiblePhotos.size - validIndexedRefs.size).coerceAtLeast(0),
-            searchLatencyMs = elapsedMs
+            searchLatencyMs = elapsedMs,
+            noMatchReason = noMatchReason
         )
     }
 

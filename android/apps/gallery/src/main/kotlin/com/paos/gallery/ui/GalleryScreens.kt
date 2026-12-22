@@ -40,6 +40,11 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MoreVert
@@ -107,8 +112,10 @@ import com.paos.gallery.model.PhotoAnalysisRecord
 import com.paos.gallery.model.PhotoItem
 import com.paos.gallery.model.PhotoSearchHit
 import com.paos.gallery.model.SearchExecutionMode
+import com.paos.gallery.model.SearchNoMatchReason
 import com.paos.gallery.model.SemanticIndexJobState
 import com.paos.gallery.model.SemanticModelStatus
+import com.paos.gallery.model.SmartPhotoCategory
 import com.paos.locale.EmptySheet
 import java.time.Instant
 import java.time.ZoneId
@@ -130,6 +137,9 @@ fun GalleryHomeScreen(
     onOpenAppSettings: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSemanticIndex: () -> Unit,
+    onOpenCategories: () -> Unit = {},
+    onOpenSimilarGroups: () -> Unit = {},
+    onOpenCleanup: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenLanguage: () -> Unit,
     onClearAllAnalyses: () -> Unit,
@@ -349,6 +359,36 @@ fun GalleryHomeScreen(
                 }
             }
 
+            // Clean 3-entry organization shortcut strip (Smart Categories / Similar / Cleanup)
+            if (!state.selectionMode && state.loadedPhotos.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AssistChip(
+                        onClick = onOpenCategories,
+                        leadingIcon = { Icon(Icons.Default.Category, null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(stringResource(R.string.gallery_nav_categories)) },
+                        modifier = Modifier.testTag("chip_nav_categories")
+                    )
+                    AssistChip(
+                        onClick = onOpenSimilarGroups,
+                        leadingIcon = { Icon(Icons.Default.Collections, null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(stringResource(R.string.gallery_nav_similar)) },
+                        modifier = Modifier.testTag("chip_nav_similar")
+                    )
+                    AssistChip(
+                        onClick = onOpenCleanup,
+                        leadingIcon = { Icon(Icons.Default.CleaningServices, null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(stringResource(R.string.gallery_nav_cleanup)) },
+                        modifier = Modifier.testTag("chip_nav_cleanup")
+                    )
+                }
+            }
+
             // Natural language search bar + honest coverage & parsed time chip
             if (showSearchBar || state.searchQuery.isNotEmpty()) {
                 Column(
@@ -386,21 +426,26 @@ fun GalleryHomeScreen(
                             modifier = Modifier.testTag("chip_search_time_range")
                         )
                     }
-                    val coverageText = if (resp != null && resp.mode == SearchExecutionMode.HYBRID_SEMANTIC) {
-                        stringResource(
-                            R.string.gallery_search_coverage_hybrid,
-                            resp.indexedAccessiblePhotos,
-                            resp.totalAccessiblePhotos,
-                            resp.unindexedAccessiblePhotos,
-                            resp.searchLatencyMs
-                        )
-                    } else {
-                        stringResource(
-                            R.string.gallery_search_coverage,
-                            state.analyzedAccessibleCount,
-                            state.totalAccessibleCount,
-                            maxOf(state.unanalyzedAccessibleCount, state.unindexedAccessibleCount)
-                        )
+                    val coverageText = when {
+                        resp != null && resp.parsedQuery.invalidDateRange ->
+                            stringResource(R.string.gallery_search_invalid_date)
+                        resp != null && resp.parsedQuery.isPureDateQuery ->
+                            stringResource(R.string.gallery_search_pure_date_coverage, resp.hits.size, resp.totalAccessiblePhotos)
+                        resp != null && resp.mode == SearchExecutionMode.HYBRID_SEMANTIC ->
+                            stringResource(
+                                R.string.gallery_search_coverage_hybrid,
+                                resp.indexedAccessiblePhotos,
+                                resp.totalAccessiblePhotos,
+                                resp.unindexedAccessiblePhotos,
+                                resp.searchLatencyMs
+                            )
+                        else ->
+                            stringResource(
+                                R.string.gallery_search_coverage,
+                                state.analyzedAccessibleCount,
+                                state.totalAccessibleCount,
+                                maxOf(state.unanalyzedAccessibleCount, state.unindexedAccessibleCount)
+                            )
                     }
                     Text(
                         text = coverageText,
@@ -477,6 +522,11 @@ fun GalleryHomeScreen(
                     }
                 }
                 state.displayedPhotos.isEmpty() && state.searchQuery.isNotBlank() && !state.isSearching -> {
+                    val emptyMsg = when (state.lastSearchResponse?.noMatchReason) {
+                        SearchNoMatchReason.INVALID_DATE_RANGE -> stringResource(R.string.gallery_search_invalid_date)
+                        SearchNoMatchReason.NOT_INDEXED -> stringResource(R.string.gallery_search_not_indexed)
+                        else -> stringResource(R.string.gallery_search_no_results, state.searchQuery.trim())
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -484,7 +534,7 @@ fun GalleryHomeScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = stringResource(R.string.gallery_search_no_results, state.searchQuery.trim()),
+                            text = emptyMsg,
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("text_search_no_results")
@@ -1060,6 +1110,7 @@ private fun PhotoThumbnailTile(
 fun PhotoDetailViewerScreen(
     photo: PhotoItem,
     analysis: PhotoAnalysisRecord?,
+    categories: Set<SmartPhotoCategory> = emptySet(),
     photoRepository: PhotoSourceRepository,
     isAnalyzing: Boolean,
     analysisError: String?,
@@ -1068,6 +1119,8 @@ fun PhotoDetailViewerScreen(
     pendingConfirmPhoto: PhotoItem?,
     onBack: () -> Unit,
     onRequestAnalyze: () -> Unit,
+    onFindSimilar: () -> Unit = {},
+    onToggleCategory: (SmartPhotoCategory, Boolean) -> Unit = { _, _ -> },
     onDismissConfirm: () -> Unit,
     onConfirmUpload: (GalleryVisionGoal, String?) -> Unit,
     onCancelAnalysis: () -> Unit,
@@ -1077,6 +1130,7 @@ fun PhotoDetailViewerScreen(
 ) {
     var previewBitmap by remember(photo.stableRef, photo.versionFingerprint) { mutableStateOf<Bitmap?>(null) }
     var showInfoDialog by rememberSaveable { mutableStateOf(false) }
+    var showEditCategoriesDialog by rememberSaveable { mutableStateOf(false) }
     var zoomScale by remember(photo.stableRef) { mutableFloatStateOf(1f) }
     var panOffset by remember(photo.stableRef) { mutableStateOf(Offset.Zero) }
 
@@ -1220,6 +1274,55 @@ fun PhotoDetailViewerScreen(
                     ) {
                         Text(stringResource(R.string.viewer_clear_analysis))
                     }
+                }
+                OutlinedButton(
+                    onClick = onFindSimilar,
+                    modifier = Modifier.testTag("btn_find_similar")
+                ) {
+                    Icon(Icons.Default.ImageSearch, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.viewer_find_similar))
+                }
+            }
+
+            // Virtual Smart Categories strip + Edit button (preserves manual overrides)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.viewer_categories_title),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (categories.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.viewer_uncategorized),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        categories.forEach { cat ->
+                            AssistChip(onClick = { showEditCategoriesDialog = true }, label = { Text(categoryDisplayName(cat)) })
+                        }
+                    }
+                }
+                TextButton(
+                    onClick = { showEditCategoriesDialog = true },
+                    modifier = Modifier.testTag("btn_edit_photo_categories")
+                ) {
+                    Icon(Icons.Default.Edit, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.viewer_edit_categories))
                 }
             }
 
@@ -1370,6 +1473,13 @@ fun PhotoDetailViewerScreen(
 
     if (showInfoDialog) {
         PhotoInfoDialog(photo = photo, onDismiss = { showInfoDialog = false })
+    }
+    if (showEditCategoriesDialog) {
+        EditCategoriesDialog(
+            selectedCategories = categories,
+            onToggleCategory = onToggleCategory,
+            onDismiss = { showEditCategoriesDialog = false }
+        )
     }
 
     if (pendingConfirmPhoto != null) {

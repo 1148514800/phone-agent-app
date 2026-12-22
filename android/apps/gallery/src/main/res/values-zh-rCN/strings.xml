@@ -127,4 +127,61 @@
     <string name="semantic_btn_cancel">取消</string>
     <string name="semantic_btn_clear_index">清除语义索引</string>
     <string name="semantic_cleared_toast">已清除 %1$d 条语义索引向量。</string>
+
+    <string name="gallery_nav_categories">智能分类</string>
+    <string name="gallery_nav_similar">相似照片</string>
+    <string name="gallery_nav_cleanup">整理建议</string>
+    <string name="gallery_search_invalid_date">日期范围无效，请检查起止日期。</string>
+    <string name="gallery_search_not_indexed">尚未建立本地语义索引，请先开启并索引照片。</string>
+    <string name="gallery_search_pure_date_coverage">按日期筛选命中 %1$d 张照片（共 %2$d 张可访问照片）。</string>
+
+    <string name="viewer_find_similar">查找相似照片</string>
+    <string name="viewer_categories_title">智能分类</string>
+    <string name="viewer_edit_categories">调整分类</string>
+    <string name="viewer_uncategorized">未分类</string>
+
+    <string name="categories_title">智能分类</string>
+    <string name="categories_subtitle">本地虚拟相册 · 已分类 %1$d 张 · 未分类 %2$d 张</string>
+    <string name="categories_btn_run">更新智能分类</string>
+    <string name="categories_empty">暂无分类结果，请先建立本地索引并运行分类。</string>
+    <string name="categories_uncategorized_card">未分类（%1$d）</string>
+    <string name="categories_edit_title">调整照片分类</string>
+    <string name="categories_edit_hint">您的手动调整会被保留，不会在后续分类时被覆盖，也不会移动原图。</string>
+    <string name="categories_done">完成</string>
+
+    <string name="similar_search_title">相似照片</string>
+    <string name="similar_search_coverage">已检索 %1$d / %2$d 张已索引照片（%3$d 张未索引未检索）· %4$dms</string>
+    <string name="similar_search_encoded_once">已按需对参考照片完成本地单张特征提取。</string>
+    <string name="similar_search_time_hint">时间过滤（如：去年、2025年12月）</string>
+    <string name="similar_search_all_categories">全部分类</string>
+    <string name="similar_search_no_matches">当前条件下未找到相似的已索引照片。</string>
+    <string name="similar_search_loading">正在本地查找相似照片…</string>
+
+    <string name="similar_groups_title">相似照片组</string>
+    <string name="cleanup_title">整理建议</string>
+    <string name="cleanup_privacy_note">仅提供只读整理建议，PAOS 智能相册绝不会自动删除或修改照片。预计重复照片可释放空间：%1$s（共 %2$d 组）。</string>
+    <string name="organize_btn_scan">开始扫描</string>
+    <string name="organize_btn_rebuild">重新扫描</string>
+    <string name="organize_btn_clear">清除结果</string>
+    <string name="organize_progress">状态：%1$s（%2$s）· %3$d / %4$d</string>
+    <string name="organize_empty_similar">尚未检测到相似照片组，点击“开始扫描”进行本地分析。</string>
+    <string name="organize_empty_cleanup">尚未检测到重复照片组，点击“开始扫描”进行本地检测。</string>
+    <string name="organize_tier_exact">完全重复（文件内容 SHA-256 一致）</string>
+    <string name="organize_tier_near">近重复（压缩 / 缩放后高度相似）</string>
+    <string name="organize_tier_burst">同场景 / 连续拍摄</string>
+    <string name="organize_tier_semantic">语义相似（非重复照片）</string>
+    <string name="organize_group_meta">%1$d 张照片 · 预计可释放 %2$s</string>
+    <string name="organize_group_meta_no_savings">%1$d 张照片 · 仅内容或场景相似</string>
+    <string name="organize_best_badge">推荐保留</string>
+    <string name="organize_user_best_badge">已手动选择</string>
+    <string name="organize_btn_set_best">设为推荐</string>
+    <string name="organize_quality_note">基于清晰度、曝光和分辨率等客观指标推荐，不代表主观审美判断。</string>
+    <string name="quality_reason_balanced">画面清晰且曝光均衡</string>
+    <string name="quality_reason_sharper">焦点更清晰</string>
+    <string name="quality_reason_exposure">曝光更合理</string>
+    <string name="quality_reason_resolution">细节分辨率更高</string>
+    <string name="quality_reason_blurry">略显模糊</string>
+    <string name="quality_reason_overexposed">局部过曝</string>
+    <string name="quality_reason_underexposed">整体偏暗</string>
+    <string name="quality_reason_low_res">分辨率偏低</string>
 </resources>

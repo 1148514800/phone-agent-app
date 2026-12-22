@@ -21,6 +21,8 @@ import com.paos.gallery.model.PhotoAccessLevel
 import com.paos.gallery.model.PhotoDateGroup
 import com.paos.gallery.model.PhotoItem
 import com.paos.gallery.model.PhotoLoadResult
+import com.paos.gallery.model.PhotoPageCursor
+import java.io.FileNotFoundException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -53,10 +55,11 @@ object PhotoGrouping {
 
     /**
      * Extracts canonical MediaStore numeric ID when a System Photo Picker or MediaStore URI wraps
-     * a MediaStore image ID (e.g., `content://media/picker/.../media/42` or `.../images/media/42`).
+     * a MediaStore image ID (e.g., `content://media/picker/.../media/42` or `.../images/media/42?foo=bar`).
      */
     fun extractCanonicalMediaStoreId(uriString: String): Long? {
-        val m = MEDIA_ID_SUFFIX_REGEX.find(uriString)
+        val clean = uriString.substringBefore('?').substringBefore('#')
+        val m = MEDIA_ID_SUFFIX_REGEX.find(clean)
         return m?.groupValues?.getOrNull(1)?.toLongOrNull()
     }
 
@@ -112,11 +115,13 @@ interface PhotoSourceRepository {
 
     /**
      * Loads a paginated slice for smooth UI browsing on large galleries (>2,000 photos) with exact total count.
+     * Supports keyset [cursor] to prevent skipped/duplicated rows during concurrent MediaStore changes (0.2 Audit Fix).
      */
     suspend fun loadPhotoPage(
         limit: Int,
         offset: Int,
-        pickerUris: List<String> = emptyList()
+        pickerUris: List<String> = emptyList(),
+        cursor: PhotoPageCursor? = null
     ): PhotoLoadResult
 
     /**
@@ -132,6 +137,12 @@ interface PhotoSourceRepository {
         expectedVersion: String,
         pickerUris: List<String> = emptyList()
     ): PhotoAccessCheckResult
+
+    /**
+     * Computes actual file content SHA-256 lazily (used ONLY to confirm EXACT_DUPLICATE pairs).
+     */
+    suspend fun computeContentSha256(photo: PhotoItem): Result<String> =
+        Result.failure(UnsupportedOperationException("Content SHA-256 not supported by this repository."))
 
     suspend fun loadThumbnail(photo: PhotoItem, maxEdgePx: Int = 360): Bitmap?
     suspend fun loadPreviewBitmap(photo: PhotoItem, maxEdgePx: Int = 1600): Bitmap?
@@ -215,7 +226,8 @@ class MediaStorePhotoRepository(
     override suspend fun loadPhotoPage(
         limit: Int,
         offset: Int,
-        pickerUris: List<String>
+        pickerUris: List<String>,
+        cursor: PhotoPageCursor?
     ): PhotoLoadResult = withContext(Dispatchers.IO) {
         val safeLimit = limit.coerceIn(1, 500)
         val safeOffset = offset.coerceAtLeast(0)
@@ -238,23 +250,35 @@ class MediaStorePhotoRepository(
         val totalMedia = countMediaStorePhotos().getOrElse { err ->
             return@withContext PhotoLoadResult.QueryFailed(err.message ?: "MediaStore count failed.", access)
         }
-        val pageMedia = queryMediaStorePage(safeLimit, safeOffset).getOrElse { err ->
+        // Fetch limit + 1 via keyset cursor so hasMore is authoritative even under concurrent inserts/deletes
+        val rawPage = queryMediaStoreKeysetPage(safeLimit + 1, cursor, if (cursor == null) safeOffset else 0).getOrElse { err ->
             return@withContext PhotoLoadResult.QueryFailed(err.message ?: "MediaStore page query failed.", access)
         }
-        val pickerPhotos = if (safeOffset == 0) resolvePickerUris(pickerUris) else emptyList()
+        val hasMoreMedia = rawPage.size > safeLimit
+        val pageMedia = if (hasMoreMedia) rawPage.take(safeLimit) else rawPage
+        val nextCursor = pageMedia.lastOrNull()?.let { last ->
+            last.stableRef.removePrefix("ms:").toLongOrNull()?.let { id ->
+                PhotoPageCursor(
+                    lastDateTakenMs = last.dateTakenEpochMs,
+                    lastDateModifiedSec = last.dateModifiedEpochSec,
+                    lastMediaId = id
+                )
+            }
+        }
+        val pickerPhotos = if (cursor == null && safeOffset == 0) resolvePickerUris(pickerUris) else emptyList()
         val merged = PhotoGrouping.deduplicatePhotos(pageMedia, pickerPhotos)
         val extraPickerCount = pickerPhotos.count { p -> pageMedia.none { it.stableRef == p.stableRef } }
         val total = totalMedia + extraPickerCount
-        val hasMore = safeOffset + pageMedia.size < totalMedia
-        if (!hasMore && safeOffset == 0) {
+        if (!hasMoreMedia && cursor == null && safeOffset == 0) {
             PhotoLoadResult.Complete(merged, total, access)
         } else {
             PhotoLoadResult.Partial(
                 photos = merged,
                 totalCount = total,
                 loadedOffset = safeOffset,
-                hasMore = hasMore,
-                accessLevel = access
+                hasMore = hasMoreMedia,
+                accessLevel = access,
+                nextCursor = nextCursor
             )
         }
     }
@@ -263,26 +287,26 @@ class MediaStorePhotoRepository(
         withContext(Dispatchers.IO) {
             val valid = mutableListOf<String>()
             val revoked = mutableListOf<String>()
-            val persistedSet = runCatching {
-                contentResolver.persistedUriPermissions
-                    .filter { it.isReadPermission }
-                    .map { it.uri.toString() }
-                    .toSet()
-            }.getOrDefault(emptySet())
-
             for (raw in persistedUris.distinct()) {
                 val uri = runCatching { Uri.parse(raw) }.getOrNull()
                 if (uri == null) {
                     revoked.add(raw)
                     continue
                 }
-                val readable = runCatching {
-                    contentResolver.openInputStream(uri)?.use { true } ?: false
-                }.getOrDefault(false)
-                if (readable && (persistedSet.isEmpty() || raw in persistedSet || uri.scheme == "content")) {
-                    valid.add(raw)
-                } else {
+                try {
+                    val readable = contentResolver.openInputStream(uri)?.use { true } ?: false
+                    if (readable) {
+                        valid.add(raw)
+                    } else {
+                        revoked.add(raw)
+                    }
+                } catch (_: SecurityException) {
                     revoked.add(raw)
+                } catch (_: FileNotFoundException) {
+                    revoked.add(raw)
+                } catch (_: Throwable) {
+                    // Transient provider error: keep URI persisted rather than falsely pruning!
+                    valid.add(raw)
                 }
             }
             valid to revoked
@@ -295,20 +319,32 @@ class MediaStorePhotoRepository(
     ): PhotoAccessCheckResult = withContext(Dispatchers.IO) {
         val access = checkAccessLevel()
         if (stableRef.startsWith("ms:")) {
-            if (access == PhotoAccessLevel.DENIED) return@withContext PhotoAccessCheckResult.DELETED_OR_REVOKED
             val id = stableRef.removePrefix("ms:").toLongOrNull()
                 ?: return@withContext PhotoAccessCheckResult.DELETED_OR_REVOKED
-            val itemResult = querySingleMediaStorePhoto(id)
-            return@withContext itemResult.fold(
-                onSuccess = { item ->
-                    if (item != null && item.versionFingerprint == expectedVersion) {
-                        PhotoAccessCheckResult.ACCESSIBLE_MATCH
-                    } else {
-                        PhotoAccessCheckResult.DELETED_OR_REVOKED
-                    }
-                },
-                onFailure = { PhotoAccessCheckResult.QUERY_FAILED }
-            )
+            if (access != PhotoAccessLevel.DENIED) {
+                val itemResult = querySingleMediaStorePhoto(id)
+                val msOutcome = itemResult.fold(
+                    onSuccess = { item ->
+                        if (item != null && item.versionFingerprint == expectedVersion) {
+                            PhotoAccessCheckResult.ACCESSIBLE_MATCH
+                        } else if (item != null) {
+                            // Photo exists in MediaStore but version changed
+                            PhotoAccessCheckResult.DELETED_OR_REVOKED
+                        } else {
+                            null // Not visible in MediaStore (e.g. PARTIAL_ACCESS) -> check independent Picker grants
+                        }
+                    },
+                    onFailure = { PhotoAccessCheckResult.QUERY_FAILED }
+                )
+                if (msOutcome != null) return@withContext msOutcome
+            }
+            // 0.2 Audit Fix #2: Check independent Photo Picker grant even when MediaStore access is DENIED or PARTIAL!
+            val pickerMatched = resolvePickerUris(pickerUris).firstOrNull { it.stableRef == stableRef }
+            return@withContext if (pickerMatched != null && pickerMatched.versionFingerprint == expectedVersion) {
+                PhotoAccessCheckResult.ACCESSIBLE_MATCH
+            } else {
+                PhotoAccessCheckResult.DELETED_OR_REVOKED
+            }
         }
         val pickerPhotos = resolvePickerUris(pickerUris)
         val matched = pickerPhotos.firstOrNull { it.stableRef == stableRef }
@@ -316,6 +352,22 @@ class MediaStorePhotoRepository(
             PhotoAccessCheckResult.ACCESSIBLE_MATCH
         } else {
             PhotoAccessCheckResult.DELETED_OR_REVOKED
+        }
+    }
+
+    override suspend fun computeContentSha256(photo: PhotoItem): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val uri = Uri.parse(photo.contentUri)
+            val md = MessageDigest.getInstance("SHA-256")
+            contentResolver.openInputStream(uri)?.use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            } ?: throw IllegalStateException("Cannot open photo stream for SHA-256.")
+            md.digest().joinToString("") { "%02x".format(it) }
         }
     }
 
@@ -345,24 +397,58 @@ class MediaStorePhotoRepository(
     }
 
     private fun queryAllMediaStorePhotosPaged(): Result<List<PhotoItem>> = runCatching {
+        val seenIds = hashSetOf<String>()
         val all = mutableListOf<PhotoItem>()
-        var offset = 0
+        var cursor: PhotoPageCursor? = null
         while (true) {
-            val batch = queryMediaStorePage(INTERNAL_BATCH_SIZE, offset).getOrThrow()
+            val batch = queryMediaStoreKeysetPage(INTERNAL_BATCH_SIZE, cursor, 0).getOrThrow()
             if (batch.isEmpty()) break
-            all.addAll(batch)
+            for (item in batch) {
+                if (seenIds.add(item.stableRef)) {
+                    all.add(item)
+                }
+            }
             if (batch.size < INTERNAL_BATCH_SIZE) break
-            offset += batch.size
+            val last = batch.last()
+            val lastId = last.stableRef.removePrefix("ms:").toLongOrNull() ?: break
+            val next = PhotoPageCursor(last.dateTakenEpochMs, last.dateModifiedEpochSec, lastId)
+            if (next == cursor) break
+            cursor = next
         }
         all
     }
 
-    private fun queryMediaStorePage(limit: Int, offset: Int): Result<List<PhotoItem>> = runCatching {
+    private fun queryMediaStoreKeysetPage(
+        limit: Int,
+        cursor: PhotoPageCursor?,
+        legacyOffset: Int
+    ): Result<List<PhotoItem>> = runCatching {
         val projection = mediaStoreProjection()
-        val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val (selection, selectionArgs) = if (cursor != null) {
+            val dateExpr = "COALESCE(${MediaStore.Images.Media.DATE_TAKEN}, ${MediaStore.Images.Media.DATE_MODIFIED} * 1000)"
+            val sel = "($dateExpr < ?) OR ($dateExpr = ? AND (${MediaStore.Images.Media.DATE_MODIFIED} < ? OR (${MediaStore.Images.Media.DATE_MODIFIED} = ? AND ${MediaStore.Images.Media._ID} < ?)))"
+            val args = arrayOf(
+                cursor.lastDateTakenMs.toString(),
+                cursor.lastDateTakenMs.toString(),
+                cursor.lastDateModifiedSec.toString(),
+                cursor.lastDateModifiedSec.toString(),
+                cursor.lastMediaId.toString()
+            )
+            sel to args
+        } else {
+            null to null
+        }
+
+        val mediaCursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val queryArgs = Bundle().apply {
                 putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, limit)
-                putInt(android.content.ContentResolver.QUERY_ARG_OFFSET, offset)
+                if (cursor == null && legacyOffset > 0) {
+                    putInt(android.content.ContentResolver.QUERY_ARG_OFFSET, legacyOffset)
+                }
+                if (selection != null && selectionArgs != null) {
+                    putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                    putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
+                }
                 putStringArray(
                     android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS,
                     arrayOf(
@@ -379,13 +465,12 @@ class MediaStorePhotoRepository(
             contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, queryArgs, null)
         } else {
             val sortOrder = "${MediaStore.Images.Media.DATE_TAKEN} DESC, ${MediaStore.Images.Media.DATE_MODIFIED} DESC, ${MediaStore.Images.Media._ID} DESC"
-            contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, null, null, sortOrder)
+            contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, selection, selectionArgs, sortOrder)
         } ?: throw IllegalStateException("MediaStore returned null cursor.")
 
-        cursor.use { c ->
+        mediaCursor.use { c ->
             val list = mutableListOf<PhotoItem>()
-            // On pre-O fallback, advance cursor manually if offset > 0
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && offset > 0 && !c.moveToPosition(offset - 1)) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && cursor == null && legacyOffset > 0 && !c.moveToPosition(legacyOffset - 1)) {
                 return@use list
             }
             val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
@@ -503,6 +588,7 @@ class MediaStorePhotoRepository(
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
         var displayName = uri.lastPathSegment ?: "PickedPhoto"
         var sizeBytes = 0L
+        var dateTakenMs = 0L
         var dateModifiedSec = 0L
         var width = 0
         var height = 0
@@ -513,11 +599,13 @@ class MediaStorePhotoRepository(
                 if (c.moveToFirst()) {
                     val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    val takenIdx = c.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
                     val modIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                     val wIdx = c.getColumnIndex(MediaStore.MediaColumns.WIDTH)
                     val hIdx = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
                     if (nameIdx >= 0) c.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
                     if (sizeIdx >= 0 && !c.isNull(sizeIdx)) sizeBytes = c.getLong(sizeIdx).coerceAtLeast(0L)
+                    if (takenIdx >= 0 && !c.isNull(takenIdx)) dateTakenMs = c.getLong(takenIdx).coerceAtLeast(0L)
                     if (modIdx >= 0 && !c.isNull(modIdx)) dateModifiedSec = c.getLong(modIdx).coerceAtLeast(0L)
                     if (wIdx >= 0 && !c.isNull(wIdx)) width = c.getInt(wIdx).coerceAtLeast(0)
                     if (hIdx >= 0 && !c.isNull(hIdx)) height = c.getInt(hIdx).coerceAtLeast(0)
@@ -541,7 +629,12 @@ class MediaStorePhotoRepository(
 
         if (!streamReadable) return null
 
-        val dateTakenMs = if (dateModifiedSec > 0L) dateModifiedSec * 1000L else System.currentTimeMillis()
+        // 0.2 Audit Fix: Deterministic timestamp — NEVER fall back to System.currentTimeMillis()!
+        val resolvedDateTakenMs = when {
+            dateTakenMs > 0L -> dateTakenMs
+            dateModifiedSec > 0L -> dateModifiedSec * 1000L
+            else -> 0L
+        }
         // Canonicalize to ms:<id> if the Picker URI wraps a MediaStore photo ID to prevent duplicate identities!
         val canonicalMsId = PhotoGrouping.extractCanonicalMediaStoreId(uriString)
         val stableRef = if (canonicalMsId != null) {
@@ -557,7 +650,7 @@ class MediaStorePhotoRepository(
             width = width,
             height = height,
             sizeBytes = sizeBytes,
-            dateTakenEpochMs = dateTakenMs,
+            dateTakenEpochMs = resolvedDateTakenMs,
             dateModifiedEpochSec = dateModifiedSec,
             versionFingerprint = PhotoItem.computeVersionFingerprint(
                 sizeBytes = sizeBytes,

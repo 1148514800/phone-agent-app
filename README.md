@@ -42,7 +42,7 @@ phone-agent-app/
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
 │       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.3, zero INTERNET / system calendar perms)
 │       ├── camera/                  # AI Camera APK (com.paos.camera, v0.8.1, frozen — Camera2, foreground commands, versioned visual tasks)
-│       ├── gallery/                 # AI Gallery APK (com.paos.gallery, v0.2.0, AAP paos.gallery — read-only MediaStore/Picker browsing, on-device SigLIP2 INT8 semantic index & bilingual NL search, user-confirmed multimodal vision & 7 AAP tools)
+│       ├── gallery/                 # AI Gallery APK (com.paos.gallery, v0.3.0, AAP paos.gallery — read-only MediaStore/Picker browsing, on-device SigLIP2 INT8 semantic index, NL search, smart categories, image-to-image search, scalable clustering & 3-tier duplicate detection, 10 AAP tools)
 │       ├── untrusted-caller/        # Differently signed test APK for negative security tests
 │       └── test-fixtures/           # Same-signed fixture APK for Binder/lifecycle/identity tests
 ├── scripts/                         # Isolated macOS dev environment, desktop.sh, build/test/emulator/e2e scripts
@@ -79,7 +79,7 @@ Built artifacts:
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
 - **AI Camera (`v0.8.1`, `versionCode=10`, frozen, AAP `paos.camera`)**: `android/apps/camera/build/outputs/apk/debug/camera-debug.apk`
-- **AI Gallery (`v0.2.0`, `versionCode=2`, AAP `paos.gallery`, read-only paged photo browsing, on-device ONNX SigLIP 2 INT8 local semantic indexing & bilingual hybrid NL search, user-confirmed single-photo multimodal understanding, 7 AAP tools with opaque photo tokens & read-only Q&A handoff)**: `android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk`
+- **AI Gallery (`v0.3.0`, `versionCode=3`, AAP `paos.gallery`, read-only keyset-paged browsing, pinned-SHA-256 SigLIP 2 INT8 local semantic index, bilingual NL search, 11-category zero-shot smart albums, image-to-image search, scalable 3-tier duplicate/similar clustering & local quality best-photo picks, 10 AAP tools with opaque photo tokens & read-only vision guard)**: `android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk`
 - **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 
@@ -160,6 +160,7 @@ Interactive Phase 1 walkthrough:
 - [PAOS Calendar APP Specification (`v0.1.1`)](docs/CALENDAR_APP.md)
 - [PAOS AI Gallery 0.1 Delivery & Verification Report (`v0.1.0`)](docs/AI_GALLERY_0_1_REPORT.md)
 - [PAOS AI Gallery 0.2 Semantic Index & NL Search Report (`v0.2.0`)](docs/AI_GALLERY_0_2_REPORT.md)
+- [PAOS AI Gallery 0.3 Smart Categorization & Similar/Duplicate Detection Report (`v0.3.0`)](docs/AI_GALLERY_0_3_REPORT.md)
 - [Streaming Model & Real-Time Agent Events (`v0.4.4`)](docs/STREAMING_MODEL.md)
 - [Encrypted Local Session Management & Voice Input (`v0.4.4`)](docs/SESSION_MANAGEMENT.md)
 - [Proactive Agent & Scheduled Tasks Architecture (`v0.4.5`)](docs/PROACTIVE_AGENT.md)

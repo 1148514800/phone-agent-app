@@ -49,7 +49,8 @@ sealed interface PhotoLoadResult {
         val totalCount: Int,
         val loadedOffset: Int,
         val hasMore: Boolean,
-        override val accessLevel: PhotoAccessLevel
+        override val accessLevel: PhotoAccessLevel,
+        val nextCursor: PhotoPageCursor? = null
     ) : PhotoLoadResult
 
     data class QueryFailed(
@@ -57,6 +58,16 @@ sealed interface PhotoLoadResult {
         override val accessLevel: PhotoAccessLevel
     ) : PhotoLoadResult
 }
+
+/**
+ * Keyset pagination cursor for MediaStore queries so concurrent inserts/deletes
+ * never skip or duplicate photos between pages (0.2 Audit Fix).
+ */
+data class PhotoPageCursor(
+    val lastDateTakenMs: Long,
+    val lastDateModifiedSec: Long,
+    val lastMediaId: Long
+)
 
 /**
  * Read-only reference to a user-accessible local photo (MediaStore or System Photo Picker).
@@ -207,7 +218,8 @@ data class SemanticModelInfo(
 
     companion object {
         const val DEFAULT_MODEL_ID = "siglip2-base-patch16-224-int8"
-        const val DEFAULT_MODEL_VERSION = "1.0"
+        const val PREPROCESS_VERSION = 1
+        const val DEFAULT_MODEL_VERSION = "1.0-pp1"
     }
 }
 
@@ -249,8 +261,18 @@ data class ParsedNaturalQuery(
     val timeRange: ParsedTimeRange? = null,
     val preferNight: Boolean = false,
     val preferWallpaper: Boolean = false,
-    val preferDocument: Boolean = false
+    val preferDocument: Boolean = false,
+    val isPureDateQuery: Boolean = false,
+    val invalidDateRange: Boolean = false
 )
+
+enum class SearchNoMatchReason {
+    NONE,
+    EMPTY_GALLERY,
+    NOT_INDEXED,
+    INVALID_DATE_RANGE,
+    NO_MATCHING_PHOTOS
+}
 
 data class PhotoSearchHit(
     val photo: PhotoItem,
@@ -273,8 +295,160 @@ data class PhotoSearchResponse(
     val indexedAccessiblePhotos: Int,
     val analyzedAccessiblePhotos: Int,
     val unindexedAccessiblePhotos: Int,
-    val searchLatencyMs: Long
+    val searchLatencyMs: Long,
+    val noMatchReason: SearchNoMatchReason = if (hits.isEmpty()) SearchNoMatchReason.NO_MATCHING_PHOTOS else SearchNoMatchReason.NONE
 ) {
     val coverageRatio: Float
         get() = if (totalAccessiblePhotos <= 0) 0f else indexedAccessiblePhotos.toFloat() / totalAccessiblePhotos.toFloat()
 }
+
+// =====================================================================
+// PAOS AI Gallery 0.3 — Smart Categories, Similar Search, Clustering,
+// 3-Tier Duplicate Detection & Local Photo Quality Recommendation
+// =====================================================================
+
+/**
+ * Built-in virtual photo categories (never moves/modifies original files; zero face recognition).
+ */
+enum class SmartPhotoCategory(
+    val id: String,
+    val defaultThreshold: Float,
+    val enLabel: String,
+    val zhLabel: String
+) {
+    LANDSCAPE("landscape", 0.058f, "Landscape", "风景"),
+    FOOD("food", 0.060f, "Food", "美食"),
+    ANIMALS("animals", 0.060f, "Animals", "动物"),
+    ARCHITECTURE("architecture", 0.065f, "Architecture", "建筑"),
+    CITY("city", 0.065f, "City", "城市"),
+    NIGHT("night", 0.062f, "Night", "夜景"),
+    PEOPLE_SCENE("people_scene", 0.060f, "People & Scenes", "人物场景"),
+    DOCUMENT("document", 0.095f, "Documents", "文档"),
+    WHITEBOARD("whiteboard", 0.098f, "Whiteboards", "白板"),
+    RECEIPT("receipt", 0.098f, "Receipts", "票据"),
+    SCREENSHOT("screenshot", 0.105f, "Screenshots", "截图");
+
+    companion object {
+        fun fromId(id: String): SmartPhotoCategory? =
+            entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) }
+    }
+}
+
+enum class CategoryAssignmentSource {
+    AUTO,
+    USER_ADDED,
+    USER_REMOVED
+}
+
+data class PhotoCategoryAssignment(
+    val stableRef: String,
+    val categoryId: String,
+    val versionFingerprint: String,
+    val modelId: String,
+    val modelVersion: String,
+    val confidence: Float,
+    val source: CategoryAssignmentSource,
+    val updatedAtEpochMs: Long
+)
+
+data class SmartCategorySummary(
+    val category: SmartPhotoCategory,
+    val photoCount: Int,
+    val coverPhoto: PhotoItem? = null
+)
+
+data class PhotoVisualFeatureRecord(
+    val stableRef: String,
+    val versionFingerprint: String,
+    val dhash64: Long,
+    val ahash64: Long,
+    val contentSha256: String?,
+    val sharpnessScore: Float,
+    val exposureScore: Float,
+    val overexposedRatio: Float,
+    val underexposedRatio: Float,
+    val resolutionScore: Float,
+    val qualityScore: Float,
+    val qualityReasonCode: String,
+    val updatedAtEpochMs: Long
+)
+
+/**
+ * Strict 3-tier duplicate vs similarity hierarchy:
+ * - [EXACT_DUPLICATE]: Verified identical actual file content SHA-256 hash.
+ * - [NEAR_DUPLICATE]: Compressed/resized/re-encoded near-identical photo (perceptual + semantic + aspect match).
+ * - [BURST_SAME_SCENE]: Consecutive shots or same scene captured closely in time.
+ * - [SEMANTIC_SIMILAR]: Semantically similar photos across different times/framing (NOT duplicates).
+ */
+enum class PhotoClusterTier {
+    EXACT_DUPLICATE,
+    NEAR_DUPLICATE,
+    BURST_SAME_SCENE,
+    SEMANTIC_SIMILAR
+}
+
+data class PhotoClusterMember(
+    val groupId: String,
+    val stableRef: String,
+    val photo: PhotoItem?,
+    val opaquePhotoId: String,
+    val similarityToBest: Float,
+    val dhashHammingToBest: Int,
+    val qualityScore: Float,
+    val qualityReasonCode: String,
+    val isRecommendedBest: Boolean,
+    val isUserSelectedBest: Boolean
+)
+
+data class PhotoClusterGroup(
+    val groupId: String,
+    val tier: PhotoClusterTier,
+    val reasonCode: String,
+    val recommendedBestRef: String,
+    val userSelectedBestRef: String?,
+    val reclaimableBytes: Long,
+    val modelId: String,
+    val modelVersion: String,
+    val updatedAtEpochMs: Long,
+    val members: List<PhotoClusterMember>
+) {
+    val activeBestRef: String get() = userSelectedBestRef ?: recommendedBestRef
+    val isDuplicateTier: Boolean get() = tier == PhotoClusterTier.EXACT_DUPLICATE || tier == PhotoClusterTier.NEAR_DUPLICATE
+}
+
+data class SimilarPhotoHit(
+    val photo: PhotoItem,
+    val opaquePhotoId: String,
+    val similarityScore: Float,
+    val dhashHamming: Int?,
+    val matchedCategories: List<String>
+)
+
+data class SimilarPhotoSearchResponse(
+    val referencePhoto: PhotoItem,
+    val referenceOpaqueId: String,
+    val referenceWasEncodedOnDemand: Boolean,
+    val hits: List<SimilarPhotoHit>,
+    val totalAccessiblePhotos: Int,
+    val indexedAccessiblePhotos: Int,
+    val unindexedAccessiblePhotos: Int,
+    val searchLatencyMs: Long,
+    val noMatchReason: SearchNoMatchReason = if (hits.isEmpty()) SearchNoMatchReason.NO_MATCHING_PHOTOS else SearchNoMatchReason.NONE
+)
+
+enum class OrganizeJobState {
+    IDLE,
+    RUNNING,
+    PAUSED,
+    COMPLETED,
+    CANCELLED,
+    ERROR
+}
+
+data class OrganizeJobProgress(
+    val jobState: OrganizeJobState = OrganizeJobState.IDLE,
+    val stage: String = "",
+    val processed: Int = 0,
+    val total: Int = 0,
+    val lastError: String? = null
+)

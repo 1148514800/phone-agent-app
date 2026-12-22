@@ -13,6 +13,9 @@ import com.paos.gallery.data.GalleryDatabase
 import com.paos.gallery.media.MediaStorePhotoRepository
 import com.paos.gallery.media.PhotoSourceRepository
 import com.paos.gallery.model.PhotoAccessCheckResult
+import com.paos.gallery.organize.ImageSimilaritySearchEngine
+import com.paos.gallery.organize.PhotoClusteringAndDuplicateEngine
+import com.paos.gallery.organize.SmartCategoryEngine
 import com.paos.gallery.semantic.HybridPhotoSearchEngine
 import com.paos.gallery.semantic.LocalSemanticEmbedder
 import com.paos.gallery.semantic.OnnxSigLip2Embedder
@@ -21,16 +24,20 @@ import com.paos.gallery.semantic.SemanticIndexEngine
 import com.paos.gallery.semantic.SemanticModelManager
 import com.paos.gallery.ui.GalleryController
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Independent PAOS AI Gallery Application (`com.paos.gallery`, v0.2.0).
- * Holds independent Keystore secret storage, Room v2 database (analyses + local semantic embeddings +
- * persisted picker URIs), ONNX Runtime SigLIP 2 embedder, read-only MediaStore repository, and test hooks.
+ * Independent PAOS AI Gallery Application (`com.paos.gallery`, v0.3.0).
+ * Holds independent Keystore secret storage, Room v3 database (analyses + local semantic embeddings +
+ * persisted picker URIs + visual features + virtual smart categories + similarity/duplicate clusters),
+ * ONNX Runtime SigLIP 2 embedder, read-only MediaStore repository, and test hooks.
  */
 class GalleryApplication : Application() {
 
     @Volatile
     var autoRequestPhotoPermissionOnLaunch: Boolean = false
+
+    val foregroundFlag = AtomicBoolean(true)
 
     val database: GalleryDatabase by lazy { GalleryDatabase.build(this) }
 
@@ -48,6 +55,16 @@ class GalleryApplication : Application() {
 
     val searchEngine: HybridPhotoSearchEngine by lazy {
         HybridPhotoSearchEngine(tokenMapper = opaquePhotoTokenMapper)
+    }
+
+    val smartCategoryEngine: SmartCategoryEngine by lazy { SmartCategoryEngine() }
+
+    val imageSimilarityEngine: ImageSimilaritySearchEngine by lazy {
+        ImageSimilaritySearchEngine(tokenMapper = opaquePhotoTokenMapper)
+    }
+
+    val clusteringEngine: PhotoClusteringAndDuplicateEngine by lazy {
+        PhotoClusteringAndDuplicateEngine(tokenMapper = opaquePhotoTokenMapper)
     }
 
     private val defaultPhotoRepository: PhotoSourceRepository by lazy { MediaStorePhotoRepository(this) }
@@ -71,7 +88,10 @@ class GalleryApplication : Application() {
         get() = modelConfigStoreOverride ?: defaultModelConfigStore
 
     private val defaultEmbedder: LocalSemanticEmbedder by lazy {
-        OnnxSigLip2Embedder(modelDirProvider = { semanticModelManager.modelDirectory() })
+        OnnxSigLip2Embedder(
+            modelDirProvider = { semanticModelManager.modelDirectory() },
+            modelVersionProvider = { semanticModelManager.activeModelVersion() }
+        )
     }
 
     @Volatile
@@ -88,7 +108,8 @@ class GalleryApplication : Application() {
             photoRepository = photoRepository,
             analysisRepository = analysisRepository,
             embedderProvider = { semanticEmbedder },
-            isConsentGranted = { semanticModelManager.isLocalSemanticIndexEnabled() }
+            isConsentGranted = { semanticModelManager.isLocalSemanticIndexEnabled() },
+            isInForeground = { foregroundFlag.get() }
         )
     }
 
@@ -126,7 +147,11 @@ class GalleryApplication : Application() {
             embedderProvider = { semanticEmbedder },
             semanticIndexEngine = semanticIndexEngine,
             searchEngine = searchEngine,
-            opaqueTokenMapper = opaquePhotoTokenMapper
+            opaqueTokenMapper = opaquePhotoTokenMapper,
+            smartCategoryEngine = smartCategoryEngine,
+            imageSimilarityEngine = imageSimilarityEngine,
+            clusteringEngine = clusteringEngine,
+            foregroundFlag = foregroundFlag
         )
     }
 
@@ -152,6 +177,7 @@ class GalleryApplication : Application() {
     ): GalleryController {
         controllerOverride?.shutdown()
         indexEngineOverride?.shutdown()
+        foregroundFlag.set(true)
         photoRepositoryOverride = photoRepository
         this.embedderOverride = embedderOverride
         val cfgStore = GalleryModelConfigStore(this, secretStorage)
@@ -160,7 +186,8 @@ class GalleryApplication : Application() {
             photoRepository = photoRepository,
             analysisRepository = analysisRepository,
             embedderProvider = { this.embedderOverride ?: defaultEmbedder },
-            isConsentGranted = { semanticModelManager.isLocalSemanticIndexEnabled() }
+            isConsentGranted = { semanticModelManager.isLocalSemanticIndexEnabled() },
+            isInForeground = { foregroundFlag.get() }
         )
         indexEngineOverride = testIndexEngine
         val testTasks = GalleryTasks(
@@ -183,7 +210,11 @@ class GalleryApplication : Application() {
             embedderProvider = { this.embedderOverride ?: defaultEmbedder },
             semanticIndexEngine = testIndexEngine,
             searchEngine = searchEngine,
-            opaqueTokenMapper = opaquePhotoTokenMapper
+            opaqueTokenMapper = opaquePhotoTokenMapper,
+            smartCategoryEngine = smartCategoryEngine,
+            imageSimilarityEngine = imageSimilarityEngine,
+            clusteringEngine = clusteringEngine,
+            foregroundFlag = foregroundFlag
         )
         controllerOverride = created
         return created
@@ -193,6 +224,7 @@ class GalleryApplication : Application() {
         controllerOverride?.shutdown()
         indexEngineOverride?.shutdown()
         runCatching { embedderOverride?.close() }
+        smartCategoryEngine.clearPrototypeCache()
         controllerOverride = null
         indexEngineOverride = null
         photoRepositoryOverride = null

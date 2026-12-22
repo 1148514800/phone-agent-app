@@ -84,9 +84,12 @@ interface LocalSemanticEmbedder : Closeable {
 class OnnxSigLip2Embedder(
     private val modelDirProvider: () -> File,
     override val modelId: String = SemanticModelInfo.DEFAULT_MODEL_ID,
-    override val modelVersion: String = SemanticModelInfo.DEFAULT_MODEL_VERSION,
+    private val modelVersionProvider: () -> String = { SemanticModelInfo.DEFAULT_MODEL_VERSION },
     override val embeddingDimensions: Int = 768
 ) : LocalSemanticEmbedder {
+
+    override val modelVersion: String
+        get() = modelVersionProvider()
 
     override val hardwareAcceleration: String = "CPU"
 
@@ -95,10 +98,29 @@ class OnnxSigLip2Embedder(
     private var visionSession: OrtSession? = null
     private var textSession: OrtSession? = null
     private var tokenizer: SentencePieceTokenizer? = null
+    private var loadedBundleKey: String? = null
 
     private fun visionFile(): File = File(modelDirProvider(), VISION_FILE_NAME)
     private fun textFile(): File = File(modelDirProvider(), TEXT_FILE_NAME)
     private fun tokenizerFile(): File = File(modelDirProvider(), TOKENIZER_FILE_NAME)
+
+    private fun currentBundleKey(): String = "${modelDirProvider().absolutePath}|$modelVersion"
+
+    /**
+     * 0.2 Audit Fix #5: Whenever model weights, tokenizer, directory, or preprocessing version changes,
+     * immediately release old ONNX sessions and tokenizer BEFORE loading new ones!
+     */
+    private fun ensureSessionsMatchActiveBundleLocked() {
+        val key = currentBundleKey()
+        if (loadedBundleKey != null && loadedBundleKey != key) {
+            runCatching { visionSession?.close() }
+            runCatching { textSession?.close() }
+            visionSession = null
+            textSession = null
+            tokenizer = null
+        }
+        loadedBundleKey = key
+    }
 
     override fun isAvailable(): Boolean =
         visionFile().isFile && visionFile().length() >= VISION_MIN_BYTES &&
@@ -120,6 +142,7 @@ class OnnxSigLip2Embedder(
     }
 
     private fun ensureVisionSession(): OrtSession {
+        ensureSessionsMatchActiveBundleLocked()
         visionSession?.let { return it }
         val file = visionFile()
         require(file.isFile) { "Vision ONNX model missing: ${file.name}" }
@@ -130,6 +153,7 @@ class OnnxSigLip2Embedder(
     }
 
     private fun ensureTextSessionAndTokenizer(): Pair<OrtSession, SentencePieceTokenizer> {
+        ensureSessionsMatchActiveBundleLocked()
         val tok = tokenizer ?: SentencePieceTokenizer.loadFromFile(tokenizerFile()).also { tokenizer = it }
         val sess = textSession ?: run {
             val file = textFile()
@@ -236,6 +260,7 @@ class OnnxSigLip2Embedder(
         releaseVisionSession()
         releaseTextSession()
         tokenizer = null
+        loadedBundleKey = null
     }
 
     companion object {

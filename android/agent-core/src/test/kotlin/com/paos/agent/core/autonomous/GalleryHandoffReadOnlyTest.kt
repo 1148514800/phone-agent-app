@@ -409,4 +409,144 @@ class GalleryHandoffReadOnlyTest {
         assertTrue(res.toolRecords.any { it.aapToolName == "notes.create" && it.status == "DENIED_READ_ONLY_VISION_SOURCE" })
         assertEquals("22222222-3333-4444-8555-666666666666", res.pendingHandoff?.handoffTaskId)
     }
+
+    @Test
+    fun galleryFindSimilarAndDuplicateGroupsEnforceSensitiveOneTimeAndReadOnlyGuard(): Unit = runBlocking {
+        val createdNotes = CopyOnWriteArrayList<JsonObject>()
+        val egressScopes = CopyOnWriteArrayList<CloudEgressDataScope>()
+        val tools = galleryAndNotesTools() + listOf(
+            AgentCallableTool(
+                trustRef = galleryTrust,
+                aapToolName = "gallery.get_duplicate_groups",
+                description = "查询重复照片组与整理建议",
+                inputSchema = objSchema(emptyList(), emptyList()),
+                outputSchema = anyObjectSchema,
+                requiredPermissions = listOf("gallery.read", "gallery.search"),
+                sideEffect = SideEffect.READ_ONLY,
+                idempotencyRequired = false,
+                outputDataClassification = DataClassification.SENSITIVE
+            ),
+            AgentCallableTool(
+                trustRef = galleryTrust,
+                aapToolName = "gallery.find_similar",
+                description = "根据不透明照片 ID 检索相似照片",
+                inputSchema = objSchema(listOf("opaquePhotoId"), listOf("opaquePhotoId")),
+                outputSchema = anyObjectSchema,
+                requiredPermissions = listOf("gallery.read", "gallery.search"),
+                sideEffect = SideEffect.READ_ONLY,
+                idempotencyRequired = false,
+                outputDataClassification = DataClassification.SENSITIVE
+            )
+        )
+
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = tools
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult = when (request.aapToolName) {
+                "gallery.get_duplicate_groups" -> AgentToolCallResult(
+                    ToolExecutionStatus.SUCCESS,
+                    buildJsonObject {
+                        put("readOnlyVisionOnly", true)
+                        put("allowsAutoDelete", false)
+                        put("totalAccessiblePhotos", 120)
+                        put("groupCount", 1)
+                        put("totalReclaimableBytes", 2_400_000)
+                        put("groups", buildJsonArray {
+                            add(buildJsonObject {
+                                put("groupId", "grp_abc123")
+                                put("tier", "EXACT_DUPLICATE")
+                                put("reasonCode", "EXACT_FILE_SHA256_MATCH")
+                                put("photoCount", 2)
+                                put("reclaimableBytes", 2_400_000)
+                                put("recommendedOpaquePhotoId", "ph_11111111112222222222")
+                                put("memberOpaquePhotoIds", buildJsonArray {
+                                    add(JsonPrimitive("ph_11111111112222222222"))
+                                    add(JsonPrimitive("ph_33333333334444444444"))
+                                })
+                            })
+                        })
+                    }
+                )
+                "gallery.find_similar" -> AgentToolCallResult(
+                    ToolExecutionStatus.SUCCESS,
+                    buildJsonObject {
+                        put("referenceOpaquePhotoId", "ph_11111111112222222222")
+                        put("readOnlyVisionOnly", true)
+                        put("totalAccessiblePhotos", 120)
+                        put("indexedPhotos", 100)
+                        put("unindexedPhotos", 20)
+                        put("noMatchReason", "NONE")
+                        put("searchLatencyMs", 8)
+                        put("candidates", buildJsonArray {
+                            add(buildJsonObject {
+                                put("opaquePhotoId", "ph_55555555556666666666")
+                                put("dateTaken", "2026-08-01T10:00:00+08:00")
+                                put("width", 4000)
+                                put("height", 3000)
+                                put("similarityScore", 0.91)
+                                put("categories", buildJsonArray { add(JsonPrimitive("landscape")) })
+                            })
+                        })
+                    }
+                )
+                "notes.create" -> {
+                    createdNotes.add(request.arguments)
+                    AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("noteId", "n-blocked") })
+                }
+                else -> error("Unexpected tool ${request.aapToolName}")
+            }
+        }
+
+        val secure = SecureToolExecutor(
+            toolExecutor = executor,
+            approvalGate = object : ApprovalGate {
+                override suspend fun requestApproval(request: ApprovalRequest) = request.approve()
+            },
+            pendingWriteJournal = InMemoryPendingWriteJournal()
+        )
+        val runtime = AgentRuntime(
+            secureExecutor = secure,
+            cloudEgressStore = InMemoryCloudEgressStore(),
+            cloudEgressPrompt = object : CloudEgressPrompt {
+                override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
+                    egressScopes.add(request.dataScope)
+                    return CloudEgressPromptDecision.ALLOW_ONCE
+                }
+            }
+        )
+
+        val turns = ArrayDeque<(ModelRequest) -> ModelResult>()
+        turns.addLast { req ->
+            val alias = req.tools.first { it.name.contains("get_duplicate_groups") }.name
+            ModelResult.Success("", listOf(ToolCallSpec("d-1", alias, "{}")))
+        }
+        turns.addLast { req ->
+            val alias = req.tools.first { it.name.contains("find_similar") }.name
+            ModelResult.Success("", listOf(ToolCallSpec("d-2", alias, """{"opaquePhotoId":"ph_11111111112222222222"}""")))
+        }
+        turns.addLast { req ->
+            val alias = req.tools.first { it.name.contains("notes") && it.name.contains("create") }.name
+            ModelResult.Success("", listOf(ToolCallSpec("d-3", alias, """{"title":"Auto","content":"Blocked"}""")))
+        }
+        turns.addLast { req ->
+            val fb = req.messages.lastOrNull { it.toolCallId == "d-3" }?.content.orEmpty()
+            assertTrue(fb.contains("READ_ONLY_VISION_SOURCE_WRITES_DISABLED"))
+            ModelResult.Success("已检测到 1 组完全重复照片（预计可释放约 2.3 MB），请在 PAOS 智能相册中手动查看处理。", emptyList())
+        }
+
+        val provider = object : ModelProvider {
+            override val providerName = "MockCloud"
+            override val modelId = "mock-03"
+            override val providerFingerprint = "fp-gallery-03"
+            override val endpointHost = "mock.local"
+            override val capabilities = ModelCapabilities(ModelProviderKind.CLOUD, false, ToolCallingSupport.NATIVE, 32768, 1024, true)
+            override suspend fun complete(request: ModelRequest): ModelResult = turns.removeFirst()(request)
+            override suspend fun testConnection() = ConnectionTestReport(true, true, true, "OK")
+        }
+
+        val res = runtime.executeRun("帮我找出相册中的重复照片和相似风景照", emptyList(), provider)
+        assertEquals(RunState.COMPLETED, res.finalState)
+        assertEquals(2, egressScopes.count { it == CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY })
+        assertTrue("Downstream writes must remain blocked after get_duplicate_groups/find_similar", createdNotes.isEmpty())
+        assertTrue(res.toolRecords.any { it.aapToolName == "notes.create" && it.status == "DENIED_READ_ONLY_VISION_SOURCE" })
+    }
 }

@@ -886,7 +886,7 @@ echo ""
 echo "=== [AI Gallery 0.2] Independent Gallery App, Keystore, >2000 Paging, Local Semantic Indexing, Hybrid NL Search, Confirm-Before-Upload UI & Real Cross-APK Binder Handoff ==="
 adb -s "$SERIAL" install -r "$GALLERY_APK"
 adb -s "$SERIAL" install -r "$GALLERY_TEST_APK"
-run_instrument 9 com.paos.gallery.GalleryAppInstrumentedTest
+run_instrument 13 com.paos.gallery.GalleryAppInstrumentedTest
 run_instrument 1 com.paos.phoneagent.GalleryHandoffE2eTest
 run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByGalleryAgentService
 safe_uninstall "$SERIAL" com.paos.test.fixtures

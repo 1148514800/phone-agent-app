@@ -78,6 +78,10 @@ class MainActivity : AppCompatActivity() {
 
                 var showSettings by rememberSaveable { mutableStateOf(false) }
                 var showSemanticIndex by rememberSaveable { mutableStateOf(false) }
+                var showCategories by rememberSaveable { mutableStateOf(false) }
+                var showSimilarGroups by rememberSaveable { mutableStateOf(false) }
+                var showCleanup by rememberSaveable { mutableStateOf(false) }
+                var showSimilarSearch by rememberSaveable { mutableStateOf(false) }
                 var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
                 var selectedLanguage by remember { mutableStateOf(AppLocaleManager.currentOption()) }
 
@@ -222,6 +226,7 @@ class MainActivity : AppCompatActivity() {
                         PhotoDetailViewerScreen(
                             photo = photo,
                             analysis = uiState.selectedAnalysis,
+                            categories = uiState.selectedPhotoCategories,
                             photoRepository = app.photoRepository,
                             isAnalyzing = uiState.analyzingPhotoRef == photo.stableRef,
                             analysisError = uiState.analysisError,
@@ -230,6 +235,14 @@ class MainActivity : AppCompatActivity() {
                             pendingConfirmPhoto = uiState.pendingConfirmPhoto,
                             onBack = { controller.closePhotoViewer() },
                             onRequestAnalyze = { controller.requestAnalyzeConfirmation(photo) },
+                            onFindSimilar = {
+                                controller.findSimilarToPhoto(photo)
+                                controller.closePhotoViewer()
+                                showSimilarSearch = true
+                            },
+                            onToggleCategory = { cat, include ->
+                                controller.setUserCategoryOverride(photo, cat, include)
+                            },
                             onDismissConfirm = { controller.dismissAnalyzeConfirmation() },
                             onConfirmUpload = { goal, question ->
                                 controller.confirmUploadAndAnalyze(goal, question)
@@ -241,6 +254,58 @@ class MainActivity : AppCompatActivity() {
                                 showSettings = true
                             },
                             onReturnToPhoneAgent = returnToPhoneAgent
+                        )
+                    }
+                    showSimilarSearch -> {
+                        SimilarPhotosSearchScreen(
+                            state = uiState,
+                            photoRepository = app.photoRepository,
+                            onBack = {
+                                controller.closeSimilarSearch()
+                                showSimilarSearch = false
+                            },
+                            onFilterChange = { cat, timeQ ->
+                                uiState.similarSearchResponse?.referencePhoto?.let { ref ->
+                                    controller.findSimilarToPhoto(ref, categoryFilter = cat, timeFilterQuery = timeQ)
+                                }
+                            },
+                            onOpenPhoto = { photo -> controller.openPhoto(photo) }
+                        )
+                    }
+                    showCategories -> {
+                        SmartCategoriesScreen(
+                            state = uiState,
+                            photoRepository = app.photoRepository,
+                            onBack = {
+                                controller.selectSmartCategory(null)
+                                showCategories = false
+                            },
+                            onRunCategorize = {
+                                controller.startOrganizeScan(runCategorization = true, runClustering = false)
+                            },
+                            onSelectCategory = { controller.selectSmartCategory(it) },
+                            onSelectUncategorized = { controller.selectUncategorized() },
+                            onOpenPhoto = { photo -> controller.openPhoto(photo) }
+                        )
+                    }
+                    showSimilarGroups || showCleanup -> {
+                        ClusterGroupsScreen(
+                            cleanupMode = showCleanup,
+                            state = uiState,
+                            photoRepository = app.photoRepository,
+                            onBack = {
+                                showSimilarGroups = false
+                                showCleanup = false
+                            },
+                            onStartScan = { rebuild ->
+                                controller.startOrganizeScan(runCategorization = false, runClustering = true, forceRebuild = rebuild)
+                            },
+                            onPauseScan = { controller.pauseOrganizeScan() },
+                            onResumeScan = { controller.resumeOrganizeScan() },
+                            onCancelScan = { controller.cancelOrganizeScan() },
+                            onClearClusters = { controller.clearAllClusters() },
+                            onSelectBestPhoto = { gid, ref -> controller.selectBestPhotoForGroup(gid, ref) },
+                            onOpenPhoto = { photo -> controller.openPhoto(photo) }
                         )
                     }
                     else -> {
@@ -266,6 +331,9 @@ class MainActivity : AppCompatActivity() {
                             onOpenAppSettings = openAppSettings,
                             onRefresh = { controller.refreshPhotos() },
                             onOpenSemanticIndex = { showSemanticIndex = true },
+                            onOpenCategories = { showCategories = true },
+                            onOpenSimilarGroups = { showSimilarGroups = true },
+                            onOpenCleanup = { showCleanup = true },
                             onOpenSettings = { showSettings = true },
                             onOpenLanguage = {
                                 selectedLanguage = AppLocaleManager.currentOption()
