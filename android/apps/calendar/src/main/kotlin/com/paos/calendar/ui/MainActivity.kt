@@ -47,6 +47,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -57,10 +58,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import com.paos.locale.PaosDesign
+import com.paos.locale.PaosMotion
+import com.paos.locale.paosChange
+import com.paos.locale.paosEnter
+import com.paos.locale.paosPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -128,7 +135,7 @@ class MainActivity : AppCompatActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalendarHomeScreen(repository: CalendarRepository) {
-    val eventCount by remember(repository) { repository.observeCount() }.collectAsState(initial = 0)
+    val eventCount = remember(repository) { repository.observeCount() }.collectAsState(initial = null).value
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val locale: Locale = remember(configuration) {
@@ -156,10 +163,20 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
     var pendingDeleteEvent by remember { mutableStateOf<CalendarEventEntity?>(null) }
     var editorMode by remember { mutableStateOf<EventEditorState?>(null) }
 
-    val selectedDate = remember(selectedDateIso) { LocalDate.parse(selectedDateIso) }
-    val displayedMonth = remember(displayedMonthIso) { YearMonth.parse(displayedMonthIso) }
+    // Let each lazy item observe the same live date and month as the query keys.
+    val selectedDate by remember { derivedStateOf { LocalDate.parse(selectedDateIso) } }
+    val displayedMonth by remember { derivedStateOf { YearMonth.parse(displayedMonthIso) } }
+    var monthDirection by remember { mutableIntStateOf(0) }
 
-    val weeks = remember(displayedMonth) { buildMonthGridWeeks(displayedMonth) }
+    // Arrows, adjacent dates, Today and saved events all navigate the same grid.
+    fun showMonth(target: YearMonth) {
+        val current = displayedMonth
+        if (target == current) return
+        monthDirection = target.compareTo(current).coerceIn(-1, 1)
+        displayedMonthIso = target.toString()
+    }
+
+    val weeks by remember { derivedStateOf { buildMonthGridWeeks(displayedMonth) } }
     val markedDates = key(displayedMonth, deviceZone) {
         remember(repository) {
             repository.observeMarkedDates(weeks.first().first(), weeks.last().last(), deviceZone)
@@ -167,7 +184,7 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
     }
     val selectedDayEvents = key(selectedDate, deviceZone) {
         remember(repository) { repository.observeDay(selectedDate, deviceZone) }
-            .collectAsState(initial = emptyList()).value
+            .collectAsState(initial = null).value
     }
     val activeDetailEvent = detailEventId?.let { id ->
         key(id) {
@@ -186,10 +203,11 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                             modifier = Modifier.testTag("txt_calendar_title")
                         )
                         Text(
-                            text = pluralStringResource(R.plurals.calendar_subtitle_count, eventCount, eventCount),
+                            text = if (eventCount == null) "" else
+                                pluralStringResource(R.plurals.calendar_subtitle_count, eventCount, eventCount),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("txt_calendar_subtitle")
+                            modifier = Modifier.paosChange(eventCount).testTag("txt_calendar_subtitle")
                         )
                     }
                 },
@@ -198,15 +216,15 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                         onClick = {
                             val now = LocalDate.now(deviceZone)
                             selectedDateIso = now.toString()
-                            displayedMonthIso = YearMonth.from(now).toString()
+                            showMonth(YearMonth.from(now))
                         },
-                        modifier = Modifier.testTag("btn_calendar_today")
+                        modifier = Modifier.paosPress().testTag("btn_calendar_today")
                     ) {
                         Text(stringResource(R.string.calendar_btn_today))
                     }
                     IconButton(
                         onClick = { showLanguageDialog = true },
-                        modifier = Modifier.testTag("btn_language_menu")
+                        modifier = Modifier.paosPress().testTag("btn_language_menu")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Language,
@@ -224,7 +242,7 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("fab_new_event"),
+                modifier = Modifier.paosPress().testTag("fab_new_event"),
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
                 text = { Text(stringResource(R.string.calendar_cd_new_event)) }
             )
@@ -243,16 +261,17 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
             item {
                 MonthCalendarCard(
                     displayedMonth = displayedMonth,
+                    monthDirection = monthDirection,
                     selectedDate = selectedDate,
                     today = today,
                     weeks = weeks,
                     markedDates = markedDates,
                     locale = locale,
-                    onPrevMonth = { displayedMonthIso = displayedMonth.minusMonths(1).toString() },
-                    onNextMonth = { displayedMonthIso = displayedMonth.plusMonths(1).toString() },
+                    onPrevMonth = { showMonth(displayedMonth.minusMonths(1)) },
+                    onNextMonth = { showMonth(displayedMonth.plusMonths(1)) },
                     onSelectDate = { picked ->
                         selectedDateIso = picked.toString()
-                        displayedMonthIso = YearMonth.from(picked).toString()
+                        showMonth(YearMonth.from(picked))
                     }
                 )
             }
@@ -268,22 +287,21 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                         text = stringResource(R.string.calendar_selected_day_header, dateLabel),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f).testTag("txt_selected_day_header")
+                        modifier = Modifier.weight(1f).paosChange(selectedDate).testTag("txt_selected_day_header")
                     )
+                    val count = selectedDayEvents?.size
                     Text(
-                        text = pluralStringResource(
-                            R.plurals.calendar_day_event_count,
-                            selectedDayEvents.size,
-                            selectedDayEvents.size
-                        ),
+                        text = if (count == null) "" else pluralStringResource(R.plurals.calendar_day_event_count, count, count),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.testTag("txt_selected_day_count")
+                        modifier = Modifier.paosChange(count).testTag("txt_selected_day_count")
                     )
                 }
             }
 
-            if (selectedDayEvents.isEmpty()) {
+            if (selectedDayEvents == null) {
+                item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+            } else if (selectedDayEvents.isEmpty()) {
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth().testTag("card_empty_day"),
@@ -301,6 +319,9 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                 items(selectedDayEvents, key = { it.eventId }) { event ->
                     CalendarEventCard(
                         event = event,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = null, placementSpec = PaosMotion.placement, fadeOutSpec = null
+                        ),
                         deviceZone = deviceZone,
                         locale = locale,
                         onClick = { detailEventId = event.eventId },
@@ -359,7 +380,7 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.testTag("btn_confirm_delete_event")
+                    modifier = Modifier.paosPress().testTag("btn_confirm_delete_event")
                 ) {
                     Text(stringResource(R.string.calendar_btn_delete))
                 }
@@ -367,7 +388,7 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
             dismissButton = {
                 TextButton(
                     onClick = { pendingDeleteEvent = null },
-                    modifier = Modifier.testTag("btn_cancel_delete_event")
+                    modifier = Modifier.paosPress().testTag("btn_cancel_delete_event")
                 ) {
                     Text(stringResource(R.string.calendar_btn_cancel))
                 }
@@ -392,7 +413,7 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
                             .atZone(deviceZone)
                             .toLocalDate()
                         selectedDateIso = savedDate.toString()
-                        displayedMonthIso = YearMonth.from(savedDate).toString()
+                        showMonth(YearMonth.from(savedDate))
                         editorMode = null
                     }
                 }
@@ -404,6 +425,7 @@ fun CalendarHomeScreen(repository: CalendarRepository) {
 @Composable
 private fun MonthCalendarCard(
     displayedMonth: YearMonth,
+    monthDirection: Int,
     selectedDate: LocalDate,
     today: LocalDate,
     weeks: List<List<LocalDate>>,
@@ -438,7 +460,7 @@ private fun MonthCalendarCard(
             ) {
                 IconButton(
                     onClick = onPrevMonth,
-                    modifier = Modifier.testTag("btn_prev_month")
+                    modifier = Modifier.paosPress().testTag("btn_prev_month")
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowLeft,
@@ -449,11 +471,11 @@ private fun MonthCalendarCard(
                     text = formatLocalizedYearMonth(displayedMonth, locale),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.testTag("txt_month_label")
+                    modifier = Modifier.paosChange(displayedMonth, monthDirection).testTag("txt_month_label")
                 )
                 IconButton(
                     onClick = onNextMonth,
-                    modifier = Modifier.testTag("btn_next_month")
+                    modifier = Modifier.paosPress().testTag("btn_next_month")
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -475,73 +497,77 @@ private fun MonthCalendarCard(
                 }
             }
 
-            weeks.forEach { week ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    week.forEach { date ->
-                        val inCurrentMonth = YearMonth.from(date) == displayedMonth
-                        val isToday = date == today
-                        val isSelected = date == selectedDate
-                        val hasEvents = date in markedDates
+            // Keep a single interactive grid. Only the day rows move, not the navigation buttons.
+            Column(
+                modifier = Modifier.paosChange(displayedMonth, monthDirection),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                weeks.forEach { week ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        week.forEach { date ->
+                            val inCurrentMonth = YearMonth.from(date) == displayedMonth
+                            val isToday = date == today
+                            val isSelected = date == selectedDate
+                            val hasEvents = date in markedDates
 
-                        val bgColor = when {
-                            isSelected -> MaterialTheme.colorScheme.primary
-                            isToday -> MaterialTheme.colorScheme.primaryContainer
-                            else -> Color.Transparent
-                        }
-                        val textColor = when {
-                            isSelected -> MaterialTheme.colorScheme.onPrimary
-                            isToday -> MaterialTheme.colorScheme.onPrimaryContainer
-                            inCurrentMonth -> MaterialTheme.colorScheme.onSurface
-                            else -> MaterialTheme.colorScheme.outline
-                        }
+                            val bgColor = when {
+                                isSelected -> MaterialTheme.colorScheme.primary
+                                isToday -> MaterialTheme.colorScheme.primaryContainer
+                                else -> Color.Transparent
+                            }
+                            val textColor = when {
+                                isSelected -> MaterialTheme.colorScheme.onPrimary
+                                isToday -> MaterialTheme.colorScheme.onPrimaryContainer
+                                inCurrentMonth -> MaterialTheme.colorScheme.onSurface
+                                else -> MaterialTheme.colorScheme.outline
+                            }
 
-                        val dateDescription = remember(date, locale) { formatLocalizedFullDate(date, locale) }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .semantics {
-                                    selected = isSelected
-                                    contentDescription = dateDescription
-                                }
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectDate(date) }
-                                .padding(vertical = 4.dp)
-                                .testTag("cell_date_$date"),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Box(
+                            val dateDescription = remember(date, locale) { formatLocalizedFullDate(date, locale) }
+                            Column(
                                 modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(bgColor),
-                                contentAlignment = Alignment.Center
+                                    .weight(1f)
+                                    .semantics {
+                                        selected = isSelected
+                                        contentDescription = dateDescription
+                                    }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelectDate(date) }
+                                    .padding(vertical = 4.dp)
+                                    .testTag("cell_date_$date"),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(
-                                    text = date.dayOfMonth.toString(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Normal,
-                                    color = textColor
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .paosChange(isSelected)
+                                        .background(bgColor, RoundedCornerShape(11.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = date.dayOfMonth.toString(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Normal,
+                                        color = textColor
+                                    )
+                                }
+                                Spacer(Modifier.height(2.dp))
+                                val dotColor = when {
+                                    !hasEvents -> Color.Transparent
+                                    isSelected -> MaterialTheme.colorScheme.secondary
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .background(dotColor, CircleShape)
+                                        .then(
+                                            if (hasEvents) Modifier.testTag("dot_date_$date") else Modifier
+                                        )
                                 )
                             }
-                            Spacer(Modifier.height(2.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (hasEvents) {
-                                            if (isSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
-                                        } else {
-                                            Color.Transparent
-                                        }
-                                    )
-                                    .then(
-                                        if (hasEvents) Modifier.testTag("dot_date_$date") else Modifier
-                                    )
-                            )
                         }
                     }
                 }
@@ -553,6 +579,7 @@ private fun MonthCalendarCard(
 @Composable
 private fun CalendarEventCard(
     event: CalendarEventEntity,
+    modifier: Modifier,
     deviceZone: ZoneId,
     locale: Locale,
     onClick: () -> Unit,
@@ -582,8 +609,9 @@ private fun CalendarEventCard(
     }
 
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .paosPress()
             .clickable(onClick = onClick)
             .testTag("card_event_${event.eventId}"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
@@ -601,7 +629,7 @@ private fun CalendarEventCard(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).paosChange(event.revision)
                 )
                 if (isCrossDay) {
                     Spacer(Modifier.width(6.dp))
@@ -758,13 +786,13 @@ private fun EventDetailDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(
                     onClick = onRequestDelete,
-                    modifier = Modifier.testTag("btn_detail_delete_event")
+                    modifier = Modifier.paosPress().testTag("btn_detail_delete_event")
                 ) {
                     Text(stringResource(R.string.calendar_btn_delete), color = MaterialTheme.colorScheme.error)
                 }
                 Button(
                     onClick = onEdit,
-                    modifier = Modifier.testTag("btn_detail_edit")
+                    modifier = Modifier.paosPress().testTag("btn_detail_edit")
                 ) {
                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -775,7 +803,7 @@ private fun EventDetailDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("btn_detail_close")
+                modifier = Modifier.paosPress().testTag("btn_detail_close")
             ) {
                 Text(stringResource(R.string.calendar_btn_close))
             }
@@ -1107,13 +1135,13 @@ private fun EventEditorDialog(
                         text = errorText!!,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.testTag("txt_editor_error")
+                        modifier = Modifier.paosEnter().testTag("txt_editor_error")
                     )
                 }
 
                 if (detectedConflicts.isNotEmpty()) {
                     Card(
-                        modifier = Modifier.fillMaxWidth().testTag("card_conflict_warning"),
+                        modifier = Modifier.fillMaxWidth().paosEnter().testTag("card_conflict_warning"),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary)
                     ) {
@@ -1169,7 +1197,7 @@ private fun EventEditorDialog(
                     onClick = { submit(allowOverlap = true) },
                     enabled = !saving,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
-                    modifier = Modifier.testTag("btn_allow_overlap_save")
+                    modifier = Modifier.paosPress(enabled = !saving).testTag("btn_allow_overlap_save")
                 ) {
                     Text(stringResource(R.string.calendar_btn_save_allow_overlap))
                 }
@@ -1177,7 +1205,7 @@ private fun EventEditorDialog(
                 Button(
                     onClick = { submit(allowOverlap = false) },
                     enabled = !saving,
-                    modifier = Modifier.testTag("btn_save_event")
+                    modifier = Modifier.paosPress(enabled = !saving).testTag("btn_save_event")
                 ) {
                     Text(stringResource(R.string.calendar_btn_save))
                 }
@@ -1186,7 +1214,7 @@ private fun EventEditorDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("btn_cancel_event")
+                modifier = Modifier.paosPress().testTag("btn_cancel_event")
             ) {
                 Text(stringResource(R.string.calendar_btn_cancel))
             }
@@ -1217,24 +1245,26 @@ private fun DateTimePickerRow(
         ) {
             OutlinedButton(
                 onClick = onPickDate,
-                modifier = Modifier.weight(1.3f).testTag(dateButtonTag)
+                modifier = Modifier.weight(1.3f).paosPress().testTag(dateButtonTag)
             ) {
                 Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = formatLocalizedShortDate(date, locale),
+                    modifier = Modifier.paosChange(date),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             OutlinedButton(
                 onClick = onPickTime,
-                modifier = Modifier.weight(1f).testTag(timeButtonTag)
+                modifier = Modifier.weight(1f).paosPress().testTag(timeButtonTag)
             ) {
                 Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = formatLocalizedTime(time, locale),
+                    modifier = Modifier.paosChange(time),
                     maxLines = 1
                 )
             }

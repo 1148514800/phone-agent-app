@@ -163,6 +163,7 @@
     <string name="organize_btn_scan">开始扫描</string>
     <string name="organize_btn_rebuild">重新扫描</string>
     <string name="organize_btn_clear">清除结果</string>
+    <string name="organize_error">本地扫描未完成。请检查照片访问权限后重试。</string>
     <string name="organize_progress">状态：%1$s（%2$s）· %3$d / %4$d</string>
     <string name="organize_empty_similar">尚未检测到相似照片组，点击“开始扫描”进行本地分析。</string>
     <string name="organize_empty_cleanup">尚未检测到重复照片组，点击“开始扫描”进行本地检测。</string>

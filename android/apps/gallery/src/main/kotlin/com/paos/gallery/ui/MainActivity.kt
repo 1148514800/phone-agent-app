@@ -17,13 +17,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -32,6 +36,12 @@ import com.paos.gallery.R
 import com.paos.locale.AppLocaleManager
 import com.paos.locale.LanguagePickerDialog
 import com.paos.locale.PaosDesign
+import com.paos.locale.paosChange
+
+private enum class GalleryPage(val depth: Int) {
+    HOME(0), ALBUMS(1), CATEGORIES(1), CLUSTERS(1), SIMILAR(1), INDEX(1),
+    MULTI(2), PHOTO(3), SETTINGS(4)
+}
 
 class MainActivity : AppCompatActivity() {
 
@@ -173,242 +183,262 @@ class MainActivity : AppCompatActivity() {
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                when {
-                    showSettings -> {
-                        GalleryModelSettingsScreen(
-                            config = uiState.modelConfig,
-                            isTesting = uiState.isTestingConnection,
-                            testResult = uiState.connectionTestResult,
-                            onBack = { showSettings = false },
-                            onSave = { baseUrl, modelName, timeoutSec, apiKey ->
-                                val res = controller.saveModelConfig(baseUrl, modelName, timeoutSec, apiKey)
-                                res.onSuccess {
-                                    Toast.makeText(this@MainActivity, getString(R.string.settings_saved), Toast.LENGTH_SHORT).show()
-                                }.onFailure { err ->
-                                    Toast.makeText(this@MainActivity, err.message ?: "Error", Toast.LENGTH_LONG).show()
+                val selectedPhoto = uiState.selectedPhoto
+                val multiPhotoSession = uiState.multiPhotoSession
+                val page = when {
+                    showSettings -> GalleryPage.SETTINGS
+                    showSemanticIndex -> GalleryPage.INDEX
+                    selectedPhoto != null -> GalleryPage.PHOTO
+                    multiPhotoSession != null -> GalleryPage.MULTI
+                    showSimilarSearch -> GalleryPage.SIMILAR
+                    showVirtualAlbums -> GalleryPage.ALBUMS
+                    showCategories -> GalleryPage.CATEGORIES
+                    showSimilarGroups || showCleanup -> GalleryPage.CLUSTERS
+                    else -> GalleryPage.HOME
+                }
+                // Move only the current page. Keeping the outgoing page alive would retain
+                // its bitmap loads, gestures and upload controls during navigation.
+                var previousPage by remember { mutableStateOf(page) }
+                val direction = remember(page) { page.depth.compareTo(previousPage.depth) }
+                if (previousPage != page) SideEffect { previousPage = page }
+                Box(Modifier.fillMaxSize().paosChange(page, direction)) {
+                    when (page) {
+                        GalleryPage.SETTINGS -> {
+                            GalleryModelSettingsScreen(
+                                config = uiState.modelConfig,
+                                isTesting = uiState.isTestingConnection,
+                                testResult = uiState.connectionTestResult,
+                                onBack = { showSettings = false },
+                                onSave = { baseUrl, modelName, timeoutSec, apiKey ->
+                                    val res = controller.saveModelConfig(baseUrl, modelName, timeoutSec, apiKey)
+                                    res.onSuccess {
+                                        Toast.makeText(this@MainActivity, getString(R.string.settings_saved), Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(this@MainActivity, err.message ?: "Error", Toast.LENGTH_LONG).show()
+                                    }
+                                },
+                                onTest = { baseUrl, modelName, timeoutSec, apiKey ->
+                                    controller.testModelConnection(baseUrl, modelName, timeoutSec, apiKey)
+                                },
+                                onClearKey = {
+                                    controller.clearApiKey().onSuccess {
+                                        Toast.makeText(this@MainActivity, getString(R.string.settings_cleared), Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                            },
-                            onTest = { baseUrl, modelName, timeoutSec, apiKey ->
-                                controller.testModelConnection(baseUrl, modelName, timeoutSec, apiKey)
-                            },
-                            onClearKey = {
-                                controller.clearApiKey().onSuccess {
-                                    Toast.makeText(this@MainActivity, getString(R.string.settings_cleared), Toast.LENGTH_SHORT).show()
+                            )
+                        }
+                        GalleryPage.INDEX -> {
+                            SemanticIndexScreen(
+                                state = uiState,
+                                onBack = { showSemanticIndex = false },
+                                onToggleConsent = { controller.setLocalSemanticIndexEnabled(it) },
+                                onDownloadModel = { controller.downloadSemanticModel() },
+                                onCancelDownload = { controller.cancelSemanticModelDownload() },
+                                onDeleteModel = { controller.deleteSemanticModel() },
+                                onIndexAll = { controller.startIndexAllAccessible(forceRebuild = false) },
+                                onRebuildAll = { controller.startIndexAllAccessible(forceRebuild = true) },
+                                onPause = { controller.pauseIndexing() },
+                                onResume = { controller.resumeIndexing() },
+                                onCancelIndexing = { controller.cancelIndexing() },
+                                onClearIndex = {
+                                    controller.clearAllSemanticIndex { count ->
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            getString(R.string.semantic_cleared_toast, count),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 }
-                            }
-                        )
-                    }
-                    showSemanticIndex -> {
-                        SemanticIndexScreen(
-                            state = uiState,
-                            onBack = { showSemanticIndex = false },
-                            onToggleConsent = { controller.setLocalSemanticIndexEnabled(it) },
-                            onDownloadModel = { controller.downloadSemanticModel() },
-                            onCancelDownload = { controller.cancelSemanticModelDownload() },
-                            onDeleteModel = { controller.deleteSemanticModel() },
-                            onIndexAll = { controller.startIndexAllAccessible(forceRebuild = false) },
-                            onRebuildAll = { controller.startIndexAllAccessible(forceRebuild = true) },
-                            onPause = { controller.pauseIndexing() },
-                            onResume = { controller.resumeIndexing() },
-                            onCancelIndexing = { controller.cancelIndexing() },
-                            onClearIndex = {
-                                controller.clearAllSemanticIndex { count ->
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        getString(R.string.semantic_cleared_toast, count),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        )
-                    }
-                    uiState.selectedPhoto != null -> {
-                        val photo = uiState.selectedPhoto!!
-                        PhotoDetailViewerScreen(
-                            photo = photo,
-                            analysis = uiState.selectedAnalysis,
-                            categories = uiState.selectedPhotoCategories,
-                            photoRepository = app.photoRepository,
-                            isAnalyzing = uiState.analyzingPhotoRef == photo.stableRef,
-                            analysisError = uiState.analysisError,
-                            modelConfig = uiState.modelConfig,
-                            activeTask = uiState.activeTask,
-                            pendingConfirmPhoto = uiState.pendingConfirmPhoto,
-                            onBack = { controller.closePhotoViewer() },
-                            onRequestAnalyze = { controller.requestAnalyzeConfirmation(photo) },
-                            onFindSimilar = {
-                                controller.findSimilarToPhoto(photo)
-                                controller.closePhotoViewer()
-                                showSimilarSearch = true
-                            },
-                            onToggleCategory = { cat, include ->
-                                controller.setUserCategoryOverride(photo, cat, include)
-                            },
-                            onDismissConfirm = { controller.dismissAnalyzeConfirmation() },
-                            onConfirmUpload = { goal, question ->
-                                controller.confirmUploadAndAnalyze(goal, question)
-                            },
-                            onCancelAnalysis = { controller.cancelActiveAnalysis() },
-                            onClearAnalysis = { controller.clearAnalysisForPhoto(photo.stableRef) },
-                            onOpenSettings = {
-                                controller.dismissAnalyzeConfirmation()
-                                showSettings = true
-                            },
-                            onReturnToPhoneAgent = returnToPhoneAgent
-                        )
-                    }
-                    uiState.multiPhotoSession != null -> {
-                        val session = uiState.multiPhotoSession!!
-                        MultiPhotoVisionScreen(
-                            session = session,
-                            modelConfig = uiState.modelConfig,
-                            photoRepository = app.photoRepository,
-                            onBack = { controller.closeMultiPhotoSession() },
-                            onMoveItem = { from, to -> controller.moveMultiPhotoItem(from, to) },
-                            onRemoveItem = { ref -> controller.removeMultiPhotoItem(ref) },
-                            onGoalChange = { controller.updateMultiPhotoGoal(it) },
-                            onQuestionChange = { controller.updateMultiPhotoQuestion(it) },
-                            onRequestConfirmUpload = { mode, singleRef ->
-                                controller.requestMultiPhotoUploadConfirmation(mode, singleRef)
-                            },
-                            onDismissConfirmUpload = { controller.dismissMultiPhotoUploadConfirmation() },
-                            onConfirmRun = { retryFailedOnly, singleRef ->
-                                controller.confirmAndRunMultiPhotoAnalysis(
-                                    retryFailedOnly = retryFailedOnly,
-                                    reanalyzeSingleRef = singleRef
-                                )
-                            },
-                            onCancelRun = { controller.cancelMultiPhotoAnalysis() },
-                            onOpenPhotoByOpaqueId = { opaque -> controller.openPhotoFromMultiSession(opaque) },
-                            onOpenSettings = { showSettings = true },
-                            onReturnToPhoneAgent = returnToPhoneAgent
-                        )
-                    }
-                    showSimilarSearch -> {
-                        SimilarPhotosSearchScreen(
-                            state = uiState,
-                            photoRepository = app.photoRepository,
-                            onBack = {
-                                controller.closeSimilarSearch()
-                                showSimilarSearch = false
-                            },
-                            onFilterChange = { cat, timeQ ->
-                                uiState.similarSearchResponse?.referencePhoto?.let { ref ->
-                                    controller.findSimilarToPhoto(ref, categoryFilter = cat, timeFilterQuery = timeQ)
-                                }
-                            },
-                            onOpenPhoto = { photo -> controller.openPhoto(photo) }
-                        )
-                    }
-                    showVirtualAlbums -> {
-                        VirtualAlbumsScreen(
-                            state = uiState,
-                            photoRepository = app.photoRepository,
-                            onBack = {
-                                controller.openVirtualAlbum(null)
-                                showVirtualAlbums = false
-                            },
-                            onSelectAlbum = { controller.openVirtualAlbum(it) },
-                            onCreateAlbum = { name, desc, theme ->
-                                controller.createVirtualAlbum(name, desc, theme)
-                            },
-                            onUpdateAlbum = { id, name, desc, theme ->
-                                controller.renameOrUpdateVirtualAlbum(id, name, desc, theme)
-                            },
-                            onDeleteAlbum = { controller.deleteVirtualAlbum(it) },
-                            onRemovePhotoFromAlbum = { aid, ref -> controller.removePhotoFromVirtualAlbum(aid, ref) },
-                            onOpenPhoto = { photo -> controller.openPhoto(photo) },
-                            onAnalyzeAlbumPhotos = { photos ->
-                                showVirtualAlbums = false
-                                controller.openMultiPhotoSessionWithPhotos(photos)
-                            },
-                            onUndoChange = { controller.undoAlbumChange(it) }
-                        )
-                    }
-                    showCategories -> {
-                        SmartCategoriesScreen(
-                            state = uiState,
-                            photoRepository = app.photoRepository,
-                            onBack = {
-                                controller.selectSmartCategory(null)
-                                showCategories = false
-                            },
-                            onRunCategorize = {
-                                controller.startOrganizeScan(runCategorization = true, runClustering = false)
-                            },
-                            onSelectCategory = { controller.selectSmartCategory(it) },
-                            onSelectUncategorized = { controller.selectUncategorized() },
-                            onOpenPhoto = { photo -> controller.openPhoto(photo) }
-                        )
-                    }
-                    showSimilarGroups || showCleanup -> {
-                        ClusterGroupsScreen(
-                            cleanupMode = showCleanup,
-                            state = uiState,
-                            photoRepository = app.photoRepository,
-                            onBack = {
-                                showSimilarGroups = false
-                                showCleanup = false
-                            },
-                            onStartScan = { rebuild ->
-                                controller.startOrganizeScan(runCategorization = false, runClustering = true, forceRebuild = rebuild)
-                            },
-                            onPauseScan = { controller.pauseOrganizeScan() },
-                            onResumeScan = { controller.resumeOrganizeScan() },
-                            onCancelScan = { controller.cancelOrganizeScan() },
-                            onClearClusters = { controller.clearAllClusters() },
-                            onSelectBestPhoto = { gid, ref -> controller.selectBestPhotoForGroup(gid, ref) },
-                            onOpenPhoto = { photo -> controller.openPhoto(photo) }
-                        )
-                    }
-                    else -> {
-                        GalleryHomeScreen(
-                            state = uiState,
-                            photoRepository = app.photoRepository,
-                            onSearchChange = { controller.updateSearchQuery(it) },
-                            onPhotoClick = { photo ->
-                                if (uiState.selectionMode) {
-                                    controller.togglePhotoSelection(photo.stableRef)
-                                } else {
-                                    controller.openPhoto(photo)
-                                }
-                            },
-                            onToggleSelectionMode = { controller.toggleSelectionMode() },
-                            onIndexSelected = {
-                                controller.startIndexSelectedPhotos()
-                                showSemanticIndex = true
-                            },
-                            onAnalyzeSelected = {
-                                controller.startMultiPhotoSessionFromSelection()
-                            },
-                            onLoadMore = { controller.loadNextPage() },
-                            onRequestPermission = launchPermissionRequest,
-                            onPickWithSystemPicker = launchSystemPicker,
-                            onOpenAppSettings = openAppSettings,
-                            onRefresh = { controller.refreshPhotos() },
-                            onOpenSemanticIndex = { showSemanticIndex = true },
-                            onOpenVirtualAlbums = { showVirtualAlbums = true },
-                            onOpenCategories = { showCategories = true },
-                            onOpenSimilarGroups = { showSimilarGroups = true },
-                            onOpenCleanup = { showCleanup = true },
-                            onOpenSettings = { showSettings = true },
-                            onOpenLanguage = {
-                                selectedLanguage = AppLocaleManager.currentOption()
-                                showLanguageDialog = true
-                            },
-                            onClearAllAnalyses = {
-                                controller.clearAllAnalyses { count ->
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        getString(R.string.status_cleared_records, count),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            onClaimPendingTask = { controller.claimPendingTask() },
-                            onCancelTask = { controller.cancelActiveTask() },
-                            onReturnToPhoneAgent = returnToPhoneAgent
-                        )
+                            )
+                        }
+                        GalleryPage.PHOTO -> {
+                            val photo = checkNotNull(selectedPhoto)
+                            PhotoDetailViewerScreen(
+                                photo = photo,
+                                analysis = uiState.selectedAnalysis,
+                                categories = uiState.selectedPhotoCategories,
+                                photoRepository = app.photoRepository,
+                                isAnalyzing = uiState.analyzingPhotoRef == photo.stableRef,
+                                analysisError = uiState.analysisError,
+                                modelConfig = uiState.modelConfig,
+                                activeTask = uiState.activeTask,
+                                pendingConfirmPhoto = uiState.pendingConfirmPhoto,
+                                onBack = { controller.closePhotoViewer() },
+                                onRequestAnalyze = { controller.requestAnalyzeConfirmation(photo) },
+                                onFindSimilar = {
+                                    controller.findSimilarToPhoto(photo)
+                                    controller.closePhotoViewer()
+                                    showSimilarSearch = true
+                                },
+                                onToggleCategory = { cat, include ->
+                                    controller.setUserCategoryOverride(photo, cat, include)
+                                },
+                                onDismissConfirm = { controller.dismissAnalyzeConfirmation() },
+                                onConfirmUpload = { goal, question ->
+                                    controller.confirmUploadAndAnalyze(goal, question)
+                                },
+                                onCancelAnalysis = { controller.cancelActiveAnalysis() },
+                                onClearAnalysis = { controller.clearAnalysisForPhoto(photo.stableRef) },
+                                onOpenSettings = {
+                                    controller.dismissAnalyzeConfirmation()
+                                    showSettings = true
+                                },
+                                onReturnToPhoneAgent = returnToPhoneAgent
+                            )
+                        }
+                        GalleryPage.MULTI -> {
+                            val session = checkNotNull(multiPhotoSession)
+                            MultiPhotoVisionScreen(
+                                session = session,
+                                modelConfig = uiState.modelConfig,
+                                photoRepository = app.photoRepository,
+                                onBack = { controller.closeMultiPhotoSession() },
+                                onMoveItem = { from, to -> controller.moveMultiPhotoItem(from, to) },
+                                onRemoveItem = { ref -> controller.removeMultiPhotoItem(ref) },
+                                onGoalChange = { controller.updateMultiPhotoGoal(it) },
+                                onQuestionChange = { controller.updateMultiPhotoQuestion(it) },
+                                onRequestConfirmUpload = { mode, singleRef ->
+                                    controller.requestMultiPhotoUploadConfirmation(mode, singleRef)
+                                },
+                                onDismissConfirmUpload = { controller.dismissMultiPhotoUploadConfirmation() },
+                                onConfirmRun = { retryFailedOnly, singleRef ->
+                                    controller.confirmAndRunMultiPhotoAnalysis(
+                                        retryFailedOnly = retryFailedOnly,
+                                        reanalyzeSingleRef = singleRef
+                                    )
+                                },
+                                onCancelRun = { controller.cancelMultiPhotoAnalysis() },
+                                onOpenPhotoByOpaqueId = { opaque -> controller.openPhotoFromMultiSession(opaque) },
+                                onOpenSettings = { showSettings = true },
+                                onReturnToPhoneAgent = returnToPhoneAgent
+                            )
+                        }
+                        GalleryPage.SIMILAR -> {
+                            SimilarPhotosSearchScreen(
+                                state = uiState,
+                                photoRepository = app.photoRepository,
+                                onBack = {
+                                    controller.closeSimilarSearch()
+                                    showSimilarSearch = false
+                                },
+                                onFilterChange = { cat, timeQ ->
+                                    uiState.similarSearchResponse?.referencePhoto?.let { ref ->
+                                        controller.findSimilarToPhoto(ref, categoryFilter = cat, timeFilterQuery = timeQ)
+                                    }
+                                },
+                                onOpenPhoto = { photo -> controller.openPhoto(photo) }
+                            )
+                        }
+                        GalleryPage.ALBUMS -> {
+                            VirtualAlbumsScreen(
+                                state = uiState,
+                                photoRepository = app.photoRepository,
+                                onBack = {
+                                    controller.openVirtualAlbum(null)
+                                    showVirtualAlbums = false
+                                },
+                                onSelectAlbum = { controller.openVirtualAlbum(it) },
+                                onCreateAlbum = { name, desc, theme ->
+                                    controller.createVirtualAlbum(name, desc, theme)
+                                },
+                                onUpdateAlbum = { id, name, desc, theme ->
+                                    controller.renameOrUpdateVirtualAlbum(id, name, desc, theme)
+                                },
+                                onDeleteAlbum = { controller.deleteVirtualAlbum(it) },
+                                onRemovePhotoFromAlbum = { aid, ref -> controller.removePhotoFromVirtualAlbum(aid, ref) },
+                                onOpenPhoto = { photo -> controller.openPhoto(photo) },
+                                onAnalyzeAlbumPhotos = { photos ->
+                                    showVirtualAlbums = false
+                                    controller.openMultiPhotoSessionWithPhotos(photos)
+                                },
+                                onUndoChange = { controller.undoAlbumChange(it) }
+                            )
+                        }
+                        GalleryPage.CATEGORIES -> {
+                            SmartCategoriesScreen(
+                                state = uiState,
+                                photoRepository = app.photoRepository,
+                                onBack = {
+                                    controller.selectSmartCategory(null)
+                                    showCategories = false
+                                },
+                                onRunCategorize = {
+                                    controller.startOrganizeScan(runCategorization = true, runClustering = false)
+                                },
+                                onSelectCategory = { controller.selectSmartCategory(it) },
+                                onSelectUncategorized = { controller.selectUncategorized() },
+                                onOpenPhoto = { photo -> controller.openPhoto(photo) }
+                            )
+                        }
+                        GalleryPage.CLUSTERS -> {
+                            ClusterGroupsScreen(
+                                cleanupMode = showCleanup,
+                                state = uiState,
+                                photoRepository = app.photoRepository,
+                                onBack = {
+                                    showSimilarGroups = false
+                                    showCleanup = false
+                                },
+                                onStartScan = { rebuild ->
+                                    controller.startOrganizeScan(runCategorization = false, runClustering = true, forceRebuild = rebuild)
+                                },
+                                onPauseScan = { controller.pauseOrganizeScan() },
+                                onResumeScan = { controller.resumeOrganizeScan() },
+                                onCancelScan = { controller.cancelOrganizeScan() },
+                                onClearClusters = { controller.clearAllClusters() },
+                                onSelectBestPhoto = { gid, ref -> controller.selectBestPhotoForGroup(gid, ref) },
+                                onOpenPhoto = { photo -> controller.openPhoto(photo) }
+                            )
+                        }
+                        GalleryPage.HOME -> {
+                            GalleryHomeScreen(
+                                state = uiState,
+                                photoRepository = app.photoRepository,
+                                onSearchChange = { controller.updateSearchQuery(it) },
+                                onPhotoClick = { photo ->
+                                    if (uiState.selectionMode) {
+                                        controller.togglePhotoSelection(photo.stableRef)
+                                    } else {
+                                        controller.openPhoto(photo)
+                                    }
+                                },
+                                onToggleSelectionMode = { controller.toggleSelectionMode() },
+                                onIndexSelected = {
+                                    controller.startIndexSelectedPhotos()
+                                    showSemanticIndex = true
+                                },
+                                onAnalyzeSelected = {
+                                    controller.startMultiPhotoSessionFromSelection()
+                                },
+                                onLoadMore = { controller.loadNextPage() },
+                                onRequestPermission = launchPermissionRequest,
+                                onPickWithSystemPicker = launchSystemPicker,
+                                onOpenAppSettings = openAppSettings,
+                                onRefresh = { controller.refreshPhotos() },
+                                onOpenSemanticIndex = { showSemanticIndex = true },
+                                onOpenVirtualAlbums = { showVirtualAlbums = true },
+                                onOpenCategories = { showCategories = true },
+                                onOpenSimilarGroups = { showSimilarGroups = true },
+                                onOpenCleanup = { showCleanup = true },
+                                onOpenSettings = { showSettings = true },
+                                onOpenLanguage = {
+                                    selectedLanguage = AppLocaleManager.currentOption()
+                                    showLanguageDialog = true
+                                },
+                                onClearAllAnalyses = {
+                                    controller.clearAllAnalyses { count ->
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            getString(R.string.status_cleared_records, count),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                onClaimPendingTask = { controller.claimPendingTask() },
+                                onCancelTask = { controller.cancelActiveTask() },
+                                onReturnToPhoneAgent = returnToPhoneAgent
+                            )
+                        }
                     }
                 }
 

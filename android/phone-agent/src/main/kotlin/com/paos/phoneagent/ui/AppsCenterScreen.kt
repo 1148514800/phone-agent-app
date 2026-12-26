@@ -1,5 +1,10 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.PaosReveal
+import com.paos.locale.paosChange
+import com.paos.locale.PaosDisclosureBody
+import com.paos.locale.paosPress
+import com.paos.locale.paosDisclosure
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -26,7 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
@@ -233,6 +237,7 @@ fun AppsCenterTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .paosPress()
                             .clickable { expanded = !expanded }
                             .padding(horizontal = 16.dp, vertical = 14.dp)
                             .testTag("header_app_${app.appId}"),
@@ -283,6 +288,7 @@ fun AppsCenterTab(
                         ) {
                             Box(
                                 modifier = Modifier
+                                    .paosChange(app.status)
                                     .background(statusColor.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
@@ -294,7 +300,8 @@ fun AppsCenterTab(
                                 )
                             }
                             Icon(
-                                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                imageVector = Icons.Default.ExpandMore,
+                                modifier = Modifier.paosDisclosure(expanded),
                                 contentDescription = stringResource(
                                     if (expanded) R.string.cd_collapse_section else R.string.cd_expand_section
                                 ),
@@ -303,7 +310,7 @@ fun AppsCenterTab(
                         }
                     }
 
-                    if (expanded) {
+                    PaosDisclosureBody(expanded) {
                         HorizontalDivider()
                         Column(modifier = Modifier.padding(16.dp)) {
                             // Action row: Open APP + APP Details
@@ -803,13 +810,14 @@ private fun CapabilityGroupCard(
                                 modifier = Modifier.testTag("btn_toggle_schema_${tool.name}")
                             ) {
                                 Icon(
-                                    imageVector = if (showSchema) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    imageVector = Icons.Default.ExpandMore,
+                                    modifier = Modifier.paosDisclosure(showSchema),
                                     contentDescription = stringResource(R.string.app_detail_toggle_schema)
                                 )
                             }
                         }
                     }
-                    if (!simpleMode && showSchema) {
+                    if (!simpleMode) PaosReveal(showSchema) {
                         val prettyIn = remember(tool.inputSchema) {
                             schemaPrettyJson.encodeToString(JsonObject.serializer(), tool.inputSchema)
                         }

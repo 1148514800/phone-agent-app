@@ -1,5 +1,7 @@
 package com.paos.gallery.ui
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalConfiguration
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -118,6 +120,12 @@ import com.paos.gallery.model.SemanticIndexJobState
 import com.paos.gallery.model.SemanticModelStatus
 import com.paos.gallery.model.SmartPhotoCategory
 import com.paos.locale.EmptySheet
+import com.paos.locale.PaosMotion
+import com.paos.locale.PaosReveal
+import com.paos.locale.PaosSwap
+import com.paos.locale.paosChange
+import com.paos.locale.paosEnter
+import com.paos.locale.paosPress
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -153,13 +161,16 @@ fun GalleryHomeScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
     var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
+    val canAnalyze = state.multiSelectedRefs.size in 1..8
+    val canIndex = state.multiSelectedRefs.isNotEmpty()
 
     Scaffold(
         topBar = {
             if (state.selectionMode) {
                 TopAppBar(
+                    modifier = Modifier.paosEnter(),
                     navigationIcon = {
-                        IconButton(onClick = onToggleSelectionMode) {
+                        IconButton(onClick = onToggleSelectionMode, modifier = Modifier.paosPress()) {
                             Icon(Icons.Default.Close, contentDescription = null)
                         }
                     },
@@ -168,19 +179,21 @@ fun GalleryHomeScreen(
                     },
                     actions = {
                         OutlinedButton(
-                            enabled = state.multiSelectedRefs.isNotEmpty() && state.multiSelectedRefs.size <= 8,
+                            enabled = canAnalyze,
                             onClick = onAnalyzeSelected,
                             modifier = Modifier
                                 .padding(end = 6.dp)
+                                .paosPress(canAnalyze)
                                 .testTag("btn_analyze_selected")
                         ) {
                             Text(stringResource(R.string.gallery_selection_analyze_btn))
                         }
                         Button(
-                            enabled = state.multiSelectedRefs.isNotEmpty(),
+                            enabled = canIndex,
                             onClick = onIndexSelected,
                             modifier = Modifier
                                 .padding(end = 8.dp)
+                                .paosPress(canIndex)
                                 .testTag("btn_index_selected")
                         ) {
                             Text(stringResource(R.string.gallery_selection_index_btn))
@@ -193,6 +206,8 @@ fun GalleryHomeScreen(
                         Column {
                             Text(
                                 text = stringResource(R.string.app_name),
+                                style = if (LocalConfiguration.current.screenWidthDp < 360)
+                                    MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontWeight = FontWeight.SemiBold
@@ -206,7 +221,9 @@ fun GalleryHomeScreen(
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("gallery_subtitle_count")
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.paosChange(state.totalAccessibleCount).testTag("gallery_subtitle_count")
                             )
                         }
                     },
@@ -218,26 +235,26 @@ fun GalleryHomeScreen(
                                 }
                                 showSearchBar = !showSearchBar
                             },
-                            modifier = Modifier.testTag("btn_toggle_search")
+                            modifier = Modifier.paosPress().testTag("btn_toggle_search")
                         ) {
                             Icon(Icons.Default.Search, contentDescription = stringResource(R.string.gallery_menu_search))
                         }
                         IconButton(
                             onClick = onOpenSemanticIndex,
-                            modifier = Modifier.testTag("btn_open_semantic_index")
+                            modifier = Modifier.paosPress().testTag("btn_open_semantic_index")
                         ) {
                             Icon(Icons.Default.Hub, contentDescription = stringResource(R.string.gallery_menu_semantic_index))
                         }
                         IconButton(
                             onClick = onOpenSettings,
-                            modifier = Modifier.testTag("btn_open_settings")
+                            modifier = Modifier.paosPress().testTag("btn_open_settings")
                         ) {
                             Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.gallery_menu_settings))
                         }
                         Box {
                             IconButton(
                                 onClick = { showMenu = true },
-                                modifier = Modifier.testTag("btn_more_menu")
+                                modifier = Modifier.paosPress().testTag("btn_more_menu")
                             ) {
                                 Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.gallery_menu_more))
                             }
@@ -319,6 +336,10 @@ fun GalleryHomeScreen(
                 )
             }
 
+            PaosReveal(visible = state.isLoadingPhotos || state.isLoadingNextPage) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
             // Live non-blocking indexing progress strip when indexing in foreground
             if (state.indexProgress.jobState == SemanticIndexJobState.INDEXING ||
                 state.indexProgress.jobState == SemanticIndexJobState.PAUSED
@@ -327,6 +348,7 @@ fun GalleryHomeScreen(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .paosPress()
                         .clickable(onClick = onOpenSemanticIndex)
                         .testTag("banner_indexing_progress")
                 ) {
@@ -345,10 +367,12 @@ fun GalleryHomeScreen(
                                 p.avgEncodeMs
                             ),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.paosChange(p.jobState)
                         )
                         Spacer(Modifier.height(4.dp))
-                        LinearProgressIndicator(progress = { ratio.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                        val progress = PaosMotion.progress(ratio.coerceIn(0f, 1f))
+                        LinearProgressIndicator(progress = { progress.value }, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -360,6 +384,7 @@ fun GalleryHomeScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                         .clip(MaterialTheme.shapes.small)
+                        .paosEnter()
                         .testTag("banner_load_error")
                 ) {
                     Text(
@@ -384,25 +409,25 @@ fun GalleryHomeScreen(
                         onClick = onOpenVirtualAlbums,
                         leadingIcon = { Icon(Icons.Default.FolderSpecial, null, modifier = Modifier.size(16.dp)) },
                         label = { Text(stringResource(R.string.gallery_nav_albums)) },
-                        modifier = Modifier.testTag("chip_nav_albums")
+                        modifier = Modifier.paosPress().testTag("chip_nav_albums")
                     )
                     AssistChip(
                         onClick = onOpenCategories,
                         leadingIcon = { Icon(Icons.Default.Category, null, modifier = Modifier.size(16.dp)) },
                         label = { Text(stringResource(R.string.gallery_nav_categories)) },
-                        modifier = Modifier.testTag("chip_nav_categories")
+                        modifier = Modifier.paosPress().testTag("chip_nav_categories")
                     )
                     AssistChip(
                         onClick = onOpenSimilarGroups,
                         leadingIcon = { Icon(Icons.Default.Collections, null, modifier = Modifier.size(16.dp)) },
                         label = { Text(stringResource(R.string.gallery_nav_similar)) },
-                        modifier = Modifier.testTag("chip_nav_similar")
+                        modifier = Modifier.paosPress().testTag("chip_nav_similar")
                     )
                     AssistChip(
                         onClick = onOpenCleanup,
                         leadingIcon = { Icon(Icons.Default.CleaningServices, null, modifier = Modifier.size(16.dp)) },
                         label = { Text(stringResource(R.string.gallery_nav_cleanup)) },
-                        modifier = Modifier.testTag("chip_nav_cleanup")
+                        modifier = Modifier.paosPress().testTag("chip_nav_cleanup")
                     )
                 }
             }
@@ -412,6 +437,7 @@ fun GalleryHomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .paosEnter()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -428,7 +454,7 @@ fun GalleryHomeScreen(
                             if (state.isSearching) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             } else if (state.searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { onSearchChange("") }) {
+                                IconButton(onClick = { onSearchChange("") }, modifier = Modifier.paosPress()) {
                                     Icon(Icons.Default.Clear, contentDescription = null)
                                 }
                             }
@@ -555,7 +581,7 @@ fun GalleryHomeScreen(
                             text = emptyMsg,
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("text_search_no_results")
+                            modifier = Modifier.paosEnter().testTag("text_search_no_results")
                         )
                     }
                 }
@@ -567,6 +593,7 @@ fun GalleryHomeScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .fillMaxSize()
+                            .paosChange(state.searchQuery.isNotBlank())
                             .testTag("gallery_photo_grid")
                     ) {
                         state.dateGroups.forEach { group ->
@@ -597,6 +624,7 @@ fun GalleryHomeScreen(
                                     photo = photo,
                                     isAnalyzed = isAnalyzed,
                                     isIndexed = isIndexed,
+                                    selectionMode = state.selectionMode,
                                     isSelected = isMultiSelected,
                                     searchScore = hit?.relevanceScore,
                                     photoRepository = photoRepository,
@@ -615,7 +643,7 @@ fun GalleryHomeScreen(
                                     OutlinedButton(
                                         enabled = !state.isLoadingNextPage,
                                         onClick = onLoadMore,
-                                        modifier = Modifier.testTag("btn_load_more_photos")
+                                        modifier = Modifier.paosPress(!state.isLoadingNextPage).testTag("btn_load_more_photos")
                                     ) {
                                         Text(
                                             stringResource(
@@ -678,12 +706,14 @@ fun SemanticIndexScreen(
     val prog = state.indexProgress
     val isRunning = prog.jobState == SemanticIndexJobState.INDEXING
     val isPaused = prog.jobState == SemanticIndexJobState.PAUSED
+    val canStart = state.localSemanticIndexEnabled && model.isReady && state.totalAccessibleCount > 0
+    val canClear = !isRunning && !isPaused && state.indexedAccessibleCount > 0
 
     Scaffold(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_semantic_back")) {
+                    IconButton(onClick = onBack, modifier = Modifier.paosPress().testTag("btn_semantic_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.viewer_back))
                     }
                 },
@@ -761,11 +791,13 @@ fun SemanticIndexScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text(
-                        text = stringResource(R.string.semantic_model_status, model.status.name),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.testTag("text_semantic_model_status")
-                    )
+                    PaosSwap(model.status) { status ->
+                        Text(
+                            text = stringResource(R.string.semantic_model_status, status.name),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.testTag("text_semantic_model_status")
+                        )
+                    }
                     if (model.status == SemanticModelStatus.DOWNLOADING) {
                         LinearProgressIndicator(
                             progress = { model.downloadProgress.coerceIn(0f, 1f) },
@@ -774,7 +806,7 @@ fun SemanticIndexScreen(
                         if (model.statusDetail.isNotBlank()) {
                             Text(model.statusDetail, style = MaterialTheme.typography.labelSmall)
                         }
-                        OutlinedButton(onClick = onCancelDownload) {
+                        OutlinedButton(onClick = onCancelDownload, modifier = Modifier.paosPress()) {
                             Text(stringResource(R.string.semantic_btn_cancel_download))
                         }
                     } else {
@@ -782,7 +814,7 @@ fun SemanticIndexScreen(
                             if (model.status != SemanticModelStatus.READY) {
                                 Button(
                                     onClick = onDownloadModel,
-                                    modifier = Modifier.testTag("btn_download_semantic_model")
+                                    modifier = Modifier.paosPress().testTag("btn_download_semantic_model")
                                 ) {
                                     Text(stringResource(R.string.semantic_btn_download))
                                 }
@@ -790,7 +822,7 @@ fun SemanticIndexScreen(
                             if (model.storageBytes > 0L) {
                                 OutlinedButton(
                                     onClick = onDeleteModel,
-                                    modifier = Modifier.testTag("btn_delete_semantic_model")
+                                    modifier = Modifier.paosPress().testTag("btn_delete_semantic_model")
                                 ) {
                                     Text(stringResource(R.string.semantic_btn_delete_model))
                                 }
@@ -816,8 +848,9 @@ fun SemanticIndexScreen(
                     val coverageRatio = if (state.totalAccessibleCount > 0) {
                         state.indexedAccessibleCount.toFloat() / state.totalAccessibleCount.toFloat()
                     } else 0f
+                    val coverage = PaosMotion.progress(coverageRatio.coerceIn(0f, 1f))
                     LinearProgressIndicator(
-                        progress = { coverageRatio.coerceIn(0f, 1f) },
+                        progress = { coverage.value },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
@@ -844,44 +877,48 @@ fun SemanticIndexScreen(
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("text_semantic_job_progress")
+                            modifier = Modifier.paosChange(prog.jobState).testTag("text_semantic_job_progress")
                         )
                     }
                     if (!prog.lastError.isNullOrBlank()) {
                         Text(
                             text = prog.lastError,
+                            modifier = Modifier.paosEnter(),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.paosChange(prog.jobState),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         if (isRunning) {
-                            Button(onClick = onPause, modifier = Modifier.testTag("btn_pause_index")) {
+                            Button(onClick = onPause, modifier = Modifier.paosPress().testTag("btn_pause_index")) {
                                 Text(stringResource(R.string.semantic_btn_pause))
                             }
-                            OutlinedButton(onClick = onCancelIndexing, modifier = Modifier.testTag("btn_cancel_index")) {
+                            OutlinedButton(onClick = onCancelIndexing, modifier = Modifier.paosPress().testTag("btn_cancel_index")) {
                                 Text(stringResource(R.string.semantic_btn_cancel))
                             }
                         } else if (isPaused) {
-                            Button(onClick = onResume, modifier = Modifier.testTag("btn_resume_index")) {
+                            Button(onClick = onResume, modifier = Modifier.paosPress().testTag("btn_resume_index")) {
                                 Text(stringResource(R.string.semantic_btn_resume))
                             }
-                            OutlinedButton(onClick = onCancelIndexing, modifier = Modifier.testTag("btn_cancel_index")) {
+                            OutlinedButton(onClick = onCancelIndexing, modifier = Modifier.paosPress().testTag("btn_cancel_index")) {
                                 Text(stringResource(R.string.semantic_btn_cancel))
                             }
                         } else {
                             Button(
-                                enabled = state.localSemanticIndexEnabled && model.isReady && state.totalAccessibleCount > 0,
+                                enabled = canStart,
                                 onClick = onIndexAll,
-                                modifier = Modifier.testTag("btn_index_all")
+                                modifier = Modifier.paosPress(canStart).testTag("btn_index_all")
                             ) {
                                 Text(stringResource(R.string.semantic_btn_index_all))
                             }
                             OutlinedButton(
-                                enabled = state.localSemanticIndexEnabled && model.isReady && state.totalAccessibleCount > 0,
+                                enabled = canStart,
                                 onClick = onRebuildAll,
-                                modifier = Modifier.testTag("btn_rebuild_index")
+                                modifier = Modifier.paosPress(canStart).testTag("btn_rebuild_index")
                             ) {
                                 Text(stringResource(R.string.semantic_btn_rebuild))
                             }
@@ -889,9 +926,9 @@ fun SemanticIndexScreen(
                     }
 
                     TextButton(
-                        enabled = !isRunning && !isPaused && state.indexedAccessibleCount > 0,
+                        enabled = canClear,
                         onClick = onClearIndex,
-                        modifier = Modifier.testTag("btn_clear_semantic_index")
+                        modifier = Modifier.paosPress(canClear).testTag("btn_clear_semantic_index")
                     ) {
                         Text(stringResource(R.string.semantic_btn_clear_index))
                     }
@@ -914,6 +951,7 @@ private fun HandoffTaskBanner(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
+            .paosChange(task.phase)
             .testTag("banner_handoff_task")
     ) {
         Column(
@@ -947,15 +985,15 @@ private fun HandoffTaskBanner(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!claimed) {
-                    Button(onClick = onClaim, modifier = Modifier.testTag("btn_claim_handoff")) {
+                    Button(onClick = onClaim, modifier = Modifier.paosPress().testTag("btn_claim_handoff")) {
                         Text(stringResource(R.string.handoff_btn_claim))
                     }
                 } else if (task.phase == GalleryTaskPhase.COMPLETED) {
-                    Button(onClick = onReturn, modifier = Modifier.testTag("btn_return_phone_agent")) {
+                    Button(onClick = onReturn, modifier = Modifier.paosPress().testTag("btn_return_phone_agent")) {
                         Text(stringResource(R.string.handoff_btn_return))
                     }
                 }
-                OutlinedButton(onClick = onCancel, modifier = Modifier.testTag("btn_cancel_handoff")) {
+                OutlinedButton(onClick = onCancel, modifier = Modifier.paosPress().testTag("btn_cancel_handoff")) {
                     Text(stringResource(R.string.handoff_btn_cancel))
                 }
             }
@@ -963,6 +1001,7 @@ private fun HandoffTaskBanner(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PermissionDeniedCard(
     onGrant: () -> Unit,
@@ -972,17 +1011,19 @@ private fun PermissionDeniedCard(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(14.dp),
         contentAlignment = Alignment.Center
     ) {
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             modifier = Modifier
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
+                .paosEnter()
                 .testTag("card_permission_denied")
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -997,15 +1038,18 @@ private fun PermissionDeniedCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onGrant, modifier = Modifier.testTag("btn_grant_access")) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Button(onClick = onGrant, modifier = Modifier.paosPress().testTag("btn_grant_access")) {
                         Text(stringResource(R.string.perm_btn_grant))
                     }
-                    OutlinedButton(onClick = onPick, modifier = Modifier.testTag("btn_pick_photos")) {
+                    OutlinedButton(onClick = onPick, modifier = Modifier.paosPress().testTag("btn_pick_photos")) {
                         Text(stringResource(R.string.perm_btn_pick))
                     }
                 }
-                TextButton(onClick = onOpenSettings) {
+                TextButton(onClick = onOpenSettings, modifier = Modifier.paosPress()) {
                     Text(stringResource(R.string.perm_btn_settings))
                 }
             }
@@ -1018,6 +1062,7 @@ private fun PhotoThumbnailTile(
     photo: PhotoItem,
     isAnalyzed: Boolean,
     isIndexed: Boolean,
+    selectionMode: Boolean,
     isSelected: Boolean,
     searchScore: Float?,
     photoRepository: PhotoSourceRepository,
@@ -1031,12 +1076,9 @@ private fun PhotoThumbnailTile(
     Box(
         modifier = Modifier
             .aspectRatio(1f)
+            .paosPress()
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .then(
-                if (isSelected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
-                else Modifier
-            )
             .clickable(onClick = onClick)
             .testTag("photo_tile_${photo.stableRef}")
     ) {
@@ -1058,17 +1100,7 @@ private fun PhotoThumbnailTile(
                     .align(Alignment.Center)
             )
         }
-        if (isSelected) {
-            Icon(
-                imageVector = Icons.Default.CheckCircle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(5.dp)
-                    .size(22.dp)
-            )
-        }
+        if (selectionMode || isSelected) SelectionOverlay(isSelected)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -1123,6 +1155,23 @@ private fun PhotoThumbnailTile(
     }
 }
 
+// Keep selection frames local to the decoration. Scrolling into view never
+// animates a tile, and changing the selection never rebinds its bitmap.
+@Composable
+private fun SelectionOverlay(selected: Boolean) {
+    val tint by PaosMotion.color(MaterialTheme.colorScheme.primary.copy(alpha = if (selected) 1f else 0f))
+    if (tint.alpha > 0f) {
+        Box(Modifier.fillMaxSize().border(3.dp, tint, RoundedCornerShape(10.dp))) {
+            Icon(
+                imageVector = Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.padding(5.dp).size(22.dp)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PhotoDetailViewerScreen(
@@ -1160,7 +1209,7 @@ fun PhotoDetailViewerScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_viewer_back")) {
+                    IconButton(onClick = onBack, modifier = Modifier.paosPress().testTag("btn_viewer_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.viewer_back))
                     }
                 },
@@ -1174,7 +1223,7 @@ fun PhotoDetailViewerScreen(
                 actions = {
                     IconButton(
                         onClick = { showInfoDialog = true },
-                        modifier = Modifier.testTag("btn_viewer_info")
+                        modifier = Modifier.paosPress().testTag("btn_viewer_info")
                     ) {
                         Icon(Icons.Default.Info, contentDescription = stringResource(R.string.viewer_info))
                     }
@@ -1231,12 +1280,13 @@ fun PhotoDetailViewerScreen(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = zoomScale,
-                                scaleY = zoomScale,
-                                translationX = panOffset.x,
+                            .graphicsLayer {
+                                // Read gesture state at draw time, without recomposing the viewer.
+                                scaleX = zoomScale
+                                scaleY = zoomScale
+                                translationX = panOffset.x
                                 translationY = panOffset.y
-                            )
+                            }
                     )
                 } else {
                     CircularProgressIndicator(color = Color.White)
@@ -1254,14 +1304,15 @@ fun PhotoDetailViewerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 16.dp)
+                    .paosChange(isAnalyzing),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isAnalyzing) {
                     Button(
                         onClick = onCancelAnalysis,
-                        modifier = Modifier.testTag("btn_cancel_analysis")
+                        modifier = Modifier.paosPress().testTag("btn_cancel_analysis")
                     ) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
@@ -1274,7 +1325,7 @@ fun PhotoDetailViewerScreen(
                 } else {
                     Button(
                         onClick = onRequestAnalyze,
-                        modifier = Modifier.testTag("btn_ai_analyze")
+                        modifier = Modifier.paosPress().testTag("btn_ai_analyze")
                     ) {
                         Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -1288,14 +1339,14 @@ fun PhotoDetailViewerScreen(
                 if (analysis != null && !isAnalyzing) {
                     OutlinedButton(
                         onClick = onClearAnalysis,
-                        modifier = Modifier.testTag("btn_clear_single_analysis")
+                        modifier = Modifier.paosPress().testTag("btn_clear_single_analysis")
                     ) {
                         Text(stringResource(R.string.viewer_clear_analysis))
                     }
                 }
                 OutlinedButton(
                     onClick = onFindSimilar,
-                    modifier = Modifier.testTag("btn_find_similar")
+                    modifier = Modifier.paosPress().testTag("btn_find_similar")
                 ) {
                     Icon(Icons.Default.ImageSearch, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
@@ -1326,6 +1377,7 @@ fun PhotoDetailViewerScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .paosChange(categories)
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -1336,7 +1388,7 @@ fun PhotoDetailViewerScreen(
                 }
                 TextButton(
                     onClick = { showEditCategoriesDialog = true },
-                    modifier = Modifier.testTag("btn_edit_photo_categories")
+                    modifier = Modifier.paosPress().testTag("btn_edit_photo_categories")
                 ) {
                     Icon(Icons.Default.Edit, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -1349,6 +1401,7 @@ fun PhotoDetailViewerScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .paosEnter()
                         .padding(horizontal = 16.dp)
                 ) {
                     Row(
@@ -1375,6 +1428,7 @@ fun PhotoDetailViewerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
+                        .paosEnter()
                         .testTag("card_analysis_error")
                 ) {
                     Text(
@@ -1392,6 +1446,7 @@ fun PhotoDetailViewerScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 24.dp)
+                    .paosChange(analysis?.analyzedAtEpochMs)
                     .testTag("card_analysis_result")
             ) {
                 Column(
@@ -1569,7 +1624,7 @@ private fun ConfirmSinglePhotoUploadDialog(
                                 selected = selectedGoal == goal,
                                 onClick = { selectedGoal = goal },
                                 label = { Text(stringResource(goalLabelRes(goal))) },
-                                modifier = Modifier.testTag("chip_goal_${goal.name}")
+                                modifier = Modifier.paosPress().testTag("chip_goal_${goal.name}")
                             )
                         }
                     }
@@ -1594,14 +1649,14 @@ private fun ConfirmSinglePhotoUploadDialog(
             } else {
                 Button(
                     onClick = { onConfirm(selectedGoal, question.trim().ifEmpty { null }) },
-                    modifier = Modifier.testTag("btn_confirm_upload_go")
+                    modifier = Modifier.paosPress().testTag("btn_confirm_upload_go")
                 ) {
                     Text(stringResource(R.string.confirm_upload_btn_confirm))
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag("btn_confirm_upload_cancel")) {
+            TextButton(onClick = onDismiss, modifier = Modifier.paosPress().testTag("btn_confirm_upload_cancel")) {
                 Text(stringResource(R.string.confirm_upload_btn_cancel))
             }
         }
@@ -1660,7 +1715,7 @@ fun GalleryModelSettingsScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_settings_back")) {
+                    IconButton(onClick = onBack, modifier = Modifier.paosPress().testTag("btn_settings_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.viewer_back))
                     }
                 },
@@ -1738,7 +1793,7 @@ fun GalleryModelSettingsScreen(
                         onSave(baseUrl, modelName, t, apiKey.takeIf { it.isNotBlank() })
                         apiKey = ""
                     },
-                    modifier = Modifier.testTag("btn_save_model_config")
+                    modifier = Modifier.paosPress().testTag("btn_save_model_config")
                 ) {
                     Text(stringResource(R.string.settings_btn_save))
                 }
@@ -1748,16 +1803,18 @@ fun GalleryModelSettingsScreen(
                         val t = timeoutText.toIntOrNull() ?: GalleryModelConfig.DEFAULT_TIMEOUT_SECONDS
                         onTest(baseUrl, modelName, t, apiKey)
                     },
-                    modifier = Modifier.testTag("btn_test_model_config")
+                    modifier = Modifier.paosPress(!isTesting).testTag("btn_test_model_config")
                 ) {
-                    Text(stringResource(if (isTesting) R.string.settings_testing else R.string.settings_btn_test))
+                    PaosSwap(isTesting) { testing ->
+                        Text(stringResource(if (testing) R.string.settings_testing else R.string.settings_btn_test))
+                    }
                 }
             }
 
             if (config.hasApiKey) {
                 TextButton(
                     onClick = onClearKey,
-                    modifier = Modifier.testTag("btn_clear_api_key")
+                    modifier = Modifier.paosPress().testTag("btn_clear_api_key")
                 ) {
                     Text(stringResource(R.string.settings_btn_clear_key))
                 }
@@ -1774,6 +1831,7 @@ fun GalleryModelSettingsScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .paosEnter()
                         .testTag("card_test_result")
                 ) {
                     Text(

@@ -1,5 +1,9 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.PaosReveal
+import com.paos.locale.paosChange
+import com.paos.locale.paosPress
+import com.paos.locale.paosDisclosure
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,7 +28,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -164,7 +167,7 @@ fun MemoryManagementScreen(
                                     text = stringResource(R.string.memory_stats_active, activeCount, entries.size),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.testTag("txt_memory_stats")
+                                    modifier = Modifier.paosChange(activeCount to entries.size).testTag("txt_memory_stats")
                                 )
                             }
                             Switch(
@@ -435,6 +438,7 @@ private fun MemoryListCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .paosPress()
             .clickable(onClick = onClick)
             .testTag("card_memory_${entry.memoryId}"),
         colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
@@ -460,9 +464,9 @@ private fun MemoryListCard(
                     ) {
                         Text(
                             text = localizedMemoryStatus(entry.status),
+                            modifier = Modifier.paosChange(entry.status).padding(horizontal = 6.dp, vertical = 2.dp),
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (entry.status == MemoryStatus.ACTIVE) paosSuccessContentColor() else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            color = if (entry.status == MemoryStatus.ACTIVE) paosSuccessContentColor() else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Surface(
@@ -806,6 +810,7 @@ fun UsedMemoriesInlineCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .paosPress()
                 .clickable { expanded = !expanded }
                 .testTag("btn_toggle_used_memories"),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -830,13 +835,13 @@ fun UsedMemoriesInlineCard(
                 )
             }
             Icon(
-                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                imageVector = Icons.Default.ExpandMore,
+                modifier = Modifier.size(16.dp).paosDisclosure(expanded),
                 contentDescription = null,
-                tint = paosSuccessContentColor(),
-                modifier = Modifier.size(16.dp)
+                tint = paosSuccessContentColor()
             )
         }
-        if (expanded) {
+        PaosReveal(expanded) {
             val simpleMode = LocalSimpleMode.current
             usedMemories.forEach { ref ->
                 Text(

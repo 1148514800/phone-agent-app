@@ -1,5 +1,8 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.paosChange
+import com.paos.locale.paosPress
+import com.paos.locale.paosEnter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -471,7 +474,7 @@ private fun DashboardHeader(status: String, onConfigure: (() -> Unit)?, onRefres
                     }
                 }
             }
-            IconButton(onClick = onRefresh, modifier = Modifier.testTag("btn_refresh_home_dashboard")) {
+            IconButton(onClick = onRefresh, modifier = Modifier.paosPress().testTag("btn_refresh_home_dashboard")) {
                 Icon(Icons.Default.Refresh, stringResource(R.string.home_cd_refresh), tint = palette.onSecondaryContainer)
             }
         }
@@ -503,7 +506,7 @@ private fun PromptShortcuts(onSelect: (String) -> Unit) {
                 for (index in row * 2..row * 2 + 1) {
                     Surface(
                         onClick = { onSelect(prompts[index]) },
-                        modifier = Modifier.weight(1f).testTag("chip_home_prompt_$index"),
+                        modifier = Modifier.weight(1f).paosPress().testTag("chip_home_prompt_$index"),
                         shape = MaterialTheme.shapes.medium,
                         color = paosCardContainerColor()
                     ) {
@@ -538,7 +541,7 @@ private fun HomeSummaryCard(
     onOpenPermissions: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().testTag(tag),
+        modifier = Modifier.fillMaxWidth().paosChange(summary.state).testTag(tag),
         colors = CardDefaults.cardColors(containerColor = paosCardContainerColor())
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -554,6 +557,7 @@ private fun HomeSummaryCard(
                 if (summary.state == HomeCardLoadState.READY) {
                     Text(
                         text = stringResource(countFormatRes, summary.totalCount),
+                        modifier = Modifier.paosChange(summary.totalCount),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
@@ -654,7 +658,7 @@ fun ChatFailureRecoveryCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp)
-            .testTag("card_chat_error_recovery")
+            .paosEnter().testTag("card_chat_error_recovery")
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

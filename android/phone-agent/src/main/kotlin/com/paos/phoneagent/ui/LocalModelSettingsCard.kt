@@ -1,5 +1,7 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.PaosMotion
+import com.paos.locale.paosChange
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -199,13 +201,14 @@ fun LocalModelSettingsCard(
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
                 color = stateColor,
-                modifier = Modifier.testTag("txt_local_model_state")
+                modifier = Modifier.paosChange(status.state).testTag("txt_local_model_state")
             )
 
             if (status.state == LocalModelState.IMPORTING) {
                 val pct = status.importProgressPercent ?: 0
+                val progress = PaosMotion.progress(pct / 100f)
                 LinearProgressIndicator(
-                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                    progress = { progress.value },
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(

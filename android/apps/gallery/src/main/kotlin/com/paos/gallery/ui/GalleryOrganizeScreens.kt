@@ -79,6 +79,11 @@ import com.paos.gallery.model.PhotoClusterTier
 import com.paos.gallery.model.PhotoItem
 import com.paos.gallery.model.SmartPhotoCategory
 import com.paos.gallery.organize.PerceptualHashAndQuality
+import com.paos.locale.PaosMotion
+import com.paos.locale.PaosReveal
+import com.paos.locale.paosChange
+import com.paos.locale.paosEnter
+import com.paos.locale.paosPress
 import java.util.Locale
 
 @Composable
@@ -113,8 +118,11 @@ fun SmartCategoriesScreen(
 ) {
     val viewingPhotos = state.activeCategoryFilter != null || state.showingUncategorized
     val categorizedCount = (state.totalAccessibleCount - state.uncategorizedCount).coerceAtLeast(0)
+    val running = state.organizeProgress.jobState == OrganizeJobState.RUNNING
+    val canRun = state.localSemanticIndexEnabled && state.semanticModelInfo.isReady && !running
 
     Scaffold(
+        modifier = Modifier.paosChange(viewingPhotos, direction = if (viewingPhotos) 1 else -1),
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -122,7 +130,7 @@ fun SmartCategoriesScreen(
                         onClick = {
                             if (viewingPhotos) onSelectCategory(null) else onBack()
                         },
-                        modifier = Modifier.testTag("btn_categories_back")
+                        modifier = Modifier.paosPress().testTag("btn_categories_back")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.viewer_back))
                     }
@@ -154,16 +162,16 @@ fun SmartCategoriesScreen(
                         text = stringResource(R.string.categories_subtitle, categorizedCount, state.uncategorizedCount),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("text_categories_coverage")
+                        modifier = Modifier.paosChange(state.organizeProgress.jobState).testTag("text_categories_coverage")
                     )
-                    if (state.organizeProgress.jobState == OrganizeJobState.RUNNING) {
+                    PaosReveal(visible = running) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
+                    OrganizeError(state.organizeProgress.jobState)
                     Button(
-                        enabled = state.localSemanticIndexEnabled && state.semanticModelInfo.isReady &&
-                            state.organizeProgress.jobState != OrganizeJobState.RUNNING,
+                        enabled = canRun,
                         onClick = onRunCategorize,
-                        modifier = Modifier.testTag("btn_run_categorization")
+                        modifier = Modifier.paosPress(canRun).testTag("btn_run_categorization")
                     ) {
                         Icon(Icons.Default.Category, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -184,6 +192,7 @@ fun SmartCategoriesScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .paosPress()
                                 .clickable { onSelectCategory(summary.category) }
                                 .testTag("category_card_${summary.category.id}"),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
@@ -227,6 +236,7 @@ fun SmartCategoriesScreen(
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .paosPress()
                                 .clickable(onClick = onSelectUncategorized)
                                 .testTag("category_card_uncategorized"),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
@@ -273,6 +283,7 @@ fun SmartCategoriesScreen(
                                 modifier = Modifier
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(10.dp))
+                                    .paosPress()
                                     .clickable { onOpenPhoto(photo) }
                                     .testTag("cat_photo_${photo.stableRef}")
                             ) {
@@ -302,7 +313,7 @@ fun SimilarPhotosSearchScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_similar_search_back")) {
+                    IconButton(onClick = onBack, modifier = Modifier.paosPress().testTag("btn_similar_search_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.viewer_back))
                     }
                 },
@@ -329,7 +340,10 @@ fun SimilarPhotosSearchScreen(
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedButton(onClick = { onFilterChange(state.similarFilterCategory, timeDraft) }) {
+                OutlinedButton(
+                    onClick = { onFilterChange(state.similarFilterCategory, timeDraft) },
+                    modifier = Modifier.paosPress()
+                ) {
                     Text(stringResource(R.string.gallery_menu_refresh))
                 }
             }
@@ -341,12 +355,14 @@ fun SimilarPhotosSearchScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilterChip(
+                    modifier = Modifier.paosPress(),
                     selected = state.similarFilterCategory == null,
                     onClick = { onFilterChange(null, timeDraft) },
                     label = { Text(stringResource(R.string.similar_search_all_categories)) }
                 )
                 SmartPhotoCategory.entries.forEach { cat ->
                     FilterChip(
+                        modifier = Modifier.paosPress(),
                         selected = state.similarFilterCategory == cat,
                         onClick = { onFilterChange(cat, timeDraft) },
                         label = { Text(categoryDisplayName(cat)) }
@@ -355,7 +371,7 @@ fun SimilarPhotosSearchScreen(
             }
 
             if (state.isSearchingSimilar) {
-                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().padding(24.dp).paosEnter(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator()
                         Text(stringResource(R.string.similar_search_loading))
@@ -364,6 +380,7 @@ fun SimilarPhotosSearchScreen(
             } else if (!state.similarSearchError.isNullOrBlank()) {
                 Text(
                     text = state.similarSearchError,
+                    modifier = Modifier.paosEnter(),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -392,7 +409,7 @@ fun SimilarPhotosSearchScreen(
                         Text(
                             text = stringResource(R.string.similar_search_no_matches),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("text_similar_no_matches")
+                            modifier = Modifier.paosEnter().testTag("text_similar_no_matches")
                         )
                     }
                 } else {
@@ -403,6 +420,7 @@ fun SimilarPhotosSearchScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .fillMaxSize()
+                            .paosEnter()
                             .testTag("grid_similar_results")
                     ) {
                         items(resp.hits, key = { it.photo.stableRef }) { hit ->
@@ -410,6 +428,7 @@ fun SimilarPhotosSearchScreen(
                                 modifier = Modifier
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(10.dp))
+                                    .paosPress()
                                     .clickable { onOpenPhoto(hit.photo) }
                                     .testTag("similar_hit_${hit.photo.stableRef}")
                             ) {
@@ -456,12 +475,13 @@ fun ClusterGroupsScreen(
     val prog = state.organizeProgress
     val isRunning = prog.jobState == OrganizeJobState.RUNNING
     val isPaused = prog.jobState == OrganizeJobState.PAUSED
+    val canStart = state.localSemanticIndexEnabled && state.totalAccessibleCount > 1
 
     Scaffold(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_cluster_back")) {
+                    IconButton(onClick = onBack, modifier = Modifier.paosPress().testTag("btn_cluster_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.viewer_back))
                     }
                 },
@@ -505,14 +525,18 @@ fun ClusterGroupsScreen(
             }
 
             if (isRunning || isPaused) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.paosChange(prog.jobState),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
                         text = stringResource(R.string.organize_progress, prog.jobState.name, prog.stage, prog.processed, prog.total),
                         style = MaterialTheme.typography.labelMedium
                     )
                     if (prog.total > 0) {
+                        val progress = PaosMotion.progress(prog.processed.toFloat() / prog.total)
                         LinearProgressIndicator(
-                            progress = { (prog.processed.toFloat() / prog.total.toFloat()).coerceIn(0f, 1f) },
+                            progress = { progress.value },
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
@@ -521,21 +545,25 @@ fun ClusterGroupsScreen(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OrganizeError(state.organizeProgress.jobState)
+            Row(
+                modifier = Modifier.paosChange(prog.jobState),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 when {
                     isRunning -> {
-                        OutlinedButton(onClick = onPauseScan) { Text(stringResource(R.string.semantic_btn_pause)) }
-                        OutlinedButton(onClick = onCancelScan) { Text(stringResource(R.string.semantic_btn_cancel)) }
+                        OutlinedButton(onClick = onPauseScan, modifier = Modifier.paosPress()) { Text(stringResource(R.string.semantic_btn_pause)) }
+                        OutlinedButton(onClick = onCancelScan, modifier = Modifier.paosPress()) { Text(stringResource(R.string.semantic_btn_cancel)) }
                     }
                     isPaused -> {
-                        Button(onClick = onResumeScan) { Text(stringResource(R.string.semantic_btn_resume)) }
-                        OutlinedButton(onClick = onCancelScan) { Text(stringResource(R.string.semantic_btn_cancel)) }
+                        Button(onClick = onResumeScan, modifier = Modifier.paosPress()) { Text(stringResource(R.string.semantic_btn_resume)) }
+                        OutlinedButton(onClick = onCancelScan, modifier = Modifier.paosPress()) { Text(stringResource(R.string.semantic_btn_cancel)) }
                     }
                     else -> {
                         Button(
-                            enabled = state.localSemanticIndexEnabled && state.totalAccessibleCount > 1,
+                            enabled = canStart,
                             onClick = { onStartScan(false) },
-                            modifier = Modifier.testTag("btn_start_organize_scan")
+                            modifier = Modifier.paosPress(canStart).testTag("btn_start_organize_scan")
                         ) {
                             Icon(
                                 if (cleanupMode) Icons.Default.CleaningServices else Icons.Default.Collections,
@@ -546,13 +574,14 @@ fun ClusterGroupsScreen(
                             Text(stringResource(R.string.organize_btn_scan))
                         }
                         OutlinedButton(
-                            enabled = state.localSemanticIndexEnabled && state.totalAccessibleCount > 1,
-                            onClick = { onStartScan(true) }
+                            enabled = canStart,
+                            onClick = { onStartScan(true) },
+                            modifier = Modifier.paosPress(canStart)
                         ) {
                             Text(stringResource(R.string.organize_btn_rebuild))
                         }
                         if (state.clusterGroups.isNotEmpty()) {
-                            TextButton(onClick = onClearClusters) {
+                            TextButton(onClick = onClearClusters, modifier = Modifier.paosPress()) {
                                 Text(stringResource(R.string.organize_btn_clear))
                             }
                         }
@@ -588,6 +617,18 @@ fun ClusterGroupsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OrganizeError(jobState: OrganizeJobState) {
+    if (jobState == OrganizeJobState.ERROR) {
+        Text(
+            text = stringResource(R.string.organize_error),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.paosEnter()
+        )
     }
 }
 
@@ -629,7 +670,7 @@ private fun ClusterGroupCard(
                     val photo = member.photo ?: return@items
                     val isActiveBest = member.stableRef == group.activeBestRef
                     Column(
-                        modifier = Modifier.width(124.dp),
+                        modifier = Modifier.width(124.dp).paosChange(isActiveBest),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Box(
@@ -640,6 +681,7 @@ private fun ClusterGroupCard(
                                     if (isActiveBest) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
                                     else Modifier
                                 )
+                                .paosPress()
                                 .clickable { onOpenPhoto(photo) }
                         ) {
                             MiniPhotoThumb(photo, photoRepository, Modifier.fillMaxSize())
@@ -678,6 +720,7 @@ private fun ClusterGroupCard(
                         if (!isActiveBest) {
                             TextButton(
                                 onClick = { onSelectBest(member.stableRef) },
+                                modifier = Modifier.paosPress(),
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                             ) {
                                 Text(stringResource(R.string.organize_btn_set_best), style = MaterialTheme.typography.labelSmall)
@@ -718,7 +761,7 @@ fun EditCategoriesDialog(
                             selected = active,
                             onClick = { onToggleCategory(cat, !active) },
                             label = { Text(categoryDisplayName(cat)) },
-                            modifier = Modifier.testTag("chip_edit_cat_${cat.id}")
+                            modifier = Modifier.paosPress().testTag("chip_edit_cat_${cat.id}")
                         )
                     }
                 }

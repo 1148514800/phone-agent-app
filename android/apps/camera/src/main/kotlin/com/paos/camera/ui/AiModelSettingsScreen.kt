@@ -56,6 +56,9 @@ import com.paos.camera.R
 import com.paos.camera.ai.CancelSignal
 import com.paos.camera.ai.CloudModelConfig
 import com.paos.camera.ai.ConnectionTestResult
+import com.paos.locale.PaosSwap
+import com.paos.locale.paosEnter
+import com.paos.locale.paosPress
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,7 +112,7 @@ fun AiModelSettingsScreen(
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.testTag("btn_ai_settings_back")
+                        modifier = Modifier.paosPress().testTag("btn_ai_settings_back")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -210,12 +213,14 @@ fun AiModelSettingsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (config.hasApiKey) Icons.Default.CheckCircle else Icons.Default.Cloud,
-                        contentDescription = null,
-                        tint = if (config.hasApiKey) Color(0xFF81C784) else Color.Gray,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    PaosSwap(config.hasApiKey) { stored ->
+                        Icon(
+                            imageVector = if (stored) Icons.Default.CheckCircle else Icons.Default.Cloud,
+                            contentDescription = null,
+                            tint = if (stored) Color(0xFF81C784) else Color.Gray,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = if (config.hasApiKey) {
@@ -242,7 +247,7 @@ fun AiModelSettingsScreen(
                                 }
                             )
                         },
-                        modifier = Modifier.testTag("btn_ai_clear_key")
+                        modifier = Modifier.paosPress().testTag("btn_ai_clear_key")
                     ) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -290,6 +295,7 @@ fun AiModelSettingsScreen(
                     enabled = !testing,
                     modifier = Modifier
                         .weight(1f)
+                        .paosPress(enabled = !testing)
                         .testTag("btn_ai_test_connection")
                 ) {
                     if (testing) {
@@ -323,6 +329,7 @@ fun AiModelSettingsScreen(
                     },
                     modifier = Modifier
                         .weight(1f)
+                        .paosPress()
                         .testTag("btn_ai_save_config")
                 ) {
                     Text(stringResource(R.string.ai_settings_save))
@@ -334,7 +341,7 @@ fun AiModelSettingsScreen(
                     text = msg,
                     color = if (saveIsError) Color(0xFFEF9A9A) else Color(0xFFA5D6A7),
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.testTag("text_ai_save_feedback")
+                    modifier = Modifier.paosEnter().testTag("text_ai_save_feedback")
                 )
             }
 
@@ -345,6 +352,7 @@ fun AiModelSettingsScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .paosEnter()
                         .testTag("card_ai_connection_result")
                 ) {
                     Row(

@@ -44,7 +44,6 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -53,6 +52,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,6 +71,8 @@ import com.paos.gallery.media.PhotoSourceRepository
 import com.paos.gallery.model.PhotoItem
 import com.paos.gallery.model.VirtualAlbum
 import com.paos.gallery.model.VirtualAlbumTheme
+import com.paos.locale.paosChange
+import com.paos.locale.paosPress
 import java.util.Locale
 
 @Composable
@@ -99,6 +101,7 @@ fun VirtualAlbumsScreen(
     var editingAlbum by remember { mutableStateOf<VirtualAlbum?>(null) }
 
     Scaffold(
+        modifier = Modifier.paosChange(activeAlbum?.albumId, direction = if (activeAlbum != null) 1 else -1),
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -106,7 +109,7 @@ fun VirtualAlbumsScreen(
                         onClick = {
                             if (activeAlbum != null) onSelectAlbum(null) else onBack()
                         },
-                        modifier = Modifier.testTag("btn_albums_back")
+                        modifier = Modifier.paosPress().testTag("btn_albums_back")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.viewer_back))
                     }
@@ -135,15 +138,15 @@ fun VirtualAlbumsScreen(
                         if (activeAlbum.photos.isNotEmpty()) {
                             IconButton(
                                 onClick = { onAnalyzeAlbumPhotos(activeAlbum.photos.take(8)) },
-                                modifier = Modifier.testTag("btn_album_ai_analyze")
+                                modifier = Modifier.paosPress().testTag("btn_album_ai_analyze")
                             ) {
                                 Icon(Icons.Default.AutoAwesome, contentDescription = stringResource(R.string.gallery_selection_analyze_btn))
                             }
                         }
-                        IconButton(onClick = { editingAlbum = activeAlbum }) {
+                        IconButton(onClick = { editingAlbum = activeAlbum }, modifier = Modifier.paosPress()) {
                             Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.albums_btn_rename))
                         }
-                        IconButton(onClick = { onDeleteAlbum(activeAlbum.albumId) }) {
+                        IconButton(onClick = { onDeleteAlbum(activeAlbum.albumId) }, modifier = Modifier.paosPress()) {
                             Icon(Icons.Default.DeleteOutline, contentDescription = stringResource(R.string.albums_btn_delete))
                         }
                     }
@@ -154,7 +157,7 @@ fun VirtualAlbumsScreen(
             if (activeAlbum == null) {
                 FloatingActionButton(
                     onClick = { showCreateDialog = true },
-                    modifier = Modifier.testTag("fab_create_album")
+                    modifier = Modifier.paosPress().testTag("fab_create_album")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = stringResource(R.string.albums_btn_create))
                 }
@@ -173,6 +176,7 @@ fun VirtualAlbumsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .paosChange(activeAlbum.missingPhotoCount > 0)
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (activeAlbum.description.isNotBlank()) {
@@ -210,6 +214,7 @@ fun VirtualAlbumsScreen(
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .paosPress()
                                     .clickable { onOpenPhoto(photo) }
                             ) {
                                 AlbumPhotoThumb(photo = photo, photoRepository = photoRepository, modifier = Modifier.fillMaxSize())
@@ -259,56 +264,59 @@ fun VirtualAlbumsScreen(
                     )
                 } else {
                     state.virtualAlbums.forEach { album ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectAlbum(album.albumId) }
-                                .testTag("album_card_${album.albumId}")
-                        ) {
-                            Row(
+                        key(album.albumId) {
+                            Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    .paosPress()
+                                    .clickable { onSelectAlbum(album.albumId) }
+                                    .testTag("album_card_${album.albumId}")
                             ) {
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.secondaryContainer),
-                                    contentAlignment = Alignment.Center
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    if (album.coverPhoto != null) {
-                                        AlbumPhotoThumb(album.coverPhoto, photoRepository, Modifier.fillMaxSize())
-                                    } else {
-                                        Icon(Icons.Default.FolderSpecial, contentDescription = null)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.secondaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (album.coverPhoto != null) {
+                                            AlbumPhotoThumb(album.coverPhoto, photoRepository, Modifier.fillMaxSize())
+                                        } else {
+                                            Icon(Icons.Default.FolderSpecial, contentDescription = null)
+                                        }
                                     }
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = album.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.albums_detail_subtitle, album.photoCount, albumThemeLabel(album.theme)),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (album.description.isNotBlank()) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            text = album.description,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = album.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        Text(
+                                            text = stringResource(R.string.albums_detail_subtitle, album.photoCount, albumThemeLabel(album.theme)),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (album.description.isNotBlank()) {
+                                            Text(
+                                                text = album.description,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
-                                }
-                                IconButton(onClick = { editingAlbum = album }) {
-                                    Icon(Icons.Default.Edit, contentDescription = null)
+                                    IconButton(onClick = { editingAlbum = album }) {
+                                        Icon(Icons.Default.Edit, contentDescription = null)
+                                    }
                                 }
                             }
                         }
@@ -324,27 +332,29 @@ fun VirtualAlbumsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     state.albumChangeLogs.take(8).forEach { log ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                        key(log.changeId) {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                modifier = Modifier.fillMaxWidth().paosChange(log.undone)
                             ) {
-                                Text(
-                                    text = log.summary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (log.undoAvailable && !log.undone) {
-                                    TextButton(onClick = { onUndoChange(log.changeId) }) {
-                                        Icon(Icons.AutoMirrored.Filled.Undo, null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(stringResource(R.string.albums_btn_undo))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = log.summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (log.undoAvailable && !log.undone) {
+                                        TextButton(onClick = { onUndoChange(log.changeId) }, modifier = Modifier.paosPress()) {
+                                            Icon(Icons.AutoMirrored.Filled.Undo, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(stringResource(R.string.albums_btn_undo))
+                                        }
                                     }
                                 }
                             }
@@ -425,15 +435,18 @@ fun VirtualAlbumEditorDialog(
                         FilterChip(
                             selected = theme == t,
                             onClick = { theme = t },
-                            label = { Text(albumThemeLabel(t)) }
+                            label = { Text(albumThemeLabel(t)) },
+                            modifier = Modifier.paosPress()
                         )
                     }
                 }
             }
         },
         confirmButton = {
+            val canSave = name.isNotBlank()
             Button(
-                enabled = name.trim().isNotEmpty(),
+                enabled = canSave,
+                modifier = Modifier.paosPress(canSave),
                 onClick = { onSave(name.trim(), description.trim(), theme) }
             ) {
                 Text(stringResource(R.string.categories_done))

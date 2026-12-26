@@ -4,12 +4,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +43,11 @@ import com.paos.camera.control.RequestSubmissionState
 import com.paos.camera.control.ResolvedCameraRequestParams
 import com.paos.camera.control.WhiteBalancePreset
 import com.paos.camera.scanner.CameraCapabilityEvaluator
+import com.paos.locale.PaosMotion
+import com.paos.locale.PaosSwap
+import com.paos.locale.paosChange
+import com.paos.locale.paosEnter
+import com.paos.locale.paosPress
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -93,6 +95,7 @@ fun ProControlPanel(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
+            .paosEnter()
             .testTag("panel_pro_controls"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -107,12 +110,13 @@ fun ProControlPanel(
             WarningStrip(text = stringResource(R.string.pro_digital_gain_warning))
         }
 
-        // Active parameter adjustment drawer
+        // Switch tabs without retaining the previous slider. Live readouts and drag values stay immediate.
         Surface(
             color = Color(0xCC121417),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .paosChange(activeTab)
                 .testTag("drawer_pro_param_${activeTab.name}")
         ) {
             Column(
@@ -239,7 +243,7 @@ fun ProControlPanel(
                     labelColor = Color(0xFFFFE082),
                     iconColor = Color(0xFFFFE082)
                 ),
-                modifier = Modifier.testTag("btn_pro_reset_all")
+                modifier = Modifier.paosPress().testTag("btn_pro_reset_all")
             )
         }
     }
@@ -477,7 +481,7 @@ private fun WhiteBalanceControls(
                 selected = selected,
                 onClick = { onWbPresetSelect(preset) },
                 label = { Text(wbPresetLabel(preset), style = MaterialTheme.typography.labelSmall) },
-                modifier = Modifier.testTag("chip_wb_${preset.name}")
+                modifier = Modifier.paosPress().testTag("chip_wb_${preset.name}")
             )
         }
     }
@@ -527,15 +531,9 @@ private fun EvControls(
             FilterChip(
                 selected = controlState.exposure.aeLocked,
                 onClick = onToggleAeLock,
-                leadingIcon = {
-                    Icon(
-                        imageVector = if (controlState.exposure.aeLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp)
-                    )
-                },
+                leadingIcon = { LockIndicator(controlState.exposure.aeLocked) },
                 label = { Text(stringResource(R.string.pro_ae_lock), style = MaterialTheme.typography.labelSmall) },
-                modifier = Modifier.testTag("btn_ae_lock")
+                modifier = Modifier.paosPress().testTag("btn_ae_lock")
             )
         }
     }
@@ -576,6 +574,17 @@ private fun EvControls(
 }
 
 @Composable
+private fun LockIndicator(locked: Boolean) {
+    PaosSwap(locked) { isLocked ->
+        Icon(
+            imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+            contentDescription = null,
+            modifier = Modifier.size(14.dp)
+        )
+    }
+}
+
+@Composable
 private fun ParamHeaderRow(
     title: String,
     mode: ParamControlMode,
@@ -596,26 +605,20 @@ private fun ParamHeaderRow(
                 selected = mode == ParamControlMode.AUTO,
                 onClick = onAuto,
                 label = { Text(stringResource(R.string.pro_auto), style = MaterialTheme.typography.labelSmall) },
-                modifier = Modifier.testTag(autoTag)
+                modifier = Modifier.paosPress().testTag(autoTag)
             )
             if (supported) {
                 FilterChip(
                     selected = mode == ParamControlMode.LOCKED,
                     onClick = onToggleLock,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (mode == ParamControlMode.LOCKED) Icons.Default.Lock else Icons.Default.LockOpen,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    },
+                    leadingIcon = { LockIndicator(mode == ParamControlMode.LOCKED) },
                     label = {
                         Text(
                             text = stringResource(if (mode == ParamControlMode.LOCKED) R.string.pro_locked else R.string.pro_lock),
                             style = MaterialTheme.typography.labelSmall
                         )
                     },
-                    modifier = Modifier.testTag(lockTag)
+                    modifier = Modifier.paosPress().testTag(lockTag)
                 )
             }
         }
@@ -629,17 +632,18 @@ private fun ParamTabChip(
     onClick: () -> Unit,
     tag: String
 ) {
+    val background by PaosMotion.color(if (selected) Color(0xFF0288D1) else Color.White.copy(alpha = 0.10f))
     FilterChip(
         selected = selected,
         onClick = onClick,
         label = { Text(text = label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
         colors = FilterChipDefaults.filterChipColors(
-            containerColor = Color.White.copy(alpha = 0.10f),
+            containerColor = background,
             labelColor = Color.White,
-            selectedContainerColor = Color(0xFF0288D1),
+            selectedContainerColor = background,
             selectedLabelColor = Color.White
         ),
-        modifier = Modifier.testTag(tag)
+        modifier = Modifier.paosPress().testTag(tag)
     )
 }
 

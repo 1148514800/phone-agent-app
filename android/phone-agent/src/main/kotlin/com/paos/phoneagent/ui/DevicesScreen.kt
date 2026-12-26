@@ -1,5 +1,7 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.paosChange
+import com.paos.locale.paosPress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -149,6 +151,7 @@ fun DevicesTabScreen(
                         }
                         Box(
                             modifier = Modifier
+                                .paosChange(serverRunning)
                                 .background(
                                     if (serverRunning) paosSuccessContainerColor() else paosSubtleContainerColor(),
                                     RoundedCornerShape(8.dp)
@@ -582,6 +585,7 @@ private fun PairedDeviceCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
+                            .paosChange(connectionStatus)
                             .background(statusColor.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
@@ -592,7 +596,7 @@ private fun PairedDeviceCard(
                             color = statusColor
                         )
                     }
-                    IconButton(onClick = onRefresh, modifier = Modifier.testTag("btn_refresh_peer_${peer.deviceId}")) {
+                    IconButton(onClick = onRefresh, modifier = Modifier.paosPress().testTag("btn_refresh_peer_${peer.deviceId}")) {
                         Icon(
                             Icons.Default.Refresh,
                             contentDescription = stringResource(R.string.cd_refresh_remote_tools)

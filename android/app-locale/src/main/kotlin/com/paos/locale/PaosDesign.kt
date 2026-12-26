@@ -17,6 +17,7 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
@@ -94,11 +95,13 @@ private val PaosShapes = Shapes(
 
 @Composable
 fun PaosDesign(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (dark) PaosDarkColorScheme else PaosLightColorScheme,
-        shapes = PaosShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalMotionEnabled provides systemMotionEnabled()) {
+        MaterialTheme(
+            colorScheme = if (dark) PaosDarkColorScheme else PaosLightColorScheme,
+            shapes = PaosShapes,
+            content = content
+        )
+    }
 }
 
 @Composable

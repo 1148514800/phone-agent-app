@@ -36,6 +36,7 @@ fun LanguageSelectorRadioGroup(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .paosPress()
                     .clickable { onSelect(option) }
                     .padding(vertical = 6.dp)
                     .testTag(option.testTag),
@@ -49,7 +50,10 @@ fun LanguageSelectorRadioGroup(
                 Text(
                     text = stringResource(option.labelRes),
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                    color = PaosMotion.color(
+                        if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    ).value,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }

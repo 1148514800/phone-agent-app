@@ -1,5 +1,11 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.PaosMotion
+import com.paos.locale.PaosReveal
+import com.paos.locale.paosChange
+import com.paos.locale.PaosSwap
+import com.paos.locale.paosPress
+import com.paos.locale.paosDisclosure
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.PauseCircleOutline
@@ -84,6 +89,7 @@ fun AutonomousPlanCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .paosPress()
                     .clickable { expanded = !expanded }
                     .testTag("btn_toggle_plan_steps"),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -117,7 +123,7 @@ fun AutonomousPlanCard(
                             text = stringResource(R.string.plan_card_progress, completed, planUi.steps.size),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("text_plan_progress")
+                            modifier = Modifier.paosChange(completed).testTag("text_plan_progress")
                         )
                     }
                     if (planUi.goalSummary.isNotBlank()) {
@@ -152,15 +158,17 @@ fun AutonomousPlanCard(
                         }
                     }
                     Icon(
-                        imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        imageVector = Icons.Filled.ExpandMore,
+                        modifier = Modifier.paosDisclosure(expanded),
                         contentDescription = stringResource(if (expanded) R.string.plan_card_collapse else R.string.plan_card_expand),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
+            val progress = PaosMotion.progress(progressFraction)
             LinearProgressIndicator(
-                progress = { progressFraction },
+                progress = { progress.value },
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -208,7 +216,7 @@ fun AutonomousPlanCard(
                 }
             }
 
-            if (expanded) {
+            PaosReveal(expanded) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -249,12 +257,9 @@ private fun PlanStepRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Top
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = stringResource(statusRes),
-            tint = tint,
-            modifier = Modifier.padding(top = 2.dp).size(16.dp)
-        )
+        PaosSwap(icon, Modifier.padding(top = 2.dp).size(16.dp)) { glyph ->
+            Icon(glyph, contentDescription = stringResource(statusRes), tint = tint, modifier = Modifier.size(16.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "$index. ${step.title}",
@@ -296,7 +301,7 @@ private fun VerificationStatusBadge(
     Surface(
         shape = RoundedCornerShape(6.dp),
         color = bg,
-        modifier = Modifier.testTag("badge_plan_verification")
+        modifier = Modifier.paosChange(status).testTag("badge_plan_verification")
     ) {
         val label = stringResource(labelRes)
         val detail = if (evidenceCount > 0) {

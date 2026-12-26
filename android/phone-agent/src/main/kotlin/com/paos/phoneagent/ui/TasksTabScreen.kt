@@ -1,5 +1,9 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.PaosMotion
+import com.paos.locale.paosChange
+import com.paos.locale.paosPage
+import androidx.compose.ui.draw.clipToBounds
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -169,415 +173,396 @@ fun TasksTabScreen(
             FilterChip(
                 selected = selectedSection == "SCHEDULED",
                 onClick = { selectedSection = "SCHEDULED" },
-                label = { Text(stringResource(R.string.tasks_section_scheduled, tasks.size)) },
+                label = { Text(stringResource(R.string.tasks_section_scheduled, tasks.size), Modifier.paosChange(tasks.size)) },
                 modifier = Modifier.testTag("chip_tasks_section_scheduled")
             )
             FilterChip(
                 selected = selectedSection == "RUNNING",
                 onClick = { selectedSection = "RUNNING" },
-                label = { Text(stringResource(R.string.tasks_section_running, runningCount)) },
+                label = { Text(stringResource(R.string.tasks_section_running, runningCount), Modifier.paosChange(runningCount)) },
                 modifier = Modifier.testTag("chip_tasks_section_running")
             )
             FilterChip(
                 selected = selectedSection == "HISTORY",
                 onClick = { selectedSection = "HISTORY" },
-                label = { Text(stringResource(R.string.tasks_section_history, recentRuns.size)) },
+                label = { Text(stringResource(R.string.tasks_section_history, recentRuns.size), Modifier.paosChange(recentRuns.size)) },
                 modifier = Modifier.testTag("chip_tasks_section_history")
             )
         }
 
-        if (selectedSection == "RUNNING") {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
-                modifier = Modifier.fillMaxWidth().testTag("section_tasks_running")
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.tasks_running_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    val cur = activeRun
-                    val pausedCp = fgRecoverableCheckpoint?.takeIf { it.isResumable }
-                    if (cur == null && pausedCp == null) {
+        val sectionIndex = when (selectedSection) {
+            "SCHEDULED" -> 0
+            "RUNNING" -> 1
+            else -> 2
+        }
+        Column(
+            modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds().paosPage(sectionIndex),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (selectedSection == "RUNNING") {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
+                    modifier = Modifier.fillMaxWidth().testTag("section_tasks_running")
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = stringResource(R.string.tasks_running_idle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = stringResource(R.string.tasks_running_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
                         )
-                    } else if (cur == null && pausedCp != null) {
-                        val cpCompleted = pausedCp.plan?.completedStepCount ?: 0
-                        val cpTotal = pausedCp.plan?.steps?.size ?: 0
-                        val activeStep = pausedCp.plan?.steps?.firstOrNull {
-                            it.status == com.paos.agent.core.autonomous.PlanStepStatus.WAITING_HANDOFF ||
-                                it.status == com.paos.agent.core.autonomous.PlanStepStatus.WAITING_CLARIFICATION ||
-                                it.status == com.paos.agent.core.autonomous.PlanStepStatus.PENDING
-                        }
-                        Text(
-                            text = when {
-                                pausedCp.pendingHandoff != null -> stringResource(R.string.checkpoint_handoff_title, pausedCp.pendingHandoff!!.appName)
-                                pausedCp.pendingClarification != null -> stringResource(R.string.checkpoint_clarification_title)
-                                else -> stringResource(R.string.tasks_paused_title)
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = paosInfoContentColor(),
-                            modifier = Modifier.testTag("txt_tasks_paused_status")
-                        )
-                        Text(
-                            text = pausedCp.userGoal,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = stringResource(R.string.checkpoint_card_progress, cpCompleted, cpTotal),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (activeStep != null) {
+                        val cur = activeRun
+                        val pausedCp = fgRecoverableCheckpoint?.takeIf { it.isResumable }
+                        if (cur == null && pausedCp == null) {
                             Text(
-                                text = activeStep.stepGoal,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (pausedCp.pendingClarification == null) {
-                                Button(
-                                    onClick = { sessionController?.resumeRecoverableCheckpoint(pausedCp) },
-                                    modifier = Modifier.testTag("btn_tasks_resume_paused")
-                                ) {
-                                    Text(
-                                        if (pausedCp.pendingHandoff != null) stringResource(R.string.checkpoint_handoff_btn_resume)
-                                        else stringResource(R.string.checkpoint_btn_resume)
-                                    )
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { sessionController?.dismissRecoverableCheckpoint(pausedCp.taskId) },
-                                modifier = Modifier.testTag("btn_tasks_dismiss_paused")
-                            ) {
-                                Text(stringResource(R.string.checkpoint_btn_dismiss))
-                            }
-                        }
-                    } else if (cur != null) {
-                        val elapsedSec = ((System.currentTimeMillis() - cur.startedAtEpochMs).coerceAtLeast(0L) / 1000L)
-                        Text(
-                            text = "${cur.label} (${cur.kind.name})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (fgRunStatus != null && cur.kind == CoordinatedRunKind.MANUAL_CHAT) {
-                            Text(
-                                text = stringResource(
-                                    R.string.tasks_running_detail_line,
-                                    LocalizedStatusFormatter.runStateLabel(fgRunStatus.state),
-                                    fgLiveTools.count { it.status !in setOf("PREPARED", "WAITING_APPROVAL", "EXECUTING", "WAITING_EGRESS") },
-                                    elapsedSec
-                                ),
+                                text = stringResource(R.string.tasks_running_idle),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (fgLiveTools.isNotEmpty()) {
+                        } else if (cur == null && pausedCp != null) {
+                            val cpCompleted = pausedCp.plan?.completedStepCount ?: 0
+                            val cpTotal = pausedCp.plan?.steps?.size ?: 0
+                            val activeStep = pausedCp.plan?.steps?.firstOrNull {
+                                it.status == com.paos.agent.core.autonomous.PlanStepStatus.WAITING_HANDOFF ||
+                                    it.status == com.paos.agent.core.autonomous.PlanStepStatus.WAITING_CLARIFICATION ||
+                                    it.status == com.paos.agent.core.autonomous.PlanStepStatus.PENDING
+                            }
+                            Text(
+                                text = when {
+                                    pausedCp.pendingHandoff != null -> stringResource(R.string.checkpoint_handoff_title, pausedCp.pendingHandoff!!.appName)
+                                    pausedCp.pendingClarification != null -> stringResource(R.string.checkpoint_clarification_title)
+                                    else -> stringResource(R.string.tasks_paused_title)
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = paosInfoContentColor(),
+                                modifier = Modifier.testTag("txt_tasks_paused_status")
+                            )
+                            Text(
+                                text = pausedCp.userGoal,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.checkpoint_card_progress, cpCompleted, cpTotal),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (activeStep != null) {
                                 Text(
-                                    text = stringResource(
-                                        R.string.tasks_running_apps_called,
-                                        fgLiveTools.map { it.appName }.distinct().joinToString(", ")
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = activeStep.stepGoal,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            if (fgPendingApproval != null) {
-                                val simpleMode = LocalSimpleMode.current
-                                val toolDisp = FriendlyLabels.toolLabel(fgPendingApproval.request.aapToolName, simpleMode)
-                                Text(
-                                    text = stringResource(R.string.tasks_running_waiting_approval, toolDisp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = paosWarningContentColor(),
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (pausedCp.pendingClarification == null) {
+                                    Button(
+                                        onClick = { sessionController?.resumeRecoverableCheckpoint(pausedCp) },
+                                        modifier = Modifier.testTag("btn_tasks_resume_paused")
+                                    ) {
+                                        Text(
+                                            if (pausedCp.pendingHandoff != null) stringResource(R.string.checkpoint_handoff_btn_resume)
+                                            else stringResource(R.string.checkpoint_btn_resume)
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { sessionController?.dismissRecoverableCheckpoint(pausedCp.taskId) },
+                                    modifier = Modifier.testTag("btn_tasks_dismiss_paused")
+                                ) {
+                                    Text(stringResource(R.string.checkpoint_btn_dismiss))
+                                }
                             }
-                            OutlinedButton(
-                                onClick = { sessionController?.stopActiveRun() },
-                                modifier = Modifier.testTag("btn_tasks_cancel_fg")
-                            ) {
-                                Text(stringResource(R.string.chat_btn_stop_generation))
-                            }
-                        } else {
+                        } else if (cur != null) {
+                            val elapsedSec = ((System.currentTimeMillis() - cur.startedAtEpochMs).coerceAtLeast(0L) / 1000L)
                             Text(
-                                text = stringResource(R.string.tasks_running_bg_elapsed, elapsedSec),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "${cur.label} (${cur.kind.name})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
                             )
-                            OutlinedButton(
+                            if (fgRunStatus != null && cur.kind == CoordinatedRunKind.MANUAL_CHAT) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.tasks_running_detail_line,
+                                        LocalizedStatusFormatter.runStateLabel(fgRunStatus.state),
+                                        fgLiveTools.count { it.status !in setOf("PREPARED", "WAITING_APPROVAL", "EXECUTING", "WAITING_EGRESS") },
+                                        elapsedSec
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (fgLiveTools.isNotEmpty()) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.tasks_running_apps_called,
+                                            fgLiveTools.map { it.appName }.distinct().joinToString(", ")
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                if (fgPendingApproval != null) {
+                                    val simpleMode = LocalSimpleMode.current
+                                    val toolDisp = FriendlyLabels.toolLabel(fgPendingApproval.request.aapToolName, simpleMode)
+                                    Text(
+                                        text = stringResource(R.string.tasks_running_waiting_approval, toolDisp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = paosWarningContentColor(),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { sessionController?.stopActiveRun() },
+                                    modifier = Modifier.testTag("btn_tasks_cancel_fg")
+                                ) {
+                                    Text(stringResource(R.string.chat_btn_stop_generation))
+                                }
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.tasks_running_bg_elapsed, elapsedSec),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedButton(
+                                    onClick = { scope.launch(Dispatchers.IO) { engine.runCoordinator.cancelActiveBackgroundTask() } },
+                                    modifier = Modifier.testTag("btn_tasks_cancel_running_bg")
+                                ) {
+                                    Text(stringResource(R.string.chat_btn_cancel_bg_task))
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (selectedSection == "HISTORY") {
+                if (recentRuns.isEmpty()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
+                        modifier = Modifier.fillMaxWidth().testTag("section_tasks_history")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.tasks_history_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth().testTag("section_tasks_history"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(recentRuns, key = { it.occurrenceId }) { run ->
+                            val taskTitle = tasks.firstOrNull { it.taskId == run.taskId }?.title ?: run.taskId
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(taskTitle, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                        Text(
+                                            text = run.status.name,
+                                            modifier = Modifier.paosChange(run.status),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = when (run.status) {
+                                                TaskRunStatus.COMPLETED -> paosSuccessContentColor()
+                                                TaskRunStatus.FAILED, TaskRunStatus.NEEDS_AUTHORIZATION, TaskRunStatus.INTERRUPTED -> paosDangerContentColor()
+                                                else -> paosWarningContentColor()
+                                            }
+                                        )
+                                    }
+                                    Text(
+                                        text = Instant.ofEpochMilli(run.completedAtEpochMs ?: run.startedAtEpochMs ?: run.scheduledAtEpochMs)
+                                            .atZone(ZoneId.systemDefault())
+                                            .toLocalDateTime()
+                                            .toString()
+                                            .replace('T', ' ')
+                                            .take(16),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (!run.resultSummary.isNullOrBlank()) {
+                                        Text(
+                                            text = run.resultSummary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item { Spacer(Modifier.height(12.dp)) }
+                    }
+                }
+            } else {
+                GlobalPauseCard(globalPaused) { paused ->
+                    scope.launch(Dispatchers.IO) { engine.setGlobalPaused(paused) }
+                }
+
+                if (!hasNotifPermission) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = paosInfoContainerColor()),
+                        modifier = Modifier.fillMaxWidth().testTag("banner_notif_permission")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.proactive_notif_perm_missing),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = paosInfoContentColor(),
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                TextButton(
+                                    onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                    modifier = Modifier.testTag("btn_enable_notif_perm")
+                                ) {
+                                    Text(stringResource(R.string.proactive_notif_perm_btn))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val currentBg = activeRun
+                if (currentBg != null && currentBg.kind != CoordinatedRunKind.MANUAL_CHAT) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = paosInfoContainerColor()),
+                        modifier = Modifier.fillMaxWidth().testTag("banner_tasks_active_run")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.chat_banner_bg_task_running, currentBg.label),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = paosInfoContentColor(),
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
                                 onClick = { scope.launch(Dispatchers.IO) { engine.runCoordinator.cancelActiveBackgroundTask() } },
-                                modifier = Modifier.testTag("btn_tasks_cancel_running_bg")
+                                modifier = Modifier.testTag("btn_tasks_cancel_active")
                             ) {
                                 Text(stringResource(R.string.chat_btn_cancel_bg_task))
                             }
                         }
                     }
                 }
-            }
-        } else if (selectedSection == "HISTORY") {
-            if (recentRuns.isEmpty()) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
-                    modifier = Modifier.fillMaxWidth().testTag("section_tasks_history")
-                ) {
-                    Text(
-                        text = stringResource(R.string.tasks_history_empty),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth().testTag("section_tasks_history"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(recentRuns, key = { it.occurrenceId }) { run ->
-                        val taskTitle = tasks.firstOrNull { it.taskId == run.taskId }?.title ?: run.taskId
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
-                            modifier = Modifier.fillMaxWidth()
+
+                if (!lastError.isNullOrBlank()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = paosDangerContainerColor()),
+                        modifier = Modifier.fillMaxWidth().testTag("banner_tasks_error")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(taskTitle, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                    Text(
-                                        text = run.status.name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = when (run.status) {
-                                            TaskRunStatus.COMPLETED -> paosSuccessContentColor()
-                                            TaskRunStatus.FAILED, TaskRunStatus.NEEDS_AUTHORIZATION, TaskRunStatus.INTERRUPTED -> paosDangerContentColor()
-                                            else -> paosWarningContentColor()
+                            Text(
+                                text = lastError.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = paosDangerContentColor(),
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { engine.clearError() }) {
+                                Text(stringResource(R.string.action_close))
+                            }
+                        }
+                    }
+                }
+
+                if (tasks.isEmpty()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
+                        modifier = Modifier.fillMaxWidth().testTag("card_tasks_empty")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.proactive_empty_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = stringResource(R.string.proactive_empty_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        eligibleTools = withContext(Dispatchers.IO) { engine.listEligibleTools() }
+                                        editingTask = null
+                                        showEditor = true
+                                    }
+                                },
+                                modifier = Modifier.testTag("btn_empty_create_task")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.proactive_btn_create_task))
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth().testTag("list_proactive_tasks"),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(tasks, key = { it.taskId }) { task ->
+                            ScheduledTaskCard(
+                                task = task,
+                                onToggleEnabled = { enable ->
+                                    if (enable && !task.authConfig.hasValidAuthorizationForRevision(task.revision)) {
+                                        scope.launch {
+                                            eligibleTools = withContext(Dispatchers.IO) { engine.listEligibleTools() }
+                                            editingTask = task
+                                            showEditor = true
                                         }
-                                    )
+                                    } else {
+                                        scope.launch(Dispatchers.IO) { engine.setTaskEnabled(task.taskId, enable) }
+                                    }
+                                },
+                                onRunNow = {
+                                    scope.launch(Dispatchers.IO) {
+                                        engine.runTaskNow(task.taskId)
+                                    }
+                                },
+                                onOpenHistory = {
+                                    highlightedOccurrenceId = null
+                                    historyTask = task
+                                },
+                                onEdit = {
+                                    scope.launch {
+                                        eligibleTools = withContext(Dispatchers.IO) { engine.listEligibleTools() }
+                                        editingTask = task
+                                        showEditor = true
+                                    }
+                                },
+                                onDelete = {
+                                    scope.launch(Dispatchers.IO) { engine.deleteTask(task.taskId) }
                                 }
-                                Text(
-                                    text = Instant.ofEpochMilli(run.completedAtEpochMs ?: run.startedAtEpochMs ?: run.scheduledAtEpochMs)
-                                        .atZone(ZoneId.systemDefault())
-                                        .toLocalDateTime()
-                                        .toString()
-                                        .replace('T', ' ')
-                                        .take(16),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (!run.resultSummary.isNullOrBlank()) {
-                                    Text(
-                                        text = run.resultSummary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                            )
                         }
-                    }
-                    item { Spacer(Modifier.height(12.dp)) }
-                }
-            }
-        } else {
-        // Global Pause Card
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = if (globalPaused) paosWarningContainerColor() else paosCardContainerColor()
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.proactive_global_pause_title),
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        text = stringResource(R.string.proactive_global_pause_desc),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = globalPaused,
-                    onCheckedChange = { paused ->
-                        scope.launch(Dispatchers.IO) { engine.setGlobalPaused(paused) }
-                    },
-                    modifier = Modifier.testTag("switch_global_pause")
-                )
-            }
-        }
-
-        if (!hasNotifPermission) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = paosInfoContainerColor()),
-                modifier = Modifier.fillMaxWidth().testTag("banner_notif_permission")
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.proactive_notif_perm_missing),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = paosInfoContentColor(),
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        TextButton(
-                            onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                            modifier = Modifier.testTag("btn_enable_notif_perm")
-                        ) {
-                            Text(stringResource(R.string.proactive_notif_perm_btn))
-                        }
+                        item { Spacer(Modifier.height(12.dp)) }
                     }
                 }
             }
-        }
-
-        val currentBg = activeRun
-        if (currentBg != null && currentBg.kind != CoordinatedRunKind.MANUAL_CHAT) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = paosInfoContainerColor()),
-                modifier = Modifier.fillMaxWidth().testTag("banner_tasks_active_run")
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.chat_banner_bg_task_running, currentBg.label),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color = paosInfoContentColor(),
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = { scope.launch(Dispatchers.IO) { engine.runCoordinator.cancelActiveBackgroundTask() } },
-                        modifier = Modifier.testTag("btn_tasks_cancel_active")
-                    ) {
-                        Text(stringResource(R.string.chat_btn_cancel_bg_task))
-                    }
-                }
-            }
-        }
-
-        if (!lastError.isNullOrBlank()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = paosDangerContainerColor()),
-                modifier = Modifier.fillMaxWidth().testTag("banner_tasks_error")
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = lastError.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = paosDangerContentColor(),
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = { engine.clearError() }) {
-                        Text(stringResource(R.string.action_close))
-                    }
-                }
-            }
-        }
-
-        if (tasks.isEmpty()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = paosCardContainerColor()),
-                modifier = Modifier.fillMaxWidth().testTag("card_tasks_empty")
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.proactive_empty_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = stringResource(R.string.proactive_empty_body),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                eligibleTools = withContext(Dispatchers.IO) { engine.listEligibleTools() }
-                                editingTask = null
-                                showEditor = true
-                            }
-                        },
-                        modifier = Modifier.testTag("btn_empty_create_task")
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.proactive_btn_create_task))
-                    }
-                }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth().testTag("list_proactive_tasks"),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(tasks, key = { it.taskId }) { task ->
-                    ScheduledTaskCard(
-                        task = task,
-                        onToggleEnabled = { enable ->
-                            if (enable && !task.authConfig.hasValidAuthorizationForRevision(task.revision)) {
-                                scope.launch {
-                                    eligibleTools = withContext(Dispatchers.IO) { engine.listEligibleTools() }
-                                    editingTask = task
-                                    showEditor = true
-                                }
-                            } else {
-                                scope.launch(Dispatchers.IO) { engine.setTaskEnabled(task.taskId, enable) }
-                            }
-                        },
-                        onRunNow = {
-                            scope.launch(Dispatchers.IO) {
-                                engine.runTaskNow(task.taskId)
-                            }
-                        },
-                        onOpenHistory = {
-                            highlightedOccurrenceId = null
-                            historyTask = task
-                        },
-                        onEdit = {
-                            scope.launch {
-                                eligibleTools = withContext(Dispatchers.IO) { engine.listEligibleTools() }
-                                editingTask = task
-                                showEditor = true
-                            }
-                        },
-                        onDelete = {
-                            scope.launch(Dispatchers.IO) { engine.deleteTask(task.taskId) }
-                        }
-                    )
-                }
-                item { Spacer(Modifier.height(12.dp)) }
-            }
-        }
         }
     }
 
@@ -705,7 +690,8 @@ private fun ScheduledTaskCard(
                 Text(
                     text = stringResource(R.string.proactive_last_run_label, localizedRunStatus(lastStatus)),
                     style = MaterialTheme.typography.labelSmall,
-                    color = runStatusColor(lastStatus)
+                    color = runStatusColor(lastStatus),
+                    modifier = Modifier.paosChange(lastStatus)
                 )
             }
 
@@ -1286,7 +1272,8 @@ private fun TaskRunHistoryDialog(
                                         text = localizedRunStatus(run.status),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = runStatusColor(run.status)
+                                        color = runStatusColor(run.status),
+                                        modifier = Modifier.paosChange(run.status)
                                     )
                                     if (run.startedAtEpochMs != null && run.completedAtEpochMs != null) {
                                         val dur = (run.completedAtEpochMs - run.startedAtEpochMs).coerceAtLeast(0L)
@@ -1402,4 +1389,38 @@ private fun runStatusColor(status: TaskRunStatus): Color = when (status) {
     TaskRunStatus.RUNNING, TaskRunStatus.SCHEDULED -> paosInfoContentColor()
     TaskRunStatus.PARTIAL, TaskRunStatus.NEEDS_AUTHORIZATION, TaskRunStatus.MISSED, TaskRunStatus.SKIPPED -> paosWarningContentColor()
     TaskRunStatus.FAILED, TaskRunStatus.CANCELLED, TaskRunStatus.INTERRUPTED -> paosDangerContentColor()
+}
+
+@Composable
+private fun GlobalPauseCard(globalPaused: Boolean, onChange: (Boolean) -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = PaosMotion.color(if (globalPaused) paosWarningContainerColor() else paosCardContainerColor()).value
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.proactive_global_pause_title),
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = stringResource(R.string.proactive_global_pause_desc),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = globalPaused,
+                onCheckedChange = onChange,
+                modifier = Modifier.testTag("switch_global_pause")
+            )
+        }
+    }
 }

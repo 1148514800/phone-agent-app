@@ -1,6 +1,8 @@
 package com.paos.todo
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -42,6 +44,7 @@ class TodoUiComposeTest {
 
         // 2. Filter Pending -> task visible
         composeRule.onNodeWithTag("filter_pending").performClick()
+        composeRule.onNodeWithTag("filter_pending").assertIsSelected()
         composeRule.onNodeWithText("UI_Manual_Todo_Task").assertIsDisplayed()
 
         // 3. Mark completed via checkbox button
@@ -49,10 +52,12 @@ class TodoUiComposeTest {
 
         // 4. Filter Completed -> task visible in Completed tab
         composeRule.onNodeWithTag("filter_completed").performClick()
+        composeRule.onNodeWithTag("filter_completed").assertIsSelected()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("UI_Manual_Todo_Task").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("UI_Manual_Todo_Task").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_complete_UI_Manual_Todo_Task").assertIsNotEnabled()
 
         // Create a second pending task so Agent can query both pending & completed tasks later
         composeRule.onNodeWithTag("filter_all").performClick()

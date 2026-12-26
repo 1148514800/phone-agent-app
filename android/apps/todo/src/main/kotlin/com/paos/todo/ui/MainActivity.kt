@@ -54,6 +54,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import com.paos.locale.PaosDesign
+import com.paos.locale.PaosMotion
+import com.paos.locale.PaosSwap
+import com.paos.locale.paosChange
+import com.paos.locale.paosEnter
+import com.paos.locale.paosPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,6 +73,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,7 +120,8 @@ private fun localizedStatusLabel(status: String): String = when (status) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TodoHomeScreen(repository: TodoRepository) {
-    val todos by remember(repository) { repository.observeAllTodos() }.collectAsState(initial = emptyList())
+    val snapshot = remember(repository) { repository.observeAllTodos() }.collectAsState(initial = null).value
+    val todos = snapshot.orEmpty()
     val scope = rememberCoroutineScope()
 
     var statusFilter by rememberSaveable { mutableStateOf(TodoValues.STATUS_ALL) }
@@ -160,7 +168,7 @@ private fun TodoHomeScreen(repository: TodoRepository) {
                             currentLang = AppLocaleManager.currentOption()
                             showLanguageDialog = true
                         },
-                        modifier = Modifier.testTag("btn_language_menu")
+                        modifier = Modifier.paosPress().testTag("btn_language_menu")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Language,
@@ -176,7 +184,7 @@ private fun TodoHomeScreen(repository: TodoRepository) {
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 onClick = { showCreateDialog = true },
-                modifier = Modifier.testTag("fab_new_todo"),
+                modifier = Modifier.paosPress().testTag("fab_new_todo"),
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
                 text = { Text(stringResource(R.string.todo_cd_new)) }
             )
@@ -203,34 +211,40 @@ private fun TodoHomeScreen(repository: TodoRepository) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SummaryMetric(
-                        stringResource(R.string.todo_metric_total), todos.size,
+                        stringResource(R.string.todo_metric_total), snapshot?.size,
                         MaterialTheme.colorScheme.primary, statusFilter == TodoValues.STATUS_ALL,
                         Modifier.weight(1f).testTag("filter_all")
                     ) { statusFilter = TodoValues.STATUS_ALL }
                     SummaryMetric(
-                        stringResource(R.string.todo_metric_pending), pendingCount,
+                        stringResource(R.string.todo_metric_pending), snapshot?.let { pendingCount },
                         MaterialTheme.colorScheme.tertiary, statusFilter == TodoValues.STATUS_PENDING,
                         Modifier.weight(1f).testTag("filter_pending")
                     ) { statusFilter = TodoValues.STATUS_PENDING }
                     SummaryMetric(
-                        stringResource(R.string.todo_metric_completed), completedCount,
+                        stringResource(R.string.todo_metric_completed), snapshot?.let { completedCount },
                         MaterialTheme.colorScheme.secondary, statusFilter == TodoValues.STATUS_COMPLETED,
                         Modifier.weight(1f).testTag("filter_completed")
                     ) { statusFilter = TodoValues.STATUS_COMPLETED }
                 }
-                if (todos.isNotEmpty()) {
+                val track = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                if (snapshot == null) {
+                    LinearProgressIndicator(modifier = track.paosEnter())
+                } else if (todos.isNotEmpty()) {
+                    val completion = PaosMotion.progress(completedCount.toFloat() / todos.size)
                     LinearProgressIndicator(
-                        progress = { completedCount.toFloat() / todos.size },
+                        progress = { completion.value },
                         color = MaterialTheme.colorScheme.secondary,
                         trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                        modifier = track
                     )
                 }
             }
 
+            if (snapshot == null) return@Column
             if (filteredTodos.isEmpty()) {
                 Column(
-                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 88.dp),
+                    modifier = Modifier.fillMaxSize().paosEnter()
+                        .verticalScroll(rememberScrollState()).padding(bottom = 88.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -245,12 +259,15 @@ private fun TodoHomeScreen(repository: TodoRepository) {
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().paosChange(statusFilter),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(filteredTodos, key = { it.todoId }) { todo ->
                         TodoRowCard(
                             todo = todo,
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = null, placementSpec = PaosMotion.placement, fadeOutSpec = null
+                            ),
                             onClick = { selectedTodoId = todo.todoId },
                             onComplete = {
                                 scope.launch {
@@ -322,7 +339,7 @@ private fun TodoHomeScreen(repository: TodoRepository) {
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.testTag("btn_confirm_delete_todo")
+                    modifier = Modifier.paosPress().testTag("btn_confirm_delete_todo")
                 ) {
                     Text(stringResource(R.string.todo_btn_delete))
                 }
@@ -330,7 +347,7 @@ private fun TodoHomeScreen(repository: TodoRepository) {
             dismissButton = {
                 TextButton(
                     onClick = { pendingDeleteTodo = null },
-                    modifier = Modifier.testTag("btn_cancel_delete_todo")
+                    modifier = Modifier.paosPress().testTag("btn_cancel_delete_todo")
                 ) {
                     Text(stringResource(R.string.todo_btn_cancel))
                 }
@@ -353,21 +370,24 @@ private fun TodoHomeScreen(repository: TodoRepository) {
 @Composable
 private fun SummaryMetric(
     label: String,
-    count: Int,
+    count: Int?,
     color: Color,
     selected: Boolean,
     modifier: Modifier,
     onSelect: () -> Unit
 ) {
+    val highlight = PaosMotion.color(color.copy(alpha = if (selected) 0.12f else 0f))
     Column(
         modifier = modifier
-            .background(color.copy(alpha = if (selected) 0.12f else 0f), MaterialTheme.shapes.medium)
+            .paosPress()
+            .background(highlight.value, MaterialTheme.shapes.medium)
             .selectable(selected = selected, role = Role.Tab, onClick = onSelect)
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = count.toString(),
+            text = count?.toString() ?: "—",
+            modifier = Modifier.paosChange(count),
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = color
@@ -383,6 +403,7 @@ private fun SummaryMetric(
 @Composable
 private fun TodoRowCard(
     todo: TodoEntity,
+    modifier: Modifier,
     onClick: () -> Unit,
     onComplete: () -> Unit,
     onRequestDelete: () -> Unit
@@ -395,7 +416,7 @@ private fun TodoRowCard(
     }
 
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .testTag("todo_item_${todo.todoId}"),
@@ -406,20 +427,23 @@ private fun TodoRowCard(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val actionLabel = stringResource(
+                if (isCompleted) R.string.todo_cd_completed else R.string.todo_cd_mark_complete
+            )
             IconButton(
                 onClick = { if (!isCompleted) onComplete() },
                 enabled = !isCompleted,
-                modifier = Modifier.size(48.dp).testTag("btn_complete_${todo.title}")
+                modifier = Modifier.size(48.dp).paosPress(enabled = !isCompleted)
+                    .semantics { contentDescription = actionLabel }
+                    .testTag("btn_complete_${todo.title}")
             ) {
-                Icon(
-                    imageVector = if (isCompleted) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                    contentDescription = if (isCompleted) {
-                        stringResource(R.string.todo_cd_completed)
-                    } else {
-                        stringResource(R.string.todo_cd_mark_complete)
-                    },
-                    tint = if (isCompleted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                PaosSwap(isCompleted) { checked ->
+                    Icon(
+                        imageVector = if (checked) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                        contentDescription = null,
+                        tint = if (checked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -428,7 +452,9 @@ private fun TodoRowCard(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     textDecoration = if (isCompleted) TextDecoration.LineThrough else TextDecoration.None,
-                    color = if (isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    color = PaosMotion.color(
+                        if (isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                    ).value,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -456,7 +482,7 @@ private fun TodoRowCard(
             }
             IconButton(
                 onClick = onRequestDelete,
-                modifier = Modifier.size(48.dp).testTag("btn_delete_todo_${todo.todoId}")
+                modifier = Modifier.size(48.dp).paosPress().testTag("btn_delete_todo_${todo.todoId}")
             ) {
                 Icon(
                     imageVector = Icons.Default.Delete,
@@ -515,7 +541,7 @@ private fun CreateTodoDialog(
                             selected = priority == p,
                             onClick = { priority = p },
                             label = { Text(localizedPriorityLabel(p)) },
-                            modifier = Modifier.testTag("chip_priority_$p")
+                            modifier = Modifier.paosPress().testTag("chip_priority_$p")
                         )
                     }
                 }
@@ -527,7 +553,8 @@ private fun CreateTodoDialog(
                     modifier = Modifier.fillMaxWidth().testTag("input_todo_due_date")
                 )
                 if (errorMsg != null) {
-                    Text(errorMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text(errorMsg!!, modifier = Modifier.paosEnter(), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
                 }
             }
         },
@@ -547,13 +574,13 @@ private fun CreateTodoDialog(
                     }
                     onSave(cleanTitle, description, priority, dueDate.trim())
                 },
-                modifier = Modifier.testTag("btn_save_todo")
+                modifier = Modifier.paosPress().testTag("btn_save_todo")
             ) {
                 Text(stringResource(R.string.todo_btn_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag("btn_cancel_todo")) {
+            TextButton(onClick = onDismiss, modifier = Modifier.paosPress().testTag("btn_cancel_todo")) {
                 Text(stringResource(R.string.todo_btn_cancel))
             }
         }
@@ -587,6 +614,7 @@ private fun TodoDetailDialog(
                         localizedStatusLabel(todo.status),
                         localizedPriorityLabel(todo.priority)
                     ),
+                    modifier = Modifier.paosChange(todo.status),
                     style = MaterialTheme.typography.labelMedium
                 )
                 if (!todo.dueDate.isNullOrBlank()) {
@@ -612,6 +640,7 @@ private fun TodoDetailDialog(
                 if (!formattedCompleted.isNullOrBlank()) {
                     Text(
                         stringResource(R.string.todo_detail_completed, formattedCompleted),
+                        modifier = Modifier.paosEnter(),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
@@ -622,19 +651,19 @@ private fun TodoDetailDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(
                     onClick = onRequestDelete,
-                    modifier = Modifier.testTag("btn_detail_delete_todo")
+                    modifier = Modifier.paosPress().testTag("btn_detail_delete_todo")
                 ) {
                     Text(stringResource(R.string.todo_btn_delete), color = MaterialTheme.colorScheme.error)
                 }
                 if (!isCompleted) {
-                    Button(onClick = onComplete, modifier = Modifier.testTag("btn_detail_complete")) {
+                    Button(onClick = onComplete, modifier = Modifier.paosPress().testTag("btn_detail_complete")) {
                         Text(stringResource(R.string.todo_btn_mark_completed))
                     }
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.todo_btn_close)) }
+            TextButton(onClick = onDismiss, modifier = Modifier.paosPress()) { Text(stringResource(R.string.todo_btn_close)) }
         }
     )
 }

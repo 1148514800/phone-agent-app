@@ -1,5 +1,9 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.PaosReveal
+import com.paos.locale.paosChange
+import com.paos.locale.paosPress
+import com.paos.locale.paosDisclosure
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +23,6 @@ import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,7 +86,7 @@ fun CollapsibleToolStepsCard(
         modifier = Modifier
             .fillMaxWidth(0.92f)
             .padding(bottom = 4.dp)
-            .background(Color(0xFFEEF2FF), RoundedCornerShape(10.dp))
+            .background(paosInfoContainerColor(), RoundedCornerShape(10.dp))
             .padding(8.dp)
             .testTag("card_tool_steps"),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -91,6 +94,7 @@ fun CollapsibleToolStepsCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .paosPress()
                 .clickable { expanded = !expanded }
                 .testTag("btn_toggle_tool_steps"),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -101,19 +105,19 @@ fun CollapsibleToolStepsCard(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = paosInfoContentColor(),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).paosChange(headerText)
             )
             Icon(
-                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                imageVector = Icons.Default.ExpandMore,
+                modifier = Modifier.size(18.dp).paosDisclosure(expanded),
                 contentDescription = stringResource(
                     if (expanded) R.string.chat_tools_collapse else R.string.chat_tools_expand
                 ),
-                tint = paosInfoContentColor(),
-                modifier = Modifier.size(18.dp)
+                tint = paosInfoContentColor()
             )
         }
 
-        if (expanded) {
+        PaosReveal(expanded) {
             val simpleMode = LocalSimpleMode.current
             if (isLive) {
                 liveSteps.forEach { step ->
@@ -186,7 +190,8 @@ private fun ToolStepRow(
                 text = statusText,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = statusColor
+                color = statusColor,
+                modifier = Modifier.paosChange(statusText)
             )
         }
     }
@@ -267,7 +272,8 @@ fun ChatHistoryDialog(
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
+                                    .paosPress()
+                                .clickable {
                                         onSelectConversation(conv.conversationId)
                                         onDismiss()
                                     }

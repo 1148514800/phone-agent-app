@@ -1,5 +1,7 @@
 package com.paos.camera.ui
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalConfiguration
 import android.graphics.BitmapFactory
 import android.net.Uri
 import com.paos.camera.ai.VisionGoal
@@ -123,6 +125,10 @@ import com.paos.camera.model.CaptureMetadataStatus
 import com.paos.camera.model.CapturedPhotoInfo
 import com.paos.camera.model.InferredLensRole
 import com.paos.camera.scanner.CameraCapabilityEvaluator
+import com.paos.locale.PaosMotion
+import com.paos.locale.paosChange
+import com.paos.locale.paosEnter
+import com.paos.locale.paosPress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -362,22 +368,22 @@ fun CameraScreen(
             Row(
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
                     .windowInsetsPadding(safeBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                    .height(48.dp).padding(horizontal = 8.dp).testTag("ai_result_toolbar"),
+                    .height(48.dp).padding(horizontal = 8.dp).paosEnter().testTag("ai_result_toolbar"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (ai.canUndoAi) IconButton(onClick = onUndoAi, modifier = Modifier.testTag("btn_ai_undo")) {
+                if (ai.canUndoAi) IconButton(onClick = onUndoAi, modifier = Modifier.paosPress().testTag("btn_ai_undo")) {
                     Icon(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.ai_undo_btn), tint = Color.White)
                 }
-                TextButton(onClick = { togglePanel(AiPanel.DETAILS) }, modifier = Modifier.testTag("btn_ai_details")) {
+                TextButton(onClick = { togglePanel(AiPanel.DETAILS) }, modifier = Modifier.paosPress().testTag("btn_ai_details")) {
                     Text(stringResource(if (panel == AiPanel.DETAILS) R.string.ai_collapse else R.string.ai_details),
-                        color = Color(0xFF81D4FA), maxLines = 1)
+                        color = Color(0xFF81D4FA), maxLines = 1, modifier = Modifier.paosChange(panel == AiPanel.DETAILS))
                 }
-                TextButton(onClick = { togglePanel(AiPanel.CONTROLS) }, modifier = Modifier.testTag("btn_ai_controls")) {
+                TextButton(onClick = { togglePanel(AiPanel.CONTROLS) }, modifier = Modifier.paosPress().testTag("btn_ai_controls")) {
                     Text(stringResource(if (panel == AiPanel.CONTROLS) R.string.ai_collapse else R.string.ai_controls),
-                        color = Color.White, maxLines = 1)
+                        color = Color.White, maxLines = 1, modifier = Modifier.paosChange(panel == AiPanel.CONTROLS))
                 }
-                TextButton(onClick = onResetAllAuto, modifier = Modifier.testTag("btn_ai_restore_auto")) {
+                TextButton(onClick = onResetAllAuto, modifier = Modifier.paosPress().testTag("btn_ai_restore_auto")) {
                     Text(stringResource(R.string.ai_restore_auto_btn), color = Color.White, maxLines = 1)
                 }
             }
@@ -414,7 +420,7 @@ fun CameraScreen(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("text_camera_header")
+                            modifier = Modifier.paosChange(uiState.selectedCameraId).testTag("text_camera_header")
                         )
                         Spacer(Modifier.height(2.dp))
                         // Live observed hardware parameters & optical physical lens indicator
@@ -468,7 +474,7 @@ fun CameraScreen(
 
                     IconButton(
                         onClick = onOpenAiSettings,
-                        modifier = Modifier.testTag("btn_open_ai_settings")
+                        modifier = Modifier.paosPress().testTag("btn_open_ai_settings")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Settings,
@@ -479,7 +485,7 @@ fun CameraScreen(
 
                     IconButton(
                         onClick = onOpenDiagnostics,
-                        modifier = Modifier.testTag("btn_open_diagnostics")
+                        modifier = Modifier.paosPress().testTag("btn_open_diagnostics")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Info,
@@ -490,7 +496,7 @@ fun CameraScreen(
 
                     IconButton(
                         onClick = onOpenLanguagePicker,
-                        modifier = Modifier.testTag("btn_camera_language")
+                        modifier = Modifier.paosPress().testTag("btn_camera_language")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Language,
@@ -529,6 +535,7 @@ fun CameraScreen(
                     color = if (isError) Color(0xCC9A1C1C) else Color(0xCC1B5E20),
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
+                        .paosEnter()
                         .testTag("banner_capture_status")
                 ) {
                     Text(
@@ -576,11 +583,13 @@ fun CameraScreen(
             ) {
                 if (uiState.taskId == null && uiState.vision == null && !ai.isInFlight && !typing && !resultVisible) {
                     TextButton(onClick = { onVisionMode(VisionGoal.QUESTION) },
-                        modifier = Modifier.height(36.dp).testTag("vision_mode")) {
+                        modifier = Modifier.height(36.dp).paosPress().testTag("vision_mode")) {
                         Text(stringResource(R.string.vision_mode), color = Color(0xFF81D4FA))
                     }
                 }
-                if (uiState.handoffRejected) Text(stringResource(R.string.bad_handoff), color = Color.Yellow)
+                if (uiState.handoffRejected) {
+                    Text(stringResource(R.string.bad_handoff), color = Color.Yellow, modifier = Modifier.paosEnter())
+                }
                 if (!typing && (uiState.taskId != null || uiState.queuedTask)) {
                     uiState.command?.let { cmd ->
                         val status = androidx.compose.ui.res.stringArrayResource(R.array.command_states)[cmd.status.ordinal]
@@ -604,25 +613,27 @@ fun CameraScreen(
                             .replace("motionLimit", stringResource(R.string.agent_motion_limit))
                             .replace("nativeAE", stringResource(R.string.agent_native))
                         Text("$status · $label $detail", color = Color.White, maxLines = 2,
+                            modifier = Modifier.paosChange(cmd.status),
                             style = MaterialTheme.typography.bodySmall, overflow = TextOverflow.Ellipsis)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (uiState.command != null && !resultVisible) {
-                            if (ai.canUndoAi) IconButton(onClick = onUndoAi) {
+                            if (ai.canUndoAi) IconButton(onClick = onUndoAi, modifier = Modifier.paosPress()) {
                                 Icon(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.ai_undo_btn), tint = Color.White)
                             }
-                            if (localRequest) TextButton(onClick = { togglePanel(AiPanel.CONTROLS) }) {
+                            if (localRequest) TextButton(onClick = { togglePanel(AiPanel.CONTROLS) }, modifier = Modifier.paosPress()) {
                                 Text(stringResource(if (panel == AiPanel.CONTROLS) R.string.ai_collapse else R.string.ai_controls))
                             }
-                            TextButton(onClick = onResetAllAuto) { Text("AUTO") }
+                            TextButton(onClick = onResetAllAuto, modifier = Modifier.paosPress()) { Text("AUTO") }
                         }
                         uiState.taskId?.let { id ->
                             Text(stringResource(if (uiState.vision == null) R.string.photo_task else R.string.vision_task, id.take(8)), color = Color.White,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         }
                         val active = uiState.taskId != null
+                        val enabled = !uiState.isCapturing && (active || !ai.isInFlight)
                         TextButton(onClick = if (active) onCancelTask else onTakeTask,
-                            enabled = !uiState.isCapturing && (active || !ai.isInFlight)) {
+                            enabled = enabled, modifier = Modifier.paosPress(enabled)) {
                             Text(stringResource(when {
                                 uiState.vision?.result != null -> R.string.vision_clear
                                 active -> R.string.cancel_task
@@ -689,14 +700,17 @@ fun CameraScreen(
                             FilterChip(
                                 selected = selected,
                                 onClick = { onSelectLensTarget(target.targetId) },
-                                label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                label = {
+                                    Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                                        modifier = Modifier.paosChange(selected))
+                                },
                                 colors = FilterChipDefaults.filterChipColors(
                                     containerColor = Color.White.copy(alpha = 0.14f),
                                     labelColor = Color.White,
                                     selectedContainerColor = Color(0xFFFFD54F),
                                     selectedLabelColor = Color.Black
                                 ),
-                                modifier = Modifier.testTag("chip_lens_${target.targetId}")
+                                modifier = Modifier.paosPress().testTag("chip_lens_${target.targetId}")
                             )
                         }
                     }
@@ -716,14 +730,17 @@ fun CameraScreen(
                             FilterChip(
                                 selected = selected,
                                 onClick = { onSelectCamera(cam.cameraId) },
-                                label = { Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                                label = {
+                                    Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                                        modifier = Modifier.paosChange(selected))
+                                },
                                 colors = FilterChipDefaults.filterChipColors(
                                     containerColor = Color.White.copy(alpha = 0.12f),
                                     labelColor = Color.White,
                                     selectedContainerColor = Color.White,
                                     selectedLabelColor = Color.Black
                                 ),
-                                modifier = Modifier.testTag("chip_camera_${cam.cameraId}")
+                                modifier = Modifier.paosPress().testTag("chip_camera_${cam.cameraId}")
                             )
                         }
                     }
@@ -740,59 +757,12 @@ fun CameraScreen(
                         onClick = { if (uiState.lastCapturedPhoto != null) showCaptureDetail = true }
                     )
 
-                    val shutterAccent = when {
-                        ai.status == AiAnalysisStatus.APPLIED -> Color(0xFF57E5AE)
-                        ai.status == AiAnalysisStatus.PARTIAL -> Color(0xFFFFD166)
-                        ai.isInFlight -> Color(0xFF81D4FA)
-                        else -> Color.White
-                    }
-                    val shutterLabel = stringResource(R.string.action_shutter)
-                    val canCapture = uiState.hasCameraPermission &&
-                        uiState.previewState == CameraPreviewState.PREVIEWING &&
-                        !uiState.isCapturing
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(74.dp)
-                            .clip(CircleShape)
-                            .border(
-                                width = 4.dp,
-                                color = if (canCapture) shutterAccent else Color.Gray,
-                                shape = CircleShape
-                            )
-                            .clickable(enabled = canCapture, onClick = onCapture)
-                            .semantics { contentDescription = shutterLabel }
-                            .testTag("btn_shutter")
-                    ) {
-                        if (uiState.isCapturing) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 3.dp,
-                                modifier = Modifier.size(34.dp)
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(58.dp)
-                                    .clip(CircleShape)
-                                    .background(if (canCapture) shutterAccent else Color.DarkGray),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val label = when {
-                                    ai.waitingForFraming -> R.string.ai_frame_again
-                                    ai.status == AiAnalysisStatus.SUBMITTED -> R.string.ai_checking
-                                    ai.isInFlight -> R.string.ai_wait
-                                    ai.status == AiAnalysisStatus.APPLIED -> R.string.ai_ready
-                                    ai.status == AiAnalysisStatus.PARTIAL && ai.manuallyEdited -> R.string.ai_edited_short
-                                    ai.status == AiAnalysisStatus.PARTIAL -> R.string.ai_partial_short
-                                    else -> null
-                                }
-                                if (label != null) Text(stringResource(label), color = Color.Black,
-                                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.testTag("ai_shutter_status"))
-                            }
-                        }
-                    }
+                    ShutterButton(
+                        ai = ai,
+                        previewReady = uiState.hasCameraPermission && uiState.previewState == CameraPreviewState.PREVIEWING,
+                        isCapturing = uiState.isCapturing,
+                        onCapture = onCapture
+                    )
 
                     Box(
                         modifier = Modifier.size(54.dp),
@@ -806,7 +776,7 @@ fun CameraScreen(
                             ) {
                                 IconButton(
                                     onClick = onFlipCamera,
-                                    modifier = Modifier.testTag("btn_flip_camera")
+                                    modifier = Modifier.paosPress().testTag("btn_flip_camera")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Cameraswitch,
@@ -832,6 +802,69 @@ fun CameraScreen(
     }
 }
 
+// Keep shutter color updates local, outside the composition that hosts the live preview.
+@Composable
+private fun ShutterButton(
+    ai: AiAnalysisState,
+    previewReady: Boolean,
+    isCapturing: Boolean,
+    onCapture: () -> Unit
+) {
+    val canCapture = previewReady && !isCapturing
+    val shutterAccent by PaosMotion.color(when {
+        !canCapture -> Color.Gray
+        ai.status == AiAnalysisStatus.APPLIED -> Color(0xFF57E5AE)
+        ai.status == AiAnalysisStatus.PARTIAL -> Color(0xFFFFD166)
+        ai.isInFlight -> Color(0xFF81D4FA)
+        else -> Color.White
+    })
+    val shutterLabel = stringResource(R.string.action_shutter)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(74.dp)
+            .paosPress(enabled = canCapture)
+            .clip(CircleShape)
+            .border(
+                width = 4.dp,
+                color = shutterAccent,
+                shape = CircleShape
+            )
+            .clickable(enabled = canCapture, onClick = onCapture)
+            .semantics { contentDescription = shutterLabel }
+            .testTag("btn_shutter")
+    ) {
+        if (isCapturing) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 3.dp,
+                modifier = Modifier.size(34.dp)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .clip(CircleShape)
+                    .background(if (canCapture) shutterAccent else Color.DarkGray),
+                contentAlignment = Alignment.Center
+            ) {
+                val label = when {
+                    ai.waitingForFraming -> R.string.ai_frame_again
+                    ai.status == AiAnalysisStatus.SUBMITTED -> R.string.ai_checking
+                    ai.isInFlight -> R.string.ai_wait
+                    ai.status == AiAnalysisStatus.APPLIED -> R.string.ai_ready
+                    ai.status == AiAnalysisStatus.PARTIAL && ai.manuallyEdited -> R.string.ai_edited_short
+                    ai.status == AiAnalysisStatus.PARTIAL -> R.string.ai_partial_short
+                    else -> null
+                }
+                if (label != null) Text(stringResource(label), color = Color.Black,
+                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.paosChange(label).testTag("ai_shutter_status"))
+            }
+        }
+    }
+}
+
 @Composable
 private fun AiPhotographyStatusCard(
     aiState: AiAnalysisState,
@@ -850,11 +883,12 @@ private fun AiPhotographyStatusCard(
         else -> Color(0xE01E2630)
     }
     Surface(
-        color = containerColor,
+        color = PaosMotion.color(containerColor).value,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
         modifier = modifier
             .fillMaxWidth()
+            .paosEnter()
             .semantics { liveRegion = LiveRegionMode.Polite }
             .testTag("card_ai_status")
     ) {
@@ -884,7 +918,7 @@ private fun AiPhotographyStatusCard(
                             },
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).paosChange(aiState.status)
                         )
                     }
                 }
@@ -915,6 +949,7 @@ private fun AiPhotographyStatusCard(
                             tint = Color.White.copy(alpha = 0.75f),
                             modifier = Modifier
                                 .size(18.dp)
+                                .paosPress()
                                 .clickable(onClick = onDismissStatus)
                         )
                     }
@@ -978,7 +1013,7 @@ private fun AiPhotographyStatusCard(
                             onClick = onAnalyze,
                             color = Color(0xFFFFD54F),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("btn_ai_reanalyze")
+                            modifier = Modifier.paosPress().testTag("btn_ai_reanalyze")
                         ) {
                             Text(
                                 text = stringResource(R.string.ai_reanalyze_btn),
@@ -992,7 +1027,7 @@ private fun AiPhotographyStatusCard(
                             onClick = onApplyStale,
                             color = Color.White.copy(alpha = 0.18f),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("btn_ai_apply_stale")
+                            modifier = Modifier.paosPress().testTag("btn_ai_apply_stale")
                         ) {
                             Text(
                                 text = stringResource(R.string.ai_apply_anyway_btn),
@@ -1012,6 +1047,7 @@ private fun AiPhotographyStatusCard(
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier
                                 .weight(1f)
+                                .paosEnter()
                                 .testTag("text_ai_error")
                         )
                         Icon(
@@ -1020,6 +1056,7 @@ private fun AiPhotographyStatusCard(
                             tint = Color.White.copy(alpha = 0.7f),
                             modifier = Modifier
                                 .size(16.dp)
+                                .paosPress()
                                 .clickable(onClick = onDismissStatus)
                         )
                     }
@@ -1043,6 +1080,7 @@ private fun AiPhotographyStatusCard(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .padding(start = 6.dp)
+                                    .paosPress()
                                     .clickable(onClick = onOpenSettings)
                             ) {
                                 Text(
@@ -1060,6 +1098,7 @@ private fun AiPhotographyStatusCard(
                             modifier = Modifier
                                 .padding(start = 4.dp)
                                 .size(16.dp)
+                                .paosPress()
                                 .clickable(onClick = onDismissStatus)
                         )
                     }
@@ -1084,6 +1123,7 @@ private fun AiPhotographyInputBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
+            .paosEnter()
             .testTag("panel_ai_photography"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1137,6 +1177,7 @@ private fun AiPhotographyInputBar(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 modifier = Modifier
                     .height(38.dp)
+                    .paosPress()
                     .testTag("btn_ai_cancel")
             ) {
                 Text(
@@ -1157,6 +1198,7 @@ private fun AiPhotographyInputBar(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier
                     .height(38.dp)
+                    .paosPress(enabled = canStartAnalysis)
                     .testTag("btn_ai_analyze")
             ) {
                 Icon(
@@ -1186,6 +1228,7 @@ private fun ModeTogglePill(
         color = if (selected) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.14f),
         shape = RoundedCornerShape(24.dp),
         modifier = Modifier
+            .paosPress()
             .semantics { this.selected = selected }
             .clickable(onClick = onClick)
             .testTag(tag)
@@ -1195,7 +1238,10 @@ private fun ModeTogglePill(
             color = if (selected) Color.Black else Color.White,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            modifier = Modifier.padding(
+                horizontal = if (LocalConfiguration.current.screenWidthDp < 360) 8.dp else 12.dp,
+                vertical = 8.dp
+            ).paosChange(selected)
         )
     }
 }
@@ -1237,6 +1283,7 @@ private fun RecentPhotoThumbnail(
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
         modifier = Modifier
             .size(54.dp)
+            .paosPress(enabled = photo != null)
             .clickable(enabled = photo != null, onClick = onClick)
             .testTag("btn_recent_thumbnail")
     ) {
@@ -1247,7 +1294,7 @@ private fun RecentPhotoThumbnail(
                     bitmap = bmp,
                     contentDescription = photo?.displayName,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().paosEnter()
                 )
             } else {
                 Icon(
@@ -1278,7 +1325,9 @@ private fun PermissionOverlayCard(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = MaterialTheme.shapes.extraLarge,
             modifier = Modifier
+                .widthIn(max = 480.dp)
                 .fillMaxWidth()
+                .paosEnter()
                 .testTag("card_camera_permission")
         ) {
             Column(
@@ -1306,12 +1355,14 @@ private fun PermissionOverlayCard(
                     },
                     color = Color(0xFFCFD8DC),
                     style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.paosChange(deniedOnce)
                 )
                 Button(
                     onClick = onRequestPermission,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .paosPress()
                         .testTag("btn_grant_camera_permission")
                 ) {
                     Text(stringResource(R.string.perm_camera_grant_btn))
@@ -1319,12 +1370,12 @@ private fun PermissionOverlayCard(
                 if (deniedOnce) {
                     OutlinedButton(
                         onClick = onOpenSettings,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().paosPress()
                     ) {
                         Text(stringResource(R.string.perm_open_settings), color = Color.White)
                     }
                 }
-                TextButton(onClick = onOpenDiagnostics) {
+                TextButton(onClick = onOpenDiagnostics, modifier = Modifier.paosPress()) {
                     Text(stringResource(R.string.action_open_diagnostics))
                 }
             }
@@ -1366,6 +1417,7 @@ private fun ErrorOverlayCard(
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .paosEnter()
                 .testTag("card_camera_error")
         ) {
             Column(
@@ -1392,12 +1444,12 @@ private fun ErrorOverlayCard(
                     textAlign = TextAlign.Center
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = onRetry, modifier = Modifier.testTag("btn_camera_retry")) {
+                    Button(onClick = onRetry, modifier = Modifier.paosPress().testTag("btn_camera_retry")) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.action_retry))
                     }
-                    OutlinedButton(onClick = onOpenDiagnostics) {
+                    OutlinedButton(onClick = onOpenDiagnostics, modifier = Modifier.paosPress()) {
                         Text(stringResource(R.string.action_open_diagnostics), color = Color.White)
                     }
                 }
@@ -1498,7 +1550,7 @@ private fun CaptureMetadataDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, modifier = Modifier.paosPress()) {
                 Text(stringResource(R.string.action_close))
             }
         }
@@ -1529,11 +1581,17 @@ private fun VisionDock(
     val focus = LocalFocusManager.current
     val names = androidx.compose.ui.res.stringArrayResource(R.array.vision_goals)
     var confirm by remember(state.taskId, vision.goal, ai.analysisId) { mutableStateOf(false) }
-    if (standalone) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { select(null) }, enabled = !busy) { Text(stringResource(R.string.vision_photo)) }
+    if (standalone) Row(
+        modifier = Modifier.paosEnter().horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TextButton(onClick = { select(null) }, enabled = !busy, modifier = Modifier.paosPress(!busy)) {
+            Text(stringResource(R.string.vision_photo))
+        }
         VisionGoal.entries.forEach { goal ->
-            TextButton(onClick = { select(goal) }, enabled = !busy) {
-                Text(names[goal.ordinal], color = if (goal == vision.goal) Color(0xFF81D4FA) else Color.White)
+            TextButton(onClick = { select(goal) }, enabled = !busy, modifier = Modifier.paosPress(!busy)) {
+                val color by PaosMotion.color(if (goal == vision.goal) Color(0xFF81D4FA) else Color.White)
+                Text(names[goal.ordinal], color = color)
             }
         }
     }
@@ -1545,12 +1603,12 @@ private fun VisionDock(
         )
     } else Text(names[vision.goal.ordinal] + " · " + ai.userIntent, color = Color.White,
         maxLines = 3, overflow = TextOverflow.Ellipsis)
-    if (busy) Text(stringResource(R.string.vision_busy), color = Color.White)
+    if (busy) Text(stringResource(R.string.vision_busy), color = Color.White, modifier = Modifier.paosEnter())
     else if (ai.status == AiAnalysisStatus.FAILED || ai.status == AiAnalysisStatus.CANCELLED)
-        Text(stringResource(R.string.vision_failed), color = Color.Yellow)
+        Text(stringResource(R.string.vision_failed), color = Color.Yellow, modifier = Modifier.paosEnter())
     val data = vision.result
     if (data != null && !busy) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp)
-        .verticalScroll(rememberScrollState()).padding(8.dp).testTag("vision_result")) {
+        .paosEnter().verticalScroll(rememberScrollState()).padding(8.dp).testTag("vision_result")) {
         Text(data.getValue("answer").jsonPrimitive.content, color = Color.White)
         data.getValue("fields").jsonArray.forEach { row ->
             Text(row.jsonObject.values.joinToString(" · ") { it.jsonPrimitive.content }, color = Color(0xFFB3E5FC))
@@ -1560,24 +1618,28 @@ private fun VisionDock(
         if (data["needsConfirmation"] == JsonPrimitive(true)) Text(stringResource(R.string.vision_review), color = Color.Yellow)
     }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(rememberScrollState())) {
-        if (busy) TextButton(onClick = cancel) { Text(stringResource(R.string.vision_cancel)) }
+        if (busy) TextButton(onClick = cancel, modifier = Modifier.paosPress()) { Text(stringResource(R.string.vision_cancel)) }
         else {
-            if (data != null && !standalone) Button(onClick = resume, modifier = Modifier.testTag("vision_return")) {
+            if (data != null && !standalone) Button(onClick = resume, modifier = Modifier.paosPress().testTag("vision_return")) {
                 Text(stringResource(R.string.vision_return))
             }
-            TextButton(onClick = { focus.clearFocus(); confirm = true },
-                enabled = state.previewState == CameraPreviewState.PREVIEWING, modifier = Modifier.testTag("vision_send")) {
+            val canSend = state.previewState == CameraPreviewState.PREVIEWING
+            TextButton(
+                onClick = { focus.clearFocus(); confirm = true },
+                enabled = canSend,
+                modifier = Modifier.paosPress(canSend).testTag("vision_send")
+            ) {
                 Text(stringResource(if (data == null) R.string.vision_send else R.string.vision_retry))
             }
-            if (data != null && standalone) TextButton(onClick = { select(vision.goal) }) {
+            if (data != null && standalone) TextButton(onClick = { select(vision.goal) }, modifier = Modifier.paosPress()) {
                 Text(stringResource(R.string.vision_clear))
             }
         }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         text = { Text(stringResource(R.string.vision_confirm)) },
-        confirmButton = { Button(onClick = { confirm = false; analyze() }, modifier = Modifier.testTag("vision_confirm")) {
+        confirmButton = { Button(onClick = { confirm = false; analyze() }, modifier = Modifier.paosPress().testTag("vision_confirm")) {
             Text(stringResource(R.string.vision_send))
         } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.vision_cancel)) } })
+        dismissButton = { TextButton(onClick = { confirm = false }, modifier = Modifier.paosPress()) { Text(stringResource(R.string.vision_cancel)) } })
 }

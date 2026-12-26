@@ -2,6 +2,7 @@ package com.paos.notes
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -34,6 +35,14 @@ class NotesUiComposeTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("UI_Created_Note_Phase01").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithText("UI_Created_Note_Phase01").assertIsDisplayed()
+        composeRule.onNodeWithText("UI_Created_Note_Phase01").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("btn_note_detail_back").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Typed_via_real_Notes_Compose_UI").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_note_detail_back").performClick()
+        composeRule.onNodeWithTag("btn_note_detail_back").assertDoesNotExist()
         composeRule.onNodeWithText("UI_Created_Note_Phase01").assertIsDisplayed()
     }
 }

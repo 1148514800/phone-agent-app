@@ -1,5 +1,9 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.paosPage
+import com.paos.locale.paosPress
+import com.paos.locale.PaosMotion
+import androidx.compose.ui.draw.clipToBounds
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -118,17 +122,17 @@ fun OnboardingScreen(
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
+            val progress = PaosMotion.progress((step + 1).toFloat() / totalSteps)
+            LinearProgressIndicator(progress = { progress.value }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(14.dp))
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .clipToBounds()
+                    .paosPage(step)
                     .verticalScroll(stepScroll),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                LinearProgressIndicator(
-                    progress = { (step + 1).toFloat() / totalSteps.toFloat() },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
                 when (step) {
                     0 -> {
                         OnboardingStepHeader(
@@ -290,7 +294,7 @@ fun OnboardingScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { selectChoice() }
+                                            .paosPress().clickable { selectChoice() }
                                             .testTag("onboarding_mode_$key"),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -374,7 +378,7 @@ fun OnboardingScreen(
                 if (step > 0) {
                     OutlinedButton(
                         onClick = { step -= 1 },
-                        modifier = Modifier.testTag("btn_onboarding_back")
+                        modifier = Modifier.paosPress().testTag("btn_onboarding_back")
                     ) {
                         Text(stringResource(R.string.onboarding_btn_back))
                     }
@@ -385,14 +389,14 @@ fun OnboardingScreen(
                 if (step < totalSteps - 1) {
                     Button(
                         onClick = { step += 1 },
-                        modifier = Modifier.weight(1f).padding(start = 12.dp).testTag("btn_onboarding_next")
+                        modifier = Modifier.weight(1f).padding(start = 12.dp).paosPress().testTag("btn_onboarding_next")
                     ) {
                         Text(stringResource(R.string.onboarding_btn_next))
                     }
                 } else {
                     Button(
                         onClick = onFinishToChat,
-                        modifier = Modifier.weight(1f).padding(start = 12.dp).testTag("btn_onboarding_finish")
+                        modifier = Modifier.weight(1f).padding(start = 12.dp).paosPress().testTag("btn_onboarding_finish")
                     ) {
                         Text(stringResource(R.string.onboarding_btn_enter_chat))
                     }

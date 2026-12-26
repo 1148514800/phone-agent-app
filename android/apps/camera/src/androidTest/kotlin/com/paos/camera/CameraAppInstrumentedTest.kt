@@ -19,8 +19,11 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -29,6 +32,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -50,6 +54,7 @@ import com.paos.camera.capture.Camera2Controller
 import com.paos.camera.capture.CameraPreviewState
 import com.paos.camera.capture.CameraSessionBackend
 import com.paos.camera.capture.CameraSessionCallbacks
+import com.paos.camera.capture.CameraUiState
 import com.paos.camera.capture.MediaStoreDelegate
 import com.paos.camera.capture.MediaStorePhotoSaver
 import com.paos.camera.capture.PhotoSaveResult
@@ -1638,6 +1643,81 @@ class CameraAppInstrumentedTest {
             assertFalse(configStore.currentConfig().hasApiKey)
         } finally {
             configStore.clearApiKey()
+        }
+    }
+
+    @Test
+    fun i19_inFlightTransitionsKeepThePreviewAndDropObsoleteActionsImmediately() {
+        val state = mutableStateOf(CameraUiState(
+            hasCameraPermission = true, previewState = CameraPreviewState.PREVIEWING
+        ))
+        val captures = AtomicInteger()
+        composeRule.setContent {
+            CameraScreen(
+                uiState = state.value,
+                displayRotation = 0,
+                onRequestPermission = {},
+                onOpenAppSettings = {},
+                onSurfaceAvailable = {},
+                onSurfaceDestroyed = {},
+                onSelectCamera = {},
+                onSelectLensTarget = {},
+                onFlipCamera = {},
+                onCapture = {
+                    captures.incrementAndGet()
+                    state.value = state.value.copy(isCapturing = true)
+                },
+                onRetry = {},
+                onOpenDiagnostics = {},
+                onOpenLanguagePicker = {},
+                onClearBanner = {}
+            )
+        }
+
+        val preview = composeRule.onNodeWithTag("camera_preview_surface")
+        val previewId = preview.fetchSemanticsNode().id
+        val shutter = composeRule.onNodeWithTag("btn_shutter")
+        val clock = composeRule.mainClock
+        fun nextFrame() {
+            clock.advanceTimeByFrame()
+            assertEquals(previewId, preview.fetchSemanticsNode().id)
+        }
+
+        // Assert during the transitions so retaining the outgoing interactive tree fails the test.
+        clock.autoAdvance = false
+        try {
+            shutter.performTouchInput { down(center) }
+            clock.advanceTimeBy(48L)
+            shutter.performTouchInput { up() }
+            nextFrame()
+            assertEquals(1, captures.get())
+            shutter.assertIsNotEnabled()
+
+            composeRule.runOnIdle {
+                val current = state.value
+                state.value = current.copy(
+                    isCapturing = false,
+                    controlState = current.controlState.copy(shootingMode = ShootingMode.PRO),
+                    aiAnalysis = current.aiAnalysis.copy(status = AiAnalysisStatus.UPLOADING_AND_ANALYZING)
+                )
+            }
+            nextFrame()
+            shutter.assertIsEnabled()
+            composeRule.onNodeWithTag("panel_pro_controls").assertExists()
+            composeRule.onNodeWithTag("btn_ai_cancel").assertExists()
+            composeRule.onNodeWithTag("btn_ai_analyze").assertDoesNotExist()
+
+            composeRule.runOnIdle {
+                val current = state.value
+                state.value = current.copy(aiAnalysis = current.aiAnalysis.copy(status = AiAnalysisStatus.APPLIED))
+            }
+            nextFrame()
+            composeRule.onNodeWithTag("ai_result_toolbar").assertExists()
+            composeRule.onNodeWithTag("panel_pro_controls").assertDoesNotExist()
+            composeRule.onNodeWithTag("btn_ai_cancel").assertDoesNotExist()
+            shutter.assertIsEnabled()
+        } finally {
+            clock.autoAdvance = true
         }
     }
 }

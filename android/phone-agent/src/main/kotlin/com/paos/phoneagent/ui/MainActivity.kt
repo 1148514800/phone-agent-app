@@ -1,5 +1,13 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.paosPage
+import com.paos.locale.paosPress
+import com.paos.locale.paosChange
+import com.paos.locale.paosEnter
+import androidx.compose.runtime.key
+import com.paos.locale.PaosMotion
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.runtime.snapshotFlow
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
@@ -13,12 +21,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -90,11 +96,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -377,359 +381,370 @@ private fun PhoneAgentAppRoot(
         }
     }
 
-    if (forceShowOnboarding) {
-        OnboardingScreen(
-            apps = apps,
-            isScanning = isScanning,
-            modelState = modelState,
-            localModelManager = localModelManager,
-            localModelStatus = localModelStatus,
-            onRescanApps = { triggerRescan() },
-            onFinishToChat = {
-                forceShowOnboarding = false
-                onboardingStore.markCompleted()
-                selectedTab = 0
-            },
-            onFinishToModelSettings = {
-                forceShowOnboarding = false
-                onboardingStore.markCompleted()
-                selectedTab = 4
-            }
-        )
-    } else if (showDebugConsole) {
-        val unresolvedSummary by sessionController.restoredPendingWrite.collectAsState()
-        AdvancedDebugConsoleScreen(
-            gateway = gateway,
-            sessionController = sessionController,
-            unresolvedWriteSummary = unresolvedSummary,
-            onRescan = { triggerRescan() },
-            onBack = { showDebugConsole = false }
-        )
-    } else if (showPermissionCenter) {
-        UnifiedPermissionCenterScreen(
-            memoryEntries = memoryEntries,
-            gateway = gateway,
-            apps = apps,
-            cloudEgressStore = cloudEgressStore,
-            memoryRepository = memoryRepository,
-            proactiveTaskEngine = proactiveTaskEngine,
-            trustStore = trustStore,
-            devicePermissionStore = devicePermissionStore,
-            localModelManager = localModelManager,
-            localModelStatus = localModelStatus,
-            modelRoutingPolicy = modelRoutingPolicy,
-            onBack = { showPermissionCenter = false }
-        )
-    } else if (showDevicesScreen) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(
-                            onClick = { showDevicesScreen = false },
-                            modifier = Modifier.testTag("btn_devices_back")
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.action_close)
-                            )
-                        }
-                    },
-                    title = {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.topbar_title_devices),
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            val pairedText = pluralStringResource(
-                                R.plurals.topbar_subtitle_paired_devices,
-                                peers.size,
-                                peers.size
-                            )
-                            val srvState = stringResource(if (serverRunning) R.string.state_on else R.string.state_off)
-                            Text(
-                                text = stringResource(R.string.topbar_subtitle_devices_format, pairedText, srvState),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                )
-            }
-        ) { innerPad ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPad)
-                    .consumeWindowInsets(innerPad)
-                    .imePadding()
-            ) {
-                DevicesTabScreen(
-                    identityStore = identityStore,
-                    trustStore = trustStore,
-                    permissionStore = devicePermissionStore,
-                    networkServer = networkServer,
-                    compositeToolExecutor = compositeToolExecutor,
-                    localApps = apps,
-                    cloudEgressStore = cloudEgressStore,
-                    modelState = modelState
-                )
-            }
-        }
-    } else if (selectedDetailApp != null) {
-        AppDetailScreen(
-            app = selectedDetailApp,
-            appGrants = grants[selectedDetailApp.identity.grantScopeKey].orEmpty(),
-            egressGrants = egressGrants,
-            recentCalls = remember(callHistory, selectedDetailApp.appId) {
-                callHistory.filter { it.appId == selectedDetailApp.appId }
-            },
-            modelState = modelState,
-            onRescan = { triggerRescan() },
-            onBack = { detailAppId = null }
-        )
-    } else {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    navigationIcon = {
-                        if (selectedTab == 0) {
+    val detailVisible = forceShowOnboarding || showDebugConsole || showPermissionCenter ||
+        showDevicesScreen || selectedDetailApp != null
+    Box(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .clipToBounds().paosPage(if (detailVisible) 1 else 0)
+    ) {
+        if (forceShowOnboarding) {
+            OnboardingScreen(
+                apps = apps,
+                isScanning = isScanning,
+                modelState = modelState,
+                localModelManager = localModelManager,
+                localModelStatus = localModelStatus,
+                onRescanApps = { triggerRescan() },
+                onFinishToChat = {
+                    forceShowOnboarding = false
+                    onboardingStore.markCompleted()
+                    selectedTab = 0
+                },
+                onFinishToModelSettings = {
+                    forceShowOnboarding = false
+                    onboardingStore.markCompleted()
+                    selectedTab = 4
+                }
+            )
+        } else if (showDebugConsole) {
+            val unresolvedSummary by sessionController.restoredPendingWrite.collectAsState()
+            AdvancedDebugConsoleScreen(
+                gateway = gateway,
+                sessionController = sessionController,
+                unresolvedWriteSummary = unresolvedSummary,
+                onRescan = { triggerRescan() },
+                onBack = { showDebugConsole = false }
+            )
+        } else if (showPermissionCenter) {
+            UnifiedPermissionCenterScreen(
+                memoryEntries = memoryEntries,
+                gateway = gateway,
+                apps = apps,
+                cloudEgressStore = cloudEgressStore,
+                memoryRepository = memoryRepository,
+                proactiveTaskEngine = proactiveTaskEngine,
+                trustStore = trustStore,
+                devicePermissionStore = devicePermissionStore,
+                localModelManager = localModelManager,
+                localModelStatus = localModelStatus,
+                modelRoutingPolicy = modelRoutingPolicy,
+                onBack = { showPermissionCenter = false }
+            )
+        } else if (showDevicesScreen) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        navigationIcon = {
                             IconButton(
-                                onClick = { showHistoryDialog = true },
-                                modifier = Modifier.testTag("btn_chat_history")
+                                onClick = { showDevicesScreen = false },
+                                modifier = Modifier.testTag("btn_devices_back")
                             ) {
                                 Icon(
-                                    Icons.Default.History,
-                                    contentDescription = stringResource(R.string.cd_chat_history)
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = stringResource(R.string.action_close)
                                 )
                             }
-                        }
-                    },
-                    title = {
-                        Column {
-                            Text(
-                                text = when (selectedTab) {
-                                    0 -> activeConversationTitle?.takeIf { it.isNotBlank() }
-                                        ?: stringResource(R.string.topbar_title_chat)
-                                    1 -> stringResource(R.string.topbar_title_apps)
-                                    2 -> stringResource(R.string.topbar_title_tasks)
-                                    3 -> stringResource(R.string.memory_screen_title)
-                                    else -> stringResource(R.string.topbar_title_settings)
-                                },
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("txt_topbar_title")
-                            )
-                            val subtitle = when (selectedTab) {
-                                0 -> modelState.config?.let {
-                                    stringResource(R.string.topbar_subtitle_model_active, it.providerName, it.modelId)
-                                } ?: stringResource(R.string.topbar_subtitle_model_unconfigured)
-                                1 -> {
-                                    val count = apps.count { it.status == AppConnectionStatus.CONNECTED }
-                                    pluralStringResource(R.plurals.topbar_subtitle_connected_apps, count, count)
-                                }
-                                2 -> if (proactiveGlobalPaused) {
-                                    stringResource(R.string.topbar_subtitle_tasks_paused)
-                                } else {
-                                    val enabledCount = proactiveTasks.count { it.enabled }
-                                    stringResource(
-                                        R.string.topbar_subtitle_tasks_count,
-                                        enabledCount,
-                                        TaskAuthorizationConfig.MAX_ENABLED_TASKS
-                                    )
-                                }
-                                3 -> {
-                                    val activeMem = memoryEntries.count { it.isActiveAt(System.currentTimeMillis()) }
-                                    stringResource(R.string.memory_stats_active, activeMem, memoryEntries.size)
-                                }
-                                else -> stringResource(R.string.topbar_subtitle_settings)
-                            }
-                            val hideChatSubtitle = LocalSimpleMode.current && selectedTab == 0 &&
-                                (modelState.isReady || (localModelStatus.config.routingMode == ModelRoutingMode.LOCAL && localModelStatus.isInstalled))
-                            if (!hideChatSubtitle) {
+                        },
+                        title = {
+                            Column {
                                 Text(
-                                    text = subtitle,
+                                    text = stringResource(R.string.topbar_title_devices),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                val pairedText = pluralStringResource(
+                                    R.plurals.topbar_subtitle_paired_devices,
+                                    peers.size,
+                                    peers.size
+                                )
+                                val srvState = stringResource(if (serverRunning) R.string.state_on else R.string.state_off)
+                                Text(
+                                    text = stringResource(R.string.topbar_subtitle_devices_format, pairedText, srvState),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("txt_topbar_subtitle")
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                    },
-                    actions = {
-                        when (selectedTab) {
-                            0 -> {
+                    )
+                }
+            ) { innerPad ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPad)
+                        .consumeWindowInsets(innerPad)
+                        .imePadding()
+                ) {
+                    DevicesTabScreen(
+                        identityStore = identityStore,
+                        trustStore = trustStore,
+                        permissionStore = devicePermissionStore,
+                        networkServer = networkServer,
+                        compositeToolExecutor = compositeToolExecutor,
+                        localApps = apps,
+                        cloudEgressStore = cloudEgressStore,
+                        modelState = modelState
+                    )
+                }
+            }
+        } else if (selectedDetailApp != null) {
+            AppDetailScreen(
+                app = selectedDetailApp,
+                appGrants = grants[selectedDetailApp.identity.grantScopeKey].orEmpty(),
+                egressGrants = egressGrants,
+                recentCalls = remember(callHistory, selectedDetailApp.appId) {
+                    callHistory.filter { it.appId == selectedDetailApp.appId }
+                },
+                modelState = modelState,
+                onRescan = { triggerRescan() },
+                onBack = { detailAppId = null }
+            )
+        } else {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        navigationIcon = {
+                            if (selectedTab == 0) {
                                 IconButton(
-                                    onClick = { sessionController.startNewChat() },
-                                    modifier = Modifier.testTag("btn_new_chat")
+                                    onClick = { showHistoryDialog = true },
+                                    modifier = Modifier.paosPress().testTag("btn_chat_history")
                                 ) {
                                     Icon(
-                                        Icons.Default.AddComment,
-                                        contentDescription = stringResource(R.string.cd_new_chat)
+                                        Icons.Default.History,
+                                        contentDescription = stringResource(R.string.cd_chat_history)
                                     )
                                 }
                             }
-                            1 -> {
-                                if (isScanning) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.padding(end = 14.dp).size(20.dp),
-                                        strokeWidth = 2.dp
+                        },
+                        title = {
+                            Column {
+                                Text(
+                                    text = when (selectedTab) {
+                                        0 -> activeConversationTitle?.takeIf { it.isNotBlank() }
+                                            ?: stringResource(R.string.topbar_title_chat)
+                                        1 -> stringResource(R.string.topbar_title_apps)
+                                        2 -> stringResource(R.string.topbar_title_tasks)
+                                        3 -> stringResource(R.string.memory_screen_title)
+                                        else -> stringResource(R.string.topbar_title_settings)
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.paosChange(if (selectedTab == 0) activeConversationId else selectedTab).testTag("txt_topbar_title")
+                                )
+                                val subtitle = when (selectedTab) {
+                                    0 -> modelState.config?.let {
+                                        stringResource(R.string.topbar_subtitle_model_active, it.providerName, it.modelId)
+                                    } ?: stringResource(R.string.topbar_subtitle_model_unconfigured)
+                                    1 -> {
+                                        val count = apps.count { it.status == AppConnectionStatus.CONNECTED }
+                                        pluralStringResource(R.plurals.topbar_subtitle_connected_apps, count, count)
+                                    }
+                                    2 -> if (proactiveGlobalPaused) {
+                                        stringResource(R.string.topbar_subtitle_tasks_paused)
+                                    } else {
+                                        val enabledCount = proactiveTasks.count { it.enabled }
+                                        stringResource(
+                                            R.string.topbar_subtitle_tasks_count,
+                                            enabledCount,
+                                            TaskAuthorizationConfig.MAX_ENABLED_TASKS
+                                        )
+                                    }
+                                    3 -> {
+                                        val activeMem = memoryEntries.count { it.isActiveAt(System.currentTimeMillis()) }
+                                        stringResource(R.string.memory_stats_active, activeMem, memoryEntries.size)
+                                    }
+                                    else -> stringResource(R.string.topbar_subtitle_settings)
+                                }
+                                val hideChatSubtitle = LocalSimpleMode.current && selectedTab == 0 &&
+                                    (modelState.isReady || (localModelStatus.config.routingMode == ModelRoutingMode.LOCAL && localModelStatus.isInstalled))
+                                if (!hideChatSubtitle) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.paosChange(subtitle).testTag("txt_topbar_subtitle")
                                     )
-                                } else {
+                                }
+                            }
+                        },
+                        actions = {
+                            when (selectedTab) {
+                                0 -> {
                                     IconButton(
-                                        onClick = { triggerRescan() },
-                                        modifier = Modifier.testTag("btn_rescan")
+                                        onClick = { sessionController.startNewChat() },
+                                        modifier = Modifier.paosPress().testTag("btn_new_chat")
                                     ) {
                                         Icon(
-                                            Icons.Default.Refresh,
-                                            contentDescription = stringResource(R.string.cd_rescan_apps)
+                                            Icons.Default.AddComment,
+                                            contentDescription = stringResource(R.string.cd_new_chat)
+                                        )
+                                    }
+                                }
+                                1 -> {
+                                    if (isScanning) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.padding(end = 14.dp).size(20.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        IconButton(
+                                            onClick = { triggerRescan() },
+                                            modifier = Modifier.paosPress().testTag("btn_rescan")
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Refresh,
+                                                contentDescription = stringResource(R.string.cd_rescan_apps)
+                                            )
+                                        }
+                                    }
+                                }
+                                2 -> {
+                                    IconButton(
+                                        onClick = { openTaskEditorTrigger += 1 },
+                                        modifier = Modifier.paosPress().testTag("btn_new_task")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Add,
+                                            contentDescription = stringResource(R.string.cd_new_task)
+                                        )
+                                    }
+                                }
+                                3 -> {
+                                    IconButton(
+                                        onClick = { openMemoryCreateTrigger += 1 },
+                                        modifier = Modifier.paosPress().testTag("btn_new_memory")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Add,
+                                            contentDescription = stringResource(R.string.memory_btn_new)
                                         )
                                     }
                                 }
                             }
-                            2 -> {
-                                IconButton(
-                                    onClick = { openTaskEditorTrigger += 1 },
-                                    modifier = Modifier.testTag("btn_new_task")
-                                ) {
-                                    Icon(
-                                        Icons.Default.Add,
-                                        contentDescription = stringResource(R.string.cd_new_task)
-                                    )
-                                }
-                            }
-                            3 -> {
-                                IconButton(
-                                    onClick = { openMemoryCreateTrigger += 1 },
-                                    modifier = Modifier.testTag("btn_new_memory")
-                                ) {
-                                    Icon(
-                                        Icons.Default.Add,
-                                        contentDescription = stringResource(R.string.memory_btn_new)
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
-                )
-            },
-            bottomBar = {
-                NavigationBar(containerColor = paosCardContainerColor(), tonalElevation = 0.dp) {
-                    NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        modifier = Modifier.testTag("tab_chat"),
-                        icon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_chat)) }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
                     )
-                    NavigationBarItem(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        modifier = Modifier.testTag("tab_apps"),
-                        icon = { Icon(Icons.Default.Apps, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_apps)) }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        modifier = Modifier.testTag("tab_tasks"),
-                        icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_tasks)) }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 3,
-                        onClick = { selectedTab = 3 },
-                        modifier = Modifier.testTag("tab_memory"),
-                        icon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_memory)) }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 4,
-                        onClick = { selectedTab = 4 },
-                        modifier = Modifier.testTag("tab_settings"),
-                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                        label = { Text(stringResource(R.string.nav_settings)) }
-                    )
-                }
-            }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding)
-                    .imePadding()
-            ) {
-                when (selectedTab) {
-                    0 -> ChatHomeTab(
-                        gateway = gateway,
-                        apps = apps,
-                        grants = grants,
-                        sessionController = sessionController,
-                        modelState = modelState,
-                        localModelStatus = localModelStatus,
-                        showFirstLaunchOnboardingCard = !onboardingCompleted && !hasExistingUserState,
-                        onStartOnboarding = { forceShowOnboarding = true },
-                        onSkipOnboarding = { onboardingStore.markCompleted() },
-                        onOpenApps = { selectedTab = 1 },
-                        onOpenSettings = { selectedTab = 4 },
-                        onOpenPermissions = { showPermissionCenter = true }
-                    )
-                    1 -> {
-                        AppsCenterTab(
-                            apps = apps,
-                            rejected = rejected,
-                            grants = grants,
-                            egressGrants = egressGrants,
-                            callHistory = callHistory,
-                            modelState = modelState,
-                            onRescan = { triggerRescan() },
-                            onOpenAppDetail = { id -> detailAppId = id }
+                },
+                bottomBar = {
+                    NavigationBar(containerColor = paosCardContainerColor(), tonalElevation = 0.dp) {
+                        NavigationBarItem(
+                            selected = selectedTab == 0,
+                            onClick = { selectedTab = 0 },
+                            modifier = Modifier.testTag("tab_chat"),
+                            icon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null) },
+                            label = { Text(stringResource(R.string.nav_chat)) }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            modifier = Modifier.testTag("tab_apps"),
+                            icon = { Icon(Icons.Default.Apps, contentDescription = null) },
+                            label = { Text(stringResource(R.string.nav_apps)) }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 2,
+                            onClick = { selectedTab = 2 },
+                            modifier = Modifier.testTag("tab_tasks"),
+                            icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                            label = { Text(stringResource(R.string.nav_tasks)) }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 3,
+                            onClick = { selectedTab = 3 },
+                            modifier = Modifier.testTag("tab_memory"),
+                            icon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                            label = { Text(stringResource(R.string.nav_memory)) }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 4,
+                            onClick = { selectedTab = 4 },
+                            modifier = Modifier.testTag("tab_settings"),
+                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                            label = { Text(stringResource(R.string.nav_settings)) }
                         )
                     }
-                    2 -> TasksTabScreen(
-                        engine = proactiveTaskEngine,
-                        modelState = modelState,
-                        sessionController = sessionController,
-                        activeMemories = memoryEntries.filter { it.isActiveAt(System.currentTimeMillis()) },
-                        openEditorTrigger = openTaskEditorTrigger,
-                        deepLinkTaskId = deepLinkTarget?.first,
-                        deepLinkOccurrenceId = deepLinkTarget?.second,
-                        onDeepLinkConsumed = onDeepLinkConsumed
-                    )
-                    3 -> MemoryManagementScreen(
-                        entries = memoryEntries,
-                        memoryRepository = memoryRepository,
-                        memoryManager = memoryManager,
-                        memorySettingsStore = memorySettingsStore,
-                        modelState = modelState,
-                        onBack = { selectedTab = 0 },
-                        embeddedInTab = true,
-                        openCreateTrigger = openMemoryCreateTrigger
-                    )
-                    4 -> SettingsTab(
-                        modelConfigStore = modelConfigStore,
-                        transientApiKeyDraftStore = transientApiKeyDraftStore,
-                        modelState = modelState,
-                        localModelManager = localModelManager,
-                        localModelStatus = localModelStatus,
-                        themeSettingsStore = themeSettingsStore,
-                        pairedDeviceCount = peers.size,
-                        serverRunning = serverRunning,
-                        activeMemoryCount = memoryEntries.count { it.isActiveAt(System.currentTimeMillis()) },
-                        onOpenPermissionCenter = { showPermissionCenter = true },
-                        onOpenDevices = { showDevicesScreen = true },
-                        onOpenMemoryManager = { selectedTab = 3 },
-                        onOpenOnboardingGuide = { forceShowOnboarding = true },
-                        onOpenDebugConsole = { showDebugConsole = true }
-                    )
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                        .imePadding()
+                        .clipToBounds()
+                        .paosPage(selectedTab)
+                ) {
+                    when (selectedTab) {
+                        0 -> ChatHomeTab(
+                            conversationId = activeConversationId,
+                            gateway = gateway,
+                            apps = apps,
+                            grants = grants,
+                            sessionController = sessionController,
+                            modelState = modelState,
+                            localModelStatus = localModelStatus,
+                            showFirstLaunchOnboardingCard = !onboardingCompleted && !hasExistingUserState,
+                            onStartOnboarding = { forceShowOnboarding = true },
+                            onSkipOnboarding = { onboardingStore.markCompleted() },
+                            onOpenApps = { selectedTab = 1 },
+                            onOpenSettings = { selectedTab = 4 },
+                            onOpenPermissions = { showPermissionCenter = true }
+                        )
+                        1 -> {
+                            AppsCenterTab(
+                                apps = apps,
+                                rejected = rejected,
+                                grants = grants,
+                                egressGrants = egressGrants,
+                                callHistory = callHistory,
+                                modelState = modelState,
+                                onRescan = { triggerRescan() },
+                                onOpenAppDetail = { id -> detailAppId = id }
+                            )
+                        }
+                        2 -> TasksTabScreen(
+                            engine = proactiveTaskEngine,
+                            modelState = modelState,
+                            sessionController = sessionController,
+                            activeMemories = memoryEntries.filter { it.isActiveAt(System.currentTimeMillis()) },
+                            openEditorTrigger = openTaskEditorTrigger,
+                            deepLinkTaskId = deepLinkTarget?.first,
+                            deepLinkOccurrenceId = deepLinkTarget?.second,
+                            onDeepLinkConsumed = onDeepLinkConsumed
+                        )
+                        3 -> MemoryManagementScreen(
+                            entries = memoryEntries,
+                            memoryRepository = memoryRepository,
+                            memoryManager = memoryManager,
+                            memorySettingsStore = memorySettingsStore,
+                            modelState = modelState,
+                            onBack = { selectedTab = 0 },
+                            embeddedInTab = true,
+                            openCreateTrigger = openMemoryCreateTrigger
+                        )
+                        4 -> SettingsTab(
+                            modelConfigStore = modelConfigStore,
+                            transientApiKeyDraftStore = transientApiKeyDraftStore,
+                            modelState = modelState,
+                            localModelManager = localModelManager,
+                            localModelStatus = localModelStatus,
+                            themeSettingsStore = themeSettingsStore,
+                            pairedDeviceCount = peers.size,
+                            serverRunning = serverRunning,
+                            activeMemoryCount = memoryEntries.count { it.isActiveAt(System.currentTimeMillis()) },
+                            onOpenPermissionCenter = { showPermissionCenter = true },
+                            onOpenDevices = { showDevicesScreen = true },
+                            onOpenMemoryManager = { selectedTab = 3 },
+                            onOpenOnboardingGuide = { forceShowOnboarding = true },
+                            onOpenDebugConsole = { showDebugConsole = true }
+                        )
+                    }
                 }
             }
         }
+
     }
 
     if (showHistoryDialog) {
@@ -958,8 +973,17 @@ private fun PhoneAgentAppRoot(
     }
 }
 
+private data class ChatTail(
+    val count: Int,
+    val viewportHeight: Int,
+    val textLength: Int?,
+    val toolCount: Int,
+    val completedSteps: Int?
+)
+
 @Composable
 private fun ChatHomeTab(
+    conversationId: String?,
     gateway: PhoneGateway,
     apps: List<DiscoveredApp>,
     grants: Map<String, Set<String>>,
@@ -1002,24 +1026,29 @@ private fun ChatHomeTab(
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    // Smart scroll (Phase 3.4 Section 3.1): follows new messages & streaming deltas automatically
-    // ONLY while the user hasn't manually scrolled upward to read earlier messages.
-    var autoScrollEnabled by remember { mutableStateOf(true) }
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (!listState.isScrollInProgress) {
-            autoScrollEnabled = !listState.canScrollForward
-        }
-    }
-    val lastMessageTextLength = messages.lastOrNull()?.text?.length ?: 0
-    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(messages.size, lastMessageTextLength, liveToolSteps.size, activePlanUi?.completedCount, imeBottomPx) {
-        if (messages.isEmpty()) {
-            autoScrollEnabled = true
-        } else if (autoScrollEnabled) {
-            val total = listState.layoutInfo.totalItemsCount
-            if (total > 0) {
-                listState.scrollToItem(total - 1)
+    // Read the tail only after layout. Expanding a tool card is not a new message.
+    // Ignore intermediate drag/fling positions, including keyboard and accessibility scrolls.
+    var autoScrollEnabled by remember(conversationId) { mutableStateOf(true) }
+    LaunchedEffect(listState, conversationId, messages.isEmpty()) {
+        autoScrollEnabled = true
+        if (messages.isEmpty()) return@LaunchedEffect
+        var previous: ChatTail? = null
+        snapshotFlow {
+            if (listState.isScrollInProgress) null else listState.layoutInfo
+        }.collect { layout ->
+            if (layout == null) {
+                autoScrollEnabled = false
+                return@collect
             }
+            val tail = ChatTail(
+                layout.totalItemsCount, layout.viewportSize.height, messages.lastOrNull()?.text?.length,
+                liveToolSteps.size, activePlanUi?.completedCount
+            )
+            if (!listState.canScrollForward) autoScrollEnabled = true
+            else if (autoScrollEnabled && tail != previous && tail.count > 0 && !listState.isScrollInProgress) {
+                listState.scrollToItem(tail.count - 1)
+            }
+            previous = tail
         }
     }
 
@@ -1329,66 +1358,67 @@ private fun ChatHomeTab(
             )
         }
 
-        if (messages.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                ChatHomeDashboard(
-                    gateway = gateway,
-                    apps = apps,
-                    grants = grants,
-                    modelState = modelState,
-                    localModelStatus = localModelStatus,
-                    runState = runStatus.state,
-                    showFirstLaunchOnboardingCard = showFirstLaunchOnboardingCard,
-                    onStartOnboarding = onStartOnboarding,
-                    onSkipOnboarding = onSkipOnboarding,
-                    onSelectPrompt = { prompt ->
-                        if (!isRunning) {
-                            inputText = prompt
-                        }
-                    },
-                    onOpenApps = onOpenApps,
-                    onOpenSettings = onOpenSettings,
-                    onOpenPermissions = onOpenPermissions
-                )
-                Spacer(Modifier.height(10.dp))
-            }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item(key = "chat_top_spacer") { Spacer(Modifier.height(6.dp)) }
-
-                items(messages, key = { it.id }) { msg ->
-                    ChatBubbleItem(
-                        msg = msg,
-                        liveToolSteps = if (msg.isStreaming) liveToolSteps else emptyList(),
-                        onSaveAsMemory = { content ->
-                            sessionController.proposeMemoryFromMessage(
-                                messageText = content,
-                                sourceReference = "msg:${msg.id}"
-                            )
-                        }
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().paosChange(messages.isEmpty())) {
+            if (messages.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    ChatHomeDashboard(
+                        gateway = gateway,
+                        apps = apps,
+                        grants = grants,
+                        modelState = modelState,
+                        localModelStatus = localModelStatus,
+                        runState = runStatus.state,
+                        showFirstLaunchOnboardingCard = showFirstLaunchOnboardingCard,
+                        onStartOnboarding = onStartOnboarding,
+                        onSkipOnboarding = onSkipOnboarding,
+                        onSelectPrompt = { prompt ->
+                            if (!isRunning) {
+                                inputText = prompt
+                            }
+                        },
+                        onOpenApps = onOpenApps,
+                        onOpenSettings = onOpenSettings,
+                        onOpenPermissions = onOpenPermissions
                     )
+                    Spacer(Modifier.height(10.dp))
                 }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item(key = "chat_top_spacer") { Spacer(Modifier.height(6.dp)) }
 
-                activePlanUi?.let { planUi ->
-                    item(key = "autonomous_plan_${planUi.planId}") {
-                        AutonomousPlanCard(
-                            planUi = planUi,
-                            onStop = { sessionController.stopActiveRun() }
+                    items(messages, key = { it.id }) { msg ->
+                        ChatBubbleItem(
+                            msg = msg,
+                            liveToolSteps = if (msg.isStreaming) liveToolSteps else emptyList(),
+                            onSaveAsMemory = { content ->
+                                sessionController.proposeMemoryFromMessage(
+                                    messageText = content,
+                                    sourceReference = "msg:${msg.id}"
+                                )
+                            }
                         )
                     }
-                }
 
-                item(key = "chat_bottom_spacer") { Spacer(Modifier.height(8.dp)) }
+                    activePlanUi?.let { planUi ->
+                        item(key = "autonomous_plan_${planUi.planId}") {
+                            AutonomousPlanCard(
+                                planUi = planUi,
+                                onStop = { sessionController.stopActiveRun() }
+                            )
+                        }
+                    }
+
+                    item(key = "chat_bottom_spacer") { Spacer(Modifier.height(8.dp)) }
+                }
             }
         }
 
@@ -1459,6 +1489,7 @@ private fun ChatHomeTab(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .paosEnter()
                     .background(paosInfoContainerColor())
                     .padding(horizontal = 14.dp, vertical = 8.dp)
                     .testTag("bar_run_status"),
@@ -1470,6 +1501,7 @@ private fun ChatHomeTab(
                     Spacer(Modifier.width(10.dp))
                     Text(
                         text = LocalizedStatusFormatter.runStateLabel(runStatus.state),
+                        modifier = Modifier.paosChange(runStatus.state),
                         style = MaterialTheme.typography.bodySmall,
                         color = paosInfoContentColor()
                     )
@@ -1532,35 +1564,14 @@ private fun ChatHomeTab(
                     enabled = !isRunning,
                     modifier = Modifier.weight(1f).testTag("input_chat_message")
                 )
-                if (isRunning) {
-                    FilledIconButton(
-                        onClick = { sessionController.stopActiveRun() },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = Color(0xFFDC2626),
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.size(48.dp).testTag("btn_stop_composer")
-                    ) {
-                        Icon(
-                            Icons.Default.Stop,
-                            contentDescription = stringResource(R.string.chat_btn_stop_generation)
-                        )
-                    }
-                } else {
-                    FilledIconButton(
-                        onClick = {
-                            autoScrollEnabled = true
-                            val toSend = inputText
-                            inputText = ""
-                            sessionController.sendMessage(toSend)
-                        },
-                        enabled = inputText.isNotBlank(),
-                        modifier = Modifier.size(48.dp).testTag("btn_send_chat")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Send,
-                            contentDescription = stringResource(R.string.cd_send)
-                        )
+                ChatActionButton(isRunning, isRunning || inputText.isNotBlank()) {
+                    if (isRunning) {
+                        sessionController.stopActiveRun()
+                    } else {
+                        autoScrollEnabled = true
+                        val toSend = inputText
+                        inputText = ""
+                        sessionController.sendMessage(toSend)
                     }
                 }
             }
@@ -1641,6 +1652,34 @@ private fun ChatHomeTab(
                 }
             }
         )
+    }
+}
+
+@Composable
+internal fun ChatActionButton(isRunning: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    // Keep the visual position and tint, but cancel any press that began on the other action.
+    val actionTint = PaosMotion.color(
+        if (isRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    )
+    key(isRunning) {
+        FilledIconButton(
+            onClick = onClick,
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = actionTint.value,
+                contentColor = if (isRunning) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
+            ),
+            enabled = enabled,
+            modifier = Modifier.size(48.dp).paosPress(enabled)
+                .testTag(if (isRunning) "btn_stop_composer" else "btn_send_chat")
+        ) {
+            Icon(
+                if (isRunning) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
+                contentDescription = stringResource(
+                    if (isRunning) R.string.chat_btn_stop_generation else R.string.cd_send
+                ),
+                modifier = if (isRunning) Modifier.paosEnter() else Modifier
+            )
+        }
     }
 }
 
@@ -2078,7 +2117,7 @@ private fun SettingsTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = enabled, onClick = choose)
+                        .paosPress(enabled).clickable(enabled = enabled, onClick = choose)
                         .padding(vertical = 4.dp)
                         .testTag("opt_authority_${level.storageId}"),
                     verticalAlignment = Alignment.Top
@@ -2280,7 +2319,7 @@ private fun SettingsTab(
                             text = saveFeedback!!,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (saveIsError) MaterialTheme.colorScheme.error else paosSuccessContentColor(),
-                            modifier = Modifier.testTag("txt_save_feedback")
+                            modifier = Modifier.paosEnter().testTag("txt_save_feedback")
                         )
                     }
 
@@ -2315,7 +2354,7 @@ private fun SettingsTab(
                                     )
                                 }
                             },
-                            modifier = Modifier.weight(1f).testTag("btn_save_model_config")
+                            modifier = Modifier.weight(1f).paosPress().testTag("btn_save_model_config")
                         ) {
                             Text(stringResource(R.string.settings_btn_save_config))
                         }
@@ -2348,7 +2387,7 @@ private fun SettingsTab(
                                 }
                             },
                             enabled = !testing,
-                            modifier = Modifier.weight(1f).testTag("btn_test_connection")
+                            modifier = Modifier.weight(1f).paosPress(!testing).testTag("btn_test_connection")
                         ) {
                             if (testing) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -2363,7 +2402,7 @@ private fun SettingsTab(
                     val report = testReport
                     if (report != null) {
                         Card(
-                            modifier = Modifier.fillMaxWidth().testTag("card_connection_report"),
+                            modifier = Modifier.fillMaxWidth().paosEnter().testTag("card_connection_report"),
                             colors = CardDefaults.cardColors(
                                 containerColor = if (report.fullyReady) paosSuccessContainerColor() else paosDangerContainerColor()
                             )
@@ -2406,7 +2445,7 @@ private fun SettingsTab(
                 )
                 Button(
                     onClick = onOpenPermissionCenter,
-                    modifier = Modifier.fillMaxWidth().testTag("btn_open_permission_center")
+                    modifier = Modifier.fillMaxWidth().paosPress().testTag("btn_open_permission_center")
                 ) {
                     Icon(Icons.Default.Security, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
@@ -2453,7 +2492,7 @@ private fun SettingsTab(
                 )
                 OutlinedButton(
                     onClick = onOpenMemoryManager,
-                    modifier = Modifier.fillMaxWidth().testTag("btn_open_memory_manager")
+                    modifier = Modifier.fillMaxWidth().paosPress().testTag("btn_open_memory_manager")
                 ) {
                     Icon(Icons.Default.Bookmark, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
@@ -2481,7 +2520,7 @@ private fun SettingsTab(
                 )
                 OutlinedButton(
                     onClick = onOpenDevices,
-                    modifier = Modifier.fillMaxWidth().testTag("btn_open_devices")
+                    modifier = Modifier.fillMaxWidth().paosPress().testTag("btn_open_devices")
                 ) {
                     Icon(Icons.Default.Devices, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
@@ -2557,7 +2596,7 @@ private fun SettingsTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { themeSettingsStore.setPreference(pref) }
+                            .paosPress().clickable { themeSettingsStore.setPreference(pref) }
                             .testTag(tag),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2603,7 +2642,7 @@ private fun SettingsTab(
                 }
                 OutlinedButton(
                     onClick = onOpenOnboardingGuide,
-                    modifier = Modifier.fillMaxWidth().testTag("btn_open_onboarding_guide")
+                    modifier = Modifier.fillMaxWidth().paosPress().testTag("btn_open_onboarding_guide")
                 ) {
                     Text(stringResource(R.string.settings_btn_open_onboarding))
                 }

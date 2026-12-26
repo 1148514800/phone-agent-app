@@ -1,5 +1,7 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.paosEnter
+import com.paos.locale.paosChange
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -165,7 +167,7 @@ internal fun PermissionFeedback(modifier: Modifier = Modifier) {
         }
     }
     if (warning == null && progress == null && message == null && cloudNotice == null) return
-    Column(modifier) {
+    Column(modifier.paosEnter()) {
         if (warning != null) PermissionBanner(warning, "banner_authority_error", error = true)
         if (progress != null) {
             PermissionBanner(progress, "banner_permission_feedback")
@@ -188,7 +190,7 @@ internal fun PermissionFeedback(modifier: Modifier = Modifier) {
 private fun PermissionBanner(label: Int, tag: String, error: Boolean = false, dismiss: (() -> Unit)? = null) {
     Surface(
         color = if (error) paosDangerContainerColor() else paosInfoContainerColor(),
-        modifier = Modifier.fillMaxWidth().testTag(tag).semantics { liveRegion = LiveRegionMode.Polite }
+        modifier = Modifier.fillMaxWidth().paosChange(label).testTag(tag).semantics { liveRegion = LiveRegionMode.Polite }
     ) {
         Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(

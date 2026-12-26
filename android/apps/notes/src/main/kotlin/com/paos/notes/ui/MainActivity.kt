@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -45,6 +47,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import com.paos.locale.PaosDesign
+import com.paos.locale.PaosMotion
+import com.paos.locale.paosChange
+import com.paos.locale.paosEnter
+import com.paos.locale.paosPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -95,7 +101,9 @@ class MainActivity : AppCompatActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NotesAppScreen(repository: NotesRepository) {
-    val notes by remember(repository) { repository.observePreviews() }.collectAsState(initial = emptyList())
+    val notes = remember(repository) { repository.observePreviews() }.collectAsState(initial = null).value
+    // The detail screen replaces the list. Keep the reader's position when they go back.
+    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -150,9 +158,10 @@ private fun NotesAppScreen(repository: NotesRepository) {
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.testTag("txt_notes_title")
                         )
-                        val countLabel = pluralStringResource(R.plurals.notes_count, notes.size, notes.size)
+                        val count = notes?.size
                         Text(
-                            text = countLabel,
+                            text = if (count == null) "" else pluralStringResource(R.plurals.notes_count, count, count),
+                            modifier = Modifier.paosChange(count),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -164,7 +173,7 @@ private fun NotesAppScreen(repository: NotesRepository) {
                             currentLang = AppLocaleManager.currentOption()
                             showLanguageDialog = true
                         },
-                        modifier = Modifier.testTag("btn_language_menu")
+                        modifier = Modifier.paosPress().testTag("btn_language_menu")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Language,
@@ -182,13 +191,15 @@ private fun NotesAppScreen(repository: NotesRepository) {
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 onClick = { showCreateDialog = true },
-                modifier = Modifier.testTag("fab_new_note"),
+                modifier = Modifier.paosPress().testTag("fab_new_note"),
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
                 text = { Text(stringResource(R.string.notes_cd_create)) }
             )
         }
     ) { innerPadding ->
-        if (notes.isEmpty()) {
+        if (notes == null) {
+            LinearProgressIndicator(modifier = Modifier.padding(innerPadding).fillMaxWidth().paosEnter())
+        } else if (notes.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -197,7 +208,7 @@ private fun NotesAppScreen(repository: NotesRepository) {
                 contentAlignment = Alignment.Center
             ) {
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 72.dp),
+                    modifier = Modifier.paosEnter().verticalScroll(rememberScrollState()).padding(bottom = 72.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     EmptySheet(Icons.Outlined.Description)
@@ -218,6 +229,7 @@ private fun NotesAppScreen(repository: NotesRepository) {
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -228,6 +240,9 @@ private fun NotesAppScreen(repository: NotesRepository) {
                 items(notes, key = { it.noteId }) { note ->
                     NoteCard(
                         note = note,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = null, placementSpec = PaosMotion.placement, fadeOutSpec = null
+                        ),
                         onClick = { selectedNoteId = note.noteId },
                         onRequestDelete = { pendingDeleteNote = DeleteTarget(note.noteId, note.title) }
                     )
@@ -291,6 +306,7 @@ private fun NotesAppScreen(repository: NotesRepository) {
 @Composable
 private fun NoteCard(
     note: NotePreview,
+    modifier: Modifier,
     onClick: () -> Unit,
     onRequestDelete: () -> Unit
 ) {
@@ -299,8 +315,9 @@ private fun NoteCard(
         AppLocaleManager.formatIsoTimestamp(note.createdAtIso, context)
     }
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .paosPress()
             .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
@@ -372,7 +389,7 @@ private fun NoteDetailScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.notes_detail_title), fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_note_detail_back")) {
+                    IconButton(onClick = onBack, modifier = Modifier.paosPress().testTag("btn_note_detail_back")) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.notes_cd_back)
@@ -382,7 +399,7 @@ private fun NoteDetailScreen(
                 actions = {
                     IconButton(
                         onClick = onRequestDelete,
-                        modifier = Modifier.testTag("btn_note_detail_delete")
+                        modifier = Modifier.paosPress().testTag("btn_note_detail_delete")
                     ) {
                         Icon(
                             Icons.Default.Delete,
@@ -400,6 +417,7 @@ private fun NoteDetailScreen(
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
                 .imePadding()
+                .paosEnter()
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
@@ -462,6 +480,7 @@ private fun CreateNoteDialog(
                 if (errorMsg != null) {
                     Text(
                         text = errorMsg!!,
+                        modifier = Modifier.paosEnter(),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -471,13 +490,13 @@ private fun CreateNoteDialog(
         confirmButton = {
             TextButton(
                 onClick = { onSave(title, content) { errorMsg = it } },
-                modifier = Modifier.testTag("btn_save_note")
+                modifier = Modifier.paosPress().testTag("btn_save_note")
             ) {
                 Text(stringResource(R.string.notes_btn_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag("btn_cancel_note")) {
+            TextButton(onClick = onDismiss, modifier = Modifier.paosPress().testTag("btn_cancel_note")) {
                 Text(stringResource(R.string.notes_btn_cancel))
             }
         }
@@ -499,13 +518,13 @@ private fun DeleteNoteConfirmDialog(
             Button(
                 onClick = onConfirm,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                modifier = Modifier.testTag("btn_confirm_delete_note")
+                modifier = Modifier.paosPress().testTag("btn_confirm_delete_note")
             ) {
                 Text(stringResource(R.string.notes_btn_delete))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.testTag("btn_cancel_delete_note")) {
+            TextButton(onClick = onDismiss, modifier = Modifier.paosPress().testTag("btn_cancel_delete_note")) {
                 Text(stringResource(R.string.notes_btn_cancel))
             }
         }

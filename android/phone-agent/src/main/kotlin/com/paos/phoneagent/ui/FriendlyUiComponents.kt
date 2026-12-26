@@ -1,5 +1,9 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.PaosMotion
+import com.paos.locale.PaosDisclosureBody
+import com.paos.locale.paosPress
+import com.paos.locale.paosDisclosure
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -56,6 +59,7 @@ fun CollapsibleSectionCard(
         Column(modifier = Modifier.fillMaxWidth()) {
             val headerMod = Modifier
                 .fillMaxWidth()
+                .paosPress()
                 .clickable { expanded = !expanded }
                 .padding(horizontal = 16.dp, vertical = 16.dp)
                 .let { if (headerTestTag != null) it.testTag(headerTestTag) else it }
@@ -73,7 +77,7 @@ fun CollapsibleSectionCard(
                     if (icon != null) {
                         Surface(
                             shape = MaterialTheme.shapes.small,
-                            color = if (expanded) MaterialTheme.colorScheme.primaryContainer else paosSubtleContainerColor()
+                            color = PaosMotion.color(if (expanded) MaterialTheme.colorScheme.primaryContainer else paosSubtleContainerColor()).value
                         ) {
                             Icon(
                                 imageVector = icon,
@@ -103,7 +107,8 @@ fun CollapsibleSectionCard(
                     }
                 }
                 Icon(
-                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    imageVector = Icons.Default.ExpandMore,
+                    modifier = Modifier.paosDisclosure(expanded),
                     contentDescription = stringResource(
                         if (expanded) R.string.cd_collapse_section else R.string.cd_expand_section
                     ),
@@ -111,7 +116,7 @@ fun CollapsibleSectionCard(
                 )
             }
 
-            if (expanded) {
+            PaosDisclosureBody(expanded) {
                 HorizontalDivider()
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),

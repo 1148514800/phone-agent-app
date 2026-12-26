@@ -36,7 +36,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +48,8 @@ import com.paos.camera.model.CameraDeviceReport
 import com.paos.camera.model.CameraUnitReport
 import com.paos.camera.scanner.CameraCapabilityEvaluator
 import com.paos.camera.scanner.CameraReportExporter
+import com.paos.locale.paosChange
+import com.paos.locale.paosPress
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,7 +78,7 @@ fun CameraDiagnosticsScreen(
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.testTag("btn_diag_back")
+                        modifier = Modifier.paosPress().testTag("btn_diag_back")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -88,7 +89,7 @@ fun CameraDiagnosticsScreen(
                 actions = {
                     IconButton(
                         onClick = onRescan,
-                        modifier = Modifier.testTag("btn_diag_rescan")
+                        modifier = Modifier.paosPress().testTag("btn_diag_rescan")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -97,7 +98,7 @@ fun CameraDiagnosticsScreen(
                     }
                     IconButton(
                         onClick = onOpenLanguagePicker,
-                        modifier = Modifier.testTag("btn_diag_language")
+                        modifier = Modifier.paosPress().testTag("btn_diag_language")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Language,
@@ -227,7 +228,7 @@ fun CameraDiagnosticsScreen(
                                     report.defaultCameraId ?: "-"
                                 ),
                                 style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.testTag("text_diag_camera_count")
+                                modifier = Modifier.paosChange(report.generatedAtIso).testTag("text_diag_camera_count")
                             )
                             if (report.scanErrors.isNotEmpty()) {
                                 report.scanErrors.forEach { err ->
@@ -258,6 +259,7 @@ fun CameraDiagnosticsScreen(
                                     },
                                     modifier = Modifier
                                         .weight(1f)
+                                        .paosPress()
                                         .testTag("btn_copy_report_json")
                                 ) {
                                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -284,6 +286,7 @@ fun CameraDiagnosticsScreen(
                                     },
                                     modifier = Modifier
                                         .weight(1f)
+                                        .paosPress()
                                         .testTag("btn_share_report_json")
                                 ) {
                                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))

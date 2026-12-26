@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
@@ -179,11 +180,18 @@ class GalleryAppInstrumentedTest {
             }
         }
 
-        override suspend fun loadThumbnail(photo: PhotoItem, maxEdgePx: Int): Bitmap =
-            Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(60, 120, 180)) }
+        val thumbnailLoads = AtomicInteger(0)
+        val previewLoads = AtomicInteger(0)
 
-        override suspend fun loadPreviewBitmap(photo: PhotoItem, maxEdgePx: Int): Bitmap =
-            Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(40, 100, 160)) }
+        override suspend fun loadThumbnail(photo: PhotoItem, maxEdgePx: Int): Bitmap {
+            thumbnailLoads.incrementAndGet()
+            return Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(60, 120, 180)) }
+        }
+
+        override suspend fun loadPreviewBitmap(photo: PhotoItem, maxEdgePx: Int): Bitmap {
+            previewLoads.incrementAndGet()
+            return Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(40, 100, 160)) }
+        }
 
         override suspend fun loadSemanticInputBitmap(photo: PhotoItem, targetSize: Int): Result<Bitmap> {
             val color = when {
@@ -439,6 +447,8 @@ class GalleryAppInstrumentedTest {
             assertEquals(1, uploadHits.get())
             assertEquals(1, controller.uiState.value.analyzedAccessibleCount)
 
+            composeRule.waitForIdle()
+            assertEquals("Analysis state changes must reuse the preview", 1, fakeRepo.previewLoads.get())
             composeRule.onNodeWithTag("btn_viewer_back").performClick()
             composeRule.onNodeWithTag("btn_toggle_search").performClick()
             composeRule.onNodeWithTag("text_search_coverage").assertIsDisplayed()
@@ -1476,6 +1486,39 @@ class GalleryAppInstrumentedTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun test22_reorderingMultiPhotoRowsKeepsTheirThumbnails() {
+        val first = samplePhoto("ms:801", "page1.jpg", "2026-12-20T09:00:00Z", "100|1|1000x800|1")
+        val second = samplePhoto("ms:802", "page2.jpg", "2026-12-20T09:01:00Z", "100|2|1000x800|1")
+        val photos = listOf(first, second)
+        val repo = FakePhotoSourceRepository(PhotoAccessLevel.FULL_ACCESS, photos)
+        val controller = app.installTestDependencies(
+            photoRepository = repo,
+            secretStorage = InMemoryGallerySecretStore(),
+            visionProvider = OpenAiGalleryVisionProvider(allowLoopbackHttp = true),
+            grantCheckerOverride = { _, _, _ -> true }
+        )
+        composeRule.activityRule.scenario.recreate()
+        composeRule.waitUntil(10_000L) {
+            composeRule.onAllNodesWithTag("photo_tile_ms:801").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        val before = repo.thumbnailLoads.get()
+        controller.openMultiPhotoSessionWithPhotos(photos)
+        composeRule.waitUntil(10_000L) {
+            composeRule.onAllNodesWithTag("btn_multi_back").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("#1 · page1.jpg").assertExists()
+        composeRule.waitForIdle()
+        assertEquals(before + photos.size, repo.thumbnailLoads.get())
+
+        composeRule.runOnIdle { controller.moveMultiPhotoItem(0, 1) }
+        composeRule.onNodeWithText("#1 · page2.jpg").assertExists()
+        composeRule.onNodeWithText("#2 · page1.jpg").assertExists()
+        composeRule.waitForIdle()
+        assertEquals("Reordering must not reload either photo", before + photos.size, repo.thumbnailLoads.get())
     }
 
     private fun startLoopbackJsonServer(bodyProvider: () -> String): Pair<ServerSocket, () -> Unit> {

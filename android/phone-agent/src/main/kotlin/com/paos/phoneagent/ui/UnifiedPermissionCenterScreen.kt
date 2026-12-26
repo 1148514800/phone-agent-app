@@ -1,5 +1,6 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.paosEnter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -207,6 +208,7 @@ fun UnifiedPermissionCenterScreen(
                         if (grantedEntries.isEmpty()) {
                             Text(
                                 stringResource(emptyLabel),
+                                modifier = Modifier.paosEnter(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -274,6 +276,7 @@ fun UnifiedPermissionCenterScreen(
                         if (egressGrants.isEmpty()) {
                             Text(
                                 stringResource(emptyLabel),
+                                modifier = Modifier.paosEnter(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -318,6 +321,7 @@ fun UnifiedPermissionCenterScreen(
                         if (foreground.isEmpty()) {
                             Text(
                                 stringResource(emptyLabel),
+                                modifier = Modifier.paosEnter(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -371,6 +375,7 @@ fun UnifiedPermissionCenterScreen(
                         if (enabledTasks.isEmpty()) {
                             Text(
                                 stringResource(R.string.perm_center_no_active_tasks),
+                                modifier = Modifier.paosEnter(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

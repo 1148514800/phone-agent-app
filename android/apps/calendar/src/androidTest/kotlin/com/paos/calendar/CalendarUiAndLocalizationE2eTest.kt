@@ -1,13 +1,19 @@
 package com.paos.calendar
 
 import android.content.res.Configuration
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -20,6 +26,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.LocalDate
 import java.util.Locale
 
 /**
@@ -40,6 +47,41 @@ class CalendarUiAndLocalizationE2eTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             AppLocaleManager.applyOption(AppLanguageOption.FOLLOW_SYSTEM)
         }
+    }
+
+    // An input event and the LazyColumn's updated semantics can land on different frames.
+    // Stop at the first published state, well before the 190 ms slide has finished.
+    private fun awaitGridState(target: SemanticsMatcher) {
+        repeat(5) {
+            composeRule.mainClock.advanceTimeByFrame()
+            if (composeRule.onAllNodes(target).fetchSemanticsNodes().isNotEmpty()) return
+        }
+        composeRule.onNode(target).assertExists()
+    }
+
+    @Test
+    fun rapidMonthChangesKeepOnlyTheCurrentGridInteractive() {
+        // The 15th is never a leading or trailing day of an adjacent month.
+        val current = LocalDate.now().withDayOfMonth(15)
+        val next = current.plusMonths(1)
+        composeRule.onNodeWithTag("cell_date_$current").assertExists()
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.onNodeWithTag("btn_next_month").performSemanticsAction(SemanticsActions.OnClick)
+            awaitGridState(hasTestTag("cell_date_$next"))
+            composeRule.onNodeWithTag("cell_date_$current").assertDoesNotExist()
+            composeRule.onNodeWithTag("cell_date_$next").performSemanticsAction(SemanticsActions.OnClick)
+            awaitGridState(hasTestTag("cell_date_$next") and isSelected())
+            composeRule.onNodeWithTag("cell_date_$next").assertIsSelected()
+            composeRule.onNodeWithTag("btn_prev_month").performSemanticsAction(SemanticsActions.OnClick)
+            awaitGridState(hasTestTag("cell_date_$current"))
+            composeRule.onNodeWithTag("cell_date_$next").assertDoesNotExist()
+            composeRule.onNodeWithTag("cell_date_$current").assertExists()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+        composeRule.onNodeWithTag("btn_calendar_today").performClick()
+        composeRule.onNodeWithTag("cell_date_${LocalDate.now()}").assertIsSelected()
     }
 
     @Test

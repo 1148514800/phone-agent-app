@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +48,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,6 +70,10 @@ import com.paos.gallery.model.MultiPhotoConfirmMode
 import com.paos.gallery.model.MultiPhotoItemState
 import com.paos.gallery.model.MultiPhotoItemStatus
 import com.paos.gallery.model.MultiPhotoSessionState
+import com.paos.locale.PaosSwap
+import com.paos.locale.paosChange
+import com.paos.locale.paosEnter
+import com.paos.locale.paosPress
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -94,7 +98,7 @@ fun MultiPhotoVisionScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("btn_multi_back")) {
+                    IconButton(onClick = onBack, modifier = Modifier.paosPress().testTag("btn_multi_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.viewer_back))
                     }
                 },
@@ -154,6 +158,7 @@ fun MultiPhotoVisionScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .paosChange(groupsText)
                         .testTag("card_multi_duplicate_warning")
                 ) {
                     Row(
@@ -172,19 +177,22 @@ fun MultiPhotoVisionScreen(
 
             // Ordered photo cards with Up / Down / Remove / Per-photo Re-analyze
             session.items.forEachIndexed { index, item ->
-                MultiPhotoItemRow(
-                    item = item,
-                    canMoveUp = !session.isRunning && index > 0,
-                    canMoveDown = !session.isRunning && index < session.items.lastIndex,
-                    canRemove = !session.isRunning && session.items.size > 1,
-                    canReanalyzeSingle = !session.isRunning && item.status == MultiPhotoItemStatus.COMPLETED,
-                    photoRepository = photoRepository,
-                    onMoveUp = { onMoveItem(index, index - 1) },
-                    onMoveDown = { onMoveItem(index, index + 1) },
-                    onRemove = { onRemoveItem(item.photo.stableRef) },
-                    onOpen = { onOpenPhotoByOpaqueId(item.opaquePhotoId) },
-                    onReanalyzeSingle = { onRequestConfirmUpload(MultiPhotoConfirmMode.REANALYZE_SINGLE, item.photo.stableRef) }
-                )
+                // Keep each thumbnail and its load effect with the photo across reordering.
+                key(item.photo.stableRef) {
+                    MultiPhotoItemRow(
+                        item = item,
+                        canMoveUp = !session.isRunning && index > 0,
+                        canMoveDown = !session.isRunning && index < session.items.lastIndex,
+                        canRemove = !session.isRunning && session.items.size > 1,
+                        canReanalyzeSingle = !session.isRunning && item.status == MultiPhotoItemStatus.COMPLETED,
+                        photoRepository = photoRepository,
+                        onMoveUp = { onMoveItem(index, index - 1) },
+                        onMoveDown = { onMoveItem(index, index + 1) },
+                        onRemove = { onRemoveItem(item.photo.stableRef) },
+                        onOpen = { onOpenPhotoByOpaqueId(item.opaquePhotoId) },
+                        onReanalyzeSingle = { onRequestConfirmUpload(MultiPhotoConfirmMode.REANALYZE_SINGLE, item.photo.stableRef) }
+                    )
+                }
             }
 
             // Goal picker
@@ -200,6 +208,7 @@ fun MultiPhotoVisionScreen(
                 GalleryVisionGoal.entries.forEach { goal ->
                     FilterChip(
                         selected = session.goal == goal,
+                        modifier = Modifier.paosPress(!session.isRunning),
                         enabled = !session.isRunning,
                         onClick = { onGoalChange(goal) },
                         label = { Text(goalLabelRes(goal)) }
@@ -220,7 +229,10 @@ fun MultiPhotoVisionScreen(
 
             // Progress bar & Cancel
             if (session.isRunning) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.paosEnter(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -238,7 +250,7 @@ fun MultiPhotoVisionScreen(
                         )
                         OutlinedButton(
                             onClick = onCancelRun,
-                            modifier = Modifier.testTag("btn_multi_cancel")
+                            modifier = Modifier.paosPress().testTag("btn_multi_cancel")
                         ) {
                             Text(stringResource(R.string.viewer_cancel_analysis))
                         }
@@ -255,6 +267,7 @@ fun MultiPhotoVisionScreen(
                             onClick = { onRequestConfirmUpload(MultiPhotoConfirmMode.RETRY_FAILED_ONLY, null) },
                             modifier = Modifier
                                 .weight(1f)
+                                .paosPress()
                                 .testTag("btn_multi_retry_failed")
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null)
@@ -266,6 +279,7 @@ fun MultiPhotoVisionScreen(
                             onClick = { onRequestConfirmUpload(MultiPhotoConfirmMode.FULL_RUN, null) },
                             modifier = Modifier
                                 .weight(1f)
+                                .paosPress()
                                 .testTag("btn_multi_analyze")
                         ) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null)
@@ -280,7 +294,7 @@ fun MultiPhotoVisionScreen(
             session.errorMessage?.let { err ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().paosEnter()
                 ) {
                     Text(
                         text = err,
@@ -297,6 +311,7 @@ fun MultiPhotoVisionScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .paosEnter()
                         .testTag("card_multi_result")
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -372,6 +387,7 @@ fun MultiPhotoVisionScreen(
                                     if (f.sourcePhotoIndex != null && f.sourceOpaqueId != null) {
                                         AssistChip(
                                             onClick = { onOpenPhotoByOpaqueId(f.sourceOpaqueId) },
+                                            modifier = Modifier.paosPress(),
                                             label = { Text(stringResource(R.string.multi_vision_source_chip, f.sourcePhotoIndex)) }
                                         )
                                     }
@@ -407,6 +423,7 @@ fun MultiPhotoVisionScreen(
                                 onClick = onReturnToPhoneAgent,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .paosPress()
                                     .testTag("btn_multi_return_agent")
                             ) {
                                 Text(stringResource(R.string.handoff_btn_return))
@@ -483,7 +500,7 @@ fun MultiPhotoVisionScreen(
                                 MultiPhotoConfirmMode.FULL_RUN -> onConfirmRun(false, null)
                             }
                         },
-                        modifier = Modifier.testTag("btn_multi_confirm_upload")
+                        modifier = Modifier.paosPress().testTag("btn_multi_confirm_upload")
                     ) {
                         Text(stringResource(R.string.confirm_upload_btn_confirm))
                     }
@@ -512,7 +529,7 @@ private fun MultiPhotoItemRow(
     onOpen: () -> Unit,
     onReanalyzeSingle: () -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = Modifier.fillMaxWidth().paosChange(item.pageOrder)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -523,6 +540,7 @@ private fun MultiPhotoItemRow(
             Box(
                 modifier = Modifier
                     .size(56.dp)
+                    .paosPress()
                     .clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .clickable(onClick = onOpen),
@@ -552,22 +570,24 @@ private fun MultiPhotoItemRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val statusLabel = when (item.status) {
-                    MultiPhotoItemStatus.PENDING -> stringResource(R.string.multi_status_pending)
-                    MultiPhotoItemStatus.UPLOADING -> stringResource(R.string.multi_status_uploading)
-                    MultiPhotoItemStatus.COMPLETED -> stringResource(R.string.multi_status_completed, item.perPhotoVersion.coerceAtLeast(1))
-                    MultiPhotoItemStatus.FAILED -> stringResource(R.string.multi_status_failed)
-                    MultiPhotoItemStatus.STALE -> stringResource(R.string.multi_status_stale)
-                }
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (item.status == MultiPhotoItemStatus.FAILED) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                PaosSwap(item.status) { status ->
+                    val statusLabel = when (status) {
+                        MultiPhotoItemStatus.PENDING -> stringResource(R.string.multi_status_pending)
+                        MultiPhotoItemStatus.UPLOADING -> stringResource(R.string.multi_status_uploading)
+                        MultiPhotoItemStatus.COMPLETED -> stringResource(R.string.multi_status_completed, item.perPhotoVersion.coerceAtLeast(1))
+                        MultiPhotoItemStatus.FAILED -> stringResource(R.string.multi_status_failed)
+                        MultiPhotoItemStatus.STALE -> stringResource(R.string.multi_status_stale)
                     }
-                )
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (status == MultiPhotoItemStatus.FAILED) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
                 item.errorMessage?.let { err ->
                     Text(
                         text = err,
@@ -580,17 +600,17 @@ private fun MultiPhotoItemRow(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (canReanalyzeSingle) {
-                    IconButton(onClick = onReanalyzeSingle) {
+                    IconButton(onClick = onReanalyzeSingle, modifier = Modifier.paosPress()) {
                         Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.viewer_reanalyze))
                     }
                 }
-                IconButton(enabled = canMoveUp, onClick = onMoveUp) {
+                IconButton(enabled = canMoveUp, onClick = onMoveUp, modifier = Modifier.paosPress(canMoveUp)) {
                     Icon(Icons.Default.ArrowUpward, contentDescription = null)
                 }
-                IconButton(enabled = canMoveDown, onClick = onMoveDown) {
+                IconButton(enabled = canMoveDown, onClick = onMoveDown, modifier = Modifier.paosPress(canMoveDown)) {
                     Icon(Icons.Default.ArrowDownward, contentDescription = null)
                 }
-                IconButton(enabled = canRemove, onClick = onRemove) {
+                IconButton(enabled = canRemove, onClick = onRemove, modifier = Modifier.paosPress(canRemove)) {
                     Icon(Icons.Default.Close, contentDescription = null)
                 }
             }

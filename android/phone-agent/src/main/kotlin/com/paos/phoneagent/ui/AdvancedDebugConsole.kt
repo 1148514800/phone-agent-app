@@ -1,5 +1,7 @@
 package com.paos.phoneagent.ui
 
+import com.paos.locale.paosChange
+import com.paos.locale.paosEnter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -156,7 +158,7 @@ fun AdvancedDebugConsoleScreen(
                 Tab(
                     selected = subTab == 1,
                     onClick = { subTab = 1 },
-                    text = { Text(stringResource(R.string.diag_tab_history, history.size)) }
+                    text = { Text(stringResource(R.string.diag_tab_history, history.size), Modifier.paosChange(history.size)) }
                 )
             }
 
@@ -549,9 +551,9 @@ private fun ManualToolInvocationScreen(
             if (outcome != null) {
                 val isErr = !outcome.isSuccess
                 Card(
-                    modifier = Modifier.fillMaxWidth().testTag("card_tool_result"),
+                    modifier = Modifier.fillMaxWidth().paosEnter().testTag("card_tool_result"),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isErr) Color(0xFFFEF2F2) else Color(0xFFF0FDF4)
+                        containerColor = if (isErr) paosDangerContainerColor() else paosSuccessContainerColor()
                     )
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -571,7 +573,7 @@ private fun ManualToolInvocationScreen(
                             },
                             fontWeight = FontWeight.Bold,
                             color = if (isErr) Color(0xFF991B1B) else Color(0xFF166534),
-                            modifier = Modifier.testTag("txt_tool_result_header")
+                            modifier = Modifier.paosChange(isErr).testTag("txt_tool_result_header")
                         )
                         Spacer(Modifier.height(8.dp))
                         val displayBody = remember(outcome) {

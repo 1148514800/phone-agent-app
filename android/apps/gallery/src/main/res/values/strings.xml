@@ -163,6 +163,7 @@
     <string name="organize_btn_scan">Start Scan</string>
     <string name="organize_btn_rebuild">Rescan All</string>
     <string name="organize_btn_clear">Clear Results</string>
+    <string name="organize_error">The local scan could not finish. Check photo access and try again.</string>
     <string name="organize_progress">State: %1$s (%2$s) · %3$d / %4$d</string>
     <string name="organize_empty_similar">No similar photo groups detected yet. Tap Start Scan.</string>
     <string name="organize_empty_cleanup">No duplicate photo groups detected yet. Tap Start Scan.</string>
