@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Installs or upgrades the 4 official PAOS APKs in the required dependency order:
+# Installs or upgrades the five core PAOS APKs in the required dependency order:
 #   1. PAOS Phone Agent (com.paos.phoneagent) — defines AAP signature permission & Gateway host
 #   2. PAOS Notes       (com.paos.notes)
 #   3. PAOS Todo        (com.paos.todo)
 #   4. PAOS Calendar    (com.paos.calendar)
+#   5. PAOS Alarm       (com.paos.alarm)
 #
 # Upgrade safety:
 # - Uses `adb install -r` (in-place upgrade) and NEVER uninstalls or clears user data.
@@ -59,8 +60,9 @@ PHONE_AGENT_APK="$PAOS_PROJECT_ROOT/android/phone-agent/build/outputs/apk/debug/
 NOTES_APK="$PAOS_PROJECT_ROOT/android/apps/notes/build/outputs/apk/debug/notes-debug.apk"
 TODO_APK="$PAOS_PROJECT_ROOT/android/apps/todo/build/outputs/apk/debug/todo-debug.apk"
 CALENDAR_APK="$PAOS_PROJECT_ROOT/android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk"
+ALARM_APK="$PAOS_PROJECT_ROOT/android/apps/alarm/build/outputs/apk/debug/alarm-debug.apk"
 
-for apk in "$PHONE_AGENT_APK" "$NOTES_APK" "$TODO_APK" "$CALENDAR_APK"; do
+for apk in "$PHONE_AGENT_APK" "$NOTES_APK" "$TODO_APK" "$CALENDAR_APK" "$ALARM_APK"; do
   if [ ! -f "$apk" ]; then
     echo "ERROR: Missing APK: $apk (run ./scripts/build.sh or pass --build)" >&2
     exit 1
@@ -109,11 +111,11 @@ install_one() {
   fi
 }
 
-echo "=== Installing / Upgrading PAOS v0.5.0 Suite on $SERIAL ==="
-echo "Order: Phone Agent -> Notes -> Todo -> Calendar (in-place adb install -r, preserves user data)"
+echo "=== Installing / Upgrading PAOS v0.5.3 Suite on $SERIAL ==="
+echo "Order: Phone Agent -> Notes -> Todo -> Calendar -> Alarm (in-place adb install -r, preserves user data)"
 echo ""
 echo "=== Pre-install Versions ==="
-for pkg in com.paos.phoneagent com.paos.notes com.paos.todo com.paos.calendar; do
+for pkg in com.paos.phoneagent com.paos.notes com.paos.todo com.paos.calendar com.paos.alarm; do
   VER="$(adb -s "$SERIAL" shell dumpsys package "$pkg" 2>/dev/null | awk '/versionName=/{print $1; exit}')"
   CODE="$(adb -s "$SERIAL" shell dumpsys package "$pkg" 2>/dev/null | awk '/versionCode=/{print $1; exit}')"
   if [ -n "$VER" ]; then
@@ -128,10 +130,11 @@ install_one "PAOS Phone Agent" "$PHONE_AGENT_APK"
 install_one "PAOS Notes" "$NOTES_APK"
 install_one "PAOS Todo" "$TODO_APK"
 install_one "PAOS Calendar" "$CALENDAR_APK"
+install_one "PAOS Alarm" "$ALARM_APK"
 
 echo ""
 echo "=== Installed PAOS Packages ==="
-for pkg in com.paos.phoneagent com.paos.notes com.paos.todo com.paos.calendar; do
+for pkg in com.paos.phoneagent com.paos.notes com.paos.todo com.paos.calendar com.paos.alarm; do
   VER="$(adb -s "$SERIAL" shell dumpsys package "$pkg" | awk '/versionName=/{print $1; exit}')"
   CODE="$(adb -s "$SERIAL" shell dumpsys package "$pkg" | awk '/versionCode=/{print $1; exit}')"
   printf '  [OK] %-22s %s (%s)\n' "$pkg" "${VER:-unknown}" "${CODE:-unknown}"

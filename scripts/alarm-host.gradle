@@ -1,0 +1,26 @@
+// Optional host tests only. No runtime dependencies in the application.
+allprojects { p ->
+    if (p.path == ':android:apps:alarm') {
+        p.plugins.withId('com.android.application') {
+            p.android.testOptions.unitTests.includeAndroidResources = true
+            p.android.sourceSets.test.java.srcDir(p.rootProject.file("scripts/alarm-host"))
+            p.android.sourceSets.test.java.srcDir(p.file('src/androidTest/kotlin/com/paos/alarm/ui'))
+            p.android.sourceSets.test.resources.srcDir(p.rootProject.file('scripts/alarm-host/resources'))
+            p.dependencies.add('testImplementation', 'androidx.compose.ui:ui-test-junit4:1.7.5')
+            p.dependencies.add('testImplementation', 'androidx.test.ext:junit:1.2.1')
+            p.dependencies.add('testImplementation', 'androidx.test:runner:1.6.2')
+            p.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.14.1')
+            p.tasks.withType(Test).configureEach {
+                if (System.getenv('PAOS_ROBOLECTRIC_HOME')) {
+                    systemProperty 'user.home', System.getenv('PAOS_ROBOLECTRIC_HOME')
+                }
+                systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+                // Each class gets an independent Compose frame clock and Android main looper.
+                maxHeapSize = '1024m'
+                systemProperty 'alarm.screens', p.rootProject.file('docs/images/alarm').absolutePath
+                forkEvery = 1
+                testLogging.showStandardStreams = true
+            }
+        }
+    }
+}

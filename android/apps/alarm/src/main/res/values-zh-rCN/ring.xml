@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ring_channel">闹钟响铃</string>
+    <string name="ring_title">闹钟 · %1$s</string>
+    <string name="ring_dismiss">关闭</string>
+    <string name="ring_snooze">贪睡 %1$d 分钟</string>
+    <string name="ring_default_tone">系统默认闹铃</string>
+    <string name="ring_beep">离线提示音</string>
+    <string name="ring_tone_unavailable">原铃声不可用 · 离线提示音</string>
+</resources>

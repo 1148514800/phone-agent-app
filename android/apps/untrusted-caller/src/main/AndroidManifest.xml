@@ -5,6 +5,7 @@
     <uses-permission android:name="com.paos.permission.BIND_AGENT_APP" />
 
     <queries>
+        <package android:name="com.paos.alarm" />
         <package android:name="com.paos.notes" />
         <package android:name="com.paos.todo" />
         <package android:name="com.paos.calendar" />

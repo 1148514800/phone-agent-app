@@ -89,6 +89,9 @@ run_instrument() {
   local expected_count="$1" test="$2"
   shift 2
   local runner="${test%.*}.test/androidx.test.runner.AndroidJUnitRunner"
+  if [[ "$test" == com.paos.alarm.* ]]; then
+    runner="com.paos.alarm.test/androidx.test.runner.AndroidJUnitRunner"
+  fi
   echo "[RUN +${SECONDS}s] $test"
 
   local out rc
@@ -137,6 +140,7 @@ echo "=== [Step 0] Building All Required Debug, Instrumentation Test APKs & Desk
   :android:apps:calendar:assembleDebug :android:apps:calendar:assembleDebugAndroidTest \
   :android:apps:camera:assembleDebug :android:apps:camera:assembleDebugAndroidTest \
   :android:apps:gallery:assembleDebug :android:apps:gallery:assembleDebugAndroidTest \
+  :android:apps:alarm:assembleDebug :android:apps:alarm:assembleDebugAndroidTest \
   :android:apps:untrusted-caller:assembleDebug :android:apps:untrusted-caller:assembleDebugAndroidTest \
   :android:apps:test-fixtures:assembleDebug :android:apps:test-fixtures:assembleDebugAndroidTest \
   :desktop-cli:installDist \
@@ -153,7 +157,9 @@ CALENDAR_TEST_APK="android/apps/calendar/build/outputs/apk/androidTest/debug/cal
 CAMERA_APK="android/apps/camera/build/outputs/apk/debug/camera-debug.apk"
 CAMERA_TEST_APK="android/apps/camera/build/outputs/apk/androidTest/debug/camera-debug-androidTest.apk"
 GALLERY_APK="android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk"
+ALARM_APK="android/apps/alarm/build/outputs/apk/debug/alarm-debug.apk"
 GALLERY_TEST_APK="android/apps/gallery/build/outputs/apk/androidTest/debug/gallery-debug-androidTest.apk"
+ALARM_TEST_APK="android/apps/alarm/build/outputs/apk/androidTest/debug/alarm-debug-androidTest.apk"
 UNTRUSTED_APK="android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk"
 UNTRUSTED_TEST_APK="android/apps/untrusted-caller/build/outputs/apk/androidTest/debug/untrusted-caller-debug-androidTest.apk"
 FIXTURES_APK="android/apps/test-fixtures/build/outputs/apk/debug/test-fixtures-debug.apk"
@@ -169,6 +175,14 @@ if grep -qE "android\.permission\.INTERNET|READ_CALENDAR|WRITE_CALENDAR" <<< "$C
   exit 1
 fi
 echo "[PASS] Calendar APK requests zero INTERNET and zero system calendar permissions."
+
+ALARM_PERMS="$("$AAPT2_BIN" dump permissions "$ALARM_APK")"
+if grep -Eq 'permission\.(INTERNET|CAMERA|RECORD_AUDIO|QUERY_ALL_PACKAGES|READ_MEDIA|ACCESS_FINE_LOCATION|MANAGE_EXTERNAL_STORAGE)' <<< "$ALARM_PERMS"; then
+  echo "ERROR: Unexpected permission in Alarm APK" >&2
+  exit 1
+fi
+grep -q 'USE_EXACT_ALARM' <<< "$ALARM_PERMS"
+grep -q 'SCHEDULE_EXACT_ALARM' <<< "$ALARM_PERMS"
 
 AGENT_PERMS="$("$AAPT2_BIN" dump permissions "$PHONE_AGENT_APK" 2>&1 || true)"
 if grep -qE "SCHEDULE_EXACT_ALARM|USE_EXACT_ALARM|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" <<< "$AGENT_PERMS"; then
@@ -360,7 +374,9 @@ echo "=== [Criterion G] Differently Signed Untrusted Caller Blocked & Decoy Serv
 adb -s "$SERIAL" install -r "$UNTRUSTED_APK"
 adb -s "$SERIAL" install -r "$UNTRUSTED_TEST_APK"
 
-run_instrument 3 com.paos.untrusted.caller.UntrustedCallerSecurityTest
+for service in Notes Todo Calendar; do
+  run_instrument 1 "com.paos.untrusted.caller.UntrustedCallerSecurityTest#differentlySignedCallerCannotBindTo${service}Service"
+done
 run_instrument 1 com.paos.phoneagent.PhoneAgentLifecycleE2eTest#untrustedDecoyServiceIsRejectedDuringDiscovery
 
 safe_uninstall "$SERIAL" com.paos.untrusted.caller
@@ -889,10 +905,38 @@ adb -s "$SERIAL" install -r "$GALLERY_TEST_APK"
 run_instrument 21 com.paos.gallery.GalleryAppInstrumentedTest
 run_instrument 3 com.paos.phoneagent.GalleryHandoffE2eTest
 run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByGalleryAgentService
+echo "=== Alarm 0.1 offline UI, real delivery and trusted Binder calls ==="
+"$SCRIPT_DIR/emulator.sh" verify-serial "$SERIAL"
+adb -s "$SERIAL" install -r "$ALARM_APK"
+adb -s "$SERIAL" install -r "$ALARM_TEST_APK"
+adb -s "$SERIAL" install -r "$UNTRUSTED_APK"
+adb -s "$SERIAL" install -r "$UNTRUSTED_TEST_APK"
+if [ "$(adb -s "$SERIAL" shell getprop ro.build.version.sdk | tr -d '\r')" -ge 33 ]; then
+  adb -s "$SERIAL" shell pm grant com.paos.alarm android.permission.POST_NOTIFICATIONS
+fi
+run_instrument 5 com.paos.alarm.ui.AlarmUiTest
+run_instrument 2 com.paos.alarm.ring.RingNotificationTest
+run_instrument 1 com.paos.alarm.ring.AlarmDeliveryTest -e paosAlarmDelivery true
+run_instrument 1 com.paos.untrusted.caller.UntrustedCallerSecurityTest#differentlySignedCallerCannotBindToAlarmService
+run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByAlarmAgentService
 safe_uninstall "$SERIAL" com.paos.test.fixtures
 safe_uninstall "$SERIAL" com.paos.test.fixtures.test
 
 echo ""
+# Android force-stops the target after instrumentation. Make it available before Binder checks.
+adb -s "$SERIAL" shell am start -W -n com.paos.alarm/.ui.MainActivity
+run_instrument 2 com.paos.phoneagent.AlarmBinderE2eTest -e alarmExpected SCHEDULED
+if [ "$(adb -s "$SERIAL" shell getprop ro.build.version.sdk | tr -d '\r')" -ge 33 ]; then
+  "$SCRIPT_DIR/emulator.sh" verify-serial "$SERIAL"
+  adb -s "$SERIAL" shell pm revoke com.paos.alarm android.permission.POST_NOTIFICATIONS
+  adb -s "$SERIAL" shell am start -W -n com.paos.alarm/.ui.MainActivity
+  denial_rc=0
+  run_instrument 1 com.paos.phoneagent.AlarmBinderE2eTest#discoveryApprovalReplayAndCrud -e alarmExpected NOTIFICATIONS_DISABLED || denial_rc=$?
+  "$SCRIPT_DIR/emulator.sh" verify-serial "$SERIAL"
+  adb -s "$SERIAL" shell pm grant com.paos.alarm android.permission.POST_NOTIFICATIONS
+  if [ "$denial_rc" -ne 0 ]; then exit "$denial_rc"; fi
+fi
+
 echo "=== [Privacy Check] Verify Private Note/Todo/Calendar/Chat/Proactive/Memory Bodies & API Keys Never Logged to Logcat ==="
 LOGCAT_DUMP="$(adb -s "$SERIAL" logcat -d)"
 secrets=(

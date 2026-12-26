@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ring_channel">Alarm ringing</string>
+    <string name="ring_title">Alarm · %1$s</string>
+    <string name="ring_dismiss">Dismiss</string>
+    <string name="ring_snooze">Snooze %1$d min</string>
+    <string name="ring_default_tone">System alarm</string>
+    <string name="ring_beep">Offline beep</string>
+    <string name="ring_tone_unavailable">Unavailable · Offline beep</string>
+</resources>

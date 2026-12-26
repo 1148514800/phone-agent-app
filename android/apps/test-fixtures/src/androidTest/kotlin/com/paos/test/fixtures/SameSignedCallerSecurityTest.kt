@@ -37,6 +37,9 @@ class SameSignedCallerSecurityTest {
     @Test
     fun sameSignedNonGatewayAppIsRejectedByGalleryAgentService() = reject("gallery", "Gallery", "prepare_vision")
 
+    @Test
+    fun sameSignedNonGatewayAppIsRejectedByAlarmAgentService() = reject("alarm", "Alarm", "create")
+
     private fun reject(app: String, service: String, action: String) = runBlocking {
         val context: Context = ApplicationProvider.getApplicationContext()
         val transport = BinderAapTransport(

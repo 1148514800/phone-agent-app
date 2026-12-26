@@ -1,0 +1,71 @@
+package com.paos.alarm.ring
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.text.format.DateFormat
+import androidx.core.app.NotificationCompat
+import com.paos.alarm.R
+import com.paos.alarm.data.RingEvent
+import com.paos.alarm.ui.RingActivity
+import java.util.Date
+
+object RingNotifications {
+    const val CHANNEL = "alarm_ringing"
+    internal const val ID = 1701
+    internal const val DISMISS = "DISMISS"
+    internal const val SNOOZE = "SNOOZE"
+
+    fun ensureChannel(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL, context.getString(R.string.ring_channel), NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                // Only the bounded ringing session owns audio and vibration, never the channel.
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
+        )
+    }
+
+    internal fun build(context: Context, event: RingEvent, fullScreen: Boolean): Notification {
+        val display = PendingIntent.getActivity(
+            context, 0, Intent(context, RingActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        // No label, alarm ID or ringtone on the lock screen, wearable or exported notification text.
+        val time = DateFormat.getTimeFormat(context).format(Date(event.triggerAt))
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_alarm)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentTitle(context.getString(R.string.ring_title, time))
+            .setContentIntent(display)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setLocalOnly(true)
+            .setShowWhen(false)
+            .setOngoing(true)
+            .addAction(0, context.getString(R.string.ring_dismiss), action(context, DISMISS, event.token))
+            .addAction(
+                0, context.getString(R.string.ring_snooze, event.snoozeMinutes),
+                action(context, SNOOZE, event.token)
+            )
+        if (fullScreen) notification.setFullScreenIntent(display, true)
+        return notification.build()
+    }
+
+    // Extras do not participate in PendingIntent identity. Never retarget an old action to a new alarm.
+    private fun action(context: Context, action: String, token: String): PendingIntent {
+        val target = Intent(context, RingService::class.java).setAction(action)
+            .setData(Uri.Builder().scheme("paos-alarm").authority("ring").appendPath(token).build())
+        return PendingIntent.getService(context, 0, target, PendingIntent.FLAG_IMMUTABLE)
+    }
+}

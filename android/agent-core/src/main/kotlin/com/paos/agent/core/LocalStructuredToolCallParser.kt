@@ -30,6 +30,7 @@ sealed class ParsedLocalModelOutput {
  */
 object LocalStructuredToolCallParser {
     private val json = Json { ignoreUnknownKeys = false; isLenient = false }
+    private val domainWord = Regex("[a-z0-9_-]+")
 
     /**
      * Narrows candidate tools offered in the compact on-device prompt appendix based on the
@@ -60,11 +61,20 @@ object LocalStructuredToolCallParser {
         }
         if (authorizedTools.size <= 2) return authorizedTools
 
+        // A known domain must not hide another explicitly named app in a mixed request.
+        // Use whole namespace words and localized schema titles, never free-form descriptions.
+        val words = domainWord.findAll(lower).map { it.value }.toHashSet()
+        fun mentioned(name: String): Boolean = name.length in 3..64 && (name in words || "${name}s" in words)
         val filtered = authorizedTools.filter { tool ->
             val n = tool.name.lowercase()
             (wantNotes && n.contains("note")) ||
                 (wantTodo && n.contains("todo")) ||
-                (wantCalendar && (n.contains("calendar") || n.contains("event")))
+                (wantCalendar && (n.contains("calendar") || n.contains("event"))) ||
+                mentioned(n.substringBefore("__", "")) ||
+                (tool.parametersSchema["title"] as? JsonPrimitive)?.content?.split('/')?.any {
+                    val label = it.trim().lowercase()
+                    mentioned(label) || (label.length in 2..32 && label.all { ch -> ch in '一'..'鿿' } && label in lower)
+                } == true
         }
         return if (filtered.isNotEmpty()) filtered else authorizedTools
     }
