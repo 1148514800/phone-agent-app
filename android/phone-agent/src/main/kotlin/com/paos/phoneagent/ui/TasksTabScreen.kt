@@ -106,7 +106,8 @@ fun TasksTabScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tasks by engine.tasks.collectAsState(initial = emptyList())
-    val recentRuns by engine.observeRecentRuns(limit = 50).collectAsState(initial = emptyList())
+    val recentRuns by remember(engine) { engine.observeRecentRuns(limit = 50) }
+        .collectAsState(initial = emptyList())
     val globalPaused by engine.globalPaused.collectAsState()
     val activeRun by engine.activeRun.collectAsState()
     val lastError by engine.lastError.collectAsState()
@@ -1227,7 +1228,8 @@ private fun TaskRunHistoryDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val runs by engine.observeRunsForTask(task.taskId).collectAsState(initial = emptyList())
+    val runs by remember(engine, task.taskId) { engine.observeRunsForTask(task.taskId) }
+        .collectAsState(initial = emptyList())
     val listState = rememberLazyListState()
 
     LaunchedEffect(runs, highlightedOccurrenceId) {

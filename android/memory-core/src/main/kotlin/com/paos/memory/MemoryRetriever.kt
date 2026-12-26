@@ -49,15 +49,25 @@ class DeterministicLocalMemoryRetriever : MemoryRetriever {
         val queryTokens = tokenize(cleanQuery)
         if (queryTokens.strongTokens.isEmpty() && queryTokens.cjkChars.isEmpty()) return emptyList()
 
+        // Every query token is then a contiguous BMP Han substring. Its stop-character
+        // rule depends only on the token itself, so any occurrence belongs to the
+        // candidate's token set. Exclude surrogate pairs and bound repeated scans.
+        val directHan = cleanQuery.length <= 8 && cleanQuery.none { it.isSurrogate() } &&
+            HAN_RUN_REGEX.matches(cleanQuery)
         val queryLower = cleanQuery.lowercase()
         val scored = ArrayList<RetrievedMemory>(boundedLimit)
         for (entry in candidates) {
             if (!entry.isActiveAt(nowEpochMs)) continue
             if (categoryFilter != null && entry.category != categoryFilter) continue
 
-            val subjectTokens = tokenize(entry.subject)
-            val tagTokens = if (entry.tags.isEmpty()) EMPTY_TOKENS else tokenize(entry.tags.joinToString(" "))
-            val contentTokens = tokenize(entry.content)
+            val subjectTokens = if (directHan) null else tokenize(entry.subject)
+            // A Han token cannot cross the space between two tags.
+            val tagTokens = when {
+                entry.tags.isEmpty() -> EMPTY_TOKENS
+                directHan -> null
+                else -> tokenize(entry.tags.joinToString(" "))
+            }
+            val contentTokens = if (directHan) null else tokenize(entry.content)
 
             var score = 0.0
             val matched = LinkedHashSet<String>()
@@ -79,15 +89,15 @@ class DeterministicLocalMemoryRetriever : MemoryRetriever {
             // Strong tokens: English words (>=2 chars) + Chinese bigrams/phrases (>=2 Han chars)
             for (tok in queryTokens.strongTokens) {
                 var tokenHit = false
-                if (tok in subjectTokens.strongTokens) {
+                if (subjectTokens?.strongTokens?.contains(tok) ?: entry.subject.contains(tok)) {
                     score += 3.5
                     tokenHit = true
                 }
-                if (tok in tagTokens.strongTokens) {
+                if (tagTokens?.strongTokens?.contains(tok) ?: entry.tags.any { tok in it }) {
                     score += 3.0
                     tokenHit = true
                 }
-                if (tok in contentTokens.strongTokens) {
+                if (contentTokens?.strongTokens?.contains(tok) ?: entry.content.contains(tok)) {
                     score += 2.0
                     tokenHit = true
                 }
@@ -97,18 +107,14 @@ class DeterministicLocalMemoryRetriever : MemoryRetriever {
             // Soft Chinese single-character overlap (lower weight; requires >= 2 distinct hits or a strong hit)
             var cjkCharHits = 0
             for (ch in queryTokens.cjkChars) {
-                val hitSubject = ch in subjectTokens.cjkChars
-                val hitTag = ch in tagTokens.cjkChars
-                val hitContent = ch in contentTokens.cjkChars
-                if (hitSubject || hitTag || hitContent) {
-                    cjkCharHits += 1
-                    score += when {
-                        hitSubject -> 0.55
-                        hitTag -> 0.45
-                        else -> 0.30
-                    }
-                    matched.add(ch)
+                score += when {
+                    subjectTokens?.cjkChars?.contains(ch) ?: entry.subject.contains(ch[0]) -> 0.55
+                    tagTokens?.cjkChars?.contains(ch) ?: entry.tags.any { ch[0] in it } -> 0.45
+                    contentTokens?.cjkChars?.contains(ch) ?: entry.content.contains(ch[0]) -> 0.30
+                    else -> continue
                 }
+                cjkCharHits += 1
+                matched.add(ch)
             }
 
             // Require genuine relevance: at least one strong/phrase match OR >= 2 meaningful CJK character hits

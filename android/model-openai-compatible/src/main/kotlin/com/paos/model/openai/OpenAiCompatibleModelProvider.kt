@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -415,58 +416,69 @@ class OpenAiCompatibleModelProvider(
         }
     }
 
-    internal fun buildChatCompletionsPayload(request: ModelRequest, stream: Boolean = false): String {
-        val messagesArr = JsonArray(request.messages.map { msg ->
-            buildJsonObject {
-                put("role", msg.role.name.lowercase())
-                if (msg.content != null) {
-                    put("content", msg.content)
-                } else if (msg.toolCalls.isNotEmpty()) {
-                    put("content", JsonNull)
-                } else {
-                    put("content", "")
-                }
-                if (msg.role == ChatRole.ASSISTANT && msg.toolCalls.isNotEmpty()) {
-                    put("tool_calls", JsonArray(msg.toolCalls.map { tc ->
-                        buildJsonObject {
-                            put("id", tc.id)
-                            put("type", "function")
-                            put("function", buildJsonObject {
-                                put("name", tc.name)
-                                put("arguments", tc.argumentsJson)
-                            })
-                        }
-                    }))
-                }
-                if (msg.role == ChatRole.TOOL) {
-                    msg.toolCallId?.let { put("tool_call_id", it) }
-                    msg.toolName?.let { put("name", it) }
-                }
-            }
-        })
+    // Generated serializers write fixed fields directly, avoiding a second object tree
+    // for each dispatch. The JSON configuration includes defaults and omits Kotlin nulls.
+    // An explicit JsonNull below preserves content:null on assistant tool calls.
+    @Serializable
+    private class ChatPayload(
+        val model: String,
+        val messages: List<Message>,
+        @SerialName("max_tokens") val maxTokens: Int,
+        val stream: Boolean?,
+        val tools: List<Tool>?,
+        @SerialName("tool_choice") val toolChoice: String?
+    )
 
-        val root = buildJsonObject {
-            put("model", modelId)
-            put("messages", messagesArr)
-            put("max_tokens", request.maxOutputTokens.coerceAtMost(config.maxOutputTokens).coerceAtLeast(1))
-            if (stream) {
-                put("stream", true)
-            }
-            if (request.tools.isNotEmpty()) {
-                put("tools", JsonArray(request.tools.map { tool ->
-                    buildJsonObject {
-                        put("type", "function")
-                        put("function", buildJsonObject {
-                            put("name", tool.name)
-                            put("description", tool.description)
-                            put("parameters", tool.parametersSchema)
-                        })
-                    }
-                }))
-                put("tool_choice", "auto")
-            }
+    @Serializable
+    private class Message(
+        val role: String,
+        val content: JsonPrimitive,
+        @SerialName("tool_calls") val toolCalls: List<Call>?,
+        @SerialName("tool_call_id") val toolCallId: String?,
+        val name: String?
+    )
+
+    @Serializable
+    private class Call(val id: String, val type: String = "function", val function: CallArguments)
+
+    @Serializable
+    private class CallArguments(val name: String, val arguments: String)
+
+    @Serializable
+    private class Tool(val type: String = "function", val function: ToolDefinition)
+
+    @Serializable
+    private class ToolDefinition(val name: String, val description: String, val parameters: JsonObject)
+
+    internal fun buildChatCompletionsPayload(request: ModelRequest, stream: Boolean = false): String {
+        val messages = request.messages.map { msg ->
+            val toolMessage = msg.role == ChatRole.TOOL
+            Message(
+                role = msg.role.name.lowercase(),
+                content = when {
+                    msg.content != null -> JsonPrimitive(msg.content)
+                    msg.toolCalls.isNotEmpty() -> JsonNull
+                    else -> JsonPrimitive("")
+                },
+                toolCalls = if (msg.role == ChatRole.ASSISTANT && msg.toolCalls.isNotEmpty()) {
+                    msg.toolCalls.map { Call(it.id, function = CallArguments(it.name, it.argumentsJson)) }
+                } else null,
+                toolCallId = if (toolMessage) msg.toolCallId else null,
+                name = if (toolMessage) msg.toolName else null
+            )
         }
-        return json.encodeToString(JsonObject.serializer(), root)
+        val tools = request.tools.takeIf { it.isNotEmpty() }?.map {
+            Tool(function = ToolDefinition(it.name, it.description, it.parametersSchema))
+        }
+        val payload = ChatPayload(
+            model = modelId,
+            messages = messages,
+            maxTokens = request.maxOutputTokens.coerceAtMost(config.maxOutputTokens).coerceAtLeast(1),
+            stream = if (stream) true else null,
+            tools = tools,
+            toolChoice = if (tools != null) "auto" else null
+        )
+        return json.encodeToString(ChatPayload.serializer(), payload)
     }
 
     internal fun buildCompletionsUrl(): String {

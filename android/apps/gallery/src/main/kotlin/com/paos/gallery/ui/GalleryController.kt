@@ -260,7 +260,7 @@ class GalleryController(
             }
         }
         scope.launch {
-            analysisRepository.observeAllEmbeddings().collect {
+            analysisRepository.observeEmbeddingChanges().collect {
                 refreshIndexCoverage()
             }
         }
@@ -343,15 +343,15 @@ class GalleryController(
     private suspend fun resolveOpaquePhotoIdsSuspend(opaqueIds: List<String>): List<PhotoItem> {
         if (opaqueIds.isEmpty()) return emptyList()
         val loaded = _uiState.value.loadedPhotos
-        val quickResolved = opaqueIds.mapNotNull { id -> opaqueTokenMapper.resolveStableRef(id, loaded) }
+        val quickResolved = opaqueTokenMapper.resolveStableRefs(opaqueIds, loaded)
         if (quickResolved.size == opaqueIds.size) return quickResolved
         val full = photoRepository.loadAllAccessiblePhotos(pickerUris.toList())
         val allPhotos = when (full) {
             is PhotoLoadResult.Complete -> full.photos
             is PhotoLoadResult.Partial -> full.photos
-            is PhotoLoadResult.QueryFailed -> loaded
+            is PhotoLoadResult.QueryFailed -> return quickResolved
         }
-        return opaqueIds.mapNotNull { id -> opaqueTokenMapper.resolveStableRef(id, allPhotos) }
+        return opaqueTokenMapper.resolveStableRefs(opaqueIds, allPhotos)
     }
 
     /**
@@ -559,15 +559,7 @@ class GalleryController(
         val liveAnalyses = runCatching {
             analysisRepository.listValidAnalyses().associateBy { it.stableRef }
         }.getOrDefault(emptyMap())
-        val embedder = embedderProvider()
-        val liveEmbeddings = runCatching {
-            analysisRepository.listValidEmbeddings(embedder.modelId, embedder.modelVersion)
-        }.getOrDefault(emptyList())
-        val loadedVer = photos.associate { it.stableRef to it.versionFingerprint }
-        val indexedSet = liveEmbeddings.filter { emb ->
-            val v = loadedVer[emb.stableRef]
-            v == null || v == emb.versionFingerprint
-        }.map { it.stableRef }.toSet()
+        val indexedSet = indexedRefsFor(photos)
 
         _uiState.update { state ->
             // 0.2 Audit Fix #1: Never drop selectedPhotoItem merely because it came from page > 1!
@@ -605,17 +597,20 @@ class GalleryController(
         }
     }
 
-    private suspend fun refreshIndexCoverage(overrideAllPhotos: List<PhotoItem>? = null) {
+    private suspend fun indexedRefsFor(photos: List<PhotoItem>?): Set<String> {
         val embedder = embedderProvider()
-        val embeddings = runCatching {
-            analysisRepository.listValidEmbeddings(embedder.modelId, embedder.modelVersion)
+        val versions = runCatching {
+            analysisRepository.listValidEmbeddingVersions(embedder.modelId, embedder.modelVersion)
         }.getOrDefault(emptyList())
-        val photos = overrideAllPhotos ?: _uiState.value.loadedPhotos
-        val verMap = photos.associate { it.stableRef to it.versionFingerprint }
-        val validSet = embeddings.filter { emb ->
-            val v = verMap[emb.stableRef]
-            v == null || v == emb.versionFingerprint
-        }.map { it.stableRef }.toSet()
+        val loaded = (photos ?: _uiState.value.loadedPhotos).associate { it.stableRef to it.versionFingerprint }
+        return versions.mapNotNullTo(mutableSetOf()) { row ->
+            val current = loaded[row.stableRef]
+            row.stableRef.takeIf { current == null || current == row.versionFingerprint }
+        }
+    }
+
+    private suspend fun refreshIndexCoverage(overrideAllPhotos: List<PhotoItem>? = null) {
+        val validSet = indexedRefsFor(overrideAllPhotos)
         _uiState.update { state ->
             state.copy(
                 indexedRefs = validSet,
@@ -2447,9 +2442,7 @@ class GalleryController(
                 "CREATE" -> {
                     val cleanName = name?.takeIf { it.isNotBlank() }
                         ?: throw IllegalArgumentException("name is required for action=CREATE.")
-                    val resolvedPhotos = initialOpaquePhotoIds.mapNotNull { id ->
-                        opaqueTokenMapper.resolveStableRef(id, allPhotos)
-                    }
+                    val resolvedPhotos = opaqueTokenMapper.resolveStableRefs(initialOpaquePhotoIds, allPhotos)
                     analysisRepository.createVirtualAlbum(
                         name = cleanName,
                         description = description.orEmpty(),
@@ -2498,7 +2491,7 @@ class GalleryController(
             is PhotoLoadResult.QueryFailed -> return Result.failure(IllegalStateException(snap.reason))
         }
         val photoMap = allPhotos.associateBy { it.stableRef }
-        val resolved = opaquePhotoIds.mapNotNull { id -> opaqueTokenMapper.resolveStableRef(id, allPhotos) }
+        val resolved = opaqueTokenMapper.resolveStableRefs(opaquePhotoIds, allPhotos)
         val unresolvedCount = (opaquePhotoIds.distinct().size - resolved.size).coerceAtLeast(0)
         return runCatching {
             val raw = when (operation) {

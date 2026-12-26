@@ -180,6 +180,7 @@ class Phase31SecurityClosureMtlsTest {
         val phoneTrust = InMemoryDeviceTrustStore()
         val phonePerms = InMemoryDevicePermissionStore()
         val writeCreateCount = AtomicInteger(0)
+        val appSnapshotReads = AtomicInteger(0)
         val observedIdempotencyKeys = CopyOnWriteArrayList<String>()
 
         val todoTrust = AgentAppTrustRef(
@@ -271,6 +272,7 @@ class Phase31SecurityClosureMtlsTest {
         val backend = SecureDeviceRpcBackend(
             localIdentityProvider = { phoneKeys.identity },
             localAppsProvider = {
+                appSnapshotReads.incrementAndGet()
                 listOf(
                     LocalAppDescriptorSnapshot(
                         appId = "paos.todo",
@@ -985,6 +987,124 @@ class Phase31SecurityClosureMtlsTest {
             runCatching { srvSock.close() }
             serverThread.join(1_000)
         }
+    }
+
+    @Test
+    fun selectedBinderToolRechecksLocalGrantsWithoutDiscoveringRemoteApps() = runBlocking {
+        val h = LiveServerHarness()
+        try {
+            h.pairAndGrantWrite()
+            val tool = AgentCallableTool(
+                AgentAppTrustRef("local-android", "android-binder", "pkg=notes", "paos.notes", "Notes"),
+                "notes.list", "Local notes", buildJsonObject { put("type", "object") },
+                buildJsonObject { put("type", "object") }, emptyList(), SideEffect.READ_ONLY,
+                idempotencyRequired = false, outputDataClassification = DataClassification.METADATA
+            )
+            var granted = true
+            var calls = 0
+            val local = object : AgentToolExecutor {
+                override suspend fun listAuthorizedTools() = if (granted) listOf(tool) else emptyList()
+                override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                    calls++
+                    return AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("count", 0) })
+                }
+            }
+            val composite = CompositeDeviceToolExecutor(
+                local, InMemoryDeviceTrustStore(listOf(h.phonePeerForMac)), h.macClient, { "local-android" }
+            )
+            val gate = object : ApprovalGate {
+                override suspend fun requestApproval(request: ApprovalRequest) = error("Unexpected approval")
+            }
+            val scoped = SecureToolExecutor(composite, gate)
+            val request = SecureToolExecutionRequest(
+                TrustedCallerPrincipal.localAgent(), "local-run", tool.trustRef, tool.aapToolName,
+                arguments = buildJsonObject {}, expectedToolDefinition = tool
+            )
+            assertTrue(scoped.execute(request).isSuccess)
+            granted = false
+            assertEquals("DENIED_PERMISSION", scoped.execute(request).blockedStatus)
+            assertEquals(1, calls)
+            assertEquals(0, h.appSnapshotReads.get())
+            assertTrue(composite.remoteSnapshots.value.isEmpty())
+
+            granted = true
+            // Load the TLS provider/classes outside the discovery budget and the timed runs.
+            val warmup = h.macClient.listApps(h.phonePeerForMac, timeoutMs = 10_000)
+            assertTrue("Loopback server did not start: $warmup", warmup is RemoteRpcResult.Success)
+            val before = h.appSnapshotReads.get()
+            // A plain delegate exposes only the original full-list contract.
+            val full = SecureToolExecutor(object : AgentToolExecutor by composite {}, gate)
+            assertTrue(full.execute(request).isSuccess)
+            assertTrue(composite.remoteSnapshots.value.values.single().reachable)
+            assertEquals(before + 2, h.appSnapshotReads.get())
+            if (System.getenv("PAOS_BENCH_LOCAL") == "1") {
+                compareDiscovery("selected_read", full, scoped, h.appSnapshotReads, initialDiscoveryReads = 0) {
+                    check(it.execute(request).isSuccess)
+                }
+                compareDiscovery("agent_run", full, scoped, h.appSnapshotReads, initialDiscoveryReads = 2) { executor ->
+                    val countBefore = calls
+                    runNotesRead(executor)
+                    check(calls == countBefore + 1)
+                }
+            }
+        } finally {
+            h.close()
+        }
+    }
+
+    private suspend fun compareDiscovery(
+        label: String, full: SecureToolExecutor, scoped: SecureToolExecutor,
+        listings: AtomicInteger, initialDiscoveryReads: Int, action: suspend (SecureToolExecutor) -> Unit
+    ) {
+        val samples = listOf(mutableListOf<Long>(), mutableListOf<Long>())
+        val counts = listOf(mutableListOf<Int>(), mutableListOf<Int>())
+        // Both comparisons share one peer, with 1 + 2 + 7 * (2 + 4 + 2) = 59 RPCs in its 60-RPC window.
+        repeat(7) { round ->
+            for (i in listOf(round % 2, 1 - round % 2)) {
+                val before = listings.get()
+                val start = System.nanoTime()
+                action(if (i == 0) full else scoped)
+                val elapsed = System.nanoTime() - start
+                val reads = listings.get() - before
+                check(reads == initialDiscoveryReads + if (i == 0) 2 else 0) { "$label: $reads peer reads" }
+                if (round >= 2) {
+                    samples[i].add(elapsed)
+                    counts[i].add(reads)
+                }
+            }
+        }
+        for (i in samples.indices) {
+            val ns = samples[i].sorted()
+            println("$label scoped=${i == 1} median_ns=${ns[ns.size / 2]} samples_ns=$ns peer_snapshot_reads=${counts[i]}")
+        }
+    }
+
+    private suspend fun runNotesRead(executor: SecureToolExecutor) {
+        var turns = 0
+        val model = object : ModelProvider {
+            override val providerName = "FakeCloud"
+            override val modelId = "fake-v1"
+            override val providerFingerprint = "fp-fake-cloud-1"
+            override val endpointHost = "api.fake.local"
+            override suspend fun complete(request: ModelRequest): ModelResult {
+                if (++turns == 1) {
+                    val notes = request.tools.single { "notes" in it.name }
+                    return ModelResult.Success(null, listOf(ToolCallSpec("call-1", notes.name, "{}")))
+                }
+                check(request.messages.any { it.role == ChatRole.TOOL && "count" in it.content.orEmpty() })
+                return ModelResult.Success("0 notes", emptyList())
+            }
+            override suspend fun testConnection() = ConnectionTestReport(true, true, true, "OK")
+        }
+        val runtime = AgentRuntime(
+            secureExecutor = executor, cloudEgressStore = InMemoryCloudEgressStore(),
+            cloudEgressPrompt = object : CloudEgressPrompt {
+                override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest) =
+                    com.paos.agent.core.CloudEgressPromptDecision.ALLOW_ONCE
+            }
+        )
+        val result = runtime.executeRun(userMessage = "List my notes", priorMessages = emptyList(), modelProvider = model)
+        check(result.finalState == RunState.COMPLETED && turns == 2)
     }
 
     // -------------------------------------------------------------------------

@@ -220,6 +220,8 @@ data class GalleryReceiptEntity(
     val output: String
 )
 
+data class EmbeddingVersion(val stableRef: String, val versionFingerprint: String)
+
 /**
  * Local semantic embedding vector persisted in Room (v2).
  * Private local data — NEVER uploaded without explicit user authorization.
@@ -282,6 +284,30 @@ data class PhotoCategoryEntity(
     val source: String,
     val updatedAtEpochMs: Long
 )
+
+internal enum class CategoryCleanup { KEEP, AUTO_ONLY, ALL }
+
+/**
+ * Decide each photo once, preserving first-seen order. One stale automatic label invalidates
+ * all automatic labels for that photo, never the user's overrides. An absent photo loses all.
+ */
+internal fun categoryCleanupPlan(
+    rows: List<PhotoCategoryEntity>,
+    liveVersions: Map<String, String>
+): Map<String, CategoryCleanup> {
+    val plan = linkedMapOf<String, CategoryCleanup>()
+    for (row in rows) {
+        val ref = row.stableRef
+        val version = liveVersions[ref]
+        when {
+            version == null -> plan[ref] = CategoryCleanup.ALL
+            row.source == CategoryAssignmentSource.AUTO.name && row.versionFingerprint != version ->
+                plan[ref] = CategoryCleanup.AUTO_ONLY
+            else -> plan.putIfAbsent(ref, CategoryCleanup.KEEP)
+        }
+    }
+    return plan
+}
 
 /**
  * Persisted similarity / duplicate cluster header (v3).
@@ -381,14 +407,19 @@ interface GalleryDao {
     suspend fun getReceipt(owner: String, tool: String, key: String): GalleryReceiptEntity?
 
     // Local Semantic Embeddings (v2)
-    @Query("SELECT * FROM photo_embeddings ORDER BY updatedAtEpochMs DESC")
-    fun observeAllEmbeddings(): Flow<List<PhotoEmbeddingEntity>>
-
     @Query("SELECT * FROM photo_embeddings WHERE modelId = :modelId AND modelVersion = :modelVersion AND status = 'INDEXED'")
     suspend fun listValidEmbeddingsForModel(modelId: String, modelVersion: String): List<PhotoEmbeddingEntity>
 
-    @Query("SELECT * FROM photo_embeddings")
-    suspend fun listAllEmbeddings(): List<PhotoEmbeddingEntity>
+    // Match EmbeddingCodec.decodeFloatArray's nonempty-vector check without reading the BLOB.
+    @Query("""
+        SELECT stableRef, versionFingerprint FROM photo_embeddings
+        WHERE modelId = :modelId AND modelVersion = :modelVersion AND status = 'INDEXED'
+          AND dimensions > 0 AND length(embeddingBlob) = 4 * dimensions
+    """)
+    suspend fun listValidEmbeddingVersions(modelId: String, modelVersion: String): List<EmbeddingVersion>
+
+    @Query("SELECT stableRef, versionFingerprint FROM photo_embeddings")
+    suspend fun listAllEmbeddingVersions(): List<EmbeddingVersion>
 
     @Query("SELECT * FROM photo_embeddings WHERE stableRef = :stableRef")
     suspend fun getEmbedding(stableRef: String): PhotoEmbeddingEntity?
@@ -842,7 +873,12 @@ class GalleryAnalysisRepository(
                 .associate { it.stableRef to it.toDomain() }
         }
 
-    fun observeAllEmbeddings(): Flow<List<PhotoEmbeddingEntity>> = dao.observeAllEmbeddings()
+    // Invalidate even on replacements that leave the row count unchanged.
+    fun observeEmbeddingChanges() = db.invalidationTracker.createFlow("photo_embeddings")
+
+    suspend fun listValidEmbeddingVersions(modelId: String, modelVersion: String): List<EmbeddingVersion> =
+        dao.listValidEmbeddingVersions(modelId, modelVersion)
+
     fun observeAllCategories(): Flow<List<PhotoCategoryEntity>> = dao.observeAllCategories()
     fun observeClusterGroups(): Flow<List<PhotoClusterGroupEntity>> = dao.observeClusterGroups()
     fun observeClusterMembers(): Flow<List<PhotoClusterMemberEntity>> = dao.observeClusterMembers()
@@ -1021,7 +1057,7 @@ class GalleryAnalysisRepository(
                     dao.deleteMultiPhotoItemsForPhoto(mi.stableRef)
                 }
             }
-            val allEmbeddings = dao.listAllEmbeddings()
+            val allEmbeddings = dao.listAllEmbeddingVersions()
             for (emb in allEmbeddings) {
                 val liveVer = liveVersions[emb.stableRef]
                 if (liveVer == null || liveVer != emb.versionFingerprint) {
@@ -1035,21 +1071,11 @@ class GalleryAnalysisRepository(
                     dao.deleteVisualFeature(vf.stableRef)
                 }
             }
-            val allCats = dao.listAllCategories()
-            val catRefs = allCats.map { it.stableRef }.toSet()
-            for (ref in catRefs) {
-                val liveVer = liveVersions[ref]
-                if (liveVer == null) {
-                    dao.deleteAllCategoriesForPhoto(ref)
-                } else {
-                    val staleAuto = allCats.any {
-                        it.stableRef == ref &&
-                            it.source == CategoryAssignmentSource.AUTO.name &&
-                            it.versionFingerprint != liveVer
-                    }
-                    if (staleAuto) {
-                        dao.deleteAutoCategoriesForPhoto(ref)
-                    }
+            for ((ref, action) in categoryCleanupPlan(dao.listAllCategories(), liveVersions)) {
+                when (action) {
+                    CategoryCleanup.KEEP -> Unit
+                    CategoryCleanup.AUTO_ONLY -> dao.deleteAutoCategoriesForPhoto(ref)
+                    CategoryCleanup.ALL -> dao.deleteAllCategoriesForPhoto(ref)
                 }
             }
             val allMembers = dao.listClusterMembers()

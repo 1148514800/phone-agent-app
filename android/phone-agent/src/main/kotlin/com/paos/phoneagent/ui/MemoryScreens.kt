@@ -87,6 +87,7 @@ import java.time.Instant
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MemoryManagementScreen(
+    entries: List<MemoryEntry>,
     memoryRepository: RoomMemoryRepository,
     memoryManager: MemoryLifecycleManager,
     memorySettingsStore: MemorySettingsStore,
@@ -95,8 +96,8 @@ fun MemoryManagementScreen(
     embeddedInTab: Boolean = false,
     openCreateTrigger: Int = 0
 ) {
-    val entries by memoryRepository.observeAllEntries().collectAsState(initial = emptyList())
-    val grants by memoryRepository.observeAllGrants().collectAsState(initial = emptyList())
+    val grants by remember(memoryRepository) { memoryRepository.observeAllGrants() }
+        .collectAsState(initial = emptyList())
     val memoryEnabled by memorySettingsStore.memoryEnabled.collectAsState()
     val cryptoError by memoryRepository.lastCryptoError.collectAsState()
     val scope = rememberCoroutineScope()

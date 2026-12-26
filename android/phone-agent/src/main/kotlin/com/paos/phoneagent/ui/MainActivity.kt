@@ -275,27 +275,10 @@ private fun PhoneAgentAppRoot(
     val conversations by sessionController.conversations.collectAsState()
     val activeConversationId by sessionController.activeConversationId.collectAsState()
     val activeConversationTitle by sessionController.activeConversationTitle.collectAsState()
-    val memoryEntries by memoryRepository.observeAllEntries().collectAsState(initial = emptyList())
     val proactiveTasks by proactiveTaskEngine.tasks.collectAsState(initial = emptyList())
     val proactiveGlobalPaused by proactiveTaskEngine.globalPaused.collectAsState()
     val onboardingCompleted by onboardingStore.completed.collectAsState()
     val scope = rememberCoroutineScope()
-
-    // Upgrade detection (Phase 3.8 Section 10): never force upgraded users through onboarding
-    val hasExistingUserState = modelState.config != null ||
-        localModelStatus.isInstalled ||
-        storedGrants.values.any { it.isNotEmpty() } ||
-        callHistory.isNotEmpty() ||
-        peers.isNotEmpty() ||
-        egressGrants.isNotEmpty() ||
-        proactiveTasks.isNotEmpty() ||
-        memoryEntries.isNotEmpty() ||
-        conversations.isNotEmpty()
-    LaunchedEffect(onboardingStore, onboardingCompleted, hasExistingUserState) {
-        if (!onboardingCompleted && hasExistingUserState) {
-            withContext(Dispatchers.IO) { onboardingStore.autoCompleteIfUpgradedUser(true) }
-        }
-    }
 
     // 5 Official 1st-Level Tabs (Phase 3.8 Section 4): 0=Chat, 1=Apps, 2=Tasks, 3=Memory, 4=Settings
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -309,6 +292,30 @@ private fun PhoneAgentAppRoot(
     var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
     var openTaskEditorTrigger by remember { mutableIntStateOf(0) }
     var openMemoryCreateTrigger by remember { mutableIntStateOf(0) }
+
+    // Upgrade detection (Phase 3.8 Section 10): never force upgraded users through onboarding
+    val hasOtherUserState = modelState.config != null ||
+        localModelStatus.isInstalled ||
+        storedGrants.values.any { it.isNotEmpty() } ||
+        callHistory.isNotEmpty() ||
+        peers.isNotEmpty() ||
+        egressGrants.isNotEmpty() ||
+        proactiveTasks.isNotEmpty() ||
+        conversations.isNotEmpty()
+    // The chat and apps tabs only need memories to detect an existing user during onboarding.
+    val needsMemories = selectedTab in 2..4 || showPermissionCenter || (!onboardingCompleted && !hasOtherUserState)
+    val memoryEntries = if (needsMemories) {
+        remember(memoryRepository) { memoryRepository.observeAllEntries() }
+            .collectAsState(initial = emptyList()).value
+    } else {
+        emptyList()
+    }
+    val hasExistingUserState = hasOtherUserState || memoryEntries.isNotEmpty()
+    LaunchedEffect(onboardingStore, onboardingCompleted, hasExistingUserState) {
+        if (!onboardingCompleted && hasExistingUserState) {
+            withContext(Dispatchers.IO) { onboardingStore.autoCompleteIfUpgradedUser(true) }
+        }
+    }
 
     LaunchedEffect(deepLinkTarget) {
         if (deepLinkTarget != null) {
@@ -400,6 +407,7 @@ private fun PhoneAgentAppRoot(
         )
     } else if (showPermissionCenter) {
         UnifiedPermissionCenterScreen(
+            memoryEntries = memoryEntries,
             gateway = gateway,
             apps = apps,
             cloudEgressStore = cloudEgressStore,
@@ -694,6 +702,7 @@ private fun PhoneAgentAppRoot(
                         onDeepLinkConsumed = onDeepLinkConsumed
                     )
                     3 -> MemoryManagementScreen(
+                        entries = memoryEntries,
                         memoryRepository = memoryRepository,
                         memoryManager = memoryManager,
                         memorySettingsStore = memorySettingsStore,

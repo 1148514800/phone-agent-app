@@ -290,6 +290,40 @@ class SecureToolExecutorTest {
     }
 
     @Test
+    fun binderWriteRechecksRevocationAfterApproval() = runBlocking {
+        var granted = true
+        var reads = 0
+        var writes = 0
+        val executor = object : AgentToolExecutor, LocalBinderToolSource {
+            override suspend fun listAuthorizedTools() = error("Unexpected full discovery")
+            override suspend fun listAuthorizedLocalBinderTools(): List<AgentCallableTool> {
+                reads++
+                return if (granted) listOf(todoCreateTool()) else emptyList()
+            }
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                writes++
+                return AgentToolCallResult(ToolExecutionStatus.SUCCESS)
+            }
+        }
+        val gate = object : ApprovalGate {
+            override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
+                granted = false
+                return request.approve()
+            }
+        }
+        val result = SecureToolExecutor(executor, gate).execute(
+            SecureToolExecutionRequest(
+                caller = TrustedCallerPrincipal.localAgent(), runId = "binder-revoked",
+                trustRef = localTrust, aapToolName = "todo.create",
+                arguments = buildJsonObject { put("title", "Revoked") }
+            )
+        )
+        assertEquals("DENIED_PERMISSION", result.blockedStatus)
+        assertEquals(2, reads)
+        assertEquals(0, writes)
+    }
+
+    @Test
     fun `live tool definition drift after approval blocks execution`() = runBlocking {
         val dispatchCount = AtomicInteger(0)
         var currentClassification = DataClassification.METADATA

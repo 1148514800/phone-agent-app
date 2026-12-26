@@ -1838,7 +1838,11 @@ class SecureToolExecutor(
         aapToolName: String
     ): AgentCallableTool? {
         val list = try {
-            toolExecutor.listAuthorizedTools()
+            if (trustRef.isLocalBinderTransport && toolExecutor is LocalBinderToolSource) {
+                toolExecutor.listAuthorizedLocalBinderTools()
+            } else {
+                toolExecutor.listAuthorizedTools()
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {

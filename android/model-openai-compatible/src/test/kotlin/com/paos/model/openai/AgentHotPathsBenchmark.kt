@@ -13,6 +13,7 @@ object AgentHotPathsBenchmark {
     @Volatile private var sink = 0
 
     @JvmStatic fun main(args: Array<String>) {
+        if (args.singleOrNull() == "payload") return ChatPayloadBenchmark.run()
         val configs = List(16) { ModelProviderConfig("Cloud $it", "https://EXAMPLE.org:443/V1/", "model-$it") }
         val schema = Json.parseToJsonElement("""{"type":"object","properties":{"title":{"type":"string"},"priority":{"type":"string","enum":["high","low"]}},"required":["title"]}""").jsonObject
         val tools = listOf("notes", "todo", "calendar").flatMap { app ->

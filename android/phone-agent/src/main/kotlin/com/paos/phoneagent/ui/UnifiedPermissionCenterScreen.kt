@@ -28,6 +28,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +42,7 @@ import com.paos.agent.core.DefaultModelRoutingPolicy
 import com.paos.agent.core.ModelRoutingMode
 import com.paos.gateway.DiscoveredApp
 import com.paos.gateway.PhoneGateway
+import com.paos.memory.MemoryEntry
 import com.paos.memory.MemoryGrantScope
 import com.paos.network.DevicePermissionStore
 import com.paos.network.DeviceTrustStore
@@ -71,6 +73,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UnifiedPermissionCenterScreen(
+    memoryEntries: List<MemoryEntry>,
     gateway: PhoneGateway,
     apps: List<DiscoveredApp>,
     cloudEgressStore: CloudEgressStore,
@@ -88,8 +91,8 @@ fun UnifiedPermissionCenterScreen(
     val ledgerState = permissions.state
     val localGrants by gateway.permissionStore.grants.collectAsState()
     val egressGrants by cloudEgressStore.grants.collectAsState()
-    val memoryGrants by memoryRepository.observeAllGrants().collectAsState(initial = emptyList())
-    val memoryEntries by memoryRepository.observeAllEntries().collectAsState(initial = emptyList())
+    val memoryGrants by remember(memoryRepository) { memoryRepository.observeAllGrants() }
+        .collectAsState(initial = emptyList())
     val scheduledTasks by proactiveTaskEngine.tasks.collectAsState(initial = emptyList())
     val peers by trustStore.peers.collectAsState()
     val remotePermState by devicePermissionStore.snapshot.collectAsState()

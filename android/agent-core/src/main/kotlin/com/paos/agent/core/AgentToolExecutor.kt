@@ -161,3 +161,11 @@ interface AgentToolExecutor {
      */
     suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String? = null
 }
+
+/**
+ * Optional for composite executors whose remote tools can never be local Binder tools.
+ * Return the live authorized local list, applying the same checks as full discovery.
+ */
+interface LocalBinderToolSource {
+    suspend fun listAuthorizedLocalBinderTools(): List<AgentCallableTool>
+}

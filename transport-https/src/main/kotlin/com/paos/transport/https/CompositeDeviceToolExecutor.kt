@@ -6,6 +6,7 @@ import com.paos.agent.core.AgentToolCallRequest
 import com.paos.agent.core.AgentToolCallResult
 import com.paos.agent.core.AgentToolExecutor
 import com.paos.agent.core.IdempotencyRecordPresence
+import com.paos.agent.core.LocalBinderToolSource
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.network.DeviceErrorType
 import com.paos.network.DeviceProtocol
@@ -54,7 +55,7 @@ class CompositeDeviceToolExecutor(
     private val localDeviceIdProvider: () -> String,
     private val discoveryTimeoutMs: Int = DeviceProtocol.DEFAULT_DISCOVERY_TIMEOUT_MS.toInt(),
     private val totalDiscoveryBudgetMs: Long = DeviceProtocol.DEFAULT_TOTAL_DISCOVERY_BUDGET_MS
-) : AgentToolExecutor {
+) : AgentToolExecutor, LocalBinderToolSource {
 
     private val _remoteSnapshots = MutableStateFlow<Map<String, DiscoveredRemoteDeviceSnapshot>>(emptyMap())
     val remoteSnapshots: StateFlow<Map<String, DiscoveredRemoteDeviceSnapshot>> = _remoteSnapshots.asStateFlow()
@@ -128,9 +129,12 @@ class CompositeDeviceToolExecutor(
         _remoteSnapshots.value = _remoteSnapshots.value - deviceId
     }
 
+    override suspend fun listAuthorizedLocalBinderTools(): List<AgentCallableTool> =
+        localExecutor.listAuthorizedTools()
+
     override suspend fun listAuthorizedTools(): List<AgentCallableTool> {
         val combined = mutableListOf<AgentCallableTool>()
-        combined.addAll(localExecutor.listAuthorizedTools())
+        combined.addAll(listAuthorizedLocalBinderTools())
 
         val enabledPeers = trustStore.peers.value.filter { it.outboundToolsEnabled }
         if (enabledPeers.isEmpty()) return combined

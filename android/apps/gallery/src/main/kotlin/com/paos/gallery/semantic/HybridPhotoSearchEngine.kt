@@ -21,15 +21,54 @@ import kotlin.math.max
 class OpaquePhotoTokenMapper(
     private val installSalt: String
 ) {
-    fun toOpaqueId(stableRef: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("$installSalt|$stableRef".toByteArray())
-        val hex = digest.take(10).joinToString("") { "%02x".format(it) }
-        return "ph_$hex"
+    fun toOpaqueId(stableRef: String): String =
+        encode(stableRef, MessageDigest.getInstance("SHA-256"))
+
+    private fun encode(stableRef: String, sha256: MessageDigest): String {
+        val digest = sha256.digest("$installSalt|$stableRef".toByteArray())
+        // Keep the v1 token format without allocating a Formatter per byte.
+        return buildString(23) {
+            append("ph_")
+            for (i in 0 until 10) {
+                val byte = digest[i].toInt() and 0xff
+                append(HEX[byte ushr 4])
+                append(HEX[byte and 0xf])
+            }
+        }
     }
 
-    fun resolveStableRef(opaqueId: String, accessiblePhotos: List<PhotoItem>): PhotoItem? =
-        accessiblePhotos.firstOrNull { toOpaqueId(it.stableRef) == opaqueId }
+    fun resolveStableRef(opaqueId: String, accessiblePhotos: List<PhotoItem>): PhotoItem? {
+        if (accessiblePhotos.isEmpty()) return null
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        return accessiblePhotos.firstOrNull { encode(it.stableRef, sha256) == opaqueId }
+    }
+
+    /**
+     * Scan only the current access snapshot, once. Index the requested IDs (up to 200 for an
+     * album), never the whole library. Preserve first match, input order and repeated IDs.
+     */
+    fun resolveStableRefs(opaqueIds: List<String>, accessiblePhotos: List<PhotoItem>): List<PhotoItem> {
+        if (opaqueIds.isEmpty() || accessiblePhotos.isEmpty()) return emptyList()
+        if (opaqueIds.size == 1) return listOfNotNull(resolveStableRef(opaqueIds.first(), accessiblePhotos))
+
+        val matches = HashMap<String, PhotoItem?>()
+        for (id in opaqueIds) matches[id] = null
+        var remaining = matches.size
+        // digest() resets the instance. Keep it local so concurrent requests share no state.
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        for (photo in accessiblePhotos) {
+            val id = encode(photo.stableRef, sha256)
+            if (matches.containsKey(id) && matches[id] == null) {
+                matches[id] = photo
+                if (--remaining == 0) break
+            }
+        }
+        return opaqueIds.mapNotNull { matches[it] }
+    }
+
+    private companion object {
+        const val HEX = "0123456789abcdef"
+    }
 }
 
 /**
