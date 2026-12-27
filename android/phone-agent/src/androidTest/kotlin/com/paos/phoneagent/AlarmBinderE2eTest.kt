@@ -7,6 +7,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.paos.agent.core.AgentRunExecutionPolicy
 import com.paos.agent.core.AgentRuntime
+import com.paos.agent.core.AgentRunLimits
+import com.paos.protocol.AapConstants
 import com.paos.agent.core.ApprovalGate
 import com.paos.agent.core.ApprovalReceipt
 import com.paos.agent.core.ApprovalRequest
@@ -109,6 +111,11 @@ class AlarmBinderE2eTest {
     private suspend fun call(tool: String, args: JsonObject, key: String? = null) =
         gateway.callTool("paos." + tool.substringBefore('.'), tool, args, key).envelope
 
+    // Keep the original direct executor trial as the default. A separately labelled probe
+    // can use the same fresh local-task deadlines as AgentRuntime instead.
+    private val useRuntimeBudget = InstrumentationRegistry.getArguments()
+        .getString("alarmCallerBudget") == "runtime"
+
     private suspend fun approved(tool: String, args: JsonObject) = secure.execute(
         SecureToolExecutionRequest(
             caller = TrustedCallerPrincipal.localAgent(),
@@ -116,6 +123,8 @@ class AlarmBinderE2eTest {
             trustRef = adapter.listAuthorizedTools().single { it.aapToolName == tool }.trustRef,
             aapToolName = tool,
             arguments = args,
+            timeoutMs = if (useRuntimeBudget) AgentRunLimits().toolTimeoutMs else AapConstants.DEFAULT_TIMEOUT_MS,
+            verificationBudgetMs = if (useRuntimeBudget) AapConstants.DEFAULT_TIMEOUT_MS else 0L,
             allowDestructive = tool == "alarm.delete"
         )
     )
@@ -180,7 +189,7 @@ class AlarmBinderE2eTest {
             grant("alarm", "write")
             decide = { it.approve() }
             val created = approved("alarm.create", args)
-            assertTrue(created.isSuccess)
+            assertTrue("Create returned " + created.toolResult.status.name, created.isSuccess)
             val receipt = checkNotNull(created.toolResult.output)
             assertFalse(receipt.flag("registered"))
             assertTrue(receipt.flag("saved"))
