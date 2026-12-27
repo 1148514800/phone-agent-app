@@ -156,6 +156,17 @@ class WriteReceiptRecoveryTest {
         assertTrue(secure.hasUnresolvedWrite())
     }
 
+    @Test fun localRetryReservesOnlyTheManifestCheckAndKeepsBusinessDeadline() = runBlocking {
+        val retry = pending()
+        assertEquals(ToolExecutionStatus.REPLAYED, secure.retryUnresolvedWrite(retry).status)
+        val sent = calls.last()
+        assertEquals(retry.idempotencyKey, sent.idempotencyKey)
+        assertEquals(retry.approvedToolHash, sent.expectedToolDefinitionHash)
+        assertEquals(com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS, sent.timeoutMs)
+        assertEquals(sent.timeoutMs, sent.verificationBudgetMs)
+        assertEquals(1, db.size)
+    }
+
     @Test fun sameKeyRecoveryPreparesOnlyTheLostEndpoint() = runBlocking {
         val retry = pending()
         connected = false

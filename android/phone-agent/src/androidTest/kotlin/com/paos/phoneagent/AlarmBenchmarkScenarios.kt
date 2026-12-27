@@ -277,7 +277,11 @@ abstract class AlarmBenchmarkScenarios {
                     val started = elapsedMs()
                     val replay = secure.retryUnresolvedWrite(retry)
                     elapsed += elapsedMs() - started
-                    check(replay.status == ToolExecutionStatus.REPLAYED)
+                    if (replay.status != ToolExecutionStatus.REPLAYED) {
+                        // Never send another attempt for diagnostics. Observe the original label only.
+                        duplicate = rows().size > 1
+                        throw ProbeFailure("REPLAY_" + replay.status.name)
+                    }
                     check(retry.verifiedOutcome(replay) == BusinessOutcome.ALARM_REGISTERED)
                     check(!secure.hasUnresolvedWrite())
                 }

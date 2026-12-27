@@ -612,7 +612,13 @@ class SecureToolExecutor(
             )
             checkRemoteAuth(caller, liveTool, AuthorizationCheckStage.PRE_DISPATCH)?.let { return@withLock it.toolResult }
             val result = toolExecutor.invokeBound(
-                liveTool, retry.arguments, retry.idempotencyKey, retry.appInstanceGeneration, defaultToolTimeoutMs, retry.approvedToolHash
+                liveTool, retry.arguments, retry.idempotencyKey, retry.appInstanceGeneration,
+                defaultToolTimeoutMs, retry.approvedToolHash,
+                // A user-initiated local retry runs outside the original task. Recheck the live
+                // manifest without letting that RPC consume or extend the business deadline.
+                verificationBudgetMs = if (caller.sourceKind == CallSourceKind.LOCAL_AGENT &&
+                    retry.trustRef.isLocalBinderTransport && toolExecutor.supportsTargetedDiscovery
+                ) minOf(defaultToolTimeoutMs, AapConstants.DEFAULT_TIMEOUT_MS) else 0L
             )
             if (result.isSuccess) {
                 if (operation != null && ledger?.confirmReceipt(operation, retry.arguments, result) == null) {
