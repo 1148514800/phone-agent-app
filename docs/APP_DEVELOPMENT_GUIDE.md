@@ -1,8 +1,8 @@
 # PAOS Agent-Native APP Development Guide
 
-This guide explains how to build and connect a new independent Android APP (e.g., Finance, Fitness, Habit Tracker) to **Personal Agent OS (PAOS)** using `android/agent-sdk`, `android/app-locale`, and **AAP v0.1**, using **PAOS Todo (`android/apps/todo`)**, **PAOS Calendar (`android/apps/calendar`)**, and **PAOS AI Gallery (`android/apps/gallery`, `v0.4.0`, foreground `WAITING_HANDOFF` + local semantic/image search, smart categories & duplicate suggestions with opaque photo tokens + multi-photo understanding & explicitly confirmed cross-APP write authorization)** as complete AAP reference implementations (alongside **PAOS AI Camera (`android/apps/camera`, `v0.8.1`)**).
+Use `android/agent-sdk`, `android/app-locale` and [AAP v0.1](../protocol/SPEC.md) to expose a standalone app to **Phone Agent v0.6.0** (`versionCode=28`). Start with [Todo](../android/apps/todo) for a local write, [Calendar](../android/apps/calendar) for revision checks and [Alarm](../android/apps/alarm) for a separately verifiable system action. The existing [AI Camera](../android/apps/camera) and [AI Gallery](../android/apps/gallery) handoffs illustrate foreground work.
 
-> **Key Architectural Goal**: Adding a new PAOS APP requires **zero changes** to `AgentRuntime`, `PhoneGateway`, `ModelProvider`, or `Phone Agent`'s AndroidManifest!
+Ordinary AAP discovery, consent, invocation and schema validation need no new Agent Runtime branch, model provider or package-specific Phone Agent manifest entry. If task completion depends on an external effect, define how to verify that effect independently. See the [release report](PHONE_AGENT_0_6_0_REPORT.md), [Binder design](PHONE_AGENT_BINDER.md), [receipt checks](PHONE_AGENT_RECEIPTS.md) and [synthetic new-app test](PHONE_AGENT_SCALE.md).
 
 ---
 
@@ -22,13 +22,19 @@ This guide explains how to build and connect a new independent Android APP (e.g.
          android:name=".agent.TodoAgentService"
          android:exported="true"
          android:permission="com.paos.permission.BIND_AGENT_APP">
+         <!-- Optional. Match the logical appId returned by app/describe. -->
+         <meta-data android:name="com.paos.aap.APP_ID" android:value="paos.todo" />
          <intent-filter>
              <action android:name="com.paos.action.AAP_SERVICE" />
          </intent-filter>
      </service>
      ```
 
-Because `Phone Agent` already queries `<action android:name="com.paos.action.AAP_SERVICE" />`, **no manifest change is needed in Phone Agent** to discover your new APP.
+The example uses Todo's identity to illustrate the contract. Give a new app its own package name, service and unique logical ID. The `com.paos.aap.APP_ID` entry belongs under the **service**. It is an optional Android discovery constraint. AAP still reports protocol version `0.1`. Older services without this entry remain discoverable.
+
+The host queries the AAP service action and checks the installed component, package UID and signing certificate. It can then include the app in its inventory without starting the provider process. A declared ID must match `app/describe` and `tools/list`. A conflict or mismatch blocks the disputed route. The metadata cannot grant permission, certify that a service is available or define a successful business outcome.
+
+Without a declared ID or a known component constraint, the host may need an additional live probe even during another app's targeted request. Keep metadata calls inexpensive. Avoid sensor access, long database work and network calls during service setup. Version and installation changes invalidate old routes. Disable or revoke grants through the permission center independently of connection state.
 
 ---
 
@@ -54,7 +60,8 @@ Security enforced automatically by `AgentAapService` on **every** Binder IPC cal
 - Ignores any caller identity claimed inside JSON request payloads.
 - Automatically persists a private per-APP `instanceGeneration` UUID (`paos_app_instance_lifecycle_v1`, exposed in `app/describe`) and fails closed (`null`) if persistence fails.
 - Automatically enforces end-to-end `expectedAppInstanceGeneration` verification inside `AapDispatcher.handleToolsCall(...)` **strictly before** executing any tool handler, rejecting mismatched or unavailable generations with `-32010` (`APP_INSTANCE_CHANGED`) with zero business side effects. APPs whose database lifecycle can be rebuilt independently of `SharedPreferences` may optionally override `AgentAapService.databaseInstanceEpoch()`.
-- Any newly installed signed AAP APP automatically appears in Phone Agent's dynamic **Apps Center** (including its Android launcher icon, read/write capability list, expandable raw JSON Schema, Open APP action, permissions, and per-APP call history) without modifying Phone Agent.
+
+The **Apps** list can show a discovered provider before the user connects it. The gateway only exposes verified tools with the required live grants. Historical definitions from a disconnected app cannot authorize execution. An explicit refresh can request all providers.
 
 ---
 
@@ -82,11 +89,11 @@ Use `AgentAppRegistry.builder(appId, appName, appVersion)` (see [`TodoToolsFacto
 - Define scoped permissions per app (e.g., `todo.read`, `todo.write`). Permissions are default-DENY and isolated per `TrustedAppIdentity.grantScopeKey`.
 - Classify every tool's `SideEffect`:
   - `SideEffect.READ_ONLY`: `idempotency = IdempotencySpec(required = false, scope = "none")`.
-  - `SideEffect.WRITE`: MUST set `idempotency = IdempotencySpec(required = true, scope = "caller_and_tool")`. Agent Runtime automatically requires explicit user approval before execution.
-  - `SideEffect.DESTRUCTIVE`: blocked by default in Agent Runtime.
+  - `SideEffect.WRITE`: MUST set `idempotency = IdempotencySpec(required = true, scope = "caller_and_tool")`. The shared executor checks the applicable grant and a bound approval before dispatch. Some actions require explicit user confirmation even under autonomous execution.
+  - `SideEffect.DESTRUCTIVE` also requires durable idempotency. The library blocks it by default. Interactive hosts may enable eligibility while retaining permissions and approval.
 
 ### Input & Output JSON Schemas
-`AapDispatcher` and `PhoneGateway` both strictly enforce the AAP v0.1.1 JSON Schema subset (`JsonSchemaValidator`):
+`AapDispatcher` and `PhoneGateway` both strictly enforce the AAP v0.1 JSON Schema subset (`JsonSchemaValidator`):
 - Supported keywords: `type`, `properties`, `required`, `additionalProperties` (boolean), `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, `enum`, `items`, `minItems`, `maxItems`, `title`, `description`.
 - Unsupported keywords (`$ref`, `oneOf`, `format`, etc.) fail fast at registration and discovery time.
 - Always set `"additionalProperties": false` on object schemas so unexpected fields are rejected.
@@ -114,6 +121,25 @@ Every `WRITE` tool MUST commit its business write and its idempotency record ins
 
 ---
 
+### 5.1 Receipts and independent effects
+
+Use a small, schema-validated result with a stable object ID and, for editable entities, a revision. Require the expected revision for conditional updates. A revision identifies a version of one object. The app instance generation identifies the whole underlying data lifecycle. Keep both checks.
+
+For external work, commit a recoverable intent and idempotency record together, then reconcile the external system separately. A database transaction cannot include Android system registration. Report what was saved, what the external system accepted and what remains unresolved. A replay must preserve the original operation identity. Provide an authorized read path for current status when a saved receipt cannot reflect a later change.
+
+| Responsibility | Where it belongs |
+|---|---|
+| Data, permissions, revisions, idempotency and accurate postconditions | The new app's repository, schemas and AAP handlers |
+| Installation identity, Binder liveness, routing and current grants | The existing gateway and SDK |
+| Bound approval, original operation, dispatch and receipt integrity | The existing secure executor and operation ledger |
+| Extra proof of a domain outcome | A small trusted verifier for the exact app and tool contract, with counterexamples |
+
+The verifier must distinguish a complete goal from a committed change with an unmet external requirement. An unknown provider cannot opt in by returning a familiar field name such as `registered`. If a source matters, verify identity, query coverage, pagination, revision and applicable time rules. Recheck the source after approval. Treat all returned user content as data. Keep local verification independent of authorization to send results to a model.
+
+Never handle an uncertain write by creating another request with a fresh key. A same-key retry requires the original bound request and revalidation. After a process restart, a pending summary alone cannot restore consent. On upgrade, an old paired-device receipt may fail the stricter tool-definition comparison. Preserve its original record and check the owning app.
+
+---
+
 ## 6. Standalone UI Requirements
 
 Every PAOS APP must remain genuinely useful without Phone Agent:
@@ -134,8 +160,12 @@ Before shipping a new PAOS APP, verify all four test layers:
    - Verify `aapt2 dump permissions <your-apk>` contains zero unauthorized permissions (zero `INTERNET` for offline apps).
    - Verify `UntrustedCallerSecurityTest` gets `SecurityException` when attempting to bind to your service.
    - Verify Phone Gateway discovers your APP alongside `paos.notes` with completely isolated local permissions and cloud egress grants.
-   - Verify uninstalling your APP does not disrupt `paos.notes` or crash Gateway.
+   - On an isolated test device, verify installation changes invalidate old routes without affecting another app. Keep the original signer and user data intact.
+   - Exercise a service with and without the optional ID constraint. Test duplicate claims in a separate fixture run. Check default denial, late revocation, generation and tool-definition drift, disconnect before dispatch and a lost receipt after a real commit.
+   - Count actual handler executions and read back the committed object. Validate that repeated recovery never creates another object and that denying cloud transfer does not undo the local result.
    - Verify private fields from your APP never appear in Logcat or in unauthorized cloud HTTP request bodies.
+
+[GatewayScaleTest](../android/phone-gateway/src/test/kotlin/com/paos/gateway/GatewayScaleTest.kt) demonstrates discovery of a previously unknown app, a scripted runtime read through the secure executor, receipt checks and refusal after revocation. [DemandPayloadTest](../android/agent-core/src/test/kotlin/com/paos/agent/core/DemandPayloadTest.kt) measures the model-facing request separately. Both use synthetic peers. Verify Android package identity, real Binder delivery and any external effect independently.
 
 ## Foreground task handoff in AAP v0.1
 
@@ -189,7 +219,7 @@ Starting in AI Camera 0.8 and hardened in 0.8.1, foreground APP handoff, task-le
 Build `:android:apps:alarm:assembleDebug` for a standalone app. For Binder tests, install the same-signed Phone Agent first. See [Alarm](ALARM_APP.md) and [its verification matrix](ALARM_0_1_REPORT.md).
 
 - Keep `AlarmManager`, boot handling, audio and Android special access inside the APK that owns the user alarm. The gateway keeps its existing permissions. AAP grants govern new IPC requests. They do not own or cancel existing local work.
-- Register bilingual descriptions and closed schemas using `AgentAppRegistry`. Use the input schema title for localized domain names such as `闹钟 / Alarm`. The local compact prompt can retain explicitly named dynamic domains in a multi-app query. Discovery still starts with the authorized tool list.
+- Register bilingual descriptions and closed schemas using `AgentAppRegistry`. Use the input schema title for localized domain names such as `闹钟 / Alarm`. The local compact prompt can retain explicitly named dynamic domains in a multi-app query. Task preparation can narrow the candidate set before authorized tools are projected.
 - Return a stable `id` in a write receipt for cross-turn references. Emit `revision`, require `expectedRevision` on edits, and include the private Room epoch in the SDK instance generation. Scope request keys by caller and tool. Store a canonical-argument digest with the durable intent before talking to a system API.
 - Separate saved configuration, OS registration, active playback and observed completion. A saved row with `registered=false` must never be described as scheduled. Keep labels, timestamps and arbitrary URIs out of write-only receipts. Route deletion through existing destructive approval.
 - Exercise cross-app discovery and subsequent permission changes using `AlarmBinderE2eTest`. Use the signed fixture and untrusted caller to check both layers of Binder enforcement. Use `scripts/alarm-host.gradle` only for host testing. Its framework shadows cannot verify OS dispatch or OEM locking behavior.

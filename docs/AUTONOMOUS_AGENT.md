@@ -1,6 +1,8 @@
-# PAOS Autonomous Planning & Intelligent Execution Agent (`v0.5.0`)
+# PAOS 自主规划与执行验证（Phone Agent v0.6.0）
 
-本文档说明 PAOS Phase 3.9（`v0.4.9`）、Phase 3.9.1（`v0.4.9.1`, `versionCode = 20`）、Phase 3.9.2（`v0.4.9.2`, `versionCode = 21`）与 Phase 3.10（`Phone Agent v0.5.0`, `versionCode = 22`）在现有 AAP v0.1、`AgentRuntime`、`SecureToolExecutor` 与安全权限体系之上构建的**自主规划、操作级持久化防重、内容级证据核验与多轮业务上下文闭环**。
+当前版本为 **Phone Agent v0.6.0（versionCode 28）**，沿用 AAP v0.1。先选取本轮需要的能力，再由任务路由器决定直接执行或安排多个步骤。两条路径共用授权、审批、回执核验与恢复机制。后面的 Phase 3.9 至 3.10 章节保留相应历史版本的设计背景。
+
+详见[交付与回归](PHONE_AGENT_0_6_0_REPORT.md)、[目录与 Binder 生命周期](PHONE_AGENT_BINDER.md)、[回执与恢复](PHONE_AGENT_RECEIPTS.md)及[网关规模与请求字节对照](PHONE_AGENT_SCALE.md)。
 
 ---
 
@@ -10,7 +12,8 @@ Phase 3.9 坚持增量演进，**不新建第二套工具执行链路**，在 `a
 
 ```mermaid
 flowchart TD
-    Goal["User Goal"] --> Discovery["CapabilityCatalog (Dynamic Live Discovery)"]
+    Goal["User Goal"] --> Demand["CapabilityDemand"]
+    Demand --> Discovery["CapabilityCatalog (Authorized candidates)"]
     Discovery --> Router["TaskRouter (Zero-LLM Fast/Slow Path)"]
     Router -->|FAST| FastRun["AgentRuntime.executeRun()"]
     FastRun -->|Escalation Triggered| SlowPath
@@ -19,7 +22,7 @@ flowchart TD
     SlowPath --> Validator["PlanValidator (DAG / Cycle / Budget / Live Tools / No Privilege Fields)"]
     Validator -->|Valid| Executor["Serial DAG Plan Executor (via AgentRuntime + SecureToolExecutor)"]
     Validator -->|Invalid (<=1 repair)| SlowPath
-    Executor --> Checkpoint["Encrypted Checkpoint (Room v4 AES-256-GCM)"]
+    Executor --> Checkpoint["Encrypted Checkpoint (Room v5 AES-256-GCM)"]
     Executor -->|BUSINESS_REJECTED / Capability Drift| Replan["Dynamic Replanning (Preserves Committed Writes)"]
     Replan --> Validator
     Executor -->|OUTCOME_UNKNOWN| WaitUser["Pause: WAITING_USER (PendingWriteJournal)"]
@@ -31,11 +34,21 @@ flowchart TD
 
 ## 2. 核心模块说明
 
-### 2.1 Dynamic Capability Discovery (`CapabilityCatalog.kt`)
-- 动态从 `secureExecutor.listAuthorizedTools()` 经 `AgentRunExecutionPolicy` 与 `ModelCapabilities` 过滤后构建实时能力目录，**不硬编码 Notes、Todo、Calendar 业务组合**。
-- 新安装并授权的任意 AAP APP（如基准测试中的合成测试 APP `paos.synthetic.tracker`）无需修改 Planner/Router 代码即可自动被发现、路由、规划、执行与验证。
-- 所有 APP 名称与工具描述在进入规划提示词前统一包裹在 `UNTRUSTED_CAPABILITY_METADATA_NOT_INSTRUCTIONS` 边界内，防止描述注入劫持规划行为。
-- 每次步骤执行前、重规划前、恢复前均重新刷新实时能力目录与能力签名。
+### 2.1 按需准备与授权目录
+
+[CapabilityDemand](../android/agent-core/src/main/kotlin/com/paos/agent/core/CapabilityDemand.kt) 在读取能力目录前判断本轮需要哪些应用。手机助手启动和恢复前台时可以核对已安装的签名服务，无需先完成所有应用的 Binder 握手。旧执行器未声明按需发现能力时继续沿用原授权列表。
+
+| 目标示例 | 准备方式 |
+|---|---|
+| “你好”、翻译或摘要已提供的文字 | 可明确识别为纯文本时跳过应用准备，向本轮模型提供空工具列表。 |
+| “我的下一个闹钟是什么时候？” | 先准备 Alarm，按当前授权筛选工具。 |
+| “把刚才那个改到七点半” | 从会话中的近期对象补充候选应用。对象不唯一时仍需澄清。 |
+| 查询笔记、待办和日程 | 准备对应目标，按步骤核对各应用的独立权限和结果。 |
+| 无法判断所需能力、恢复任务、继续前台交接 | 允许拓宽发现范围。已限定工具绑定的任务仍受原授权约束。 |
+
+- 新应用可以通过标准 AAP 接入。对于尚未识别且没有应用标识约束的组件，网关可能需要额外探测，先排除身份冲突。候选集合不能替代实时授权或证明某项业务已经完成。
+- `CapabilityCatalog` 根据当前授权、运行策略和模型能力筛选工具。应用名称与描述进入规划提示词时按不可信数据处理。模型无权扩大授权范围。
+- 一次准备结果随策略传入运行时。执行各步前重新核实可用工具和定义，不要求逐步重建全部连接。有限候选范围缺少依赖时，允许在有预算且策略允许的重规划中扩展一次目录。拒绝授权和未决写入仍会阻止相应操作。
 
 ### 2.2 Task Router (`TaskRouter.kt`)
 - **零额外 LLM 调用**：结合动态 `CapabilityCatalog` 匹配、子句结构、顺序/条件依赖、多步编号与规划验证语义特征判断 `FAST` 与 `SLOW`，不依赖单一固定关键词表。
@@ -62,11 +75,14 @@ flowchart TD
   - 遇到 `OUTCOME_UNKNOWN` 立即停止并转入 `WAITING_USER`，绝不自动重试或生成新幂等键掩盖未决写入。
 
 ### 2.5 Goal Verifier (`GoalVerifier.kt`)
-- 遵循**证据优先**原则，程序强制校验：
+
+一次操作在运行记录、检查点和账本中可能有多份回执。`GoalVerifier` 按逻辑操作 ID 与幂等键归并，核对调用主体、目标对象、版本和已验证字段。有冲突的记录不能拼接成一次成功操作。通用派发逻辑处理回执和操作身份，`BusinessOutcomes` 只按已知应用及工具契约判断业务结果。
+
+例如，待办已创建、闹钟仅保存而未注册时，分别保留两项提交事实，说明系统注册仍有问题，不重新创建待办。只有在本地证据足够时才核实对应目标。模型回复和结果出云许可都不能补足本地证据。
   - 存在 `OUTCOME_UNKNOWN` -> `WAITING_USER`；
   - 被取消 / 中断 -> `CANCELLED` / `INTERRUPTED`；
   - 声明了工具动作的步骤若缺乏对应的成功工具证据（`TaskEvidenceRef`），即便模型文本宣称“已完成”，程序亦强制判为 `UNVERIFIED`（`MISSING_TOOL_EVIDENCE`），杜绝“假成功”；
-  - 若写入已成功但后续只读校验因缺权限被拒或返回数据未获云端外传授权，诚实区分写入已提交与目标未完全验证（`UNVERIFIED` + `writeCommittedButUnverified = true`）。
+  - 若写入已成功但仍缺少完成目标所需的证据，保留提交事实并说明部分完成或尚未核实。结果禁止出云时仍可在本地核对已有回执，禁止自动扩大数据授权。
 - 可选语义核验调用仅在预算与实时策略允许时执行，且只能将 `COMPLETED` 降级，绝不能在缺少证据时“升级”为 `COMPLETED`。
 
 ### 2.6 Execution Governance (`ExecutionBudget.kt`)
@@ -78,8 +94,9 @@ flowchart TD
   - `maxActiveDurationMs = 300_000`（5 分钟活跃执行时长，**不包含人工审批/外传确认等待时间**）
   - 连续失败步骤上限 `3`、相同失败签名重复上限 `2`、无进展步骤上限 `3`。
 
-### 2.7 Encrypted Checkpoint & Safe Recovery (`SessionDatabase` v4 + `AgentSessionController`)
-- 持久化表：`autonomous_task_checkpoints`（`SessionDatabase` `version = 4`，由 `MIGRATION_3_4` 无损升级，保留既有对话与消息）。
+### 2.7 检查点与安全恢复（`SessionDatabase` v5、`AgentSessionController`）
+- 当前 [SessionDatabase](../android/phone-agent/src/main/kotlin/com/paos/phoneagent/session/storage/SessionDatabase.kt) 沿用 v5。v4 引入检查点，v5 增加操作账本、删除标记及检查点版本字段。助手从 0.5.5 升至 0.6.0 不新增该库的迁移步骤。
+- 已派发写入遇到超时、回执丢失或无法确认状态时，先核对原操作。只有原审批和持久摘要仍匹配、原账本及业务实例可核实、授权和来源仍有效时，才允许同键安全重试。进程重启后只有摘要时，先在目标应用核对实际数据。用户标记已解决不会撤销已发生的写入。
 - 加密与防泄露：整个 `AutonomousTaskCheckpoint` JSON 以 Android Keystore `AES-256-GCM` 加密（AAD 绑定 `"cp:<taskId>"`），不落盘 API Key、私人原始参数明文或完整私人工具输出。
 - 权限撤销联动：云端外传授权或长期记忆被撤销/删除时，`SessionRepository` 同步涂黑关联检查点并清除可恢复状态。
 - **严禁冷启动自动恢复**：重启后仅在聊天页展示 `RecoverableCheckpointCard`，必须由用户显式点击 **安全恢复任务 / Resume Task** 才恢复：

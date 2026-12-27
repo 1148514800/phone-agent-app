@@ -1,6 +1,12 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phase 3.10 — Phone Agent `v0.5.0` (`versionCode=22`): Agent Intelligence Evaluation & Enhancement.** Shifts focus from framework scaffolding to measurable agent intelligence while closing Phase 3.9.2 residuals without adding heavyweight multi-agent frameworks: (1) closes same-step & cross-step excess identical writes even under freshly generated `logicalOperationId`s with per-`(appId, actionKind)` quota scoping and mandatory non-auto-approvable `isAdditionalDuplicateWarning` confirmation (verified against real `PAOS Notes` Room DB), plus live send-time re-verification of one-time cloud egress in `StepArtifactManager`; (2) embeds optional compact `PlanIntentSummary` directly inside `PlanningEngine` JSON (zero extra intent LLM service, Fast Path unchanged), rejecting advice-only writes (`PLAN_UNSOLICITED_WRITE_FOR_ADVICE`), forbidden privilege keys inside `intent`, and pausing cleanly on ambiguous goals (`WAITING_USER / CLARIFICATION_REQUIRED`); (3) adds privacy-safe session-scoped `BusinessObjectReference` (`UNTRUSTED_RECENT_BUSINESS_OBJECTS_REFERENCE_ONLY`) for natural multi-turn follow-ups (`"把刚才创建的那个待办标记为已完成"` / `"move it to 3pm"`), schema `argHints` in `CapabilityCatalog`, low-cost in-step parameter self-correction, inline-text local tool filtering (`LocalStructuredToolCallParser`), and `AgentSystemPrompt` `v1.3.0`; (4) upgrades `GoalVerifier` to deterministic content-aware verification (`expectedTitle`, `expectedContentKeywords`, `expectedStatus`, `expectedDateOrTime`, `expectedDurationMinutes`, `expectedMaxCount`, `BUSINESS_CONTENT_MISMATCH`), reply-vs-status honesty across Fast & Slow paths, and execution efficiency telemetry (`planningDurationMs`, `promptTokensUsed`, `completionTokensUsed`, `userConfirmationsCount`); and (5) expands the real Cloud LLM benchmark (`RealCloudLlmBenchmarkTest`) to **20 real-world scenarios (`S01`–`S20`, Categories A–E)** with an 8-category failure taxonomy (`FailureCategory`), independent ground-truth `BenchmarkEvaluator`, and unified JSON/Markdown `BenchmarkSuiteReport` (strictly separating `REAL_CLOUD_LLM` from `DETERMINISTIC_MOCK_SUITE`; live cloud evaluation remains honestly `BLOCKED` with exit code `2` when `PAOS_BENCH_*` credentials are absent). See [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md), [`docs/AGENT_SYSTEM_PROMPT.md`](docs/AGENT_SYSTEM_PROMPT.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), and [`docs/PHASE3_10_REPORT.md`](docs/PHASE3_10_REPORT.md).
+**Phone Agent v0.6.0 · versionCode 28 · AAP v0.1**
+
+Phone Agent coordinates six independent Android apps. At startup it checks installed service identities. A greeting or a self-contained translation can run without binding a business app. Asking for the next alarm prepares Alarm. A request involving a meeting, an alarm and a to-do can prepare Calendar, Alarm and Todo together. Ambiguous requests, older components without an app ID constraint and explicit full refreshes may need broader discovery.
+
+A saved record, an external action and a verified user goal have separate outcomes. If a write loses its receipt, check the original operation in the owning app before trying again. Local app access and cloud sharing remain independent.
+
+See the [0.6.0 delivery and validation report](docs/PHONE_AGENT_0_6_0_REPORT.md), [discovery and Binder lifecycle](docs/PHONE_AGENT_BINDER.md), [receipts and recovery](docs/PHONE_AGENT_RECEIPTS.md) and [synthetic scale and request measurements](docs/PHONE_AGENT_SCALE.md).
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -16,6 +22,13 @@ Phase 3 extends PAOS across **Mac and Android** over **Mutual TLS (mTLS) HTTPS w
 9. **On-Device LLM & Hybrid Intelligence (`v0.4.7` -> `v0.4.7.2`)** — Real on-device inference powered by **Google LiteRT-LM (`0.8.0`)** running `Qwen2.5-1.5B-Instruct` (`q8_ekv4096`, Apache-2.0, crash-safe Android SAF import using immutable versioned filenames + atomic metadata pointer commits + authoritative SHA-256 startup recovery, zero weights bundled in APK), unified `ModelProvider` + `ModelRoutingPolicy` + linearized request-level `CloudRequestPermit` (`REGISTERED -> IN_FLIGHT -> COMPLETED/CANCELLED`), immutable `TaskAuthorizationContext` preventing retroactive cloud privilege expansion and post-revocation resurrection, opaque monotonic `credentialRevision` for API-key-only rotation invalidation, upgraded `HybridModelRouter` + `LocalContextBudgetManager`, 3-APP offline read-only Binder tool calling (`Notes` / `Todo` / `Calendar` fixed `6/6` + open-ended `2/3`), honest `chunks/s` vs. `actualTokens` metrics, and full `zh-CN`/`en` Settings & Chat UI.
 
 ---
+
+<details>
+<summary>Earlier release · Phone Agent v0.5.0</summary>
+
+**Phase 3.10 — Phone Agent `v0.5.0` (`versionCode=22`): Agent Intelligence Evaluation & Enhancement.** Shifts focus from framework scaffolding to measurable agent intelligence while closing Phase 3.9.2 residuals without adding heavyweight multi-agent frameworks: (1) closes same-step & cross-step excess identical writes even under freshly generated `logicalOperationId`s with per-`(appId, actionKind)` quota scoping and mandatory non-auto-approvable `isAdditionalDuplicateWarning` confirmation (verified against real `PAOS Notes` Room DB), plus live send-time re-verification of one-time cloud egress in `StepArtifactManager`; (2) embeds optional compact `PlanIntentSummary` directly inside `PlanningEngine` JSON (zero extra intent LLM service, Fast Path unchanged), rejecting advice-only writes (`PLAN_UNSOLICITED_WRITE_FOR_ADVICE`), forbidden privilege keys inside `intent`, and pausing cleanly on ambiguous goals (`WAITING_USER / CLARIFICATION_REQUIRED`); (3) adds privacy-safe session-scoped `BusinessObjectReference` (`UNTRUSTED_RECENT_BUSINESS_OBJECTS_REFERENCE_ONLY`) for natural multi-turn follow-ups (`"把刚才创建的那个待办标记为已完成"` / `"move it to 3pm"`), schema `argHints` in `CapabilityCatalog`, low-cost in-step parameter self-correction, inline-text local tool filtering (`LocalStructuredToolCallParser`), and `AgentSystemPrompt` `v1.3.0`; (4) upgrades `GoalVerifier` to deterministic content-aware verification (`expectedTitle`, `expectedContentKeywords`, `expectedStatus`, `expectedDateOrTime`, `expectedDurationMinutes`, `expectedMaxCount`, `BUSINESS_CONTENT_MISMATCH`), reply-vs-status honesty across Fast & Slow paths, and execution efficiency telemetry (`planningDurationMs`, `promptTokensUsed`, `completionTokensUsed`, `userConfirmationsCount`); and (5) expands the real Cloud LLM benchmark (`RealCloudLlmBenchmarkTest`) to **20 real-world scenarios (`S01`–`S20`, Categories A–E)** with an 8-category failure taxonomy (`FailureCategory`), independent ground-truth `BenchmarkEvaluator`, and unified JSON/Markdown `BenchmarkSuiteReport` (strictly separating `REAL_CLOUD_LLM` from `DETERMINISTIC_MOCK_SUITE`; live cloud evaluation remains honestly `BLOCKED` with exit code `2` when `PAOS_BENCH_*` credentials are absent). See [`docs/AUTONOMOUS_AGENT.md`](docs/AUTONOMOUS_AGENT.md), [`docs/AGENT_SYSTEM_PROMPT.md`](docs/AGENT_SYSTEM_PROMPT.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md), and [`docs/PHASE3_10_REPORT.md`](docs/PHASE3_10_REPORT.md).
+
+</details>
 
 ## Repository Structure
 
@@ -36,7 +49,7 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.5.5, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.6.0, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
@@ -75,7 +88,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.5.5`, `versionCode=27`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.6.0`, `versionCode=28`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
@@ -85,7 +98,7 @@ Built artifacts:
 - **Desktop Gateway & Mac CLI**: `desktop-cli/build/install/desktop-cli/bin/desktop-cli` (managed via `./scripts/desktop.sh`)
 - **Untrusted Caller (Security Test)**: `android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk`
 
-**PAOS Alarm** runs without a model or an agent. Open it once, allow notifications and check the system access screen. An unregistered alarm remains visible with a warning. Phone Agent 0.5.5 verifies local write receipts and Android registration separately. For source-derived alarms, Phone Agent verifies the selected time and rechecks the authorized source after approval. Grant `alarm.read`, `alarm.write` and `alarm.delete` independently in Apps. Deletion requires approval. Open the assistant from Alarm or a saved Calendar event, review the draft, then send. A matching signer is required for in-place upgrades and trusted IPC. Check the installed certificate before upgrading and keep the old installation if it differs.
+**PAOS Alarm v0.1.2 remains a release candidate.** The [cold-start and process-recovery failures](docs/ALARM_0_1_2_REPORT.md) remain open. Keep a system alarm as a backup for important wake-ups. Alarm runs without a model or an agent. Open it once, allow notifications and check the system access screen. An unregistered alarm remains visible with a warning. Phone Agent 0.6.0 verifies local write receipts and Android registration separately. For source-derived alarms, Phone Agent verifies the selected time and rechecks the authorized source after approval. Grant `alarm.read`, `alarm.write` and `alarm.delete` independently in Apps. Deletion requires approval. Open the assistant from Alarm or a saved Calendar event, review the draft, then send. A matching signer is required for in-place upgrades and trusted IPC. Check the installed certificate before upgrading and keep the old installation if it differs.
 
 See [Alarm behavior and API](docs/ALARM_APP.md), [cross-app requests](docs/ALARM_CROSS_APP_COLLABORATION.md), [0.1.2 verification](docs/ALARM_0_1_2_REPORT.md), [source consistency](docs/ALARM_SOURCE_VALIDATION.md), [24 scenarios and 4 counterexamples](docs/ALARM_AGENT_BENCHMARK.md) and [device validation](docs/ALARM_DEVICE_VALIDATION.md).
 
@@ -93,10 +106,18 @@ AI Camera works standalone. For assistant handoff, update both APKs and allow `c
 
 For **visual understanding & multi-step autonomous execution (0.8 / 0.8.1)**, select the vision mode in Camera or grant the additional `camera.vision` permission and ask the assistant a single-step or multi-step visual goal (for example, “阅读会议记录，生成笔记，将行动事项添加到待办，并创建下次会议日程” or multi-page document summaries). The agent plans across authorized APPs, pauses the task in `WAITING_HANDOFF` (even in Full Autonomous mode) when a visual capture is needed, and saves an encrypted checkpoint without storing raw or derived sensitive vision text (across step summaries, clarification questions, artifacts, and replans). Open the task in Camera, frame the document and confirm single-frame upload, then return and tap **Read result and continue** in Chat or Task Center to resume the exact same task and operation ledger (repeated clicks never duplicate writes). Task-level structural uncertainty persists across steps, replans, and restarts without requiring model re-reads; missing required fields pause in `WAITING_CLARIFICATION` with precise per-field/per-version clarification binding (`ClarificationMatcher` distinguishes partial answers, task cancellation, new tasks, and unrelated chat, and validates final write arguments against user-confirmed values), while date-only Todos and plain Notes are not over-restricted. Re-analyzing in Camera (`sourceId`/`version` change) programmatically purges stale ephemeral vision context, supersedes old clarifications, and blocks duplicate creation or unauthorized overwrites of committed historical records. Sending extracted text to the assistant cloud model always requires fresh one-time consent, and all writes after vision data always require explicit user approval. See [`docs/AI_CAMERA_0_8_1_REPORT.md`](docs/AI_CAMERA_0_8_1_REPORT.md) and [`docs/AI_CAMERA_0_8_REPORT.md`](docs/AI_CAMERA_0_8_REPORT.md).
 
-Install or upgrade in-place (preserves user data, installs Phone Agent first):
+#### Upgrading from Phone Agent 0.5.5
+
+The package remains `com.paos.phoneagent`. Use the existing PAOS signer to update code 27 to 28 in place. The six business apps retain their versions and AAP v0.1 contracts. Existing local alarm schedules are owned by Alarm. Updating Phone Agent requires no changes to them.
+
+Check the installed signer first. If it differs, keep the installation and data intact until the original signing key or a valid signing lineage is available. In particular, the historical v0.5.2 certificate differs from the current development certificate. An older remote operation can also return `TOOL_DEFINITION_CHANGED` after the stricter definition check. Verify the original operation in its app before proceeding.
+
+The install helper uses `adb install -r` for Phone Agent, Notes, Todo, Calendar and Alarm in that order. For a seven-app installation, include the two visual APKs shown below. Select the intended device explicitly.
 
 ```bash
-./scripts/install.sh --launch
+./scripts/emulator.sh start --headless
+SERIAL="$(./scripts/emulator.sh serial)" || exit 1
+./scripts/install.sh --serial "$SERIAL"
 ```
 
 See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for the complete installation, setup, AI model, and troubleshooting guide, and [`docs/DEVICE_ACCEPTANCE_GUIDE.md`](docs/DEVICE_ACCEPTANCE_GUIDE.md) for the 12-step physical Android phone self-acceptance checklist.
@@ -104,7 +125,7 @@ See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for the complete installation, se
 ### 3. Run Automated Tests
 
 ```bash
-# Fast local check across all 16 modules, including loopback HTTP, mTLS and failure cases
+# Host unit tests, including loopback HTTP, mTLS and failure cases
 ./scripts/test.sh --jvm-only
 
 # Dedicated project AVD ONLY. Reinstalls test apps and clears test Notes data.
@@ -133,22 +154,25 @@ See [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) for the complete installation, se
 Install **Phone Agent** first for AAP. It owns the signature permission `com.paos.permission.BIND_AGENT_APP`. Business APKs use the same PAOS keystore. For standalone wake-up alarms, only the Alarm APK is required.
 
 ```bash
-# Start project-scoped emulator (omit --headless for interactive window)
-./scripts/emulator.sh start
+# Start the isolated emulator without a window
+./scripts/emulator.sh start --headless
 
 # Load isolated adb into current shell session and install in canonical order
 source scripts/env.sh
-SERIAL="$(./scripts/emulator.sh serial)"
+SERIAL="$(./scripts/emulator.sh serial)" || exit 1
 adb -s "$SERIAL" install -r android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk
 adb -s "$SERIAL" install -r android/apps/notes/build/outputs/apk/debug/notes-debug.apk
 adb -s "$SERIAL" install -r android/apps/todo/build/outputs/apk/debug/todo-debug.apk
 adb -s "$SERIAL" install -r android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk
 adb -s "$SERIAL" install -r android/apps/alarm/build/outputs/apk/debug/alarm-debug.apk
+adb -s "$SERIAL" install -r android/apps/camera/build/outputs/apk/debug/camera-debug.apk
+adb -s "$SERIAL" install -r android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk
 ```
 
-Interactive Phase 1 walkthrough:
+#### Trying the assistant with Notes
+
 1. Open **PAOS Phone Agent** -> switch to **Settings** -> configure your HTTPS OpenAI-compatible **Provider Name**, **API Base URL**, **Model ID**, and **API Key** -> tap **Save Configuration** -> tap **Test Connection** to verify Network/TLS, Auth, and Native Tool Calling.
-2. Switch to **Apps** -> verify `PAOS Notes (paos.notes)` is `CONNECTED` -> toggle **Local App Permissions** (`notes.read`, `notes.write`) and **Cloud Data Egress** (`cloud.egress.summary`, `cloud.egress.content`) independently.
+2. In **Apps**, select **Notes** (`paos.notes`) and connect if prompted. The initial list can show installed apps before their tools load. Set **Local App Permissions** (`notes.read`, `notes.write`) and **Cloud Data Egress** separately.
 3. Switch to **Chat** -> ask a general question (no tools called), ask to create a note (confirm via the **Write Approval** dialog -> verify in **PAOS Notes**), or ask to read/summarize notes (observe default-deny **Cloud Data Egress** protection).
 4. Manual Phase 0 tool & schema inspection remains available under **Settings -> Open Advanced Debug Console** (isolated from Agent Runtime).
 5. Stop the project emulator cleanly when finished: `./scripts/emulator.sh stop`.
@@ -201,7 +225,7 @@ Interactive Phase 1 walkthrough:
 - [Phase 3.8 (`v0.4.8`) Mobile Productization & Legacy Security Closure Report](docs/PHASE3_8_REPORT.md)
 - [Phase 3.8.1 (`v0.4.8.1`) Mobile MVP Final Delivery & Security Acceptance Report](docs/PHASE3_8_1_REPORT.md)
 - [Phase 3.8.3 (`v0.4.8.3`) Permission Revocation Reliability & Legacy Authorization Migration Report](docs/PHASE3_8_3_REPORT.md)
-- [Autonomous Planning & Intelligent Execution Agent Architecture (`v0.5.0`)](docs/AUTONOMOUS_AGENT.md)
+- [Autonomous Planning & Intelligent Execution Agent Architecture (`v0.6.0`)](docs/AUTONOMOUS_AGENT.md)
 - [Phase 3.9 (`v0.4.9`) Autonomous Agent Acceptance & Benchmark Report](docs/PHASE3_9_REPORT.md)
 - [Phase 3.9.1 (`v0.4.9.1`) Autonomous Agent Reliability & Security Closure Report](docs/PHASE3_9_1_REPORT.md)
 - [Phase 3.9.2 (`v0.4.9.2`) Final Autonomous Agent Reliability Closure Report](docs/PHASE3_9_2_REPORT.md)

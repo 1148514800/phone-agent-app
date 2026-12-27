@@ -1,0 +1,18 @@
+{
+  "suite": "com.paos.agent.core.WriteReceiptRecoveryTest",
+  "stats": {
+    "tests": 9,
+    "failures": 7,
+    "errors": 0,
+    "skipped": 0
+  },
+  "failures": [
+    "readTimeoutAndConnectionLossDoNotInventUnknownWrite",
+    "exceptionAfterCommitDoesNotLoseOriginalKeyOrCreateAgain",
+    "explicitRecordLossBlocksEvenWhenInstanceGenerationStillMatches",
+    "successWithMissingMalformedOrContradictoryReceiptCannotConfirm",
+    "damagedOrReplacedOperationLedgerIsDetectedBeforeRedelivery",
+    "authenticatedRemoteReceiptWithheldByEgressIsACommitWithoutOutput",
+    "retryChecksOriginalAuthorizationDefinitionAndInstanceBeforeDelivery"
+  ]
+}

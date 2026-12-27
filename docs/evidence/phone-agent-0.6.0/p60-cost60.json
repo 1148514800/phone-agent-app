@@ -1,0 +1,64 @@
+{
+  "version": "0.6.0",
+  "rounds": 10,
+  "targetConnected": 0,
+  "allConnected": 0,
+  "twoReadsComplete": 0,
+  "scheduledReadSlots": 20,
+  "observedReadResults": 0,
+  "validReadResults": 0,
+  "observedMetrics": {
+    "catalogMs": {
+      "n": 4,
+      "p50": 3469.0,
+      "p95": 3865
+    },
+    "targetMs": {
+      "n": 4,
+      "p50": 13446.5,
+      "p95": 14687
+    },
+    "read0Ms": {
+      "n": 0,
+      "p50": null,
+      "p95": null
+    },
+    "read1Ms": {
+      "n": 0,
+      "p50": null,
+      "p95": null
+    },
+    "singleMs": {
+      "n": 4,
+      "p50": 13451.5,
+      "p95": 14688
+    },
+    "totalMs": {
+      "n": 3,
+      "p50": 40319,
+      "p95": 41963
+    },
+    "cpuMs": {
+      "n": 3,
+      "p50": 8144,
+      "p95": 8224
+    },
+    "heapBytes": {
+      "n": 3,
+      "p50": 4911640,
+      "p95": 5583384
+    }
+  },
+  "successOnly": {
+    "targetMs": {
+      "n": 0,
+      "p50": null,
+      "p95": null
+    },
+    "singleMs": {
+      "n": 0,
+      "p50": null,
+      "p95": null
+    }
+  }
+}

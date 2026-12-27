@@ -1,0 +1,6 @@
+Status: timeout
+LaunchState: UNKNOWN (-1)
+Activity: com.paos.phoneagent/.ui.MainActivity
+WaitTime: 12377
+Complete
+58% 4849/com.paos.phoneagent: 33% user + 25% kernel / faults: 278 minor 524 major

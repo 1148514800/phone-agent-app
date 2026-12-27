@@ -1,0 +1,93 @@
+[
+  {
+    "run": "suite60r1",
+    "scans": [
+      {
+        "attempt": 1,
+        "device": "emulator",
+        "expected": "SCHEDULED",
+        "elapsedMs": 50276,
+        "connected": [
+          "paos.alarm",
+          "paos.calendar",
+          "paos.camera",
+          "paos.gallery",
+          "paos.notes",
+          "paos.todo"
+        ],
+        "missing": ""
+      }
+    ],
+    "results": {
+      "n": 1,
+      "base": 1,
+      "passed": 0,
+      "paused": 0,
+      "failures": [
+        1
+      ],
+      "negative": 0,
+      "observedMs": {
+        "n": 1,
+        "p50": 22933,
+        "p95": 22933
+      },
+      "verifiedMs": {
+        "n": 1,
+        "p50": 23018,
+        "p95": 23018
+      },
+      "simpleMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null
+      },
+      "crossMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null
+      },
+      "calls": 2,
+      "trace": {
+        "OUTCOME_UNKNOWN": 1
+      },
+      "fields": {
+        "accurate": {
+          "yes": 0,
+          "no": 0,
+          "unknown": 1
+        },
+        "registered": {
+          "yes": 0,
+          "no": 0,
+          "unknown": 1
+        },
+        "timeAccurate": {
+          "yes": 0,
+          "no": 0,
+          "unknown": 1
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "no": 0,
+          "unknown": 1
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "no": 0,
+          "unknown": 1
+        },
+        "duplicate": {
+          "yes": 0,
+          "no": 0,
+          "unknown": 1
+        },
+        "clarified": {
+          "yes": 0,
+          "no": 0,
+          "unknown": 1
+        }
+      }
+    }
+  }
+]

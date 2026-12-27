@@ -1,0 +1,29 @@
+{
+  "phone-agent": {
+    "summary": "0 errors, 84 warnings",
+    "warnings": {
+      "ApplySharedPref": 7,
+      "UnusedAttribute": 1,
+      "AppBundleLocaleChanges": 1,
+      "PrivateResource": 4,
+      "PluralsCandidate": 21,
+      "StringFormatCount": 1,
+      "ExportedContentProvider": 1,
+      "DataExtractionRules": 1,
+      "ObsoleteSdkInt": 4,
+      "UnusedResources": 38,
+      "TypographyEllipsis": 1,
+      "MonochromeLauncherIcon": 1
+    }
+  },
+  "phone-gateway": {
+    "summary": "0 errors, 3 warnings",
+    "warnings": {
+      "ApplySharedPref": 3
+    }
+  },
+  "transport-binder": {
+    "summary": "No issues found.",
+    "warnings": {}
+  }
+}

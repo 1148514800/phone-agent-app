@@ -1,0 +1,12 @@
+Sun Dec 27 09:21:04 GMT 2026
+9.43 10.59 11.51 12/1278 8254
+TOTAL   160946   155960      284        0   256352    20854    10410     6113
+TOTAL PSS:   160946            TOTAL RSS:   256352      TOTAL SWAP (KB):        0
+7.4% 4876/com.paos.alarm: 3.7% user + 3.7% kernel / faults: 2720 minor 2444 major
+3.4% 6317/com.paos.gallery: 1.8% user + 1.5% kernel / faults: 1676 minor 1501 major
+2.9% 6725/com.paos.calendar: 1.7% user + 1.2% kernel / faults: 1454 minor 2374 major
+1.7% 6586/com.paos.camera: 0.8% user + 0.8% kernel / faults: 645 minor 1236 major
+1.5% 6363/com.paos.todo: 0.9% user + 0.6% kernel / faults: 1273 minor 229 major
+1% 6345/com.paos.notes: 0.6% user + 0.4% kernel / faults: 320 minor
++0% 6966/com.paos.phoneagent: 0% user + 0% kernel
+Sun Dec 27 09:21:19 GMT 2026

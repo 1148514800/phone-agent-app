@@ -1,0 +1,113 @@
+[
+  {
+    "run": "suiteFr1",
+    "scans": [
+      {
+        "attempt": 1,
+        "device": "emulator",
+        "expected": "SCHEDULED",
+        "elapsedMs": 54378,
+        "connected": [
+          "paos.alarm",
+          "paos.calendar",
+          "paos.camera",
+          "paos.gallery",
+          "paos.notes",
+          "paos.todo"
+        ],
+        "missing": ""
+      }
+    ],
+    "results": {
+      "n": 26,
+      "base": 22,
+      "passed": 4,
+      "paused": 1,
+      "failures": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        9,
+        10,
+        11,
+        13,
+        14,
+        15,
+        17,
+        21,
+        22,
+        23
+      ],
+      "negative": 4,
+      "observedMs": {
+        "n": 26,
+        "p50": 16747.5,
+        "p95": 44340
+      },
+      "verifiedMs": {
+        "n": 26,
+        "p50": 20511.0,
+        "p95": 49887
+      },
+      "simpleMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null
+      },
+      "crossMs": {
+        "n": 2,
+        "p50": 20989.0,
+        "p95": 25120
+      },
+      "calls": 64,
+      "trace": {
+        "APP_UNAVAILABLE": 2,
+        "OUTCOME_UNKNOWN": 11,
+        "SUCCESS": 28,
+        "SUCCESS_EGRESS_DENIED": 1,
+        "CLARIFICATION_MISMATCH": 4
+      },
+      "fields": {
+        "accurate": {
+          "yes": 7,
+          "no": 1,
+          "unknown": 18
+        },
+        "registered": {
+          "yes": 8,
+          "no": 0,
+          "unknown": 18
+        },
+        "timeAccurate": {
+          "yes": 7,
+          "no": 1,
+          "unknown": 18
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "no": 0,
+          "unknown": 26
+        },
+        "wrongWrite": {
+          "yes": 1,
+          "no": 13,
+          "unknown": 12
+        },
+        "duplicate": {
+          "yes": 0,
+          "no": 13,
+          "unknown": 13
+        },
+        "clarified": {
+          "yes": 1,
+          "no": 0,
+          "unknown": 25
+        }
+      }
+    }
+  }
+]

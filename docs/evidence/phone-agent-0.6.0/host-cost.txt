@@ -1,0 +1,17 @@
+Sim + Room (us) 32 writes p50/p95 15883/22079, 32-row reconcile median 2963, next p50/p95 732/1154
+motion_offsets reduced=false x=[24, 24, 16, 10, 6, 4, 3, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0] count=16 measures=16
+motion_host switch=false width=786 height=1704 motion=0 n=120 median_ns=2643800 p95_ns=8672700
+motion_host switch=false width=786 height=1704 motion=1 n=120 median_ns=2384200 p95_ns=5958200
+motion_host switch=true width=786 height=1704 motion=0 n=120 median_ns=1357000 p95_ns=4455400
+motion_host switch=true width=786 height=1704 motion=1 n=120 median_ns=1629800 p95_ns=4565000
+motion_offsets reduced=true x=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] count=16 measures=16
+motion_offsets reduced=false x=[24, 24, 16, 10, 6, 4, 3, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0] count=11 measures=11
+motion_host switch=false width=640 height=1200 motion=0 n=120 median_ns=879100 p95_ns=3139400
+motion_host switch=false width=640 height=1200 motion=1 n=120 median_ns=948500 p95_ns=3581800
+motion_host switch=true width=640 height=1200 motion=0 n=120 median_ns=807700 p95_ns=2924000
+motion_host switch=true width=640 height=1200 motion=1 n=120 median_ns=964700 p95_ns=2840100
+motion_offsets reduced=false x=[12, 12, 8, 5, 3, 2, 2, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0] count=11 measures=11
+motion_host switch=false width=960 height=600 motion=0 n=120 median_ns=811600 p95_ns=3220900
+motion_host switch=false width=960 height=600 motion=1 n=120 median_ns=926600 p95_ns=3832400
+motion_host switch=true width=960 height=600 motion=0 n=120 median_ns=706600 p95_ns=2605600
+motion_host switch=true width=960 height=600 motion=1 n=120 median_ns=879000 p95_ns=3260100

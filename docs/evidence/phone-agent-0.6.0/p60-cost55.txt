@@ -1,0 +1,10 @@
+PAOS_GATEWAY_COST {"version":"0.5.5","catalogMs":32437,"targetMs":32438,"singleMs":32439,"totalMs":32440,"cpuMs":8048,"heapBytes":3695544,"round":1,"connected":0,"all":0,"alarm":false}
+PAOS_GATEWAY_COST {"version":"0.5.5","catalogMs":31868,"targetMs":31868,"singleMs":31869,"totalMs":31869,"cpuMs":2965,"heapBytes":3302208,"round":2,"connected":0,"all":0,"alarm":false}
+PAOS_GATEWAY_COST {"version":"0.5.5","catalogMs":33946,"targetMs":33952,"singleMs":33953,"totalMs":33953,"cpuMs":2364,"heapBytes":3521968,"round":3,"connected":0,"all":0,"alarm":false}
+PAOS_GATEWAY_COST {"version":"0.5.5","catalogMs":35917,"targetMs":35917,"singleMs":35926,"totalMs":35927,"cpuMs":2430,"heapBytes":3692808,"round":4,"connected":0,"all":0,"alarm":false}
+PAOS_GATEWAY_COST {"version":"0.5.5","catalogMs":21091,"targetMs":21092,"singleMs":21092,"totalMs":21110,"cpuMs":2638,"heapBytes":3924952,"round":5,"connected":0,"all":0,"alarm":false}
+PAOS_GATEWAY_COST {"version":"0.5.5","catalogMs":19728,"targetMs":19729,"singleMs":19736,"totalMs":19736,"cpuMs":2443,"heapBytes":4093424,"round":6,"connected":0,"all":0,"alarm":false}
+PAOS_GATEWAY_COST {"version":"0.5.5","catalogMs":24692,"targetMs":24692,"singleMs":24693,"totalMs":24695,"cpuMs":2512,"heapBytes":4337288,"round":7,"connected":0,"all":0,"alarm":false}
+PAOS_GATEWAY_COST {"version":"0.5.5","catalogMs":19190,"targetMs":19190,"singleMs":19191,"totalMs":19211,"cpuMs":2153,"heapBytes":4538816,"round":8,"connected":0,"all":0,"alarm":false}
+PAOS_GATEWAY_COST {"version":"0.5.5","catalogMs":24778,"targetMs":24778,"singleMs":24778,"totalMs":24792,"cpuMs":2484,"heapBytes":4720064,"round":9,"connected":0,"all":0,"alarm":false}
+PAOS_GATEWAY_COST {"version":"0.5.5","catalogMs":27138,"targetMs":27138,"singleMs":27139,"totalMs":27139,"cpuMs":4360,"heapBytes":5242800,"round":10,"connected":2,"all":2,"alarm":false}
