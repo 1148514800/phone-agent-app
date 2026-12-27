@@ -1,0 +1,121 @@
+case	round	targeted	apps	prepares	reads	models	tools	bytes	totalUs
+chat	1	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7328	1247
+chat	1	true		0	0	1	0	4291	756
+translate	1	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7344	2122
+translate	1	true		0	0	1	0	4307	829
+summarize	1	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7369	713
+summarize	1	true		0	0	1	0	4332	420
+single	1	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	15113	1201
+single	1	true	paos.notes	1	1	2	4	9893	2025
+alarm	1	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	17159	2169
+alarm	1	true	paos.alarm	1	1	2	4	11949	2212
+three	1	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	3	8	72	57864	3367
+three	1	true	paos.calendar,paos.notes,paos.todo	1	3	8	36	46305	5359
+chat	2	true		0	0	1	0	4291	1057
+chat	2	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7328	1471
+translate	2	true		0	0	1	0	4307	1048
+translate	2	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7344	657
+summarize	2	true		0	0	1	0	4332	577
+summarize	2	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7369	581
+single	2	true	paos.notes	1	1	2	4	9893	884
+single	2	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	15113	808
+alarm	2	true	paos.alarm	1	1	2	4	11949	786
+alarm	2	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	17159	726
+three	2	true	paos.calendar,paos.notes,paos.todo	1	3	8	36	46305	4710
+three	2	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	3	8	72	57864	3707
+chat	3	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7328	705
+chat	3	true		0	0	1	0	4291	269
+translate	3	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7344	387
+translate	3	true		0	0	1	0	4307	333
+summarize	3	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7369	411
+summarize	3	true		0	0	1	0	4332	348
+single	3	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	15113	861
+single	3	true	paos.notes	1	1	2	4	9893	778
+alarm	3	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	17159	946
+alarm	3	true	paos.alarm	1	1	2	4	11949	690
+three	3	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	3	8	72	57864	2949
+three	3	true	paos.calendar,paos.notes,paos.todo	1	3	8	36	46305	3825
+chat	4	true		0	0	1	0	4291	341
+chat	4	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7328	573
+translate	4	true		0	0	1	0	4307	1021
+translate	4	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7344	713
+summarize	4	true		0	0	1	0	4332	513
+summarize	4	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7369	450
+single	4	true	paos.notes	1	1	2	4	9893	734
+single	4	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	15113	689
+alarm	4	true	paos.alarm	1	1	2	4	11949	603
+alarm	4	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	17159	1209
+three	4	true	paos.calendar,paos.notes,paos.todo	1	3	8	36	46305	3560
+three	4	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	3	8	72	57864	4596
+chat	5	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7328	833
+chat	5	true		0	0	1	0	4291	235
+translate	5	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7344	509
+translate	5	true		0	0	1	0	4307	411
+summarize	5	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7369	656
+summarize	5	true		0	0	1	0	4332	478
+single	5	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	15113	1013
+single	5	true	paos.notes	1	1	2	4	9893	839
+alarm	5	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	17159	769
+alarm	5	true	paos.alarm	1	1	2	4	11949	750
+three	5	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	3	8	72	57864	5096
+three	5	true	paos.calendar,paos.notes,paos.todo	1	3	8	36	46305	5419
+chat	6	true		0	0	1	0	4291	889
+chat	6	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7328	742
+translate	6	true		0	0	1	0	4307	515
+translate	6	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7344	691
+summarize	6	true		0	0	1	0	4332	542
+summarize	6	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7369	693
+single	6	true	paos.notes	1	1	2	4	9893	862
+single	6	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	15113	662
+alarm	6	true	paos.alarm	1	1	2	4	11949	918
+alarm	6	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	17159	988
+three	6	true	paos.calendar,paos.notes,paos.todo	1	3	8	36	46305	2363
+three	6	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	3	8	72	57864	3057
+chat	7	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7328	582
+chat	7	true		0	0	1	0	4291	255
+translate	7	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7344	390
+translate	7	true		0	0	1	0	4307	274
+summarize	7	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7369	412
+summarize	7	true		0	0	1	0	4332	291
+single	7	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	15113	1354
+single	7	true	paos.notes	1	1	2	4	9893	1093
+alarm	7	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	17159	1195
+alarm	7	true	paos.alarm	1	1	2	4	11949	644
+three	7	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	3	8	72	57864	3588
+three	7	true	paos.calendar,paos.notes,paos.todo	1	3	8	36	46305	2710
+chat	8	true		0	0	1	0	4291	361
+chat	8	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7328	352
+translate	8	true		0	0	1	0	4307	386
+translate	8	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7344	603
+summarize	8	true		0	0	1	0	4332	501
+summarize	8	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7369	448
+single	8	true	paos.notes	1	1	2	4	9893	849
+single	8	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	15113	958
+alarm	8	true	paos.alarm	1	1	2	4	11949	1662
+alarm	8	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	17159	781
+three	8	true	paos.calendar,paos.notes,paos.todo	1	3	8	36	46305	2530
+three	8	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	3	8	72	57864	3020
+chat	9	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7328	649
+chat	9	true		0	0	1	0	4291	275
+translate	9	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7344	401
+translate	9	true		0	0	1	0	4307	377
+summarize	9	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7369	456
+summarize	9	true		0	0	1	0	4332	408
+single	9	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	15113	972
+single	9	true	paos.notes	1	1	2	4	9893	792
+alarm	9	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	17159	612
+alarm	9	true	paos.alarm	1	1	2	4	11949	701
+three	9	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	3	8	72	57864	2750
+three	9	true	paos.calendar,paos.notes,paos.todo	1	3	8	36	46305	2950
+chat	10	true		0	0	1	0	4291	501
+chat	10	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7328	360
+translate	10	true		0	0	1	0	4307	252
+translate	10	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7344	317
+summarize	10	true		0	0	1	0	4332	314
+summarize	10	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	0	1	12	7369	558
+single	10	true	paos.notes	1	1	2	4	9893	1183
+single	10	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	15113	1093
+alarm	10	true	paos.alarm	1	1	2	4	11949	957
+alarm	10	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	1	2	24	17159	591
+three	10	true	paos.calendar,paos.notes,paos.todo	1	3	8	36	46305	3168
+three	10	false	paos.alarm,paos.calendar,paos.camera,paos.gallery,paos.notes,paos.todo	0	3	8	72	57864	3181

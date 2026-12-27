@@ -1,0 +1,24 @@
+baseline tests=1 skipped=0 failures=0 errors=0 timestamp=2026-12-27T08:41:42
+  compareColdWarmAndUnrelatedFaults timeSeconds=2.051
+candidate tests=5 skipped=0 failures=0 errors=0 timestamp=2026-12-27T08:45:38
+  compareColdWarmAndUnrelatedFaults timeSeconds=0.6
+  concurrentWaitersShareOneSlowTargetAndVersionChangeDropsTheOldRoute timeSeconds=0.094
+  conflictsDoNotObstructAnIndependentTarget timeSeconds=0.003
+  idleReleaseKeepsTheCatalogBoundedAcrossReconnections timeSeconds=0.094
+  unhintedNewAppUsesStandardLiveAuthorizationAndValidation timeSeconds=0.103
+  PAOS_IDLE cycles=1 opens=3 live=0 heapBytes=6375072
+  PAOS_IDLE cycles=25 opens=75 live=0 heapBytes=6392520
+  PAOS_IDLE cycles=50 opens=150 live=0 heapBytes=6392824
+  PAOS_SECURE_READ describe=0 manifests=0 calls=1
+gateway tests=5 skipped=0 failures=0 errors=0 timestamp=2026-12-27T08:50:49
+  compareColdWarmAndUnrelatedFaults timeSeconds=0.53
+  concurrentWaitersShareOneSlowTargetAndVersionChangeDropsTheOldRoute timeSeconds=0.097
+  conflictsDoNotObstructAnIndependentTarget timeSeconds=0.005
+  idleReleaseKeepsTheCatalogBoundedAcrossReconnections timeSeconds=0.112
+  unhintedNewAppUsesStandardLiveAuthorizationAndValidation timeSeconds=0.157
+  PAOS_IDLE cycles=1 opens=3 live=0 heapBytes=6828760
+  PAOS_IDLE cycles=25 opens=75 live=0 heapBytes=6878144
+  PAOS_IDLE cycles=50 opens=150 live=0 heapBytes=6878328
+  PAOS_SECURE_READ describe=0 manifests=1 calls=1
+payload tests=1 skipped=0 failures=0 errors=0 timestamp=2026-12-27T08:50:54
+  alternatingScopedAndEagerRequestsPreserveTheSameBusinessCalls timeSeconds=0.301
