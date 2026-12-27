@@ -241,6 +241,24 @@ class TaskRouter {
         CLAUSE_SPLIT_REGEX.splitToSequence(text).count { it.trim().length >= 4 }.coerceAtLeast(1)
 
     companion object {
+        private val words = Regex("[a-z0-9_-]+")
+        internal fun knownAppId(id: String) = id.startsWith("paos.") && id.removePrefix("paos.") in DYNAMIC_BILINGUAL_STEMS
+
+        /** Hints are advisory. Task routing still matches the actual authorized catalog. */
+        internal fun namespaceHints(lower: String): Set<String> {
+            val tokens = words.findAll(lower).map { it.value }.toHashSet()
+            val result = linkedSetOf<String>()
+            for ((name, stems) in DYNAMIC_BILINGUAL_STEMS) {
+                if (stems.any { stem ->
+                        if (stem == "read") return@any false
+                        if (stem.all { it in 'a'..'z' || it == '-' }) stem in tokens || "${stem}s" in tokens
+                        else stem in lower
+                    }) result += name
+            }
+            if (com.paos.agent.core.AlarmEvidence.ambiguousReminder(lower)) result += listOf("calendar", "todo", "alarm")
+            return result
+        }
+
         private val SOURCE_RELATION = Regex("""根据|按照|从|结合|如果|提前|之前|第一个|最早|每个|分别|拍摄|识别|起床|\b(?:based on|according to|from|if|before|earliest|first|each|using)\b""")
         private val STOP_TOKENS = setOf("paos", "app", "com", "org", "android", "local", "tool", "tools", "the", "and", "for")
         private val GENERIC_VERB_TOKENS = setOf("list", "get", "create", "update", "delete", "read", "write", "search", "query", "add", "set", "run", "check")
@@ -258,10 +276,10 @@ class TaskRouter {
         // Lightweight bilingual stem lookup triggered ONLY if the live catalog actually contains that tool namespace.
         // Never hardcodes multi-app workflows; new APPs with arbitrary namespaces (e.g. "tracker") work automatically via appId/appName/description!
         private val DYNAMIC_BILINGUAL_STEMS = mapOf(
-            "notes" to setOf("笔记", "便签", "备忘", "note", "notes"),
-            "todo" to setOf("待办", "任务", "清单", "todo", "todos", "task", "tasks"),
+            "notes" to setOf("笔记", "便签", "备忘", "note", "notes", "memo"),
+            "todo" to setOf("待办", "任务", "清单", "todo", "todos", "to-do", "task", "tasks"),
             "alarm" to setOf("闹钟", "闹铃", "叫我", "叫醒", "起床", "贪睡", "alarm", "wake me", "wake up", "snooze"),
-            "calendar" to setOf("日程", "日历", "会议", "约会", "排期", "calendar", "event", "schedule", "meeting"),
+            "calendar" to setOf("日程", "日历", "行程", "什么安排", "哪些安排", "会议", "约会", "排期", "calendar", "event", "schedule", "meeting"),
             "camera" to setOf("相机", "拍照", "拍摄", "识别", "阅读", "扫描", "拍下", "图片", "照片", "文档", "白板", "纸质", "camera", "photo", "picture", "scan", "read", "whiteboard", "document"),
             "gallery" to setOf("相册", "图库", "照片", "图片", "历史照片", "gallery", "album", "photo", "photos", "picture", "pictures")
         )

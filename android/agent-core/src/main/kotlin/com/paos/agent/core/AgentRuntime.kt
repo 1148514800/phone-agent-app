@@ -247,7 +247,11 @@ data class AgentRunExecutionPolicy(
     /** Original user goal for deterministic checks, never a model-generated plan step. */
     val verificationGoal: String? = null,
     /** In-memory structured dependencies shared only by this execution's sequential steps. */
-    internal val alarmEvidence: AlarmEvidence? = null
+    internal val alarmEvidence: AlarmEvidence? = null,
+    internal val discoveryPrepared: Boolean = false,
+    internal val candidateAppIds: Set<String>? = null,
+    /** The host may reconcile pre-existing autonomous authority, never a model grant. */
+    val afterLocalDiscovery: (suspend () -> Unit)? = null
 ) {
     fun bindingKeyFor(tool: AgentCallableTool): String =
         "${tool.trustRef.grantScopeKey}|${tool.aapToolName}|${tool.toolDefinitionHash()}"
@@ -568,7 +572,8 @@ class AgentRuntime(
                 statusMessage = "Discovering authorized tools..."
             )
 
-            val discoveredTools = secureExecutor.listAuthorizedTools()
+            val scoped = CapabilityDemand.prepare(secureExecutor.liveToolExecutor, executionPolicy, verificationGoal)
+            val discoveredTools = CapabilityDemand.authorized(secureExecutor.liveToolExecutor, scoped)
             if (executionPolicy.userClarifications.isEmpty() &&
                 AlarmEvidence.ambiguousReminder(verificationGoal) &&
                 discoveredTools.any { it.aapToolName == "alarm.create" } &&
@@ -831,7 +836,7 @@ class AgentRuntime(
                             if (useStreaming) {
                                 modelProvider.completeStream(checkedRequest) { delta ->
                                     if (delta.isNotEmpty()) {
-                                        if (verifyBeforeDisplay || toolRecords.any { it.businessOutcome != null }) return@completeStream
+                                        if (verifyBeforeDisplay || hasUncertainWrite || toolRecords.any { it.businessOutcome != null || it.status.startsWith("DENIED_") || it.status == "BUSINESS_REJECTED" }) return@completeStream
                                         producedVisibleOutput = true
                                         partialTurnText.append(delta)
                                         if (!executionPolicy.suppressStreamingDeltas) {
@@ -1014,10 +1019,9 @@ class AgentRuntime(
                                 ""
                             }
                             val answerWithNotice = when {
-                                hasUncertainWrite && baseAnswer.isNotBlank() ->
-                                    "$baseAnswer$truncatedSuffix\n\n[Note: At least one write operation has OUTCOME_UNKNOWN. Use safe same-key retry or verify the target app before creating new writes.]"
-                                baseAnswer.isBlank() && hasUncertainWrite ->
-                                    "A write operation has OUTCOME_UNKNOWN and may still have committed. Use safe same-key retry or verify the target app."
+                                hasUncertainWrite -> if (verificationGoal.any { it in '一'..'鿿' })
+                                    "写入结果尚未确认。请先到目标应用核对，或使用原操作安全重试。[OUTCOME_UNKNOWN]"
+                                else "Write outcome unknown. Check the app or retry the original operation safely. [OUTCOME_UNKNOWN]"
                                 baseAnswer.isBlank() ->
                                     "(No response content returned by model.)"
                                 else ->
@@ -1058,10 +1062,11 @@ class AgentRuntime(
                                 runId = runId,
                                 finalState = terminal,
                                 assistantMessage = if (hasUncertainWrite && localAnswer != null) {
-                                    "$localAnswer [OUTCOME_UNKNOWN]"
+                                    "$localAnswer $answerWithNotice"
                                 } else localAnswer ?: answerWithNotice,
                                 errorMessage = localAnswer.takeIf { failed },
                                 verificationStatus = when {
+                                    hasUncertainWrite -> GoalVerificationStatus.WAITING_USER.name
                                     missing -> GoalVerificationStatus.UNVERIFIED.name
                                     unverified -> GoalVerificationStatus.PARTIALLY_COMPLETED.name
                                     else -> null
