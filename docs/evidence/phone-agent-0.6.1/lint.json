@@ -1,0 +1,21 @@
+{
+  "phone-agent": {
+    "Warning ApplySharedPref": 7,
+    "Warning UnusedAttribute": 1,
+    "Warning AppBundleLocaleChanges": 1,
+    "Warning ModifierParameter": 3,
+    "Warning PrivateResource": 4,
+    "Warning PluralsCandidate": 21,
+    "Warning StringFormatCount": 1,
+    "Warning ExportedContentProvider": 1,
+    "Warning DataExtractionRules": 1,
+    "Warning ObsoleteSdkInt": 4,
+    "Warning UnusedResources": 38,
+    "Warning TypographyEllipsis": 1,
+    "Warning MonochromeLauncherIcon": 1
+  },
+  "phone-gateway": {
+    "Warning ApplySharedPref": 3
+  },
+  "transport-binder": {}
+}

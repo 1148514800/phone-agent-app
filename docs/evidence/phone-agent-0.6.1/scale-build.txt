@@ -1,0 +1,4 @@
+PAOS_IDLE cycles=1 opens=3 live=0 heapBytes=6656856
+PAOS_IDLE cycles=25 opens=75 live=0 heapBytes=6675136
+PAOS_IDLE cycles=50 opens=150 live=0 heapBytes=6675152
+PAOS_SECURE_READ describe=0 manifests=1 calls=1

@@ -1,0 +1,141 @@
+{
+  "totals": {
+    "tests": 43,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "suites": {
+    "com.paos.phoneagent.ChatMotionHostTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "releasingStopAfterCompletionCannotSendADraft"
+      ]
+    },
+    "com.paos.phoneagent.DisclosureMotionHostTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "closingReleasesControlsBeforeTheSpaceCollapses"
+      ]
+    },
+    "com.paos.phoneagent.MotionHostTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "transitionDuringScroll"
+      ]
+    },
+    "com.paos.gateway.IpcIdentityHostTest": {
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "timeoutDuringRemoteExecutionStaysUnknown",
+        "packageChangesAfterQueryingServices",
+        "unavailableBindIsNotReportedAsSuccess",
+        "timeoutDuringPackageLookupNeverDispatches",
+        "generationRetiredDuringPackageVerificationCannotDispatchOrRebind",
+        "remoteDeathAfterDispatchIsUnknownAndNeverReplayed",
+        "signatureChanges",
+        "serviceSetChanges",
+        "uidChangesAfterQueryingServices",
+        "countOnTheSameRoute"
+      ]
+    },
+    "com.paos.transport.binder.IpcContentionTest": {
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "blockedIdentityLookupCannotDispatchAfterDeadlineOrSendUnknownOutcome",
+        "releasingFiftyPeersAlsoReleasesIdleWorkers",
+        "oneBlockedPackageLeavesCapacityForOtherApps",
+        "cancellationDrainsOnlyTheQueueAndKeepsActiveWorkersBounded"
+      ]
+    },
+    "com.paos.alarm.data.AlarmHostTest": {
+      "tests": 15,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "notificationRevocationDoesNotCancelAnExistingAlarm",
+        "coldDeliveryDuringCredentialOutageUsesOnlyTheVerifiedMirror",
+        "boundedCost",
+        "stalePlayerAfterProcessDeathCannotSwallowTomorrow",
+        "databaseOpenFailureOnUnlockKeepsDismissAvailable",
+        "permissionsAndProcessDeath",
+        "beforeFirstUnlockAndSnooze",
+        "sameWriteAndConcurrentEdit",
+        "recoverSnoozeAcrossBothRegistrationCrashWindows",
+        "multipleAlarmsAndStaleDismissal",
+        "declinedEditRetainsPreviousDeliveryEvenBeforeUnlock",
+        "snoozeFailuresKeepTheLiveTokenAndRegularAlarm",
+        "permissionChangesDuringRegistrationAreInTheReceipt",
+        "deniedForegroundNeverQueuesAudioAndPreservesTheNextDay",
+        "alarmClockShadowRegistersAndCancels"
+      ]
+    },
+    "com.paos.alarm.ring.RingAudioFaultTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "vibrationOnlySurvivesRejectedSnoozeAndRemainsDismissible",
+        "focusDeniedCannotBlockNextAlarmAndFailedBeepCannotClaimPlayback"
+      ]
+    },
+    "com.paos.alarm.ring.RingNotificationTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "deniedFullScreenKeepsDirectControlsPrivateAndScopedToTheOccurrence",
+        "onlyLocalAlarmSourcesAreSelectableAndOfflineChoicesAreAlwaysPresent"
+      ]
+    },
+    "com.paos.alarm.ui.AlarmHandoffUiTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "registeredNotificationWarningKeepsNextAndControlsButErrorDoesNot"
+      ]
+    },
+    "com.paos.alarm.ui.AlarmUiTest": {
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "lockedRingingHidesNamesAndBusyQueueCannotAcceptAnotherTap",
+        "defaultAndOfflineTonesCanBeSelectedWithoutStartingPreview",
+        "homeExcludesBlockedAlarmsAndKeepsActionsSeparate",
+        "narrowEditorPreservesDraftAndSwitchesBetweenDateAndWeekdayRules",
+        "reliabilityCheckOpensTheAffectedSetting"
+      ]
+    },
+    "com.paos.calendar.ui.CalendarAlarmShortcutTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "onlyAnExplicitHandoffSubmitsTheSelectedOffset"
+      ]
+    }
+  }
+}

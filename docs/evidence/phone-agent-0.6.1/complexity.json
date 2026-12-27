@@ -1,0 +1,134 @@
+{
+  "modules": {
+    "agent-core": [
+      18374,
+      18669
+    ],
+    "phone-agent": [
+      24900,
+      24903
+    ],
+    "phone-gateway": [
+      1892,
+      1955
+    ],
+    "protocol-core": [
+      1740,
+      1873
+    ],
+    "transport-binder": [
+      891,
+      823
+    ],
+    "transport-https": [
+      2053,
+      2061
+    ]
+  },
+  "modified": {
+    "AapTransport": [
+      343,
+      399
+    ],
+    "ActiveDeadline": [
+      0,
+      33
+    ],
+    "AgentRuntime": [
+      2945,
+      2995
+    ],
+    "AgentSessionController": [
+      3198,
+      3201
+    ],
+    "AgentSystemPrompt": [
+      61,
+      59
+    ],
+    "AgentToolExecutor": [
+      183,
+      197
+    ],
+    "AutonomousTaskOrchestrator": [
+      2940,
+      2971
+    ],
+    "BinderAapTransport": [
+      517,
+      429
+    ],
+    "BoundedIpcExecutor": [
+      108,
+      128
+    ],
+    "CapabilityDemand": [
+      75,
+      137
+    ],
+    "CheckpointRecoveryValidator": [
+      347,
+      365
+    ],
+    "CompositeDeviceToolExecutor": [
+      291,
+      299
+    ],
+    "EndpointCatalog": [
+      335,
+      366
+    ],
+    "EndpointDiscovery": [
+      121,
+      115
+    ],
+    "EndpointMetadata": [
+      104,
+      111
+    ],
+    "ExecutionBudget": [
+      260,
+      269
+    ],
+    "GatewayAgentToolExecutor": [
+      201,
+      199
+    ],
+    "GatewayModels": [
+      106,
+      114
+    ],
+    "GoalVerifier": [
+      1312,
+      1322
+    ],
+    "PhoneGateway": [
+      373,
+      398
+    ],
+    "PlanningEngine": [
+      406,
+      408
+    ],
+    "SecureToolExecutor": [
+      1889,
+      1907
+    ],
+    "SourceReadChecks": [
+      79,
+      81
+    ],
+    "TaskRouter": [
+      287,
+      322
+    ],
+    "TaskTrace": [
+      0,
+      77
+    ],
+    "ToolReceipts": [
+      105,
+      118
+    ]
+  }
+}

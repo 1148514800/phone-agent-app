@@ -1,0 +1,53 @@
+commit 48965ca41ef86cab5593583ffa343adee770b8ef
+JDK 17.0.21 Gradle 8.9 --offline --max-workers=2 --no-build-cache
+
+> Task :android:protocol-core:test
+> Task :android:memory-core:test
+> Task :network-core:test
+> Task :android:agent-sdk:testDebugUnitTest
+> Task :android:app-locale:testDebugUnitTest
+> Task :android:model-openai-compatible:test
+> Task :android:agent-core:test
+> Task :android:transport-binder:testDebugUnitTest
+> Task :transport-https:test
+> Task :desktop-gateway:test
+> Task :desktop-cli:test
+> Task :android:phone-gateway:testDebugUnitTest
+> Task :android:apps:alarm:testDebugUnitTest
+> Task :android:apps:calendar:testDebugUnitTest
+> Task :android:phone-agent:testDebugUnitTest
+> Task :android:apps:camera:testDebugUnitTest
+> Task :android:apps:gallery:testDebugUnitTest
+> Task :android:apps:notes:testDebugUnitTest
+> Task :android:agent-sdk:assembleDebug
+> Task :android:app-locale:assembleDebug
+> Task :android:apps:todo:testDebugUnitTest
+> Task :android:phone-gateway:assembleDebug
+> Task :android:transport-binder:assembleDebug
+> Task :android:phone-agent:assembleDebug
+> Task :android:apps:alarm:assembleDebug
+> Task :android:apps:calendar:assembleDebug
+> Task :android:apps:camera:assembleDebug
+> Task :android:apps:notes:assembleDebug
+> Task :android:apps:test-fixtures:assembleDebug
+> Task :android:apps:gallery:assembleDebug
+> Task :android:apps:todo:assembleDebug
+> Task :android:apps:untrusted-caller:assembleDebug
+> Task :android:agent-sdk:assembleDebugAndroidTest
+> Task :android:app-locale:assembleDebugAndroidTest
+> Task :android:phone-gateway:assembleDebugAndroidTest
+> Task :android:transport-binder:assembleDebugAndroidTest
+> Task :android:apps:alarm:assembleDebugAndroidTest
+> Task :android:phone-agent:assembleDebugAndroidTest
+> Task :android:apps:calendar:assembleDebugAndroidTest
+> Task :android:apps:camera:assembleDebugAndroidTest
+> Task :android:apps:gallery:assembleDebugAndroidTest
+> Task :android:apps:test-fixtures:assembleDebugAndroidTest
+> Task :android:apps:notes:assembleDebugAndroidTest
+> Task :android:apps:untrusted-caller:assembleDebugAndroidTest
+> Task :android:apps:todo:assembleDebugAndroidTest
+> Task :android:phone-gateway:lintDebug
+> Task :android:transport-binder:lintDebug
+> Task :android:phone-agent:lintDebug
+BUILD SUCCESSFUL in 10m 3s
+959 actionable tasks: 959 executed

@@ -1,0 +1,36 @@
+{
+  "device": "PAOS_Alarm_Test_34",
+  "host": "i7-14700KF",
+  "acceleration": "BLOCKED: no accelerator driver, code 6",
+  "cores": 2,
+  "ramMiB": 3072,
+  "mode": "read-only, no snapshot, no window, TCG, no other test or Gradle build running",
+  "samples": [
+    {
+      "guest": "Sun Dec 27 12:58:50 GMT 2026",
+      "bootComplete": false,
+      "load": "5.50 2.82 1.09 3/442 592"
+    },
+    {
+      "guest": "Sun Dec 27 12:59:59 GMT 2026",
+      "bootComplete": false,
+      "load": "6.94 3.70 1.51 6/644 981"
+    },
+    {
+      "guest": "Sun Dec 27 13:00:43 GMT 2026",
+      "bootComplete": false,
+      "load": "12.98 5.62 2.26 18/809 1224"
+    },
+    {
+      "guest": "Sun Dec 27 13:01:00 GMT 2026",
+      "bootComplete": true,
+      "load": "16.01 6.65 2.65 27/771 1269"
+    }
+  ],
+  "anr": [
+    "12-27 12:59:41.117   518   873 I am_anr  : [0,739,com.android.systemui,818462221,executing service com.android.systemui/.wallpapers.ImageWallpaper]",
+    "12-27 13:00:24.655   518  1170 I am_anr  : [0,1001,com.android.bluetooth,550026821,executing service com.android.bluetooth/.btservice.AdapterService]",
+    "12-27 13:01:04.912   518  1170 I am_anr  : [0,1065,com.android.launcher3,885767749,executing service com.android.launcher3/com.android.quickstep.TouchInteractionService]"
+  ],
+  "status": "BLOCKED: multiple system ANRs before any PAOS measurement"
+}

@@ -1,0 +1,20 @@
+PAOS_IPC_IDLE cycles=50 permits=4 before=4 waitedMs=35000 after=0
+PAOS_IPC_STALL blocked=2 permits=2 healthy=20/20 1589:1,402:1,144:1,124:1,125:1,121:1,140:1,109:1,117:1,128:1,117:1,115:1,58:1,54:1,54:1,53:1,56:1,69:1,56:1,59:1
+PAOS_HOST IPC_QUEUE us n=40 p50=33 p95=79 max=110 request=0 response=0
+PAOS_HOST PACKAGE_VERIFY us n=40 p50=54 p95=79 max=124 request=0 response=0
+PAOS_HOST IPC us n=40 p50=152 p95=283 max=1995 request=6360 response=10080
+PAOS_PM calls=20 signed=80 version=0 services=20 active=1
+motion_host switch=false width=786 height=1704 motion=0 n=120 median_ns=5208300 p95_ns=11198100
+motion_host switch=false width=786 height=1704 motion=1 n=120 median_ns=5042200 p95_ns=9404200
+motion_host switch=true width=786 height=1704 motion=0 n=120 median_ns=1670600 p95_ns=5708500
+motion_host switch=true width=786 height=1704 motion=1 n=120 median_ns=2562400 p95_ns=6847600
+motion_host switch=false width=640 height=1200 motion=0 n=120 median_ns=1060200 p95_ns=4064500
+motion_host switch=false width=640 height=1200 motion=1 n=120 median_ns=1355200 p95_ns=4990400
+motion_host switch=true width=640 height=1200 motion=0 n=120 median_ns=768700 p95_ns=2736600
+motion_host switch=true width=640 height=1200 motion=1 n=120 median_ns=925200 p95_ns=2740000
+motion_host switch=false width=960 height=600 motion=0 n=120 median_ns=657700 p95_ns=1815900
+motion_host switch=false width=960 height=600 motion=1 n=120 median_ns=723400 p95_ns=2110300
+motion_host switch=true width=960 height=600 motion=0 n=120 median_ns=650700 p95_ns=2190000
+motion_host switch=true width=960 height=600 motion=1 n=120 median_ns=799600 p95_ns=2436600
+BUILD SUCCESSFUL in 4m 49s
+218 actionable tasks: 218 executed
