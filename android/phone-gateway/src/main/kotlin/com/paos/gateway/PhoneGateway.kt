@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -101,10 +102,11 @@ class PhoneGateway(
     // peers are probed. One retry shares the original budget, without any tools/call replay.
     private suspend fun DiscoveredEndpoint.readMetadata(
         timeoutMs: Long,
+        firstLimitMs: Long = timeoutMs,
         request: suspend (Long) -> AapResponseEnvelope
     ): AapResponseEnvelope {
         val start = System.nanoTime()
-        val first = request(timeoutMs)
+        val first = request(minOf(firstLimitMs, timeoutMs))
         val error = first.error?.data ?: return first
         val details = error.details
         val transient = when (error.errorType) {
@@ -389,14 +391,21 @@ class PhoneGateway(
      */
     suspend fun queryLiveAppInstanceGeneration(
         appId: String,
-        timeoutMs: Long = 2_000L,
+        timeoutMs: Long = 4_500L,
         expectedApp: DiscoveredApp? = null
     ): String? {
         val route = registryMutex.withLock { routesByAppId[appId] } ?: return null
         if (expectedApp != null && expectedApp != route.app) return null
         val client = AapClient(route.endpoint.transport)
         val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = emptySet())
-        val env = client.describe(caller, timeoutMs = timeoutMs)
+        // Keep the normal probe at two seconds. Only transient metadata failures can
+        // use the remaining budget, once, after rechecking the original peer identity.
+        val env = route.endpoint.readMetadata(timeoutMs, firstLimitMs = 2_000L) {
+            if (registryMutex.withLock { routesByAppId[appId] !== route }) return@readMetadata AapResponseEnvelope.error(
+                id = JsonNull, errorType = AapErrorType.APP_UNAVAILABLE, message = "Discovery changed"
+            )
+            client.describe(caller, timeoutMs = it)
+        }
         if (!env.isSuccess) return null
         val desc = runCatching { client.decodeDescribe(env) }.getOrNull() ?: return null
         if (desc.appId != appId || registryMutex.withLock { routesByAppId[appId] !== route }) return null

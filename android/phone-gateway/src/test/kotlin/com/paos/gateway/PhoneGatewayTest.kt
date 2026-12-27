@@ -80,7 +80,7 @@ class PhoneGatewayTest {
             )
         }
 
-    private fun sampleDispatcher(appId: String = "paos.notes", onWrite: () -> Unit = {}): AapDispatcher {
+    private fun sampleDispatcher(appId: String = "paos.notes", generation: String? = null, onWrite: () -> Unit = {}): AapDispatcher {
         val writeTool = object : AapToolHandler {
             override val descriptor = ToolDescriptor(
                 name = "notes.create",
@@ -113,7 +113,7 @@ class PhoneGatewayTest {
             }
         }
         return AapDispatcher(
-            appInfo = AppDescribeResult(appId = appId, appName = "App $appId", appVersion = "0.1.0"),
+            appInfo = AppDescribeResult(appId = appId, appName = "App $appId", appVersion = "0.1.0", instanceGeneration = generation),
             handlers = listOf(writeTool)
         )
     }
@@ -163,6 +163,33 @@ class PhoneGatewayTest {
         assertEquals(1, transport.attempts.getValue("tools/call").size)
         assertEquals(2, checks)
         assertEquals(AppConnectionStatus.UNAVAILABLE, gateway.apps.value.single().status)
+    }
+
+    @Test
+    fun liveGenerationCanRecoverOnceButNeverUseTheDiscoveryValueOnFailure() = runTest {
+        val errors = mutableMapOf<String, AapErrorType>()
+        val transport = ColdTransport(InMemoryAapTransport(sampleDispatcher(generation = "current")), errors)
+        var trusted = true
+        val endpoint = endpointFor("com.paos.notes", "certA", transport).copy(stillTrustedForDiscovery = { trusted })
+        val gateway = PhoneGateway(discoveryOf(endpoint), InMemoryPermissionStore(), InMemoryCallHistoryStore())
+        val app = gateway.rescanApps().single()
+        val probes = transport.attempts.getValue("app/describe")
+        probes.clear()
+        errors["app/describe"] = AapErrorType.EXECUTION_TIMEOUT
+        assertEquals("current", gateway.queryLiveAppInstanceGeneration(app.appId, expectedApp = app))
+        assertEquals(2, probes.size)
+        assertEquals(2_000L, probes.first())
+        assertTrue(probes.last() in 500L..4_500L)
+        probes.clear()
+        trusted = false
+        errors["app/describe"] = AapErrorType.APP_UNAVAILABLE
+        assertEquals(null, gateway.queryLiveAppInstanceGeneration(app.appId, expectedApp = app))
+        assertEquals(listOf(2_000L), probes)
+        trusted = true
+        errors["app/describe"] = AapErrorType.EXECUTION_TIMEOUT
+        assertEquals(null, gateway.queryLiveAppInstanceGeneration(app.appId, timeoutMs = 100L))
+        assertEquals(listOf(2_000L, 100L), probes)
+        assertFalse("tools/call" in transport.attempts)
     }
 
     @Test
