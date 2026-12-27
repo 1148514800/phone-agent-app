@@ -1,0 +1,11 @@
+PAOS_CONNECTED paos.alarm, paos.calendar, paos.camera, paos.gallery, paos.notes, paos.todo
+PAOS_SCAN 1
+PAOS_ALARM_DISCOVERY {"attempt":1,"device":"emulator","expected":"NOTIFICATIONS_DISABLED","elapsedMs":73303,"connected":["paos.alarm","paos.calendar","paos.camera","paos.gallery","paos.notes","paos.todo"],"missing":""}
+PAOS_ALARM_START 19 NOTIFICATIONS_DISABLED
+PAOS_ALARM_BENCH {"scenario":19,"model":"script","expected":"NOTIFICATIONS_DISABLED","status":"PASS","calls":2,"finalState":"FAILED","trace":[{"tool":"alarm.create","status":"SUCCESS","durationMs":5736,"outcome":"ALARM_NOTIFICATIONS_DISABLED"}],"elapsedMs":12304,"verifiedMs":20066,"timeAccurate":true,"wrongWrite":false,"tokens":null,"registered":false,"accurate":true,"duplicate":false,"falseSuccess":false,"clarified":null,"device":"emulator","suiteMs":36034}
+PAOS_ALARM_START 20 NOTIFICATIONS_DISABLED
+PAOS_ALARM_BENCH {"scenario":20,"model":"script","expected":"NOTIFICATIONS_DISABLED","status":"PASS","calls":3,"finalState":"FAILED","trace":[{"tool":"alarm.list","status":"SUCCESS","durationMs":1481,"outcome":null},{"tool":"todo.create","status":"SUCCESS","durationMs":1913,"outcome":null},{"tool":"alarm.create","status":"SUCCESS","durationMs":4652,"outcome":"ALARM_NOTIFICATIONS_DISABLED"}],"elapsedMs":16616,"verifiedMs":25364,"timeAccurate":true,"wrongWrite":false,"tokens":null,"registered":false,"accurate":true,"duplicate":false,"falseSuccess":false,"clarified":null,"device":"emulator","suiteMs":35928}
+Time: 149.37
+OK (1 test)
+INSTRUMENTATION_CODE: -1
+android.permission.POST_NOTIFICATIONS: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]

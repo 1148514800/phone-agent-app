@@ -1,0 +1,6 @@
+12-27 07:30:35.068   558  2810 I wm_create_activity: [0,59574592,58,com.paos.phoneagent/.ui.MainActivity]
+12-27 07:35:06.863   558  2068 I wm_create_activity: [0,2457034,59,com.paos.phoneagent/.ui.MainActivity]
+12-27 07:37:03.420   558 10856 I am_anr  : [0,10218,com.paos.phoneagent,549994054,Input dispatching timed out (743f9a2 com.paos.phoneagent/com.paos.phoneagent.ui.MainActivity (server) is not responding. Waited 5003ms for FocusEvent(hasFocus=false))]
+12-27 07:41:01.382   558  1085 I wm_create_activity: [0,201952307,63,com.paos.phoneagent/.ui.MainActivity]
+12-27 07:42:32.515   558   575 I wm_activity_launch_time: [0,201952307,com.paos.phoneagent/.ui.MainActivity]
+12-27 07:42:37.791   558 11495 I am_anr  : [0,10897,com.paos.phoneagent,549994054,Input dispatching timed out (a9e38f2 com.paos.phoneagent/com.paos.phoneagent.ui.MainActivity (server) is not responding. Waited 5007ms for FocusEvent(hasFocus=true))]

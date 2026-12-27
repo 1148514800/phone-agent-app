@@ -1,0 +1,44 @@
+source cefbb20e9fe33dab643643b4cbcd8a37f7da12d1
+Gradle 8.9 offline, JDK 17
+Initial full build of 84085c8
+BUILD SUCCESSFUL in 15m 33s
+981 actionable tasks: 403 executed, 388 from cache, 190 up-to-date
+Final package build, initial pass
+> Task :android:phone-agent:lintAnalyzeDebugUnitTest FAILED
+> Task :android:phone-agent:lintAnalyzeDebugAndroidTest FAILED
+979 actionable tasks: 72 executed, 907 up-to-date
+: Timeout waiting to lock Build cache (<env>\gradlehome\caches\build-cache-1). It is c
+st': Timeout waiting to lock Build cache (<env>\gradlehome\caches\build-cache-1). It i
+BUILD FAILED in 27m 59s
+Same clean checkout, --no-build-cache
+> Task :android:phone-agent:lintAnalyzeDebugUnitTest
+> Task :android:phone-agent:lintAnalyzeDebugAndroidTest
+> Task :android:phone-agent:lintDebug
+BUILD SUCCESSFUL in 2m 10s
+981 actionable tasks: 5 executed, 976 up-to-date
+Test instrumentation, separate output tree
+BUILD SUCCESSFUL in 7m 54s
+190 actionable tasks: 48 executed, 56 from cache, 86 up-to-date
+Meeting subtype tests (5d2fd65)
+BUILD SUCCESSFUL in 2m 20s
+981 actionable tasks: 58 executed, 923 up-to-date
+94589c7 transient read recovery, build output jar locks
+Execution failed for task ':android:phone-gateway:bundleLibCompileToJarDebug'.
+> java.nio.file.FileSystemException: <build>\android\phone-gateway\build\intermediates\compi
+BUILD FAILED in 27s
+938 actionable tasks: 19 executed, 919 up-to-date
+961 actionable tasks: 74 executed, 887 up-to-date
+Execution failed for task ':android:phone-agent:bundleDebugClassesToCompileJar'.
+> java.nio.file.FileSystemException: <build>\android\phone-agent\build\intermediates\compile
+BUILD FAILED in 3m 20s
+94589c75bb6f8a9b89cad487ecdde172d2ec1d7f final clean revision, offline --no-build-cache --max-workers=2
+allprojects { p -> if (p.path in [':android:phone-gateway', ':android:phone-agent']) p.layout.buildDirectory.set(p.layout.projectDirectory.dir('build/a12-release')) }
+:android:protocol-core:test :android:agent-core:test :android:memory-core:test :android:model-openai-compatible:test :network-core:test :transport-https:test :desktop-cli:test :desktop-gateway:test testDebugUnitTest assembleDebug assembleDebugAndroidTest :android:apps:alarm:lintDebug :android:apps:calendar:lintDebug :android:phone-agent:lintDebug --continue
+BUILD SUCCESSFUL in 3m 34s
+981 actionable tasks: 85 executed, 896 up-to-date
+Test-only fixture revision ba4241b (no production change)
+BUILD SUCCESSFUL in 27s
+121 actionable tasks: 5 executed, 116 up-to-date
+Independent audio probe a9b1204
+BUILD SUCCESSFUL in 49s
+121 actionable tasks: 5 executed, 116 up-to-date

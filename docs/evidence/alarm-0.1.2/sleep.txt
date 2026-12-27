@@ -1,0 +1,6 @@
+Sun Dec 27 06:54:04 GMT 2026
+mWakefulness=Dozing
+ELAPSED_WAKEUP #3: Alarm{4343ca0 type 2 origWhen 4463060 whenElapsed 4463060 com.paos.alarm}
+RTC_WAKEUP #19: Alarm{3c414f7 type 0 origWhen 1798440780000 whenElapsed 90532163 com.paos.alarm}
+type=RTC_WAKEUP tag=*walarm*:com.paos.alarm.ring.FIRE
+Sun Dec 27 06:54:20 GMT 2026

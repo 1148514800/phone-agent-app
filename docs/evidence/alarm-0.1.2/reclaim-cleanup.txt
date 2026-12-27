@@ -1,0 +1,4 @@
+INSTRUMENTATION_STATUS: paosRecovery={"clean":true}
+Time: 111.563
+OK (1 test)
+INSTRUMENTATION_CODE: -1

@@ -1,0 +1,11 @@
+Sun Dec 27 07:49:06 GMT 2026
+12-27 07:47:59:107 new player piid:847 uid/pid:10142/17764 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_ALARM content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null session:825
+12-27 07:47:59:117 port updated portId:19 mapped to player piid:847
+12-27 07:47:59:403 player piid:847 event:started
+12-27 07:47:59:685 player piid:847 format update:FormatInfo{isSpatialized=false, channelMask=0x1, sampleRate=16000}
+12-27 07:48:04:768 player piid:847 event:device updated deviceId:2
+12-27 07:48:31:123 releasing player piid:847
+12-27 07:47:49.624   515 17915 I am_anr  : [0,17764,com.paos.alarm,549994054,executing service com.paos.alarm/.agent.AlarmAgentService]
+12-27 07:48:30.001   515   551 I am_kill : [0,17764,com.paos.alarm,200,user request after error]
+12-27 07:48:29.988   515   551 I ActivityManager: Killing 17764:com.paos.alarm/u0a142 (adj 200): user request after error
+Sun Dec 27 07:49:42 GMT 2026

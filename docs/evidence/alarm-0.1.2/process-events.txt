@@ -1,0 +1,17 @@
+12-27 07:25:04.000 I/am_kill (  515): [0,11900,com.paos.alarm,900,kill background]
+Sun Dec 27 07:25:29 GMT 2026
+ResumedActivity: ActivityRecord{ef9a75b u0 com.android.launcher3/.uioverrides.QuickstepLauncher t45}
+no-alarm-pid
+PID-11900-gone
+RTC_WAKEUP #4: Alarm{6e2ac0d type 0 origWhen 1798356480000 whenElapsed 6232163 com.paos.alarm}
+Next wake from idle: Alarm{6e2ac0d type 0 origWhen 1798356480000 whenElapsed 6232163 com.paos.alarm}
+Sun Dec 27 07:25:34 GMT 2026
+12-27 07:28:01.299 I/am_proc_start(  515): [0,15013,10142,com.paos.alarm,service,{com.paos.alarm/com.paos.alarm.ring.RingService}]
+12-27 07:28:04.518 I/am_proc_bound(  515): [0,15013,com.paos.alarm]
+12-27 07:29:13.976 I/am_proc_died(  515): [0,15013,com.paos.alarm,905,19]
+12-27 07:31:46.186 I/am_proc_start(  515): [0,15778,10142,com.paos.alarm,service,{com.paos.alarm/com.paos.alarm.agent.AlarmAgentService}]
+12-27 07:31:50.685 I/am_proc_bound(  515): [0,15778,com.paos.alarm]
+12-27 07:32:35.224 I/am_kill (  515): [0,15778,com.paos.alarm,0,bg anr]
+12-27 07:32:35.538 I/am_proc_died(  515): [0,15778,com.paos.alarm,0,10]
+12-27 07:34:02.854 I/am_proc_start(  515): [0,15950,10142,com.paos.alarm,top-activity,{com.paos.alarm/com.paos.alarm.ui.MainActivity}]
+12-27 07:34:05.072 I/am_proc_bound(  515): [0,15950,com.paos.alarm]

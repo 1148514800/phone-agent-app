@@ -1,0 +1,46 @@
+[
+  {
+    "stage": "reclaim",
+    "alarmId": "abf79496-a6ed-4c37-8c88-2d95cbf16fb7",
+    "scheduledMs": 1798357620000
+  },
+  {
+    "stage": "reclaim",
+    "alarmId": "abf79496-a6ed-4c37-8c88-2d95cbf16fb7",
+    "scheduledMs": 1798357620000,
+    "oldPid": 15950,
+    "backgroundVerified": true,
+    "processGone": true,
+    "goneObservedMs": 1798357456220,
+    "registeredAfterExit": true
+  },
+  {
+    "stage": "reclaim",
+    "alarmId": "abf79496-a6ed-4c37-8c88-2d95cbf16fb7",
+    "scheduledMs": 1798357620000,
+    "oldPid": 15950,
+    "backgroundVerified": true,
+    "processGone": true,
+    "goneObservedMs": 1798357456220,
+    "registeredAfterExit": true,
+    "preDeliveryCheckMs": 1798357586919,
+    "deliveryPid": 17764,
+    "ringServiceObserved": true,
+    "isForeground": true,
+    "foregroundObservedMs": 1798357634516
+  },
+  {
+    "stage": "cleanup",
+    "clean": true
+  },
+  {
+    "clean": true,
+    "failure": "reclaim fixture failed or skipped. ",
+    "minutes": 3,
+    "mode": "reclaim",
+    "nonce": "901b8ac9-fbc0-4c1a-968d-7fd52d475c47",
+    "result": "FAIL",
+    "serial": "emulator-5576",
+    "versionBefore": "0.1.2"
+  }
+]

@@ -1,0 +1,4 @@
+12-27 08:02:34.727 18644 18749 E TestRunner: java.util.NoSuchElementException: Collection contains no element matching the predicate.
+12-27 08:02:34.727 18644 18749 E TestRunner: 	at com.paos.phoneagent.AlarmRecoveryFixture.connect(AlarmRecoveryFixture.kt:438)
+{"stage": "cleanup", "clean": true}
+{"clean": true, "failure": "reclaim fixture failed or skipped. ", "minutes": 3, "mode": "reclaim", "nonce": "0ff5969f-c35c-472b-899f-1c6eda4a8a76", "result": "FAIL", "serial": "emulator-5576", "versionBefore": "0.1.2"}

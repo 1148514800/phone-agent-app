@@ -1,0 +1,24 @@
+Alarm draft
+INSTRUMENTATION_STATUS: test=signedAssistantOpensEditableDraftAndCancelReturnsToAlarmWithoutWrites
+INSTRUMENTATION_STATUS: stack=kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 90000 ms
+Error in signedAssistantOpensEditableDraftAndCancelReturnsToAlarmWithoutWrites(com.paos.alarm.AlarmDraftE2eTest):
+INSTRUMENTATION_STATUS: test=signedAssistantOpensEditableDraftAndCancelReturnsToAlarmWithoutWrites
+Time: 278.761
+FAILURES!!!
+Tests run: 1,  Failures: 1
+INSTRUMENTATION_CODE: -1
+Calendar draft
+INSTRUMENTATION_STATUS: test=signedCalendarLaunchLeavesAnEditableUnsentDraft
+INSTRUMENTATION_STATUS: stack=kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 90000 ms
+Error in signedCalendarLaunchLeavesAnEditableUnsentDraft(com.paos.calendar.ui.AssistantDraftE2eTest):
+INSTRUMENTATION_STATUS: test=signedCalendarLaunchLeavesAnEditableUnsentDraft
+Time: 223.343
+FAILURES!!!
+Tests run: 1,  Failures: 1
+INSTRUMENTATION_CODE: -1
+Return link
+INSTRUMENTATION_STATUS: test=savedResultOpensInstalledAlarmAndBackReturnsToAssistant
+INSTRUMENTATION_STATUS: test=savedResultOpensInstalledAlarmAndBackReturnsToAssistant
+Time: 174.947
+OK (1 test)
+INSTRUMENTATION_CODE: -1

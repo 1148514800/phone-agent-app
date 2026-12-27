@@ -1,0 +1,7 @@
+Isolated API 34 emulator-5576 only
+cmd package compile -r install com.paos.alarm
+Sun Dec 27 07:38:58 GMT 2026
+x86_64: [status=run-from-apk] [reason=unknown] [primary-abi]
+Success
+x86_64: [status=verify] [reason=cmdline] [primary-abi]
+Sun Dec 27 07:41:16 GMT 2026

@@ -1,0 +1,27 @@
+[
+  {
+    "stage": "reclaim",
+    "alarmId": "552195b8-4d0d-4107-983c-d4d42d344825",
+    "scheduledMs": 1798356480000
+  },
+  {
+    "stage": "reclaim",
+    "alarmId": "552195b8-4d0d-4107-983c-d4d42d344825",
+    "scheduledMs": 1798356480000,
+    "oldPid": 11900,
+    "backgroundVerified": true,
+    "processGone": true,
+    "goneObservedMs": 1798356307812,
+    "registeredAfterExit": true
+  },
+  {
+    "cleanupFailure": "cleanup fixture failed or skipped. ",
+    "failure": "reclaim fixture failed or skipped. INSTRUMENTATION_STATUS: stack=kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 120000 ms",
+    "minutes": 3,
+    "mode": "reclaim",
+    "nonce": "ab3f23e2-b931-4630-b1fb-59679ddc44b8",
+    "result": "FAIL",
+    "serial": "emulator-5576",
+    "versionBefore": "0.1.2"
+  }
+]

@@ -1,0 +1,53 @@
+Package com.paos.test.fixtures new state: disabled-user
+package:com.paos.alarm versionCode:2
+package:com.paos.untrusted.caller.test versionCode:0
+package:com.paos.untrusted.caller versionCode:1
+package:com.paos.calendar.test versionCode:0
+package:com.paos.phoneagent versionCode:26
+package:com.paos.test.fixtures.test versionCode:0
+package:com.paos.phoneagent.test versionCode:0
+package:com.paos.gallery versionCode:6
+package:com.paos.todo versionCode:4
+package:com.paos.camera versionCode:10
+package:com.paos.calendar versionCode:5
+package:com.paos.alarm.test versionCode:0
+package:com.paos.test.fixtures versionCode:1
+package:com.paos.notes versionCode:5
+Installing ../paos-build-alarm-012/android/apps/alarm/build/outputs/apk/debug/alarm-debug.apk
+Success
+Installing ../paos-build-alarm-012/android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk
+Success
+Installing ../paos-build-alarm-012/android/apps/notes/build/outputs/apk/debug/notes-debug.apk
+Success
+Installing ../paos-build-alarm-012/android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk
+Success
+Installing ../paos-build-alarm-012/android/apps/todo/build/outputs/apk/debug/todo-debug.apk
+Success
+Installing ../paos-build-alarm-012/android/apps/camera/build/outputs/apk/debug/camera-debug.apk
+Success
+Installing ../paos-build-alarm-012/android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk
+Success
+Installing ../paos-build-alarm-012/android/phone-agent/build/outputs/apk/androidTest/debug/phone-agent-debug-androidTest.apk
+Success
+package:com.paos.alarm versionCode:3
+package:com.paos.untrusted.caller.test versionCode:0
+package:com.paos.untrusted.caller versionCode:1
+package:com.paos.calendar.test versionCode:0
+package:com.paos.phoneagent versionCode:27
+package:com.paos.test.fixtures.test versionCode:0
+package:com.paos.phoneagent.test versionCode:0
+package:com.paos.gallery versionCode:6
+package:com.paos.todo versionCode:4
+package:com.paos.camera versionCode:10
+package:com.paos.calendar versionCode:5
+package:com.paos.alarm.test versionCode:0
+package:com.paos.test.fixtures versionCode:1
+package:com.paos.notes versionCode:5
+package:com.paos.test.fixtures
+94589c7 final Phone Agent package and instrumentation
+Installing ../paos-build-alarm-012/android/phone-agent/build/a12-release/outputs/apk/debug/phone-agent-debug.apk
+Success
+Installing ../paos-build-alarm-012/android/phone-agent/build/a12-release/outputs/apk/androidTest/debug/phone-agent-debug-androidTest.apk
+Success
+package:com.paos.phoneagent versionCode:27
+package:com.paos.phoneagent.test versionCode:0

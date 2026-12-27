@@ -1,0 +1,12 @@
+{
+  "android/apps/alarm": {
+    "Warning": 3
+  },
+  "android/apps/calendar": {
+    "Warning": 6
+  },
+  "android/phone-agent": {
+    "Warning": 84,
+    "Information": 1
+  }
+}

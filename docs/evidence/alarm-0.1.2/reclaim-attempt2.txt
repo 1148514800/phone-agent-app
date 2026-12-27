@@ -1,0 +1,6 @@
+Status: ok
+WaitTime: 4200
+{"stage": "reclaim", "alarmId": "160bdbb6-08f5-4812-ae9f-704cfbdf830a", "scheduledMs": 1798356060000}
+{"stage": "cleanup", "clean": true}
+{"clean": true, "failure": "reclaim fixture failed or skipped. INSTRUMENTATION_STATUS: stack=kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 30000 ms", "minutes": 3, "mode": "reclaim", "nonce": "ca4bdd05-c77f-4c66-afab-7bcf4d18d305", "result": "FAIL", "serial": "emulator-5576", "versionBefore": "0.1.2"}
+12-27 07:17:55.951 12791 12909 E TestRunner: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 30000 ms

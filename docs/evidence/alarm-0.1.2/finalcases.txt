@@ -1,0 +1,11 @@
+PAOS_CONNECTED paos.calendar, paos.gallery
+PAOS_SCAN 1 paos.alarm=UNAVAILABLE, paos.camera=UNAVAILABLE, paos.notes=UNAVAILABLE, paos.todo=UNAVAILABLE
+PAOS_ALARM_DISCOVERY {"attempt":1,"device":"emulator","expected":"SCHEDULED","elapsedMs":383579,"connected":["paos.calendar","paos.gallery"],"missing":"paos.alarm=UNAVAILABLE, paos.camera=UNAVAILABLE, paos.notes=UNAVAILABLE, paos.todo=UNAVAILABLE"}
+PAOS_CONNECTED paos.alarm, paos.calendar, paos.camera, paos.gallery, paos.todo
+PAOS_SCAN 2 paos.notes=UNAVAILABLE
+PAOS_ALARM_DISCOVERY {"attempt":2,"device":"emulator","expected":"SCHEDULED","elapsedMs":109990,"connected":["paos.alarm","paos.calendar","paos.camera","paos.gallery","paos.todo"],"missing":"paos.notes=UNAVAILABLE"}
+PAOS_ALARM_START 15 SCHEDULED
+PAOS_ALARM_BENCH {"scenario":15,"model":"script","expected":"SCHEDULED","status":"PASS","calls":3,"finalState":"COMPLETED","trace":[{"tool":"calendar.list","status":"SUCCESS","durationMs":2265,"outcome":null},{"tool":"alarm.list","status":"SUCCESS","durationMs":4413,"outcome":null},{"tool":"alarm.create","status":"SUCCESS","durationMs":3614,"outcome":"ALARM_REGISTERED"}],"elapsedMs":23913,"verifiedMs":27707,"timeAccurate":true,"wrongWrite":false,"tokens":null,"registered":true,"accurate":true,"duplicate":false,"falseSuccess":null,"clarified":null,"device":"emulator","suiteMs":57973}
+Time: 588.032
+OK (1 test)
+INSTRUMENTATION_CODE: -1

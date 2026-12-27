@@ -1,0 +1,10 @@
+12-27 07:00:13.650 I/am_proc_start(  515): [0,11268,10142,com.paos.alarm,next-top-activity,{com.paos.alarm/com.paos.alarm.ui.MainActivity}]
+12-27 07:00:19.183 I/am_proc_bound(  515): [0,11268,com.paos.alarm]
+12-27 07:07:08.604 I/am_kill (  515): [0,11268,com.paos.alarm,0,bg anr]
+12-27 07:07:11.497 I/am_proc_died(  515): [0,11268,com.paos.alarm,0,10]
+12-27 07:08:46.461 I/am_proc_start(  515): [0,11900,10142,com.paos.alarm,top-activity,{com.paos.alarm/com.paos.sdk.PaosAppWakeActivity}]
+12-27 07:08:49.042 I/am_proc_bound(  515): [0,11900,com.paos.alarm]
+12-27 07:08:44.534 TestRunner: java.util.NoSuchElementException: Collection contains no element matching the predicate.
+at com.paos.phoneagent.AlarmRecoveryFixture.connect(AlarmRecoveryFixture.kt:391)
+{"stage": "cleanup", "clean": true}
+{"clean": true, "failure": "reclaim fixture failed or skipped. ", "minutes": 4, "mode": "reclaim", "nonce": "21ca1507-a766-41c3-b14b-5c08b1b60848", "result": "FAIL", "serial": "emulator-5576", "versionBefore": "0.1.2"}

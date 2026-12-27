@@ -1,0 +1,16 @@
+emulator-5576 API 34. Test fixture only. UTC.
+Before reclaim, dumpsys activity processes:
+Proc # 8: cch+15 b/ /CEM  ------  t: 0 4526:com.paos.alarm/u0a142 (cch-empty)
+am kill --user 0 com.paos.alarm; PID and /proc/4526 checks:
+1798352066
+4526
+1798352081
+process_absent
+old_pid_absent
+    RTC_WAKEUP #2: Alarm{fed4745 type 0 origWhen 1798352160000 whenElapsed 1912167 com.paos.alarm}
+1798352089
+process_absent
+12-27 06:11:04.694 I/ActivityManager(  515): Start proc 4526:com.paos.alarm/u0a142 for broadcast {com.paos.alarm/com.paos.alarm.data.RestoreReceiver}
+12-27 06:14:35.382 I/ActivityManager(  515): Killing 4526:com.paos.alarm/u0a142 (adj 905): kill background
+12-27 06:16:08.121 I/ActivityManager(  515): Start proc 4959:com.paos.alarm/u0a142 for broadcast {com.paos.alarm/com.paos.alarm.data.FireReceiver}
+12-27 06:17:00.482 W/ActivityManager(  515): startForegroundService() not allowed due to mAllowStartForeground false: service com.paos.alarm/.ring.RingService

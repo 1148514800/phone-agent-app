@@ -1,0 +1,7 @@
+INSTRUMENTATION_STATUS: test=galleryFixtureToSystemAlarm
+INSTRUMENTATION_STATUS: test=galleryFixtureToSystemAlarm
+INSTRUMENTATION_STATUS: test=cameraFixtureToSystemAlarm
+INSTRUMENTATION_STATUS: test=cameraFixtureToSystemAlarm
+Time: 277.3
+OK (2 tests)
+INSTRUMENTATION_CODE: -1

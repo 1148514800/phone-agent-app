@@ -332,7 +332,7 @@ def main():
     runs = [read_log(path) for path in args.logs]
     content = render(runs, args.preflight)
     if args.output:
-        args.output.write_text(content, encoding="utf-8")
+        args.output.write_bytes(content.encode("utf-8"))
     else:
         print(content, end="")
     recorded = [row for _, records in runs for row in records.values()]

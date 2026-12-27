@@ -1,0 +1,32 @@
+Sun Dec 27 08:15:41 GMT 2026
+AudioPlaybackConfiguration piid:855 deviceId:2 type:android.media.AudioTrack u/pid:10142/19650 state:started attr:AudioAttributes: usage=USAGE_ALARM content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null sessionId:833 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x1, sampleRate=16000}
+Sun Dec 27 08:15:48 GMT 2026
+12-27 08:16:53.104 19494 19514 E TestRunner: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 150000 ms
+Sun Dec 27 08:18:41 GMT 2026
+mCurrentFocus=null
+isKeyguardShowing=true
+Sun Dec 27 08:18:50 GMT 2026
+Sun Dec 27 08:24:50 GMT 2026
+12-27 08:14:16:270 new player piid:855 uid/pid:10142/19650 type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_ALARM content=CONTENT_TYPE_SONIFICATION flags=0x800 tags= bundle=null session:833
+12-27 08:14:16:287 port updated portId:20 mapped to player piid:855
+12-27 08:14:16:388 player piid:855 event:started
+12-27 08:14:16:496 player piid:855 format update:FormatInfo{isSpatialized=false, channelMask=0x1, sampleRate=16000}
+12-27 08:14:17:230 player piid:855 event:device updated deviceId:2
+12-27 08:24:16:651 player piid:855 event:stopped
+12-27 08:24:16:671 releasing player piid:855
+12-27 08:14:14.663 - 10142 - ACQ PAOS:AlarmRing (partial)
+12-27 08:24:16.766 - 10142 - REL PAOS:AlarmRing
+Sun Dec 27 08:24:54 GMT 2026
+Sun Dec 27 08:25:03 GMT 2026
+19650
+activeAlarmServices
+0
+activePlayer855
+0
+activeAlarmWakeLocks
+0
+Sun Dec 27 08:25:08 GMT 2026
+INSTRUMENTATION_STATUS: paosRecovery={"triggerMs":1798359240000,"receivedMs":1798359246227,"playerStartedMs":1798359256515,"state":"MISSED","completed":false}
+Time: 0.888
+OK (1 test)
+INSTRUMENTATION_CODE: -1

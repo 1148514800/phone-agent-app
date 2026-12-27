@@ -1,0 +1,58 @@
+[
+  {
+    "stage": "reclaim",
+    "alarmId": "a8eafae3-b634-4254-9e8f-e984b2a14fe0",
+    "scheduledMs": 1798359240000
+  },
+  {
+    "stage": "reclaim",
+    "alarmId": "a8eafae3-b634-4254-9e8f-e984b2a14fe0",
+    "scheduledMs": 1798359240000,
+    "oldPid": 18284,
+    "backgroundVerified": true,
+    "processGone": true,
+    "goneObservedMs": 1798359035928,
+    "registeredAfterExit": true
+  },
+  {
+    "stage": "reclaim",
+    "alarmId": "a8eafae3-b634-4254-9e8f-e984b2a14fe0",
+    "scheduledMs": 1798359240000,
+    "oldPid": 18284,
+    "backgroundVerified": true,
+    "processGone": true,
+    "goneObservedMs": 1798359035928,
+    "registeredAfterExit": true,
+    "preDeliveryCheckMs": 1798359207227,
+    "deliveryPid": 19650,
+    "ringServiceObserved": true,
+    "isForeground": true,
+    "foregroundObservedMs": 1798359247184
+  },
+  {
+    "stage": "reclaim",
+    "alarmId": "a8eafae3-b634-4254-9e8f-e984b2a14fe0",
+    "scheduledMs": 1798359240000,
+    "oldPid": 18284,
+    "backgroundVerified": true,
+    "processGone": true,
+    "goneObservedMs": 1798359035928,
+    "registeredAfterExit": true,
+    "preDeliveryCheckMs": 1798359207227,
+    "deliveryPid": 19650,
+    "ringServiceObserved": true,
+    "isForeground": true,
+    "foregroundObservedMs": 1798359247184,
+    "activePlayerObservedMs": 1798359258001
+  },
+  {
+    "cleanupFailure": "cleanup fixture failed or skipped. INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: Not deleting an active alarm",
+    "failure": "reclaim fixture failed or skipped. INSTRUMENTATION_STATUS: stack=kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 150000 ms",
+    "minutes": 3,
+    "mode": "reclaim",
+    "nonce": "fced4750-8e10-4b1e-ba10-35a64819e8ab",
+    "result": "FAIL",
+    "serial": "emulator-5576",
+    "versionBefore": "0.1.2"
+  }
+]

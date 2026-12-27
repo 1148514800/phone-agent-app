@@ -1,0 +1,15 @@
+12-27 07:28:00.915   515   625 I ActivityManager: Background started FGS: Allowed [callingPackage: com.paos.alarm; callingUid: 10142; uidState: NONE; uidBFSL: n/a; intent: Intent { act=com.paos.alarm.ring.FIRE dat=[redacted] cmp=com.paos.alarm/.ring.RingService }; code:ALARM_MANAGER_ALARM_CLOCK; tempAllowListReason:<,reasonCode:ALARM_MANAGER_ALARM_CLOCK,duration:10000,callingUid:1000>; targetSdkVersion:35; callerTargetSdkVersion:35; startForegroundCount:0; bindFromPackage:null: isBindService:false]
+12-27 07:28:01.326   515   562 I ActivityManager: Start proc 15013:com.paos.alarm/u0a142 for service {com.paos.alarm/com.paos.alarm.ring.RingService}
+12-27 07:28:35.839   515   561 W ActivityManager: Bringing down service while still waiting for start foreground: ServiceRecord{5072877 u0 com.paos.alarm/.ring.RingService}
+12-27 07:28:46.053   515   561 I ActivityManager: Skip duplicated ANR, pid=15013 Context.startForegroundService() did not then call Service.startForeground(): ServiceRecord{5072877 u0 com.paos.alarm/.ring.RingService}
+12-27 07:29:13.975   515  2263 I ActivityManager: Process com.paos.alarm (pid 15013) has died: cch+5 CEM
+12-27 07:29:14.831   515 15097 E ActivityManager: ANR in com.paos.alarm
+12-27 07:29:14.831   515 15097 E ActivityManager:   8.7% 15013/com.paos.alarm: 5.7% user + 3% kernel / faults: 42 minor
+12-27 07:29:14.831   515 15097 E ActivityManager:     8.6% 15013/com.paos.alarm: 5.7% user + 2.9% kernel
+12-27 07:29:14.944   515 15097 D ActivityManager: Completed ANR of com.paos.alarm in 49287ms, latency 12ms
+12-27 07:28:06.915 15013 15013 D CompatibilityChangeReporter: Compat change id reported: 171979766; UID 10142; state: ENABLED
+12-27 07:28:06.930 15013 15013 D CompatibilityChangeReporter: Compat change id reported: 242716250; UID 10142; state: ENABLED
+12-27 07:28:42.731 15013 15013 D nativeloader: Configuring clns-6 for other apk [apk]
+12-27 07:28:44.381 15013 15013 W com.paos.alarm: Verification of android.app.Activity androidx.core.app.CoreComponentFactory.instantiateActivity(java.lang.ClassLoader, java.lang.String, android.content.Intent) took 499.839ms (22.01 bytecodes/s) (1600B approximate peak alloc)
+12-27 07:28:50.226 15013 15013 W com.paos.alarm: Verification of kotlinx.coroutines.flow.StateFlow androidx.lifecycle.Lifecycle.getCurrentStateFlow() took 127.744ms (195.70 bytecodes/s) (1928B approximate peak alloc)
+12-27 07:28:50.390 15013 15013 W com.paos.alarm: Verification of void androidx.lifecycle.LifecycleRegistry.backwardPass(androidx.lifecycle.LifecycleOwner) took 146.838ms (878.51 bytecodes/s) (3776B approximate peak alloc)

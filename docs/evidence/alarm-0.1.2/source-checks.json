@@ -1,0 +1,133 @@
+{
+  "AlarmEvidenceTest": {
+    "tests": 5,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "cases": [
+      "emptyOrPastEventNeverRollsForward",
+      "firstEventAcrossZoneMidnightAndMonthRequiresDuplicateCheck",
+      "duplicatePagesRepeatsAndRevision",
+      "selectedCalendarAndUntrustedNotes",
+      "noPreferenceOrMissingSourceRequiresClarification"
+    ]
+  },
+  "AlarmVisualFlowTest": {
+    "tests": 6,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "cases": [
+      "wrongLeadAndOldUserConfirmationCannotBeReused",
+      "failedRegistrationOverridesFabricatedSuccessAndDoesNotRecreate",
+      "cameraAndGalleryRequireVersionBoundConfirmationThenExplicitApproval",
+      "transferDeniedStopsBeforeWriting",
+      "unknownZoneAndRejectedWriteNeverReachAlarm",
+      "sourceChangesOrPermissionRevokedDuringApprovalStopDispatch"
+    ]
+  },
+  "BusinessOutcomeTest": {
+    "tests": 7,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "cases": [
+      "mixedWritesRemainCommittedAndCountOnceAcrossReplay",
+      "disabledDeleteAndDisabledEditsDoNotNeedRegistration",
+      "adviceIsReadOnlyAndIndependentTodoCannotDisappearFromAnAlarmGoal",
+      "registrationAndDegradedChannelAlwaysRequireIndependentChecks",
+      "refusedAlarmStillShowsCommittedTodoAndPermissionHint",
+      "explicitTimesAndSchedulesAreCheckedAgainstPhoneLocalTime",
+      "emptyCalendarRequiresWholeAuthorizedTargetDayAndCompletePage"
+    ]
+  },
+  "CalendarEvidenceTest": {
+    "tests": 19,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "cases": [
+      "conditionFalseAndUnknownAreBothNonWritableButNotInterchangeable",
+      "unrelatedReplayOrReusedAlarmDoesNotCompleteAnotherEvent",
+      "earliestTypedMatchNeedsEveryPageEvenAfterReadingAChosenDetail",
+      "englishAndChineseFilterMeetingTimeAndTitleBeforeCalculatingLead",
+      "wrongDateOrQueryThatCouldHaveMissedAnEarlierMeeting",
+      "pastAlarmCannotBeMovedIntoTomorrow",
+      "eachEventMapsToItsOwnTimeAndCanBeConsumedOnlyOnce",
+      "midnightDoesNotImplyAllDayButAWholeDayOrExplicitAllDayIsNotATime",
+      "selectedIdMustBeReadAndALaterRevisionSupersedesPreviousChoices",
+      "quotedCalendarTitlesAreLiteralAndAreIndependentOfHabitOrConditionalTime",
+      "dstUsesInstantSubtractionAndRejectsAmbiguousAlarmWallTime",
+      "shorterNewListAndChangedRevisionCannotEraseUnfinishedWork",
+      "explicitUserZoneControlsDateAndInstantThenConvertsToDevice",
+      "neverAcceptOneComponentOfAnAmbiguousLead",
+      "meetingSynonymsCannotSkipCalendarEvidence",
+      "filterMeetingSubtypeBeforeRankingOrTestingACondition",
+      "pageHoleDuplicateChangedCountAndMixedFiltersReject",
+      "zeroMatchesOrInvalidReceiptCannotPassVacuously",
+      "incompleteBatchIsNotAnOverallSuccessEvenAfterOneVerifiedWrite"
+    ]
+  },
+  "SourceReadChecksTest": {
+    "tests": 13,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "cases": [
+      "replacedOrUnreachableTargetIsRejectedBeforeApproval",
+      "lostSourcePermissionBeforeOrDuringRecheckCancelsDispatch",
+      "scopeAndSchemaArePartOfTheApprovedRead",
+      "staleSourceNeverRedeliversAnUnconfirmedWrite",
+      "missingArgumentsMissingGenerationAndClearedEvidenceNeverAuthorize",
+      "unchangedSnapshotReadsEachPageOnceBeforeTheOnlyWrite",
+      "insertedEarlierEventOrDeletedPageInvalidatesOrder",
+      "unconfirmedWriteKeepsSameKeyAndRechecksAfterLostReply",
+      "providerAndDiscoveryGenerationChangesAreBothFailClosed",
+      "newRevisionDuringApprovalCannotRewriteThePinnedEvidence",
+      "retryCannotSubstituteOrDiscardTheOriginalLiveChecks",
+      "memoryRevokedWhileReadingCalendarStopsTheWrite",
+      "targetPermissionRevokedDuringSourceReadStopsWrite"
+    ]
+  },
+  "SourceTimeEvidenceTest": {
+    "tests": 10,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "cases": [
+      "requestedDepartureCannotUseArrivalTime",
+      "unquotedRequestCannotUseShorterTitle",
+      "sourceInstantMinusLeadConvertsBeforeComparingAndNeverRollsForward",
+      "ambiguousSourceRequiresExplicitDateAndTimeBoundToExactlyThatRead",
+      "wrongObjectOrMissingDetailCannotDriveAlarm",
+      "parsesSingleChineseAndEnglishTimesWithoutCountingAnOffsetOrLead",
+      "titleSelectionRequiresOneMatchAcrossAllReadPages",
+      "todoDeadlineIsNotStartAndADayAloneIsNotATime",
+      "onlyMatchingMemoryRevisionCountsAndCurrentInstructionTakesPriority",
+      "sourceDateTimeAndLatestVersionMustAllMatch"
+    ]
+  },
+  "PhoneGatewayTest": {
+    "tests": 15,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "cases": [
+      "cancelledScanAndShutdownClearCachedTools",
+      "concurrentDashboardCallsKeepEveryHistoryEntry",
+      "secureWriteRechecksVetoAfterApprovalAndBeforeRetryOfUncertainWrite",
+      "liveGenerationCanRecoverOnceButNeverUseTheDiscoveryValueOnFailure",
+      "changedRouteBeforeDispatchDoesNotReachEitherProvider",
+      "defaultDenyRevocationAndPrivacySafeCallHistory",
+      "delayedUnavailableDoesNotInvalidateReplacementRoute",
+      "noSecondProbeOnDeniedIdentitySecurityFailureOrExhaustedBudget",
+      "liveVetoOverridesStaleGrantsForDiscoveryCachedCallsAndFinalDispatch",
+      "duplicateAppIdNeverOverwritesPinnedRouteOrInheritsPermissions",
+      "recoveryRechecksTrustAndSharesTheBudgetOnlyForReadOnlyDiscovery",
+      "mismatchedDescribeAndToolsListAppIdIsRejected",
+      "unpinnedSimultaneousDuplicateAppIdQuarantinesBoth",
+      "gatewayAgentToolExecutorExposesOnlyAuthorizedToolsAndRejectsOutputSchemaViolation",
+      "handlesUnavailableAppGracefullyWithoutCrash"
+    ]
+  }
+}

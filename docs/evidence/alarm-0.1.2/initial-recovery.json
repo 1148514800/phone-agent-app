@@ -1,0 +1,23 @@
+{
+  "apk": "2940dcfa4f48d478d1b0a8a32088bc0c7d3408a9b74ca1f58edd3dec50b2cfa1",
+  "source": "eed807e",
+  "firstAttempt": "PREPARE_TIMEOUT_360s",
+  "firstCleanup": true,
+  "secondAttempt": {
+    "alarmId": "578f460d-cd90-4a27-a3fc-d580e5913368",
+    "clean": true,
+    "deliveryPid": "4959",
+    "failure": "observe fixture failed or skipped. INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: Expected RINGING, got MISSED",
+    "leadAfterActionMs": 287000,
+    "minutes": 6,
+    "mode": "replace",
+    "nonce": "2eb64e59-0ea1-4ee4-8c3d-f096f43ec9cd",
+    "result": "FAIL",
+    "ringServiceObserved": true,
+    "scheduledMs": 1798352160000,
+    "serial": "emulator-5576",
+    "upgrade": true,
+    "versionAfter": "0.1.2",
+    "versionBefore": "0.1.1"
+  }
+}

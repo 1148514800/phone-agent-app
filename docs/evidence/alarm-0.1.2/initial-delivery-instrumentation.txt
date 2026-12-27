@@ -1,0 +1,8 @@
+Testing SHA256 2837ED8B6480961785E2487E77994FB6C641DA380AE83630803F3D8EBCF441A8
+versionName=0.1.2
+android.permission.POST_NOTIFICATIONS: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+INSTRUMENTATION_STATUS: stack=java.lang.NullPointerException: Attempt to get length of null array
+at com.paos.alarm.ring.AlarmDeliveryTest$systemDeliversBothAlarmsThenNotificationActionsAdvanceAndRelease$1$5.invokeSuspend(AlarmDeliveryTest.kt:84)
+at com.paos.alarm.ring.AlarmDeliveryTest$systemDeliversBothAlarmsThenNotificationActionsAdvanceAndRelease$1$5.invokeSuspend(AlarmDeliveryTest.kt:84)
+at com.paos.alarm.ring.AlarmDeliveryTest$systemDeliversBothAlarmsThenNotificationActionsAdvanceAndRelease$1$5.invokeSuspend(AlarmDeliveryTest.kt:84)
+Tests run: 1,  Failures: 1
