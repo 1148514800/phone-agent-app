@@ -103,7 +103,8 @@ internal object AlarmSchemas {
             put("maxLength", 64)
         },
         "saved" to field("boolean", "已保存，删除后为假 / Stored, false on delete"),
-        "deleted" to field("boolean", "已删除 / Deleted")
+        "deleted" to field("boolean", "已删除 / Deleted"),
+        "matchesRequest" to field("boolean", "按本次版本核对保存内容或删除结果 / Verified against current storage at the requested revision")
     ), description = "保存不等于注册或已响铃 / Storage, registration and playback are separate outcomes")
 
     private fun descriptor(
@@ -158,7 +159,7 @@ internal object AlarmSchemas {
         ),
         descriptor(
             "alarm.create",
-            "创建闹钟。用 hour、minute 和可选日期或重复日，或只用 inMinutes 指定相对时间。只在 registered 为真时确认注册。/ Create with hour and minute (next occurrence unless date or weekdays supplied), or inMinutes alone for timing. Check registered and issue before claiming success.",
+            "创建闹钟。用 hour、minute 和可选日期或重复日，或只用 inMinutes 指定相对时间。仅在 matchesRequest 和 registered 均为真且 issue 为空时确认可靠注册，勿因注册失败重复创建。/ Create with hour and minute (next occurrence unless date or weekdays supplied), or inMinutes alone for timing. Require matchesRequest, registered and no issue before claiming reliable registration. Never recreate a saved alarm.",
             obj(input + mapOf(
                 "enabled" to enabled,
                 "inMinutes" to number("多少分钟后，向上取整到分 / Minutes from now, rounded up to a whole minute", 1, 1440)

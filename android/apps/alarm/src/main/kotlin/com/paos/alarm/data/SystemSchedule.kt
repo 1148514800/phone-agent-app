@@ -106,7 +106,19 @@ internal data class BootPlan(
 internal class BootStore(context: Context) {
     private val prefs = context.createDeviceProtectedStorageContext()
         .getSharedPreferences("alarm_schedule", Context.MODE_PRIVATE)
+    private val attempts = context.createDeviceProtectedStorageContext()
+        .getSharedPreferences("alarm_snooze_intents", Context.MODE_PRIVATE)
     fun keys(): Set<String> = prefs.all.keys
+    fun ticket(id: String): SnoozeTicket? = attempts.getString(id, null)?.let {
+        runCatching { Json.decodeFromString<SnoozeTicket>(it) }.getOrNull()
+    }
+    fun stage(current: AlarmRecord, desired: AlarmRecord) {
+        val ticket = SnoozeTicket(BootPlan.of(current), BootPlan.of(desired))
+        check(attempts.edit().putString(current.id, Json.encodeToString(ticket)).commit())
+    }
+    fun clearTicket(id: String) {
+        if (attempts.contains(id)) check(attempts.edit().remove(id).commit())
+    }
     fun get(id: String): BootPlan? = prefs.getString(id, null)?.let {
         runCatching { Json.decodeFromString<BootPlan>(it) }.getOrNull()
     }
@@ -117,3 +129,8 @@ internal class BootStore(context: Context) {
         check(prefs.edit().remove(id).commit())
     }
 }
+
+/** Independent of credential storage. The original regular event stays armed until the
+ * snooze has fired. No private fields, media URIs or label are included. */
+@Serializable
+internal data class SnoozeTicket(val original: BootPlan, val proposed: BootPlan)

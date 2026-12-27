@@ -4,6 +4,8 @@ import com.paos.alarm.data.RingEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -15,8 +17,8 @@ internal const val MAX_RING_MS = 10 * 60 * 1000L
  */
 internal class RingSession(
     private val scope: CoroutineScope,
-    private val acquire: (RingEvent, () -> Unit) -> AutoCloseable,
-    private val started: suspend (String) -> Unit,
+    private val acquire: (RingEvent, (AudioStatus) -> Unit) -> AutoCloseable,
+    private val report: suspend (String, AudioStatus) -> Unit,
     private val finish: suspend (String, String) -> Boolean,
     private val failed: (String) -> Unit
 ) : AutoCloseable {
@@ -24,38 +26,49 @@ internal class RingSession(
     private var output: AutoCloseable? = null
     private var timer: Job? = null
     private var pending = false
+    private var updates: Channel<AudioStatus>? = null
+    private var listener: Job? = null
 
     fun show(event: RingEvent) {
         if (event.token == token) return
         close()
         token = event.token
+        // Bind callbacks to this occurrence, including a synchronous failure inside acquire().
+        // Closing the channel makes late callbacks harmless, even if a new head is playing.
+        val events = Channel<AudioStatus>(8, BufferOverflow.DROP_OLDEST)
+        updates = events
         output = try {
-            acquire(event) { playbackStarted(event.token) }
+            acquire(event) { events.trySend(it) }
         } catch (_: Exception) {
-            scope.launch { terminal(event.token, "FAILED") }
-            return
+            events.trySend(AudioStatus(AudioPhase.FAILED, "OUTPUT_FAILED"))
+            null
         }
         timer = scope.launch {
             delay(MAX_RING_MS)
             if (token == event.token) {
                 timer = null
-                // Stop even if persistence is unavailable. Never wait on storage to silence the alarm.
                 silence()
                 terminal(event.token, "TIMEOUT")
             }
         }
-    }
-
-    // Opening an output or requesting focus is not evidence of playback.
-    private fun playbackStarted(target: String) {
-        scope.launch {
-            if (target == token) {
+        listener = scope.launch {
+            for (status in events) {
+                if (event.token != token) break
+                val lost = status.phase == AudioPhase.FAILED
+                if (lost) {
+                    timer?.cancel()
+                    silence()
+                }
                 try {
-                    started(target)
+                    report(event.token, status)
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {
-                    // Diagnostics alone must not interrupt an alarm the user is already hearing.
+                    // Diagnostics cannot stop a live alarm or suppress the terminal transition.
+                }
+                if (lost) {
+                    terminal(event.token, "FAILED")
+                    break
                 }
             }
         }
@@ -72,7 +85,7 @@ internal class RingSession(
                 timer?.cancel()
                 silence()
             } else {
-                // E.g. a denied snooze must still leave Dismiss usable.
+                // A denied snooze must still leave Dismiss usable.
                 pending = false
             }
         }
@@ -94,6 +107,8 @@ internal class RingSession(
     }
 
     private fun silence() {
+        updates?.close()
+        updates = null
         val previous = output
         output = null
         previous?.close()
@@ -102,6 +117,8 @@ internal class RingSession(
     override fun close() {
         timer?.cancel()
         timer = null
+        listener?.cancel()
+        listener = null
         token = null
         pending = false
         silence()

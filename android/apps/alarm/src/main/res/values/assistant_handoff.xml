@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="alarm_assistant">Set an alarm with Phone Agent</string>
+    <string name="alarm_assistant_missing">Phone Agent is unavailable. Install or update it to continue.</string>
+    <string name="alarm_open_ring">Ringing · Tap for controls</string>
+    <string name="alarm_registered">%1$s · Scheduled</string>
+    <string name="alarm_saved_pending">Saved · Scheduling…</string>
+    <string name="alarm_saved_unscheduled">Saved · Not scheduled</string>
+    <string name="alarm_scheduled_no_notification">Scheduled · Notifications unavailable</string>
+    <string name="alarm_snoozed_no_notification">Snoozed · Notifications unavailable</string>
+    <string name="alarm_notifications_off">Notifications off · Open settings</string>
+    <string name="alarm_controls_failed">Unable to open alarm controls. Try again.</string>
+    <string name="alarm_assistant_short">Ask AI</string>
+</resources>

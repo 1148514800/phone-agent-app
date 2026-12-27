@@ -7,4 +7,10 @@
     <string name="ring_default_tone">System alarm</string>
     <string name="ring_beep">Offline beep</string>
     <string name="ring_tone_unavailable">Unavailable · Offline beep</string>
+    <string name="ring_snooze_failed">Snooze failed. The alarm is still active.</string>
+    <string name="ring_vibration_only">Sound unavailable · Vibration only</string>
+    <string name="ring_output_failed">Alarm could not play</string>
+    <string name="ring_interrupted">Alarm sound interrupted</string>
+    <string name="ring_waiting">Waiting for audio</string>
+    <string name="ring_fallback">Using offline beep</string>
 </resources>

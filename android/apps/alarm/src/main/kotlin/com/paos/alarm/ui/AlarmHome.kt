@@ -1,5 +1,6 @@
 package com.paos.alarm.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.WarningAmber
@@ -32,6 +34,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +48,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -55,14 +59,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.paos.alarm.BuildConfig
 import com.paos.alarm.R
 import com.paos.alarm.data.AlarmRecord
 import com.paos.alarm.data.AlarmSpec
+import com.paos.alarm.data.registered
 import com.paos.alarm.ring.AccessState
 import com.paos.locale.EmptySheet
 import com.paos.locale.PaosMotion
 import com.paos.locale.paosChange
 import com.paos.locale.paosPress
+import com.paos.transport.binder.AssistantDraftContract
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.time.DayOfWeek
@@ -73,6 +80,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.format.TextStyle
+
+private val playbackFailures = setOf(
+    "PLAYBACK_FAILED", "FOCUS_DENIED", "FOCUS_TIMEOUT", "FOCUS_LOST", "AUDIO_MUTED", "FALLBACK_FAILED", "OUTPUT_FAILED"
+)
 
 /** Only the visible clock reads this state. There is no timer when the activity is paused. */
 @Composable
@@ -98,22 +109,46 @@ internal fun AlarmHome(
     onEdit: (AlarmRecord?) -> Unit,
     onToggle: (AlarmRecord, Boolean) -> Unit,
     onDelete: (AlarmRecord) -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onOpenRinging: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val add = stringResource(R.string.alarm_add)
     val issue = access.primaryIssue()
     val now = if (records.isNullOrEmpty()) 0L else currentMinute()
-    val next = remember(records, now) {
-        records?.asSequence()?.filter {
-            it.issue == null && it.nextAt != null && it.nextAt >= now &&
-                (it.state == "SCHEDULED" || it.state == "SNOOZED" || it.state == "RINGING")
+    val next = remember(records, now, access.exact) {
+        if (!access.exact) null else records?.asSequence()?.filter {
+            it.registered && it.nextAt != null && it.nextAt >= now
         }?.minWithOrNull(compareBy<AlarmRecord> { it.nextAt }.thenBy { it.id })
     }
     Scaffold(
         topBar = {
-            AlarmHeader(stringResource(R.string.app_name)) {
-                IconButton(onSettings, Modifier.paosPress(!busy).testTag("alarm_settings"), enabled = !busy) {
-                    Icon(Icons.Default.Settings, stringResource(R.string.alarm_settings))
+            Column {
+                AlarmHeader(stringResource(R.string.app_name)) {
+                    TextButton(
+                        onClick = {
+                            val opened = AssistantDraftContract.open(
+                                context, BuildConfig.PAOS_CERT_SHA256, AssistantDraftContract.Draft.NewAlarm
+                            )
+                            if (!opened) Toast.makeText(context, R.string.alarm_assistant_missing, Toast.LENGTH_LONG).show()
+                        },
+                        modifier = Modifier.paosPress(!busy).testTag("alarm_assistant"),
+                        enabled = !busy
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, stringResource(R.string.alarm_assistant), Modifier.size(20.dp))
+                        Text(stringResource(R.string.alarm_assistant_short), Modifier.padding(start = 4.dp))
+                    }
+                    IconButton(onSettings, Modifier.paosPress(!busy).testTag("alarm_settings"), enabled = !busy) {
+                        Icon(Icons.Default.Settings, stringResource(R.string.alarm_settings))
+                    }
+                }
+                if (onOpenRinging != null) {
+                    Surface(color = MaterialTheme.colorScheme.primaryContainer) {
+                        AlarmAction(
+                            Icons.Default.Alarm, stringResource(R.string.alarm_open_ring), onOpenRinging,
+                            modifier = Modifier.testTag("alarm_open_ring")
+                        )
+                    }
                 }
             }
         },
@@ -181,7 +216,7 @@ internal fun AlarmHome(
                     }
                     else -> items(records, key = { "alarm_${it.id}" }) { record ->
                         AlarmRow(
-                            record, !busy,
+                            record, !busy, access.exact,
                             onEdit = { onEdit(record) },
                             onToggle = { onToggle(record, it) },
                             onDelete = { onDelete(record) }
@@ -265,6 +300,7 @@ private fun ClockDial(time: LocalTime, modifier: Modifier) {
 private fun AlarmRow(
     record: AlarmRecord,
     interactive: Boolean,
+    exact: Boolean,
     onEdit: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit
@@ -274,22 +310,29 @@ private fun AlarmRow(
     val textColor by PaosMotion.color(if (spec.enabled) colors.onSurface else colors.onSurfaceVariant)
     val time = LocalTime.of(spec.hour, spec.minute)
     val name = if (spec.label.isBlank()) alarmTimeText(time) else spec.label
-    val issue = when (record.issue) {
-        "EXACT_DENIED" -> R.string.alarm_exact_missing
-        "NOTIFICATIONS_DISABLED" -> R.string.alarm_notifications_missing
-        "CHANNEL_BLOCKED" -> R.string.alarm_channel_blocked
-        "PLAYBACK_FAILED" -> R.string.alarm_playback_failed
-        "SCHEDULE_FAILED" -> R.string.alarm_schedule_failed
-        else -> if (record.state == "ERROR") R.string.alarm_schedule_failed else null
+    val scheduled = exact && record.registered
+    val notificationWarning = record.issue == "NOTIFICATIONS_DISABLED" || record.issue == "CHANNEL_BLOCKED"
+    val issue = when {
+        record.state == "ERROR" || (!exact && spec.enabled && record.active == null) -> R.string.alarm_saved_unscheduled
+        scheduled && notificationWarning && record.state == "SNOOZED" -> R.string.alarm_snoozed_no_notification
+        scheduled && notificationWarning -> R.string.alarm_scheduled_no_notification
+        record.issue == "PLAYBACK_FAILED" || record.lastOutcome in playbackFailures -> R.string.alarm_playback_failed
+        record.lastOutcome == "VIBRATION_ONLY" -> R.string.ring_vibration_only
+        record.lastOutcome == "MISSED" -> R.string.alarm_missed
+        else -> null
     }
     val status = issue ?: when (record.state) {
         "RINGING" -> R.string.alarm_ringing
         "SNOOZED" -> R.string.alarm_snoozed
-        "PENDING" -> R.string.alarm_pending
+        "PENDING" -> R.string.alarm_saved_pending
         "MISSED" -> R.string.alarm_missed
         "COMPLETED" -> R.string.alarm_completed
-        else -> if (record.lastOutcome == "MISSED") R.string.alarm_missed else null
+        else -> null
     }
+    val rule = repeatLabel(spec)
+    val summary = if (scheduled && !notificationWarning && record.state == "SCHEDULED") {
+        stringResource(R.string.alarm_registered, rule)
+    } else rule
     Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainerLowest) {
         Row(
             Modifier.fillMaxWidth().padding(end = 4.dp),
@@ -306,7 +349,7 @@ private fun AlarmRow(
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 AlarmTime(time, size = 38, color = textColor)
-                Text(repeatLabel(spec), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                Text(summary, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 if (status != null) {
                     Text(
                         stringResource(status),

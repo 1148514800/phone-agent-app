@@ -75,6 +75,10 @@ class TaskRouter {
         if (hasMultiStepNumbering) score += 3
         if (text.length >= 110 && clauseCount >= 2) score += 1
 
+        // Source-dependent requests often have just one verb and no conjunction.
+        if (matchedAppIds.size >= 2 && SOURCE_RELATION.containsMatchIn(lower)) {
+            return TaskRouteDecision(TaskExecutionPath.SLOW, "MULTI_APP_COLLABORATION", matchedAppIds, score)
+        }
         // Multi-APP coordination or explicit multi-step / conditional / dependency workflows -> SLOW PATH
         if (matchedAppIds.size >= 3 ||
             (matchedAppIds.size >= 2 && (hasSequencing || hasPlanningOrVerification || hasConditionalFallback || clauseCount >= 2 || MULTI_APP_CONJUNCTION_REGEX.containsMatchIn(lower)))
@@ -237,6 +241,7 @@ class TaskRouter {
         CLAUSE_SPLIT_REGEX.splitToSequence(text).count { it.trim().length >= 4 }.coerceAtLeast(1)
 
     companion object {
+        private val SOURCE_RELATION = Regex("""根据|按照|从|结合|如果|提前|之前|第一个|最早|每个|分别|拍摄|识别|起床|\b(?:based on|according to|from|if|before|earliest|first|each|using)\b""")
         private val STOP_TOKENS = setOf("paos", "app", "com", "org", "android", "local", "tool", "tools", "the", "and", "for")
         private val GENERIC_VERB_TOKENS = setOf("list", "get", "create", "update", "delete", "read", "write", "search", "query", "add", "set", "run", "check")
         private val CJK_STOP_WORDS = setOf("用于", "可以", "支持", "执行", "查看", "获取", "创建", "更新", "删除", "查询", "列表", "详情", "信息", "内容", "一个", "所有", "指定")
@@ -255,6 +260,7 @@ class TaskRouter {
         private val DYNAMIC_BILINGUAL_STEMS = mapOf(
             "notes" to setOf("笔记", "便签", "备忘", "note", "notes"),
             "todo" to setOf("待办", "任务", "清单", "todo", "todos", "task", "tasks"),
+            "alarm" to setOf("闹钟", "闹铃", "叫我", "叫醒", "起床", "贪睡", "alarm", "wake me", "wake up", "snooze"),
             "calendar" to setOf("日程", "日历", "会议", "约会", "排期", "calendar", "event", "schedule", "meeting"),
             "camera" to setOf("相机", "拍照", "拍摄", "识别", "阅读", "扫描", "拍下", "图片", "照片", "文档", "白板", "纸质", "camera", "photo", "picture", "scan", "read", "whiteboard", "document"),
             "gallery" to setOf("相册", "图库", "照片", "图片", "历史照片", "gallery", "album", "photo", "photos", "picture", "pictures")

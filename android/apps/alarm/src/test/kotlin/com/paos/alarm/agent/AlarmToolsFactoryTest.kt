@@ -137,7 +137,10 @@ class AlarmToolsFactoryTest {
         clock = Clock.offset(clock, Duration.ofDays(1))
         val replay = call("create", """{"label":"private","inMinutes":20}""", key)
         assertTrue(replay.result!!.getValue("replayed").jsonPrimitive.boolean)
-        assertEquals(first, replay.output())
+        assertTrue(first.getValue("matchesRequest").jsonPrimitive.boolean)
+        assertEquals(first["id"], replay.output()["id"])
+        assertFalse(replay.output().getValue("registered").jsonPrimitive.boolean)
+        assertEquals(JsonPrimitive("SCHEDULE_EXPIRED"), replay.output()["issue"])
         assertEquals("IDEMPOTENCY_CONFLICT", call("create", """{"inMinutes":21}""", key).error?.data?.errorType)
         call("create", args, key, caller.copy(callerId = "other")).output()
         assertEquals(2, store.rows.size)
@@ -193,13 +196,56 @@ class AlarmToolsFactoryTest {
         }
     }
 
+    @Test
+    fun storageReadFailureOrWrongTimeAfterCommitNeverInvitesAnotherCreate() = runBlocking {
+        val args = """{"hour":7,"minute":10,"date":"2026-01-05"}"""
+        store.readBack = { throw IllegalStateException("Unavailable") }
+        val unverified = call("create", args, "readback").output()
+        assertTrue(unverified.getValue("saved").jsonPrimitive.boolean)
+        assertFalse(unverified.getValue("matchesRequest").jsonPrimitive.boolean)
+        assertFalse(unverified.getValue("registered").jsonPrimitive.boolean)
+        assertEquals(JsonPrimitive("RECEIPT_UNVERIFIED"), unverified["issue"])
+        store.readBack = { it.copy(spec = it.spec.copy(hour = 6, minute = 0, date = "2026-01-06")) }
+        val mismatch = call("create", args, "readback").output()
+        assertFalse(mismatch.getValue("matchesRequest").jsonPrimitive.boolean)
+        store.readBack = { it }
+        val verified = call("create", args, "readback").output()
+        assertEquals(unverified["id"], verified["id"])
+        assertTrue(verified.getValue("matchesRequest").jsonPrimitive.boolean)
+        assertTrue(verified.getValue("registered").jsonPrimitive.boolean)
+        assertEquals(1, store.rows.size)
+    }
+
+    @Test
+    fun verifiesSameRevisionWithoutExposingFieldsOrTreatingStaleReceiptsAsFresh() = runBlocking {
+        val args = """{"hour":6,"minute":30,"weekdays":[1,2],"label":"private"}"""
+        val receipt = call("create", args, "verify-1", caller.copy(grantedPermissions = setOf("alarm.write"))).output()
+        assertTrue(receipt.getValue("matchesRequest").jsonPrimitive.boolean)
+        assertTrue(receipt.getValue("registered").jsonPrimitive.boolean)
+        assertFalse("private" in receipt.toString() || "hour" in receipt || "weekdays" in receipt)
+        val original = store.rows.getValue("a1")
+        store.rows["a1"] = original.copy(spec = original.spec.copy(days = 7))
+        assertFalse(call("create", args, "verify-1").output().getValue("matchesRequest").jsonPrimitive.boolean)
+        store.rows["a1"] = original.copy(issue = "CHANNEL_BLOCKED")
+        val degraded = call("create", args, "verify-1").output()
+        assertTrue(degraded.getValue("registered").jsonPrimitive.boolean)
+        assertEquals(JsonPrimitive("CHANNEL_BLOCKED"), degraded["issue"])
+        store.rows["a1"] = original.copy(revision = 2)
+        val stale = call("create", args, "verify-1").output()
+        assertTrue(stale.getValue("saved").jsonPrimitive.boolean)
+        assertFalse(stale.getValue("matchesRequest").jsonPrimitive.boolean)
+        assertFalse(stale.getValue("registered").jsonPrimitive.boolean)
+        assertEquals(1, store.rows.size)
+    }
+
     /** A deterministic store boundary. Scheduling and disk durability are exercised on Android. */
     private inner class TestStore : AlarmStore {
         override val instanceGeneration = "instance"
         val rows = linkedMapOf<String, AlarmRecord>()
         var blocked = false
         private val receipts = mutableMapOf<String, Pair<String, AlarmRecord>>()
-        override suspend fun get(id: String) = rows[id]
+        var readBack: (AlarmRecord) -> AlarmRecord = { it }
+        override suspend fun get(id: String) = rows[id]?.let(readBack)
         override suspend fun list(limit: Int, offset: Int) = rows.values.drop(offset).take(limit)
         override suspend fun next() = rows.values.filter { it.state == "SCHEDULED" }.minByOrNull { it.nextAt!! }
         override suspend fun replay(request: WriteRequest): AlarmRecord? {

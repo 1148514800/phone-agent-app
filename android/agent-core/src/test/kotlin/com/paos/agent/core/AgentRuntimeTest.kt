@@ -1,5 +1,16 @@
 package com.paos.agent.core
 
+import com.paos.agent.core.autonomous.AutonomousOperationRecord
+import com.paos.agent.core.autonomous.AutonomousOperationState
+import com.paos.agent.core.autonomous.AutonomousTaskOrchestrator
+import com.paos.agent.core.autonomous.BusinessOutcome
+import com.paos.agent.core.autonomous.GoalVerificationStatus
+import com.paos.agent.core.autonomous.GoalVerifier
+import com.paos.agent.core.autonomous.PlanStep
+import com.paos.agent.core.autonomous.PlanStepStatus
+import com.paos.agent.core.autonomous.TaskExecutionPath
+import com.paos.agent.core.autonomous.TaskPlan
+import com.paos.agent.core.autonomous.ExecutionBudgetTracker
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.Dispatchers
@@ -131,6 +142,257 @@ class AgentRuntimeTest {
 
     private fun rejectAllGate() = object : ApprovalGate {
         override suspend fun requestApproval(request: ApprovalRequest) = request.reject()
+    }
+
+    private val alarmTrust = notesTrust.copy(appId = "paos.alarm", appName = "Alarm")
+    private val alarmTool = makeCreateTool(alarmTrust, DataClassification.PRIVATE_CONTENT).copy(
+        aapToolName = "alarm.create", description = "Create an alarm", requiredPermissions = listOf("alarm.write"),
+        inputSchema = buildJsonObject { put("type", "object") }
+    )
+    private val alarmCall = ToolCallSpec("alarm-1", "alarm__create", """{"hour":7,"minute":0}""")
+    private fun alarmReceipt(registered: Boolean) = AgentToolCallResult(
+        ToolExecutionStatus.SUCCESS, buildJsonObject {
+            put("id", "private-id-17")
+            put("alarmId", "private-id-17")
+            put("revision", 1)
+            put("enabled", true)
+            put("saved", true)
+            put("deleted", false)
+            put("matchesRequest", true)
+            put("registered", registered)
+            put("state", if (registered) "SCHEDULED" else "ERROR")
+            if (!registered) put("issue", "NOTIFICATIONS_DISABLED") else put("issue", kotlinx.serialization.json.JsonNull)
+        }
+    )
+
+    @Test fun ambiguousRemindersPauseBeforeAnyModelOrToolAndAdviceHasNoWriteTools() = runBlocking {
+        val runtime = AgentRuntime(executorWith(alarmTool) { error("No dispatch") },
+            approveAllGate(), InMemoryCloudEgressStore())
+        val model = ScriptedModelProvider(listOf { req ->
+            assertTrue(req.tools.isEmpty())
+            ModelResult.Success("建议提前起床", emptyList())
+        })
+        val pause = runtime.executeRun("二十分钟之后提醒我", emptyList(), model)
+        assertEquals("REMINDER_TARGET_REQUIRED", pause.pendingClarification?.reasonCode)
+        assertEquals(0, model.requests.size)
+        val advice = runtime.executeRun("是否需要提前起床？给我建议，不要设置闹钟。", emptyList(), model)
+        assertTrue(advice.toolRecords.isEmpty())
+        assertEquals(1, model.requests.size)
+    }
+
+    @Test fun implicitWakeRoutesRemainFastOrDependOnAuthorizedSources() {
+        fun tool(key: String) = makeListTool().copy(
+            trustRef = notesTrust.copy(appId = "paos.$key", appName = key),
+            aapToolName = "$key.list", description = "List $key"
+        )
+        val catalog = com.paos.agent.core.autonomous.CapabilityCatalog.build(
+            listOf(alarmTool, tool("calendar"), tool("todo"), tool("notes")),
+            AgentRunExecutionPolicy.INTERACTIVE_DEFAULT,
+            ScriptedModelProvider(emptyList()).capabilities
+        )
+        val router = com.paos.agent.core.autonomous.TaskRouter()
+        for (goal in listOf("明早七点叫我", "Wake me up at 7 am", "每周工作日六点半叫我")) {
+            val route = router.routeInitial(goal,catalog)
+            assertEquals(TaskExecutionPath.FAST, route.path)
+            assertTrue("paos.alarm" in route.matchedAppIds)
+        }
+        for (goal in listOf("根据明天第一个会议叫醒我","根据旅行计划笔记安排闹钟","Wake me an hour before the first meeting")) {
+            assertEquals(goal, TaskExecutionPath.SLOW, router.routeInitial(goal,catalog).path)
+        }
+        val candidates = LocalStructuredToolCallParser.selectCandidateTools(
+            "明早七点叫我，并创建晨跑待办",catalog.registry.toModelDefinitions()
+        )
+        assertTrue(candidates.any { "alarm" in it.name })
+        assertTrue(candidates.any { "todo" in it.name })
+        assertFalse(candidates.any { "notes" in it.name })
+    }
+
+    @Test
+    fun maliciousModelCannotTurnSavedAlarmIntoRegistrationOrPlayback() = runBlocking {
+        val goal = "早上七点叫我起床"
+        val lie = "已经响铃，保证叫醒你"
+        for (path in listOf(null, TaskExecutionPath.FAST, TaskExecutionPath.SLOW)) {
+            var calls = 0
+            val runtime = AgentRuntime(executorWith(alarmTool) {
+                calls++
+                alarmReceipt(false)
+            }, approveAllGate(), InMemoryCloudEgressStore())
+            val model = ScriptedModelProvider(listOf { req ->
+                when {
+                    req.messages.last().content.orEmpty().contains("Output ONLY a valid JSON object") ->
+                        ModelResult.Success("""{"goal":"Set alarm","steps":[{"stepId":"s1","stepGoal":"Set alarm","dependencies":[],"suggestedTools":["alarm__create"]}]}""", emptyList())
+                    req.messages.none { it.role == ChatRole.TOOL } -> ModelResult.Success(null, listOf(alarmCall))
+                    else -> ModelResult.Success(lie, emptyList())
+                }
+            })
+            var committed: AutonomousOperationRecord? = null
+            val result = if (path == null) runtime.executeRun(goal, emptyList(), model) else {
+                val task = AutonomousTaskOrchestrator(runtime).execute(
+                    goal, emptyList(), model, forcePath = path,
+                    onAfterLedgerConfirmedBeforeJournalClear = { committed = it }
+                )
+                assertEquals(GoalVerificationStatus.PARTIALLY_COMPLETED, task.verification.status)
+                assertEquals(1, task.verification.writeCommittedCount)
+                assertTrue(task.evidenceRefs.single().writeCommitted)
+                assertEquals(AutonomousOperationState.CONFIRMED_SUCCESS, committed?.state)
+                assertEquals(BusinessOutcome.ALARM_NOTIFICATIONS_DISABLED, committed?.businessOutcome)
+                // Crash after the ledger commit and before checkpointing / authorizing egress.
+                val recovered = GoalVerifier().verify(goal, TaskPlan("p", 1, goal, listOf(
+                    PlanStep("s1", "Set alarm", status = PlanStepStatus.COMPLETED)
+                )), emptyList(), false, false, false, null, null, ExecutionBudgetTracker(), null,
+                    operationLedgerRecords = listOf(checkNotNull(committed)))
+                assertEquals(task.verification.unverifiedReasonCode, recovered.unverifiedReasonCode)
+                task.runResult
+            }
+            assertEquals(1, calls)
+            assertEquals(RunState.FAILED, result.finalState)
+            assertEquals("SUCCESS_EGRESS_DENIED", result.toolRecords.single().status)
+            assertTrue(result.assistantMessage.orEmpty().contains("开启闹钟通知"))
+            assertFalse(result.assistantMessage.orEmpty().contains(lie))
+            val outbound = model.requests.flatMap { it.messages }.joinToString { it.content.orEmpty() }
+            assertFalse(outbound.contains("private-id-17") || outbound.contains("NOTIFICATIONS_DISABLED"))
+        }
+    }
+
+    @Test
+    fun unansweredAlarmQuestionUsesSafePromptAndRequiresLiveWriteAccess() = runBlocking {
+        val update = alarmTool.copy(aapToolName = "alarm.update")
+        val runtime = AgentRuntime(executorWith(alarmTool, update) { error("No dispatch") },
+            approveAllGate(), InMemoryCloudEgressStore())
+        for ((goal, question) in listOf(
+            "把起床闹钟改为七点半。" to "已改好。要修改七点还是九点的闹钟？",
+            "根据旅行计划笔记中的起床时间设置闹钟。" to "已设置。需要几点起床？"
+        )) {
+            val model = ScriptedModelProvider(listOf { ModelResult.Success(question, emptyList()) })
+            val result = runtime.executeRun(goal, emptyList(), model)
+            assertEquals(RunState.WAITING_APPROVAL, result.finalState)
+            assertEquals(GoalVerificationStatus.WAITING_USER.name, result.verificationStatus)
+            assertTrue(result.assistantMessage.orEmpty().contains("？"))
+            assertFalse(result.assistantMessage.orEmpty().contains("已"))
+            assertFalse(result.hadSideEffects)
+            val fast = AutonomousTaskOrchestrator(runtime).execute(goal, emptyList(), model, forcePath = TaskExecutionPath.FAST)
+            assertEquals(GoalVerificationStatus.WAITING_USER, fast.verification.status)
+            assertEquals("ALARM_DETAILS_REQUIRED", fast.checkpoint?.pendingClarification?.reasonCode)
+        }
+        var granted = true
+        val executor = object : AgentToolExecutor {
+            override suspend fun listAuthorizedTools() = if (granted) listOf(alarmTool) else emptyList()
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult = error("No dispatch")
+        }
+        val revoked = AgentRuntime(executor, approveAllGate(), InMemoryCloudEgressStore()).executeRun(
+            "请设置闹钟", emptyList(), ScriptedModelProvider(listOf {
+                granted = false
+                ModelResult.Success("已设置，要几点？", emptyList())
+            })
+        )
+        assertEquals(RunState.FAILED, revoked.finalState)
+        assertEquals(null, revoked.pendingClarification)
+    }
+
+    @Test
+    fun freshToolCallCannotRecreateSavedButUnregisteredAlarm() = runBlocking {
+        for (direct in listOf(true, false)) {
+            var calls = 0
+            val runtime = AgentRuntime(executorWith(alarmTool) {
+                calls++
+                alarmReceipt(false)
+            }, approveAllGate(), InMemoryCloudEgressStore())
+            val provider = ScriptedModelProvider(listOf(
+                { ModelResult.Success(null, listOf(alarmCall)) },
+                { ModelResult.Success(null, listOf(ToolCallSpec("duplicate", "alarm__create", alarmCall.argumentsJson))) },
+                { ModelResult.Success("Already scheduled!", emptyList()) }
+            ))
+            val goal = "Wake me up at 7 am"
+            val result = if (direct) runtime.executeRun(goal, emptyList(), provider) else {
+                AutonomousTaskOrchestrator(runtime).execute(goal, emptyList(), provider, forcePath = TaskExecutionPath.FAST).runResult
+            }
+            assertEquals(1, calls)
+            assertEquals("DUPLICATE_WRITE_PREVENTED", result.toolRecords.last().status)
+            assertFalse(result.assistantMessage.orEmpty().contains("Already scheduled!"))
+            assertTrue(result.assistantMessage.orEmpty().contains("not registered"))
+        }
+    }
+
+    @Test
+    fun verifiedRegistrationSurvivesDeniedCloudTransferAndNoToolCannotFakeSuccess() = runBlocking {
+        val goal = "Wake me up at 7 am"
+        val runtime = AgentRuntime(executorWith(alarmTool) { alarmReceipt(true) }, approveAllGate(), InMemoryCloudEgressStore())
+        val orchestrator = AutonomousTaskOrchestrator(runtime)
+        val liar = ScriptedModelProvider(listOf { ModelResult.Success("Alarm has already sounded", emptyList()) })
+        val direct = runtime.executeRun(goal, emptyList(), liar)
+        assertEquals(RunState.FAILED, direct.finalState)
+        assertFalse(direct.assistantMessage.orEmpty().contains("already sounded"))
+        val noEvidence = orchestrator.execute(goal, emptyList(), liar, forcePath = TaskExecutionPath.FAST)
+        assertNotEquals(GoalVerificationStatus.COMPLETED, noEvidence.verification.status)
+        assertFalse(noEvidence.runResult.assistantMessage.orEmpty().contains("already sounded"))
+        val model = ScriptedModelProvider(listOf(
+            { ModelResult.Success(null, listOf(alarmCall)) },
+            { ModelResult.Success("Alarm has already sounded", emptyList()) }
+        ))
+        val task = orchestrator.execute(goal, emptyList(), model, forcePath = TaskExecutionPath.FAST)
+        assertEquals(GoalVerificationStatus.COMPLETED, task.verification.status)
+        assertTrue(task.evidenceRefs.single().cloudEgressBlocked)
+        assertEquals("Alarm saved and registered with Android.", task.runResult.assistantMessage)
+        assertEquals(2, model.requests.size)
+        assertFalse(model.requests.last().messages.toString().contains("private-id-17"))
+    }
+
+    @Test
+    fun conditionalEmptyDaySkipsAlarmStepEvenWhenModelClaimsSuccess() = runBlocking {
+        val calendar = alarmTool.copy(
+            trustRef = notesTrust.copy(appId = "paos.calendar", appName = "Calendar", transportKind = "binder"),
+            aapToolName = "calendar.list", description = "List events",
+            requiredPermissions = listOf("calendar.read"), sideEffect = SideEffect.READ_ONLY, idempotencyRequired = false
+        )
+        val tomorrow = java.time.LocalDate.now().plusDays(1)
+        fun midnight(date: java.time.LocalDate) = date.atStartOfDay(java.time.ZoneId.systemDefault()).toOffsetDateTime().toString()
+        val calendarArgs = """{"rangeStart":"${midnight(tomorrow)}","rangeEnd":"${midnight(tomorrow.plusDays(1))}"}"""
+        val egress = InMemoryCloudEgressStore().apply {
+            grant(calendar.trustRef.grantScopeKey, "fp-fake-cloud-1", CloudEgressDataScope.PRIVATE_CONTENT)
+        }
+        var reads = 0
+        val runtime = AgentRuntime(executorWith(calendar, alarmTool) { req ->
+            assertEquals("calendar.list", req.aapToolName)
+            reads++
+            AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject {
+                put("items", JsonArray(emptyList()))
+                put("totalCount", 0)
+                put("hasMore", false)
+            })
+        }, approveAllGate(), egress)
+        val model = ScriptedModelProvider(listOf(
+            { ModelResult.Success("""{"goal":"Check calendar and set alarm","steps":[{"stepId":"s1","stepGoal":"List events","dependencies":[],"suggestedTools":["calendar__list"]},{"stepId":"s2","stepGoal":"Create alarm","dependencies":["s1"],"suggestedTools":["alarm__create"]}]}""", emptyList()) },
+            { ModelResult.Success(null, listOf(ToolCallSpec("calendar", "calendar__list", calendarArgs))) },
+            { ModelResult.Success("Alarm set", emptyList()) }
+        ))
+        val result = AutonomousTaskOrchestrator(runtime).execute(
+            "如果明天有会议，就设置一个早上七点的闹钟", emptyList(), model, forcePath = TaskExecutionPath.SLOW
+        )
+        assertEquals(1, reads)
+        assertEquals(3, model.requests.size)
+        assertEquals(PlanStepStatus.SKIPPED, result.plan!!.steps.last().status)
+        assertEquals(GoalVerificationStatus.COMPLETED, result.verification.status)
+        assertEquals("明天没有日程，未创建闹钟。", result.runResult.assistantMessage)
+        assertFalse(result.runResult.hadSideEffects)
+    }
+
+    @Test
+    fun explicitTimeMismatchRejectedBeforeWritingAndCorrectedOnce() = runBlocking {
+        var count = 0
+        val runtime = AgentRuntime(executorWith(alarmTool) { request ->
+            count++
+            assertEquals(JsonPrimitive(7), request.arguments["hour"])
+            alarmReceipt(true)
+        }, approveAllGate(), InMemoryCloudEgressStore())
+        val model = ScriptedModelProvider(listOf(
+            { ModelResult.Success(null, listOf(ToolCallSpec("bad", "alarm__create", """{"hour":6,"minute":0}"""))) },
+            { ModelResult.Success(null, listOf(alarmCall)) },
+            { ModelResult.Success("ok", emptyList()) }
+        ))
+        val result = runtime.executeRun("早上七点叫我", emptyList(), model)
+        assertEquals(1, count)
+        assertEquals("CLARIFICATION_MISMATCH", result.toolRecords.first().status)
+        assertEquals(BusinessOutcome.ALARM_REGISTERED, result.toolRecords.last().businessOutcome)
     }
 
     @Test fun untrustedResultsNeverAuthorizeWritesOrBypassClarification(): Unit = runBlocking {

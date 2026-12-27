@@ -39,8 +39,7 @@ import com.paos.locale.LanguagePickerDialog
 
 internal fun AccessState.primaryIssue(): Int? = when {
     !exact -> R.string.alarm_exact_missing
-    !notifications -> R.string.alarm_notifications_missing
-    !channelEnabled -> R.string.alarm_channel_blocked
+    !notifications || !channelEnabled -> R.string.alarm_notifications_off
     !channel -> R.string.alarm_channel_low
     alarmMuted -> R.string.alarm_muted
     backgroundRestricted -> R.string.alarm_restricted

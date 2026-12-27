@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="alarm_assistant">交给手机助手设闹钟</string>
+    <string name="alarm_assistant_missing">手机助手不可用，请安装或更新。</string>
+    <string name="alarm_open_ring">正在响铃，点按操作</string>
+    <string name="alarm_registered">%1$s · 已注册</string>
+    <string name="alarm_saved_pending">已保存，正在注册…</string>
+    <string name="alarm_saved_unscheduled">已保存，未注册</string>
+    <string name="alarm_scheduled_no_notification">已注册，无法显示通知</string>
+    <string name="alarm_snoozed_no_notification">已贪睡，无法显示通知</string>
+    <string name="alarm_notifications_off">通知不可用，点按检查设置</string>
+    <string name="alarm_controls_failed">暂时无法打开响铃页面，请重试。</string>
+    <string name="alarm_assistant_short">AI 助手</string>
+</resources>

@@ -54,7 +54,10 @@ data class RingEvent(
     val vibrate: Boolean,
     val gradual: Boolean,
     val snoozeMinutes: Int,
-    val label: String? = null
+    val label: String? = null,
+    val snoozeFailed: Boolean = false,
+    val audioState: String = "PREPARING",
+    val audioIssue: String? = null
 )
 
 data class WriteRequest(val key: String, val hash: String)
@@ -66,3 +69,9 @@ internal fun checkRevision(old: AlarmRecord?, revision: Long): AlarmRecord {
     if (old.active != null) throw AlarmFailure("RINGING")
     return old
 }
+
+// A notification warning does not invalidate an acknowledged AlarmManager registration.
+// Receipt snapshots preserve the presence of nextAt, without carrying the private timestamp.
+internal val AlarmRecord.registered: Boolean
+    get() = nextAt != null && state in setOf("SCHEDULED", "SNOOZED", "RINGING") &&
+        (issue == null || issue == "NOTIFICATIONS_DISABLED" || issue == "CHANNEL_BLOCKED")

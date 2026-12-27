@@ -737,7 +737,10 @@ private fun EventDetailDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = stringResource(R.string.calendar_detail_time_label),
@@ -761,6 +764,7 @@ private fun EventDetailDialog(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
+                CalendarAlarmShortcut(event.eventId)
                 HorizontalDivider()
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="draft_new_alarm">Help me set an alarm.</string>
+    <string name="draft_event_alarm">Read calendar event %1$s. Set an alarm %2$d minutes before it starts. Check for duplicates. For times already past, ask how to proceed.</string>
+    <string name="draft_event_wake">Based on calendar event %1$s, confirm the wake-up time with me before you set an alarm.</string>
+    <string name="open_alarm_result">View in Alarm</string>
+    <string name="open_alarm_unavailable">Alarm is unavailable</string>
+</resources>

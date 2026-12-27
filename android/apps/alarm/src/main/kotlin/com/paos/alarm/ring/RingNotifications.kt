@@ -34,7 +34,19 @@ object RingNotifications {
         )
     }
 
-    internal fun build(context: Context, event: RingEvent, fullScreen: Boolean): Notification {
+    internal fun hint(event: RingEvent): Int? = when {
+        event.audioState == "FAILED" -> R.string.ring_output_failed
+        event.snoozeFailed -> R.string.ring_snooze_failed
+        event.audioState == "VIBRATION_ONLY" -> R.string.ring_vibration_only
+        event.audioState == "INTERRUPTED" -> R.string.ring_interrupted
+        event.audioState == "WAITING_FOCUS" -> R.string.ring_waiting
+        event.audioState == "FALLBACK_PLAYING" && event.ringtone != AlarmTones.BEEP -> R.string.ring_fallback
+        else -> null
+    }
+
+    internal fun build(
+        context: Context, event: RingEvent, fullScreen: Boolean, refresh: Boolean = false
+    ): Notification {
         val display = PendingIntent.getActivity(
             context, 0, Intent(context, RingActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -49,6 +61,8 @@ object RingNotifications {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentTitle(context.getString(R.string.ring_title, time))
             .setContentIntent(display)
+            .setOnlyAlertOnce(refresh)
+            .setContentText(hint(event)?.let { context.getString(it) })
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setLocalOnly(true)
             .setShowWhen(false)

@@ -7,6 +7,7 @@ import android.media.AudioAttributes
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.paos.alarm.R
 import com.paos.alarm.data.RingEvent
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -46,6 +47,18 @@ class RingNotificationTest {
             normal.actions.joinToString { it.title.toString() }
         assertFalse(visible.contains("private-label"))
         assertFalse(visible.contains("hidden-id"))
+        val degraded = event.copy(audioState = "VIBRATION_ONLY", audioIssue = "FOCUS_DENIED")
+        for ((updated, hint) in listOf(
+            degraded to R.string.ring_vibration_only,
+            degraded.copy(snoozeFailed = true) to R.string.ring_snooze_failed
+        )) {
+            val refresh = RingNotifications.build(context, updated, fullScreen = false, refresh = true)
+            assertEquals(context.getString(hint), refresh.extras.getCharSequence(Notification.EXTRA_TEXT))
+            assertNull(refresh.fullScreenIntent)
+            assertTrue(refresh.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+            assertEquals(normal.actions[0].actionIntent, refresh.actions[0].actionIntent)
+            assertEquals(normal.actions[1].actionIntent, refresh.actions[1].actionIntent)
+        }
     }
 
     @Test

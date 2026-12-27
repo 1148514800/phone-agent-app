@@ -6,6 +6,7 @@ import com.paos.alarm.data.AlarmRecord
 import com.paos.alarm.data.AlarmSpec
 import com.paos.alarm.data.AlarmTimes
 import com.paos.alarm.data.WriteRequest
+import com.paos.alarm.data.registered
 import com.paos.protocol.AapDispatcher
 import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapException
@@ -13,6 +14,7 @@ import com.paos.protocol.CanonicalJson
 import com.paos.protocol.ToolExecutionContext
 import com.paos.protocol.ToolExecutionOutcome
 import com.paos.sdk.AgentAppRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -70,25 +72,58 @@ object AlarmToolsFactory {
         // Lookup before reading the record or deriving relative times. The store also checks inside
         // the write transaction so concurrent requests cannot schedule twice.
         val replay = store.replay(request)
+        var requested: AlarmSpec? = null
         val row = replay ?: when (ctx.toolName) {
-            "alarm.create" -> store.create(args.spec(clock), request)
+            "alarm.create" -> store.create(args.spec(clock).also { requested = it }, request)
             "alarm.update" -> {
                 if (args.size == 2) invalid()
                 val prior = store.requireAlarm(id!!)
-                store.update(prior.id, revision!!, args.spec(clock, prior.spec), request)
+                store.update(prior.id, revision!!, args.spec(clock, prior.spec).also { requested = it }, request)
             }
             "alarm.set_enabled" -> store.setEnabled(id!!, revision!!, args.getValue("enabled").jsonPrimitive.boolean, request)
             "alarm.delete" -> store.delete(id!!, revision!!, request)
             else -> throw AapException(AapErrorType.TOOL_NOT_FOUND, "Unknown alarm tool")
         }
         val deleted = ctx.toolName == "alarm.delete"
+        // A receipt is durable proof of a past mutation, not a fresh read. Check in the app
+        // so write-only callers never receive private schedule fields or a label. Never turn
+        // a read-back failure into a failed write that could be retried with a new key.
+        val replayed = replay != null || row.replayed
+        val checked = try {
+            val current = store.get(row.id)
+            when {
+                deleted && current == null -> row
+                current == null || current.id != row.id || current.revision != row.revision -> null
+                deleted || current.spec.enabled != row.spec.enabled -> null
+                !args.matches(current.spec, if (replayed) null else requested, clock) -> null
+                else -> current
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        val observed = when {
+            checked == null -> row.copy(state = "ERROR", issue = "RECEIPT_UNVERIFIED", nextAt = null)
+            checked.nextAt != null && checked.nextAt < clock.millis() && checked.state == "SCHEDULED" ->
+                checked.copy(state = "ERROR", issue = "SCHEDULE_EXPIRED", nextAt = null)
+            else -> checked
+        }
         return ToolExecutionOutcome(buildJsonObject {
-            status(row)
+            status(observed)
+            put("matchesRequest", checked != null)
             // Standard business receipt ID for cross-turn references in the generic agent ledger.
             put("id", row.id)
             put("saved", !deleted)
             put("deleted", deleted)
-        }, replayed = replay != null || row.replayed)
+        }, replayed = replayed)
+    }
+
+    private fun JsonObject.matches(actual: AlarmSpec, requested: AlarmSpec?, clock: Clock): Boolean {
+        // The original argument hash and revision bind replays. A relative time must never
+        // be recomputed at retry time. A missing date is the original resolved local date.
+        val expected = requested ?: JsonObject(this - "inMinutes").spec(clock, actual)
+        return expected.copy(date = expected.date ?: actual.date) == actual
     }
 
     private suspend fun AlarmStore.requireAlarm(id: String) = get(id) ?: throw AlarmFailure("NOT_FOUND")
@@ -175,8 +210,7 @@ object AlarmToolsFactory {
         put("revision", row.revision)
         put("enabled", row.spec.enabled)
         put("state", row.state)
-        put("registered", row.nextAt != null && row.issue == null &&
-            (row.state == "SCHEDULED" || row.state == "SNOOZED" || row.state == "RINGING"))
+        put("registered", row.registered)
         put("issue", JsonPrimitive(row.issue))
     }
 

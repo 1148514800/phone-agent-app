@@ -1,6 +1,7 @@
 package com.paos.alarm.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -164,6 +165,23 @@ private fun AlarmApp(model: AlarmUiModel) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val records by model.records.collectAsStateWithLifecycle(initialValue = null)
+    val ringing = (context.applicationContext as AlarmApplication).engine.ringing
+    val queue by ringing.collectAsStateWithLifecycle()
+    val head = queue.firstOrNull()?.token
+    var presented by rememberSaveable { mutableStateOf<String?>(null) }
+    fun openRinging() {
+        if (head == null || ringing.value.firstOrNull()?.token != head) return
+        presented = head
+        runCatching { context.startActivity(Intent(context, RingActivity::class.java)) }
+            .onFailure { model.error = R.string.alarm_controls_failed }
+    }
+    // Restore alarm controls only from a visible Activity, including when notifications
+    // are blocked. Returning with Back must not immediately reopen the same instance.
+    LaunchedEffect(owner, head) {
+        if (head != null) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (presented != head) openRinging()
+        }
+    }
     var access by remember(context) { mutableStateOf(AlarmAccess.read(context)) }
     var requestedNotifications by rememberSaveable { mutableStateOf(false) }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -189,7 +207,8 @@ private fun AlarmApp(model: AlarmUiModel) {
                     onEdit = model::edit,
                     onToggle = model::toggle,
                     onDelete = { model.deletion = it },
-                    onSettings = { if (!model.busy) model.page = Page.SETTINGS }
+                    onSettings = { if (!model.busy) model.page = Page.SETTINGS },
+                    onOpenRinging = if (head == null) null else ::openRinging
                 )
                 Page.SETTINGS -> AlarmSettings(access, model::back) { target ->
                     if (target == AccessPage.NOTIFICATIONS && Build.VERSION.SDK_INT >= 33 &&

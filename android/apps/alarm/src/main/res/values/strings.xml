@@ -21,7 +21,7 @@
     <string name="alarm_completed">Completed</string>
     <string name="alarm_missed">Missed</string>
     <string name="alarm_snoozed">Snoozed</string>
-    <string name="alarm_ringing">Alarm</string>
+    <string name="alarm_ringing">Ringing</string>
     <string name="alarm_dismiss">Dismiss this alarm</string>
 
     <string name="alarm_set_time">Set time</string>
@@ -49,9 +49,9 @@
     <string name="alarm_exact">Exact alarms</string>
     <string name="alarm_exact_missing">Allow exact alarms to schedule</string>
     <string name="alarm_notifications">Notifications</string>
-    <string name="alarm_notifications_missing">Allow notifications to schedule</string>
+    <string name="alarm_notifications_missing">Allow notifications for new alarms and controls</string>
     <string name="alarm_channel">Alarm alerts</string>
-    <string name="alarm_channel_blocked">Enable the alarm channel to schedule</string>
+    <string name="alarm_channel_blocked">Enable alerts for new alarms and controls</string>
     <string name="alarm_channel_low">Set alarm alerts to high priority</string>
     <string name="alarm_fullscreen">Full-screen alerts</string>
     <string name="alarm_no_fullscreen">Full-screen alerts are off</string>

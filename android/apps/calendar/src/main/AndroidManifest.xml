@@ -3,6 +3,10 @@
     <!-- Phase 3.3 Calendar APP requires ZERO dangerous permissions, NO Internet,
          NO system calendar permissions, NO Accessibility Service, NO Root, and NO QUERY_ALL_PACKAGES. -->
 
+    <queries>
+        <package android:name="com.paos.phoneagent" />
+    </queries>
+
     <application
         android:icon="@mipmap/ic_launcher"
         android:name=".CalendarApplication"

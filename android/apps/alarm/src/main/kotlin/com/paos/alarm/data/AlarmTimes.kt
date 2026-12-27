@@ -135,6 +135,11 @@ object AlarmTimes {
         }
         val final = if (row.spec.days == 0) ended.terminal(result)
             else ordinary(ended, clock, clock.millis() + 1)
-        return if (action == "FAILED" && !final.spec.enabled) final.copy(issue = "PLAYBACK_FAILED") else final
+        return when {
+            action == "FAILED" -> final.copy(lastOutcome = "PLAYBACK_FAILED",
+                issue = if (final.spec.enabled) null else "PLAYBACK_FAILED")
+            row.lastOutcome == "VIBRATION_ONLY" -> final.copy(lastOutcome = "VIBRATION_ONLY")
+            else -> final
+        }
     }
 }

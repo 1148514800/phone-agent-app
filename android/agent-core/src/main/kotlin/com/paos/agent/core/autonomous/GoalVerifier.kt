@@ -1,6 +1,7 @@
 package com.paos.agent.core.autonomous
 
 import com.paos.agent.core.AgentRunResult
+import com.paos.agent.core.AlarmEvidence
 import com.paos.agent.core.ChatRole
 import com.paos.agent.core.ModelMessage
 import com.paos.agent.core.ModelProvider
@@ -32,7 +33,8 @@ object GoalRequirementExtractor {
         catalog: CapabilityCatalog? = null
     ): List<GoalRequirement> {
         val text = userGoal.trim()
-        if (text.isEmpty()) return emptyList()
+        // A prohibition ("do not create an alarm") cannot be an immutable write requirement.
+        if (text.isEmpty() || AlarmEvidence.adviceOnly(text)) return emptyList()
 
         val reqs = mutableListOf<GoalRequirement>()
         val explicitTargetId = extractExplicitTargetObjectId(text)
@@ -183,7 +185,9 @@ object GoalRequirementExtractor {
     ): GoalRequirement? {
         val lower = clause.lowercase()
         val targetId = extractExplicitTargetObjectId(clause) ?: fallbackTargetId
-        val matchedAppId = resolveSingleTargetedAppId(lower, catalog)
+        val alarmSet = BusinessOutcomes.isExplicitSet(lower)
+        val alarmToggle = BusinessOutcomes.isExplicitToggle(lower)
+        val matchedAppId = if (alarmSet || alarmToggle) "paos.alarm" else resolveSingleTargetedAppId(lower, catalog)
 
         // Strip compound nouns where "安排" / "schedule" appear as read-only nouns, and strip
         // anaphoric past-reference modifiers like "刚才创建的那个待办" or "the todo I just created"
@@ -195,8 +199,8 @@ object GoalRequirementExtractor {
             .replace(EN_ANAPHORIC_PAST_REF_REGEX, " ")
 
         val isDelete = DELETE_INTENT_REGEX.containsMatchIn(verbCheckText)
-        val isUpdate = UPDATE_INTENT_REGEX.containsMatchIn(verbCheckText)
-        val isCreate = CREATE_INTENT_REGEX.containsMatchIn(verbCheckText)
+        val isUpdate = UPDATE_INTENT_REGEX.containsMatchIn(verbCheckText) || (alarmToggle && !alarmSet)
+        val isCreate = CREATE_INTENT_REGEX.containsMatchIn(verbCheckText) || (alarmSet && !isUpdate)
 
         // Avoid false positives on pure text-generation chat prompts like "write a short poem"
         // when no business APP, object noun, or target ID is referenced.
@@ -266,11 +270,15 @@ object GoalRequirementExtractor {
         if (NOTES_NOUN_REGEX.containsMatchIn(lowerClause)) hints.add("paos.notes")
         if (TODO_NOUN_REGEX.containsMatchIn(lowerClause)) hints.add("paos.todo")
         if (CALENDAR_NOUN_REGEX.containsMatchIn(lowerClause)) hints.add("paos.calendar")
+        if (BusinessOutcomes.isAlarmRequest(lowerClause)) hints.add("paos.alarm")
         return hints.singleOrNull()
     }
 
     private fun splitIndependentClauses(text: String): List<String> {
-        val raw = text.split(CLAUSE_SPLIT_REGEX)
+        val separated = if (BusinessOutcomes.isAlarmRequest(text)) {
+            text.replace(ALARM_ADDITIONAL_ACTION, "；")
+        } else text
+        val raw = separated.split(CLAUSE_SPLIT_REGEX)
             .map { it.trim().removePrefix("1.").removePrefix("2.").removePrefix("3.").removePrefix("4.").trim() }
             .filter { it.length >= 4 }
         return if (raw.size >= 2) raw else listOf(text)
@@ -290,7 +298,7 @@ object GoalRequirementExtractor {
     private val DELETE_TOOLS = setOf("delete", "remove", "clear", "purge")
     private val READ_TOOLS = setOf("list", "get", "read", "search", "query", "status")
     private val CREATE_TOOLS = setOf("create", "add", "new", "insert", "save", "schedule", "book")
-    private val UPDATE_TOOLS = setOf("update", "edit", "modify", "complete", "mark_complete", "rename", "reschedule", "set")
+    private val UPDATE_TOOLS = setOf("update", "edit", "modify", "complete", "mark_complete", "rename", "reschedule", "set", "set_enabled")
 
     internal fun isExternalWriteIntent(userGoal: String, catalog: CapabilityCatalog? = null): Boolean =
         extract(userGoal, catalog = catalog).any {
@@ -356,6 +364,10 @@ object GoalRequirementExtractor {
         return null
     }
 
+    private val ALARM_ADDITIONAL_ACTION = Regex(
+        """，?并(?:且)?(?=添加|创建|新增|记录|保存|设置|在待办|在笔记)|,?\s+and\s+(?=add|create|save|set|wake me|schedule)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val CLAUSE_SPLIT_REGEX = Regex("[\\n；;]+|(?:^|\\s)[1-9１-９][.、)）]\\s*|，然后|，再|，并|，同时|,\\s*and\\s+(?=create|add|save|schedule|update|delete|remove|mark)|\\band then\\b")
     private val CREATE_INTENT_REGEX = Regex(
         "(创建|新建|添加|新增|写入|保存|记一条|记下来|安排|预约|预定|\\b(create|add|save|schedule|book)\\b)"
@@ -439,7 +451,8 @@ private data class CanonicalOpEvidence(
     val writeCommitted: Boolean,
     val businessObjectId: String?,
     val targetObjectIdArg: String?,
-    val localVerifiedFields: Map<String, String> = emptyMap()
+    val localVerifiedFields: Map<String, String> = emptyMap(),
+    val businessOutcome: BusinessOutcome? = null
 )
 
 /**
@@ -548,9 +561,17 @@ class GoalVerifier(
             )
         }
 
+        if (BusinessOutcomes.conditionalAlarm(userGoal) && canonicalCommittedWrites.isEmpty() &&
+            failedOrBlockedSteps.isEmpty() && pendingSteps.isEmpty() &&
+            budgetExhaustedReason == null && livePolicyRecheck?.invoke() == null &&
+            evidenceRefs.all { it.egressGrantKeys.all(isEgressGrantAllowed) }
+        ) BusinessOutcomes.emptyCalendar(userGoal, evidenceRefs)?.let { return it }
+        val localReport = businessReport(userGoal, canonicalCommittedWrites, verifiedToolEvidence.size)
+        if (localReport != null && localReport.status != GoalVerificationStatus.COMPLETED) return localReport
+
         // 2. Check for write succeeded but read-only verification / egress blocked
         val readVerifyDeniedAfterWrite = canonicalCommittedWrites.isNotEmpty() &&
-            evidenceRefs.any { (it.sideEffect == SideEffect.READ_ONLY && it.permissionDenied) || (it.writeCommitted && it.cloudEgressBlocked) }
+            evidenceRefs.any { (it.sideEffect == SideEffect.READ_ONLY && it.permissionDenied) || (it.writeCommitted && it.cloudEgressBlocked && it.businessOutcome?.verified != true) }
 
         // 3. Failed / blocked / pending steps or budget exhaustion
         if (failedOrBlockedSteps.isNotEmpty() || pendingSteps.isNotEmpty() || budgetExhaustedReason != null) {
@@ -671,6 +692,10 @@ class GoalVerifier(
             )
         }
 
+        // No semantic model can inspect a withheld receipt. The deterministic checks above
+        // verified the local mutation and matched the required actions without any egress.
+        if (localReport != null && evidenceRefs.any { it.writeCommitted && it.cloudEgressBlocked }) return localReport
+
         // 7. Optional bounded semantic verification using unified privacy-safe evidence projection ONLY!
         if (allowSemanticCheck && modelProvider != null) {
             if (livePolicyRecheck?.invoke() != null) {
@@ -732,7 +757,7 @@ class GoalVerifier(
             }
             return GoalVerificationReport(
                 status = GoalVerificationStatus.COMPLETED,
-                summary = semantic.reason.ifBlank {
+                summary = localReport?.summary ?: semantic.reason.ifBlank {
                     "Verified ${completedSteps.size}/${plan.steps.size} steps with ${verifiedToolEvidence.size} tool evidence record(s)."
                 },
                 verifiedEvidenceCount = verifiedToolEvidence.size,
@@ -743,7 +768,7 @@ class GoalVerifier(
 
         return GoalVerificationReport(
             status = GoalVerificationStatus.COMPLETED,
-            summary = "Verified ${completedSteps.size}/${plan.steps.size} steps with ${verifiedToolEvidence.size} real tool execution evidence record(s).",
+            summary = localReport?.summary ?: "Verified ${completedSteps.size}/${plan.steps.size} steps with ${verifiedToolEvidence.size} real tool execution evidence record(s).",
             verifiedEvidenceCount = verifiedToolEvidence.size,
             writeCommittedCount = canonicalCommittedWrites.size,
             semanticCheckPerformed = false
@@ -804,6 +829,11 @@ class GoalVerifier(
                 unverifiedReasonCode = "CANCELLED"
             )
         }
+        if (result.finalState == RunState.COMPLETED && committedWrites.isEmpty()) {
+            BusinessOutcomes.emptyCalendar(userGoal, evidence)?.let { return it }
+        }
+        val localReport = businessReport(userGoal, committedWrites, verified.size)
+        if (localReport != null && localReport.status != GoalVerificationStatus.COMPLETED) return localReport
         if (result.finalState != RunState.COMPLETED) {
             return GoalVerificationReport(
                 status = GoalVerificationStatus.FAILED,
@@ -843,7 +873,7 @@ class GoalVerifier(
                 unverifiedReasonCode = "FAST_PATH_TOOL_FAILURE"
             )
         }
-        if (committedWrites.isNotEmpty() && evidence.any { it.writeCommitted && it.cloudEgressBlocked }) {
+        if (committedWrites.isNotEmpty() && evidence.any { it.writeCommitted && it.cloudEgressBlocked && it.businessOutcome?.verified != true }) {
             return GoalVerificationReport(
                 status = GoalVerificationStatus.UNVERIFIED,
                 summary = "Write succeeded (${committedWrites.size}), but return data was withheld by privacy policy.",
@@ -855,7 +885,7 @@ class GoalVerifier(
         }
         return GoalVerificationReport(
             status = GoalVerificationStatus.COMPLETED,
-            summary = "Fast Path completed.",
+            summary = localReport?.summary ?: "Fast Path completed.",
             verifiedEvidenceCount = verified.size,
             writeCommittedCount = committedWrites.size
         )
@@ -884,14 +914,16 @@ class GoalVerifier(
                 writeCommitted = ev.writeCommitted,
                 businessObjectId = ev.businessObjectId ?: existing?.businessObjectId,
                 targetObjectIdArg = ev.targetObjectIdArg ?: existing?.targetObjectIdArg,
-                localVerifiedFields = (existing?.localVerifiedFields.orEmpty()) + ev.localVerifiedFields
+                localVerifiedFields = (existing?.localVerifiedFields.orEmpty()) + ev.localVerifiedFields,
+                businessOutcome = ev.businessOutcome
             )
             byKey[key] = if (existing != null) {
                 existing.copy(
                     writeCommitted = existing.writeCommitted || candidate.writeCommitted,
                     businessObjectId = existing.businessObjectId ?: candidate.businessObjectId,
                     targetObjectIdArg = existing.targetObjectIdArg ?: candidate.targetObjectIdArg,
-                    localVerifiedFields = existing.localVerifiedFields + candidate.localVerifiedFields
+                    localVerifiedFields = existing.localVerifiedFields + candidate.localVerifiedFields,
+                    businessOutcome = candidate.businessOutcome ?: existing.businessOutcome
                 )
             } else {
                 candidate
@@ -904,7 +936,8 @@ class GoalVerifier(
             if (existing != null) {
                 byKey[key] = existing.copy(
                     writeCommitted = true,
-                    businessObjectId = existing.businessObjectId ?: rec.businessObjectId
+                    businessObjectId = existing.businessObjectId ?: rec.businessObjectId,
+                    businessOutcome = rec.businessOutcome ?: existing.businessOutcome
                 )
             } else {
                 byKey[key] = CanonicalOpEvidence(
@@ -916,11 +949,37 @@ class GoalVerifier(
                     actionKind = GoalRequirementExtractor.inferToolActionKind(rec.aapToolName, rec.sideEffect),
                     writeCommitted = true,
                     businessObjectId = rec.businessObjectId,
+                    businessOutcome = rec.businessOutcome,
                     targetObjectIdArg = null
                 )
             }
         }
         return byKey.values.toList()
+    }
+
+    /** A confirmed commit suppresses duplicate execution even when its business goal failed. */
+    private fun businessReport(
+        goal: String, writes: List<CanonicalOpEvidence>, count: Int
+    ): GoalVerificationReport? {
+        val results = writes.mapNotNull { write ->
+            write.businessOutcome ?: BusinessOutcome.ALARM_UNVERIFIED.takeIf {
+                BusinessOutcomes.required(write.appId, write.aapToolName)
+            }
+        }
+        if (results.isEmpty()) return null
+        val problem = results.firstOrNull { !it.verified }
+        return GoalVerificationReport(
+            status = when (problem) {
+                null -> GoalVerificationStatus.COMPLETED
+                BusinessOutcome.ALARM_UNVERIFIED -> GoalVerificationStatus.UNVERIFIED
+                else -> GoalVerificationStatus.PARTIALLY_COMPLETED
+            },
+            summary = BusinessOutcomes.summary(goal, results, writes.map { it.aapToolName }),
+            verifiedEvidenceCount = count,
+            writeCommittedCount = writes.size,
+            writeCommittedButUnverified = problem != null,
+            unverifiedReasonCode = problem?.name
+        )
     }
 
     private fun canonicalKey(logicalOpId: String?, idempotencyKey: String?, fallback: String): String = when {

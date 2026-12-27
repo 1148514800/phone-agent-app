@@ -193,3 +193,11 @@ Build `:android:apps:alarm:assembleDebug` for a standalone app. For Binder tests
 - Return a stable `id` in a write receipt for cross-turn references. Emit `revision`, require `expectedRevision` on edits, and include the private Room epoch in the SDK instance generation. Scope request keys by caller and tool. Store a canonical-argument digest with the durable intent before talking to a system API.
 - Separate saved configuration, OS registration, active playback and observed completion. A saved row with `registered=false` must never be described as scheduled. Keep labels, timestamps and arbitrary URIs out of write-only receipts. Route deletion through existing destructive approval.
 - Exercise cross-app discovery and subsequent permission changes using `AlarmBinderE2eTest`. Use the signed fixture and untrusted caller to check both layers of Binder enforcement. Use `scripts/alarm-host.gradle` only for host testing. Its framework shadows cannot verify OS dispatch or OEM locking behavior.
+
+## Postconditions and assistant drafts
+
+Alarm 0.1.1 illustrates a write that can commit before an external system accepts the request. Keep AAP 0.1 and return a small, schema-validated receipt. Verify the saved fields inside the owning app. A write-only grant must not reveal private fields. Evaluate the outcome against the trusted application and tool in the runtime, including replay and denied cloud transfer. Keep a committed operation in the ledger even when the user's goal is incomplete. Recheck authorization, revision, source version and instance generation before acting. Avoid automatic compensation.
+
+Use [the draft contract](../android/transport-binder/src/main/kotlin/com/paos/transport/binder/AssistantDraftContract.kt) for foreground, user-initiated requests. Send a constrained action and an opaque object reference when needed. Both ends check the expected package and signer. The user edits and sends the draft. Resolve current data through authorized AAP tools. A draft grants no read, write or cloud permissions.
+
+See [Alarm cross-app collaboration](ALARM_CROSS_APP_COLLABORATION.md) for independent approval, conditional no-op, status disclosure and source-version rules.

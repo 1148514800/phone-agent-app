@@ -89,6 +89,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -168,6 +169,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         handleNotificationDeepLink(intent)
+        val draft = if (savedInstanceState == null) readAssistantDraft() else ""
         val app = application as PhoneAgentApplication
         if (app.phoneNetworkServer.isRunning.value) {
             PhoneNetworkForegroundService.refreshNotificationIfRunning(this)
@@ -178,6 +180,7 @@ class MainActivity : AppCompatActivity() {
             PaosTheme(preference = themePref, simpleMode = simpleMode) {
                 PermissionHost(app) {
                     PhoneAgentAppRoot(
+                        initialDraft = draft,
                         gateway = app.gateway,
                         modelConfigStore = app.modelConfigStore,
                         transientApiKeyDraftStore = app.transientApiKeyDraftStore,
@@ -241,6 +244,7 @@ class MainActivity : AppCompatActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PhoneAgentAppRoot(
+    initialDraft: String,
     gateway: PhoneGateway,
     modelConfigStore: ModelConfigStore,
     transientApiKeyDraftStore: TransientApiKeyDraftStore,
@@ -286,6 +290,8 @@ private fun PhoneAgentAppRoot(
 
     // 5 Official 1st-Level Tabs (Phase 3.8 Section 4): 0=Chat, 1=Apps, 2=Tasks, 3=Memory, 4=Settings
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    // Keep edits when visiting permissions or settings. Only the normal Send button submits.
+    val composer = rememberSaveable { mutableStateOf(initialDraft) }
     var isScanning by remember { mutableStateOf(false) }
     var lastScanMs by remember { mutableStateOf(0L) }
     var forceShowOnboarding by rememberSaveable { mutableStateOf(false) }
@@ -678,6 +684,7 @@ private fun PhoneAgentAppRoot(
                 ) {
                     when (selectedTab) {
                         0 -> ChatHomeTab(
+                            composer = composer,
                             conversationId = activeConversationId,
                             gateway = gateway,
                             apps = apps,
@@ -983,6 +990,7 @@ private data class ChatTail(
 
 @Composable
 private fun ChatHomeTab(
+    composer: MutableState<String>,
     conversationId: String?,
     gateway: PhoneGateway,
     apps: List<DiscoveredApp>,
@@ -1023,7 +1031,7 @@ private fun ChatHomeTab(
     val ledgerState = permissions.state
     val pendingAutoMigrationNotice by app.localModelSettingsStore.pendingAutoModeMigrationNotice.collectAsState()
 
-    var inputText by rememberSaveable { mutableStateOf("") }
+    var inputText by composer
     val listState = rememberLazyListState()
 
     // Read the tail only after layout. Expanding a tool card is not a new message.
@@ -1714,6 +1722,7 @@ private fun ChatBubbleItem(
             )
         }
 
+        if (!msg.isUser && !msg.isStreaming) AlarmResultLink(msg.toolRecords)
         if (!msg.isUser && !msg.isStreaming) msg.toolRecords.pendingHandoff()?.let { handoff ->
             val apps by (context.applicationContext as PhoneAgentApplication).gateway.apps.collectAsState()
             val target = apps.singleOrNull {

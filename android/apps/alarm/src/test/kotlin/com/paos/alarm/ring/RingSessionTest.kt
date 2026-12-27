@@ -20,8 +20,8 @@ class RingSessionTest {
         val calls = mutableListOf<String>()
         val session = RingSession(
             this,
-            acquire = { _, playing -> calls += "acquire"; playing(); AutoCloseable { calls += "release" } },
-            started = { calls += "started" },
+            acquire = { _, playing -> calls += "acquire"; playing(AudioStatus(AudioPhase.PLAYING)); AutoCloseable { calls += "release" } },
+            report = { _, status -> if (status.phase == AudioPhase.PLAYING) calls += "started" },
             finish = { _, action -> calls += action; true },
             failed = { error("unexpected failure") }
         )
@@ -47,7 +47,7 @@ class RingSessionTest {
                 calls += "start ${event.token}"
                 AutoCloseable { calls += "stop ${event.token}" }
             },
-            started = {},
+            report = { _, _ -> },
             finish = { token, action ->
                 commands += "$token $action"
                 if (token == "a") held.await() else true
@@ -77,7 +77,7 @@ class RingSessionTest {
     fun rejectedSnoozeLeavesDismissAvailableAndDestroyReleasesExactlyOnce() = runTest {
         var released = 0
         val session = RingSession(
-            this, { _, _ -> AutoCloseable { released++ } }, {},
+            this, { _, _ -> AutoCloseable { released++ } }, { _, _ -> },
             finish = { _, action -> action == "DISMISS" },
             failed = { error("unexpected failure") }
         )
@@ -99,8 +99,8 @@ class RingSessionTest {
         val callbacks = mutableListOf<() -> Unit>()
         val starts = mutableListOf<String>()
         val session = RingSession(this,
-            acquire = { _, playing -> callbacks += playing; AutoCloseable {} },
-            started = { starts += it }, finish = { _, _ -> true }, failed = {})
+            acquire = { _, playing -> callbacks += { playing(AudioStatus(AudioPhase.PLAYING)) }; AutoCloseable {} },
+            report = { token, _ -> starts += token }, finish = { _, _ -> true }, failed = {})
         session.show(first)
         runCurrent()
         assertEquals(emptyList<String>(), starts)
@@ -115,7 +115,7 @@ class RingSessionTest {
     fun startupFailureIsFinalAndDoesNotStartATimer() = runTest {
         val calls = mutableListOf<String>()
         val session = RingSession(
-            this, { _, _ -> throw SecurityException() }, { error("not started") },
+            this, { _, _ -> throw SecurityException() }, { _, status -> assertEquals(AudioPhase.FAILED, status.phase) },
             finish = { _, reason -> calls += reason; false },
             failed = { calls += "shutdown $it" }
         )

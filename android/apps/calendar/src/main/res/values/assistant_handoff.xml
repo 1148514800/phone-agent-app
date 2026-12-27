@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="event_alarm">Set an alarm</string>
+    <string name="event_alarm_minutes">%1$d min before</string>
+    <string name="event_alarm_hour">1 hour before</string>
+    <string name="event_alarm_custom">Custom</string>
+    <string name="event_alarm_input">Minutes before</string>
+    <string name="event_alarm_range">Enter 1–10080 minutes</string>
+    <string name="event_alarm_wake">Plan my wake-up time</string>
+    <string name="event_alarm_continue">Open Phone Agent</string>
+    <string name="event_alarm_missing">Phone Agent is unavailable. Install or update it to continue.</string>
+</resources>

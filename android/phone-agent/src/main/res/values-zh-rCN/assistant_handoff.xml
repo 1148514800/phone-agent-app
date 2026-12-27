@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="draft_new_alarm">请帮我设置一个闹钟。</string>
+    <string name="draft_event_alarm">请先读取日历中的日程（eventId %1$s），在开始前 %2$d 分钟设置闹钟。先查重，时间已过请问我。</string>
+    <string name="draft_event_wake">请先读取日历中的日程（eventId %1$s），根据日程和我确认起床时间，再设置闹钟。</string>
+    <string name="open_alarm_result">在闹钟中查看</string>
+    <string name="open_alarm_unavailable">闹钟应用不可用</string>
+</resources>

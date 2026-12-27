@@ -29,11 +29,15 @@ class AlarmHostTest {
         var deny: String? = null
         var reject = false
         var crash = false
+        var beforeCrash = false
+        var revoke: String? = null
         val registrations = mutableMapOf<String, Long>()
         override fun blocked() = deny
         override fun cancel(row: AlarmRecord) { registrations.remove(row.identity()) }
         override fun register(row: AlarmRecord) {
+            if (beforeCrash) throw SimulatedCrash()
             if (reject) throw SecurityException()
+            revoke?.let { deny = it }
             registrations[row.identity()] = row.nextAt!!
             if (crash) throw SimulatedCrash()
         }
@@ -89,7 +93,7 @@ class AlarmHostTest {
         repo.reconcile()
         assertEquals("EXACT_DENIED",repo.get(row.id)?.issue)
         sim.reject = false
-        assertEquals(row.id,repo.apply { reconcile() }.next()?.id)
+        assertEquals(row.id,repo.next()?.id)
         sim.registrations.clear()
         repo.reconcile()
         assertEquals(1,sim.registrations.size)
@@ -136,6 +140,136 @@ class AlarmHostTest {
         assertTrue(locked.finish(saved.event,"DISMISS"))
         assertNotNull(repo.get(row.id)!!.startedAt)
         assertTrue(repo.get(row.id)!!.nextAt!! > saved.nextAt!!)
+    }
+
+    @Test fun snoozeFailuresKeepTheLiveTokenAndRegularAlarm() = runBlocking {
+        val rows = List(2) { repo.create(rule) }
+        sim.advance(rows.first())
+        for (row in rows) assertTrue(engine.fire(row.id, 1, row.event!!))
+        val row = rows.first()
+        val token = row.event!!
+        val regular = sim.registrations.toMap()
+        suspend fun failsSafely() {
+            assertFalse(engine.finish(token, "SNOOZE"))
+            assertTrue(engine.ringing.value.first().snoozeFailed)
+            assertEquals(listOf(token, rows.last().event), engine.ringing.value.map { it.token })
+            assertEquals(token, db.alarms().get(row.id)?.active)
+            assertEquals(regular, sim.registrations)
+        }
+        sim.reject = true
+        failsSafely()
+        sim.reject = false
+        for (issue in listOf("NOTIFICATIONS_DISABLED", "CHANNEL_BLOCKED", "EXACT_DENIED")) {
+            sim.deny = issue
+            failsSafely()
+            sim.deny = null
+            sim.revoke = issue
+            failsSafely()
+            sim.deny = null
+            sim.revoke = null
+        }
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER deny_snooze BEFORE UPDATE ON alarms WHEN NEW.state='SNOOZED' BEGIN SELECT RAISE(ABORT,'fault'); END"
+        )
+        failsSafely()
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER deny_snooze")
+        assertTrue(engine.finish(token, "DISMISS"))
+        assertFalse(engine.finish(token, "SNOOZE"))
+        assertEquals(rows.last().event,engine.ringing.value.single().token)
+        assertEquals(regular, sim.registrations)
+    }
+
+    @Test fun recoverSnoozeAcrossBothRegistrationCrashWindows() = runBlocking {
+        for (before in listOf(true, false)) {
+            val isolated = fresh()
+            val store = AlarmRepository(db,isolated)
+            val row = store.create(rule)
+            sim.advance(row)
+            assertTrue(isolated.fire(row.id, 1, row.event!!))
+            val regular = db.alarms().get(row.id)!!
+            sim.beforeCrash = before
+            sim.crash = true
+            assertTrue(runCatching { isolated.finish(row.event, "SNOOZE") }.exceptionOrNull() is SimulatedCrash)
+            sim.beforeCrash = false
+            sim.crash = false
+            val recovered = fresh()
+            val after = AlarmRepository(db,recovered)
+            after.reconcile()
+            val deferred = after.get(row.id)!!
+            assertEquals("SNOOZED",deferred.state)
+            assertEquals(regular.nextAt, sim.registrations[regular.identity()])
+            assertTrue(deferred.registered)
+            assertEquals(2, sim.registrations.size)
+            sim.advance(deferred)
+            assertTrue(recovered.fire(row.id, 1, deferred.event!!))
+            assertFalse(recovered.fire(row.id, 1, deferred.event))
+            assertTrue(recovered.finish(deferred.event, "DISMISS"))
+            assertEquals(regular.nextAt,after.get(row.id)?.nextAt)
+            after.delete(row.id,1)
+            assertTrue(sim.registrations.isEmpty())
+        }
+    }
+
+    @Test fun notificationRevocationDoesNotCancelAnExistingAlarm() = runBlocking {
+        val row = repo.create(rule)
+        sim.deny = "NOTIFICATIONS_DISABLED"
+        assertEquals(row.id, repo.next()?.id)
+        assertEquals(sim.deny, repo.get(row.id)?.issue)
+        assertTrue(repo.get(row.id)!!.registered)
+        assertFalse(repo.create(rule).registered)
+        assertEquals(1,sim.registrations.size)
+        sim.advance(row)
+        assertTrue(engine.fire(row.id,1,row.event!!))
+        assertTrue(engine.finish(row.event,"DISMISS"))
+        assertTrue(repo.get(row.id)!!.registered)
+        sim.deny = null
+        assertNull(repo.get(row.id)?.issue)
+        assertEquals(2,sim.registrations.size)
+    }
+
+    @Test fun declinedEditRetainsPreviousDeliveryEvenBeforeUnlock() = runBlocking {
+        val row = repo.create(rule)
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER deny_edit BEFORE UPDATE ON alarms WHEN NEW.revision = 2 BEGIN SELECT RAISE(ABORT,'fault'); END"
+        )
+        assertTrue(runCatching { repo.update(row.id,1,rule.copy(hour=9)) }.isFailure)
+        assertEquals(row.nextAt,sim.registrations[row.identity()])
+        sim.unlocked = false
+        sim.advance(row)
+        val locked = fresh()
+        assertTrue(locked.fire(row.id,1,row.event!!))
+        assertNull(locked.ringing.value.single().label)
+    }
+
+    @Test fun databaseOpenFailureOnUnlockKeepsDismissAvailable() = runBlocking {
+        val row = repo.create(rule.copy(days = 0))
+        sim.unlocked = false
+        val locked = AlarmEngine(app,sim) { error("storage unavailable") }
+        sim.advance(row)
+        assertTrue(locked.fire(row.id,1,row.event!!))
+        sim.unlocked = true
+        assertFalse(locked.finish(row.event,"SNOOZE"))
+        assertTrue(locked.ringing.value.single().snoozeFailed)
+        assertTrue(locked.finish(row.event,"DISMISS"))
+        repo.reconcile()
+        assertEquals("COMPLETED",repo.get(row.id)?.state)
+    }
+
+    @Test fun stalePlayerAfterProcessDeathCannotSwallowTomorrow() = runBlocking {
+        val row = repo.create(rule)
+        sim.advance(row)
+        assertTrue(engine.fire(row.id,1,row.event!!))
+        val tomorrow = db.alarms().get(row.id)!!
+        sim.advance(tomorrow)
+        val cold = fresh()
+        assertTrue(cold.fire(row.id,1,tomorrow.event!!))
+        assertFalse(cold.finish(row.event,"DISMISS"))
+        cold.reportAudio(tomorrow.event, "FAILED", "FOCUS_DENIED")
+        assertTrue(cold.finish(tomorrow.event,"FAILED"))
+        val after = db.alarms().get(row.id)!!
+        assertEquals("FOCUS_DENIED",after.lastOutcome)
+        assertTrue(after.registered)
+        assertNull(after.startedAt)
     }
 
     @Test fun multipleAlarmsAndStaleDismissal() = runBlocking {

@@ -448,34 +448,8 @@ class AutonomousTaskOrchestrator(
                 evidence = evidence,
                 hasAuthorizedWriteTools = hasWriteTools,
                 catalog = initialCatalog
-            )
-            // Phase 3.10 Section 8: Keep final assistant message strictly consistent with verified status
-            // while preserving valid model explanations (e.g. user-denied write or cloud-egress-denied write)
-            // and never turning a locally committed write with denied egress into RunState.FAILED.
-            val honestFastMessage = if (verification.status == GoalVerificationStatus.COMPLETED) {
-                fastResult.assistantMessage
-            } else {
-                val base = fastResult.assistantMessage?.trim().orEmpty()
-                when {
-                    base.isBlank() -> "[${verification.status.name}] ${verification.summary}"
-                    base.startsWith("[${verification.status.name}]") -> base
-                    else -> "[${verification.status.name}] ${verification.summary}\n\n$base"
-                }
-            }
-            val honestFastResult = fastResult.copy(
-                finalState = when {
-                    verification.status == GoalVerificationStatus.COMPLETED ||
-                        verification.status == GoalVerificationStatus.PARTIALLY_COMPLETED ||
-                        (verification.status == GoalVerificationStatus.UNVERIFIED && verification.writeCommittedButUnverified) ->
-                        fastResult.finalState
-                    verification.status == GoalVerificationStatus.WAITING_USER -> RunState.WAITING_APPROVAL
-                    verification.status == GoalVerificationStatus.CANCELLED ||
-                        verification.status == GoalVerificationStatus.INTERRUPTED -> RunState.CANCELLED
-                    else -> RunState.FAILED
-                },
-                assistantMessage = honestFastMessage,
-                verificationStatus = verification.status.name
-            )
+            ).let { BusinessOutcomes.explainIncomplete(userGoal, evidence, it) }
+            val honestFastResult = verifiedReply(userGoal, fastResult, verification)
             emitTerminalRunEvent(logicalRunId, honestFastResult)
             return AutonomousExecutionResult(
                 taskId = taskId,
@@ -667,6 +641,7 @@ class AutonomousTaskOrchestrator(
                         outcomeUncertain = false,
                         businessObjectId = rec.businessObjectId ?: ev.businessObjectId,
                         businessRevision = rec.businessRevision ?: ev.businessRevision,
+                        businessOutcome = rec.businessOutcome ?: ev.businessOutcome,
                         cloudEgressBlocked = rec.cloudEgressBlocked || ev.cloudEgressBlocked,
                         dataClassification = rec.dataClassification ?: ev.dataClassification,
                         cloudEgressApproved = rec.cloudEgressApproved && !rec.cloudEgressBlocked && !ev.cloudEgressBlocked,
@@ -705,6 +680,7 @@ class AutonomousTaskOrchestrator(
                     logicalOperationId = rec.logicalOperationId,
                     businessObjectId = rec.businessObjectId,
                     businessRevision = rec.businessRevision,
+                    businessOutcome = rec.businessOutcome,
                     dataClassification = rec.dataClassification,
                     cloudEgressApproved = rec.cloudEgressApproved && !rec.cloudEgressBlocked,
                     egressGrantKeys = rec.egressGrantKeys,
@@ -1064,6 +1040,7 @@ class AutonomousTaskOrchestrator(
         initialVersionDriftedHandoffTasks: Set<String> = emptySet(),
         onAfterLedgerConfirmedBeforeJournalClear: (suspend (AutonomousOperationRecord) -> Unit)?
     ): AutonomousExecutionResult {
+        val alarmEvidence = com.paos.agent.core.AlarmEvidence()
         val allToolRecords = priorToolRecords.toMutableList()
         val allEvidenceRefs = priorEvidenceRefs.toMutableList()
         val allArtifacts = priorArtifacts.toMutableList()
@@ -1286,7 +1263,8 @@ class AutonomousTaskOrchestrator(
                             activeElapsedMs = budget.activeElapsedMs
                         )
                         val verification = goalVerifier.verifyFastPath(userGoal, mergedRun, combinedEvidence, hasWriteTools)
-                        val honestDegraded = mergedRun.copy(verificationStatus = verification.status.name)
+                            .let { BusinessOutcomes.explainIncomplete(userGoal, combinedEvidence, it) }
+                        val honestDegraded = verifiedReply(userGoal, mergedRun, verification)
                         emitTerminalRunEvent(logicalRunId, honestDegraded)
                         return AutonomousExecutionResult(
                             taskId = taskId,
@@ -1346,7 +1324,7 @@ class AutonomousTaskOrchestrator(
                             }
                             val fastVer = goalVerifier.verifyFastPath(userGoal, candidateRun, allEvidenceRefs, hasWriteTools)
                             if (fastVer.status == GoalVerificationStatus.COMPLETED) {
-                                val finalized = candidateRun.copy(verificationStatus = fastVer.status.name)
+                                val finalized = verifiedReply(userGoal, candidateRun, fastVer)
                                 emitTerminalRunEvent(logicalRunId, finalized)
                                 return AutonomousExecutionResult(
                                     taskId = taskId,
@@ -1638,6 +1616,25 @@ class AutonomousTaskOrchestrator(
 
                 // Refresh live capabilities before each step to detect mid-task permission revocations or APP drift!
                 liveCatalog = discoverLiveCatalog(executionPolicy, modelProvider)
+                if (step.suggestedTools.isNotEmpty() && BusinessOutcomes.conditionalAlarm(userGoal) &&
+                    step.suggestedTools.all { ref ->
+                        val tool = liveCatalog.resolveToolIdentifier(ref)?.tool
+                        tool?.trustRef?.appId == "paos.alarm" &&
+                            (tool.aapToolName == "alarm.create" || tool.sideEffect == SideEffect.READ_ONLY)
+                    } && BusinessOutcomes.emptyCalendar(userGoal, allEvidenceRefs) != null
+                ) {
+                    currentPlan = updateStepInPlan(plan, step.stepId) {
+                        it.copy(status = PlanStepStatus.SKIPPED, errorCode = "NO_MATCHING_EVENTS")
+                    }
+                    runtime.publishEvent { ts, seq ->
+                        AgentRunEvent.PlanStepCompleted(
+                            runId = logicalRunId, timestampMs = ts, sequence = seq, taskId = taskId,
+                            planId = plan.planId, stepId = step.stepId, stepIndex = stepIndex,
+                            totalSteps = plan.steps.size, status = PlanStepStatus.SKIPPED.name, durationMs = 0L
+                        )
+                    }
+                    continue@loop
+                }
                 val missingTool = step.suggestedTools.firstOrNull { liveCatalog.resolveToolIdentifier(it) == null }
                 if (missingTool != null) {
                     currentPlan = updateStepInPlan(plan, step.stepId) {
@@ -1820,6 +1817,8 @@ class AutonomousTaskOrchestrator(
                 )
                 val requestedWriteQuota = if (stepOpQuotas.isEmpty()) 1 else (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
                 val stepPolicy = executionPolicy.copy(
+                    verificationGoal = userGoal,
+                    alarmEvidence = alarmEvidence,
                     runIdOverride = logicalRunId,
                     emitOuterLifecycleEvents = false,
                     extraSystemDirective = stepDirective,
@@ -2275,7 +2274,8 @@ class AutonomousTaskOrchestrator(
                 val runRes = AgentRunResult(
                     runId = logicalRunId,
                     finalState = RunState.FAILED,
-                    assistantMessage = checkpointSaveFailedError,
+                    assistantMessage = BusinessOutcomes.runtimeSummary(userGoal, allToolRecords)
+                        ?.let { "$it\n$checkpointSaveFailedError" } ?: checkpointSaveFailedError,
                     toolRecords = allToolRecords.toList(),
                     errorMessage = checkpointSaveFailedError,
                     hasUncertainWrite = hasUncertainWrite,
@@ -2320,6 +2320,7 @@ class AutonomousTaskOrchestrator(
                     assistantMessage = null,
                     toolRecords = allToolRecords.toList(),
                     errorMessage = revokedError,
+                    partialAssistantText = BusinessOutcomes.runtimeSummary(userGoal, allToolRecords),
                     hasUncertainWrite = hasUncertainWrite,
                     pendingWriteRetry = pendingWriteRetry,
                     totalModelTurns = budget.modelCallsUsed,
@@ -2394,7 +2395,9 @@ class AutonomousTaskOrchestrator(
                 isEgressGrantAllowed = egressChecker,
                 allowOneTimeArtifacts = allowOneTimeArtifacts && !taskHasSensitiveSource(),
                 isOneTimeEgressStillValid = isOneTimeEgressStillValid
-            )
+            ).let {
+                if (activePendingClarification != null) it else BusinessOutcomes.explainIncomplete(userGoal, allEvidenceRefs, it)
+            }
 
             runtime.publishEvent { ts, seq ->
                 AgentRunEvent.GoalVerified(
@@ -2410,11 +2413,16 @@ class AutonomousTaskOrchestrator(
             }
 
             val (finalCp, finalSaved) = persistCheckpoint(verification.status, errorCode = verification.unverifiedReasonCode)
+            val hasLocalOutcome = allEvidenceRefs.any { it.businessOutcome != null } ||
+                ledgerRecordsForVerify.any { it.businessOutcome != null }
             val finalAssistantText = when {
                 verification.status == GoalVerificationStatus.WAITING_HANDOFF && activePendingHandoff != null ->
                     "Task paused awaiting foreground app handoff in ${activePendingHandoff!!.appName} (taskId=${activePendingHandoff!!.handoffTaskId})."
                 verification.status == GoalVerificationStatus.WAITING_USER && activePendingClarification != null ->
                     activePendingClarification!!.question
+                hasLocalOutcome || BusinessOutcomes.conditionalAlarm(userGoal) ||
+                    (verification.status != GoalVerificationStatus.COMPLETED && BusinessOutcomes.isAlarmRequest(userGoal)) ->
+                    verification.summary
                 else -> buildFinalUserResponse(
                     plan = finalPlan,
                     verification = verification,
@@ -2423,8 +2431,8 @@ class AutonomousTaskOrchestrator(
             }
             // Phase 3.9.1 P1-03 & Phase 0.8: Preserve honest non-completed verification states!
             val runState = when (verification.status) {
-                GoalVerificationStatus.COMPLETED,
-                GoalVerificationStatus.PARTIALLY_COMPLETED -> RunState.COMPLETED
+                GoalVerificationStatus.COMPLETED -> RunState.COMPLETED
+                GoalVerificationStatus.PARTIALLY_COMPLETED -> if (hasLocalOutcome) RunState.FAILED else RunState.COMPLETED
                 GoalVerificationStatus.WAITING_HANDOFF -> RunState.WAITING_HANDOFF
                 GoalVerificationStatus.WAITING_USER -> RunState.WAITING_APPROVAL
                 GoalVerificationStatus.UNVERIFIED,
@@ -2521,6 +2529,7 @@ class AutonomousTaskOrchestrator(
                 assistantMessage = null,
                 toolRecords = allToolRecords.toList(),
                 errorMessage = ce.message ?: "Task stopped by user.",
+                partialAssistantText = BusinessOutcomes.runtimeSummary(userGoal, allToolRecords),
                 hasUncertainWrite = uncertain,
                 pendingWriteRetry = pendingWriteRetry ?: runtime.unresolvedWrite.value,
                 totalModelTurns = budget.modelCallsUsed,
@@ -2775,6 +2784,42 @@ class AutonomousTaskOrchestrator(
         }
         appendLine("Execute ONLY what is needed for this step using real tool calls. Self-correct minor parameter errors cleanly within this step. Report factual outcomes concisely; never claim an action succeeded unless its tool call succeeded.")
         appendLine("=== END_STEP_DIRECTIVE ===")
+    }
+
+    private fun verifiedReply(
+        userGoal: String, fastResult: AgentRunResult, verification: GoalVerificationReport
+    ): AgentRunResult {
+        // Do not append untrusted model prose to a locally verified receipt or a rejection.
+        val local = fastResult.toolRecords.any { it.businessOutcome != null }
+        val requiresCheck = local || BusinessOutcomes.isAlarmRequest(userGoal)
+        val honestFastMessage = when {
+            (local || BusinessOutcomes.conditionalAlarm(userGoal)) && verification.status == GoalVerificationStatus.COMPLETED -> verification.summary
+            verification.status == GoalVerificationStatus.COMPLETED -> fastResult.assistantMessage
+            requiresCheck -> verification.summary
+            else -> {
+                val base = fastResult.assistantMessage?.trim().orEmpty()
+                when {
+                    base.isBlank() -> "[${verification.status.name}] ${verification.summary}"
+                    base.startsWith("[${verification.status.name}]") -> base
+                    else -> "[${verification.status.name}] ${verification.summary}\n\n$base"
+                }
+            }
+        }
+        return fastResult.copy(
+            finalState = when {
+                verification.status == GoalVerificationStatus.COMPLETED -> fastResult.finalState
+                verification.status == GoalVerificationStatus.WAITING_USER -> RunState.WAITING_APPROVAL
+                verification.status == GoalVerificationStatus.CANCELLED ||
+                    verification.status == GoalVerificationStatus.INTERRUPTED -> RunState.CANCELLED
+                requiresCheck -> RunState.FAILED
+                verification.status == GoalVerificationStatus.PARTIALLY_COMPLETED ||
+                    (verification.status == GoalVerificationStatus.UNVERIFIED && verification.writeCommittedButUnverified) ->
+                    fastResult.finalState
+                else -> RunState.FAILED
+            },
+            assistantMessage = honestFastMessage,
+            verificationStatus = verification.status.name
+        )
     }
 
     private fun buildFinalUserResponse(

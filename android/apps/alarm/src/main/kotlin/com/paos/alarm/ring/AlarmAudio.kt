@@ -1,5 +1,7 @@
 package com.paos.alarm.ring
 
+import android.app.Application
+import android.app.NotificationManager
 import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.media.AudioAttributes
@@ -58,65 +60,55 @@ internal val alarmAttributes: AudioAttributes
  */
 @MainThread
 internal class AlarmAudio private constructor(
-    app: Context,
+    private val app: Application,
+    private val sound: String?,
     private val preview: Boolean,
     private val gradual: Boolean,
-    private val onPlaying: () -> Unit,
+    vibrating: Boolean,
+    report: (AudioStatus) -> Unit,
     private val onClosed: () -> Unit
-) : AutoCloseable {
+) : AudioDriver, AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val manager = app.getSystemService(AudioManager::class.java)
-    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+    private val playback = Playback(scope, this, vibrating, report)
+    private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         .setAudioAttributes(alarmAttributes)
         .setAcceptsDelayedFocusGain(!preview)
+        .setWillPauseWhenDucked(true)
         .setOnAudioFocusChangeListener { change ->
             if (current === this) when (change) {
-                AudioManager.AUDIOFOCUS_GAIN -> {
-                    focused = true
-                    if (ready) playReadySource()
-                }
-                AudioManager.AUDIOFOCUS_LOSS -> close()
+                AudioManager.AUDIOFOCUS_GAIN -> playback.focus(Focus.GRANTED)
+                AudioManager.AUDIOFOCUS_LOSS -> playback.focus(Focus.LOST)
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                    focused = false
-                    if (ready) runCatching { media?.pause(); track?.pause() }
-                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> playback.focus(Focus.INTERRUPTED)
             }
         }
         .build()
     private var media: MediaPlayer? = null
     private var track: AudioTrack? = null
-    private var watchdog: Job? = null
     private var ramp: Job? = null
-    private var reported = false
-    private var ready = false
-    private var focused = false
     private val maximum = if (preview) 0.35f else 1f
     private var volume = if (gradual) maximum * 0.12f else maximum
 
-    private fun begin(app: Context, sound: String?) {
-        when (manager?.requestAudioFocus(focus)) {
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> focused = true
-            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> Unit
-            else -> return close()
-        }
-        if (preview) scope.launch {
-            delay(5_000L)
-            close()
-        }
-        val uri = when (sound) {
-            null -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            AlarmTones.BEEP -> null
-            else -> AlarmTones.mediaUri(sound)
-        } ?: return fallback()
-        watchdog = scope.launch {
-            delay(2_500L)
-            if (!ready) fallback()
-        }
+    override fun requestFocus() = when (manager?.requestAudioFocus(focusRequest)) {
+        AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> Focus.GRANTED
+        AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> Focus.DELAYED
+        else -> Focus.DENIED
+    }
+
+    override fun muted(): Boolean = manager?.getStreamVolume(AudioManager.STREAM_ALARM) == 0 ||
+        manager?.isStreamMute(AudioManager.STREAM_ALARM) == true ||
+        app.getSystemService(NotificationManager::class.java)?.currentInterruptionFilter ==
+            NotificationManager.INTERRUPTION_FILTER_NONE
+
+    override fun prepareTone() {
+        val uri = if (sound == null) RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            else AlarmTones.mediaUri(sound)
+        if (uri == null) return playback.toneFailed()
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    checkNotNull(openTone(app, uri)).use { descriptor ->
+                    checkNotNull(openTone(uri)).use { descriptor ->
                         withContext(Dispatchers.Main.immediate) {
                             if (current === this@AlarmAudio && track == null) prepare(descriptor)
                         }
@@ -125,12 +117,12 @@ internal class AlarmAudio private constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                fallback()
+                playback.toneFailed()
             }
         }
     }
 
-    private fun openTone(app: Context, uri: Uri): AssetFileDescriptor? {
+    private fun openTone(uri: Uri): AssetFileDescriptor? {
         if (!RingtoneManager.isDefault(uri)) return app.contentResolver.openAssetFileDescriptor(uri, "r")
         if (Build.VERSION.SDK_INT >= 29) return RingtoneManager.openDefaultRingtoneUri(app, uri)
         val source = RingtoneManager.getActualDefaultRingtoneUri(app, RingtoneManager.TYPE_ALARM) ?: return null
@@ -143,82 +135,79 @@ internal class AlarmAudio private constructor(
         player.setAudioAttributes(alarmAttributes)
         player.setDataSource(descriptor)
         player.isLooping = true
-        player.setOnPreparedListener { if (media === it) sourceReady() }
+        player.setOnPreparedListener { if (media === it) playback.toneReady() }
         player.setOnErrorListener { failed, _, _ ->
-            if (media === failed) fallback()
+            if (media === failed) playback.toneFailed()
             true
         }
+        player.setOnCompletionListener { if (media === it) playback.toneFailed() }
         player.prepareAsync()
     }
 
-    private fun fallback() {
-        if (current !== this || track != null) return
-        watchdog?.cancel()
+    override fun prepareBeep() {
         releaseMedia()
-        runCatching {
-            val samples = OfflineBeep.pcm()
-            val beep = AudioTrack.Builder()
-                .setAudioAttributes(alarmAttributes)
-                .setAudioFormat(
-                    AudioFormat.Builder().setSampleRate(OfflineBeep.SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
-                )
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(samples.size * 2)
-                .build()
-            track = beep
-            check(beep.write(samples, 0, samples.size) == samples.size)
-            check(beep.setLoopPoints(0, samples.size, -1) == AudioTrack.SUCCESS)
-            sourceReady()
-        }.onFailure { close() }
+        val samples = OfflineBeep.pcm()
+        val beep = AudioTrack.Builder()
+            .setAudioAttributes(alarmAttributes)
+            .setAudioFormat(
+                AudioFormat.Builder().setSampleRate(OfflineBeep.SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
+            )
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(samples.size * 2)
+            .build()
+        track = beep
+        check(beep.write(samples, 0, samples.size) == samples.size)
+        check(beep.setLoopPoints(0, samples.size, -1) == AudioTrack.SUCCESS)
     }
 
-    private fun sourceReady() {
-        watchdog?.cancel()
-        ready = true
-        if (focused) playReadySource()
-    }
-
-    private fun playReadySource() {
-        runCatching {
-            updateVolume()
-            media?.start()
-            track?.play()
-            if (!reported) {
-                reported = true
-                onPlaying()
-            }
-            if (gradual && ramp == null) ramp = scope.launch {
-                repeat(60) {
-                    delay(if (preview) 50L else 500L)
-                    volume = maximum * (0.12f + 0.88f * (it + 1) / 60f)
-                    if (ready) runCatching { updateVolume() }
+    override fun play() {
+        updateVolume()
+        val player = media
+        if (player != null) player.start() else checkNotNull(track).let {
+            it.play()
+            check(it.playState == AudioTrack.PLAYSTATE_PLAYING)
+        }
+        if (gradual && ramp == null) ramp = scope.launch {
+            repeat(60) {
+                delay(if (preview) 50L else 500L)
+                volume = maximum * (0.12f + 0.88f * (it + 1) / 60f)
+                // An AudioTrack may die after play() succeeds. Surface failures during
+                // the existing ramp without adding a background playback poll.
+                runCatching { updateVolume() }.onFailure {
+                    if (track != null) playback.beepFailed() else playback.toneFailed()
                 }
             }
-        }.onFailure { if (track == null) fallback() else close() }
+        }
+    }
+
+    override fun pause() {
+        media?.pause()
+        track?.pause()
     }
 
     private fun updateVolume() {
         media?.setVolume(volume, volume)
-        track?.setVolume(volume)
+        track?.let { check(it.setVolume(volume) == AudioTrack.SUCCESS) }
     }
 
     private fun releaseMedia() {
         val old = media
         media = null
-        ready = false
         runCatching { old?.release() }
     }
 
-    override fun close() {
+    override fun close() = playback.close()
+
+    override fun release() {
         if (current !== this) return
         current = null
         scope.cancel()
         releaseMedia()
         runCatching { track?.release() }
         track = null
-        runCatching { manager?.abandonAudioFocusRequest(focus) }
+        runCatching { manager?.abandonAudioFocusRequest(focusRequest) }
         onClosed()
     }
 
@@ -230,15 +219,20 @@ internal class AlarmAudio private constructor(
             sound: String?,
             gradual: Boolean,
             preview: Boolean = false,
-            onPlaying: () -> Unit = {},
+            vibrating: Boolean = false,
+            report: (AudioStatus) -> Unit = {},
             onClosed: () -> Unit = {}
         ): AlarmAudio? {
             if (preview && current?.preview == false) return null
             current?.close()
-            val next = AlarmAudio(context.applicationContext, preview, gradual, onPlaying, onClosed)
+            val next = AlarmAudio(context.applicationContext as Application, sound, preview, gradual, vibrating, report, onClosed)
             current = next
-            runCatching { next.begin(context.applicationContext, sound) }.onFailure { next.close() }
-            return current
+            if (preview) next.scope.launch {
+                delay(5_000L)
+                next.close()
+            }
+            next.playback.start(useBeep = sound == AlarmTones.BEEP)
+            return next.takeIf { current === it }
         }
     }
 }

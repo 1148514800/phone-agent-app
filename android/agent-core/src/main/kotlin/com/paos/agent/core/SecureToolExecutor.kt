@@ -4,6 +4,7 @@ import com.paos.agent.core.autonomous.AutonomousOperationContext
 import com.paos.agent.core.autonomous.AutonomousOperationLedger
 import com.paos.agent.core.autonomous.AutonomousOperationRecord
 import com.paos.agent.core.autonomous.AutonomousOperationState
+import com.paos.agent.core.autonomous.BusinessOutcomes
 import com.paos.agent.core.autonomous.LedgerReadResult
 import com.paos.agent.core.autonomous.LogicalIdempotencyKeyGenerator
 import com.paos.protocol.AapConstants
@@ -656,6 +657,9 @@ class SecureToolExecutor(
                                         businessObjectId = receipt.businessObjectId,
                                         businessRevision = receipt.businessRevision,
                                         statusCode = result.status.name,
+                                        businessOutcome = BusinessOutcomes.assess(
+                                            liveTool.trustRef.appId, liveTool.aapToolName, retry.arguments, result.output
+                                        ),
                                         dataClassification = liveTool.outputDataClassification,
                                         cloudEgressApproved = isPublicOutput
                                     )
@@ -921,7 +925,8 @@ class SecureToolExecutor(
                         it.planRevision < autoCtx.planRevision ||
                             (it.stepId == autoCtx.stepId && it.operationSequence < autoCtx.attemptStartOperationSequence)
                     }
-                    if (isReplanOrRecoveryRepeat) {
+                    // Registration failure never makes a committed mutation safe to re-dispatch.
+                    if (isReplanOrRecoveryRepeat || confirmedDups.any { it.businessOutcome?.verified == false }) {
                         val firstDup = confirmedDups.first()
                         return blockedOutcome(
                             blockedStatus = "DUPLICATE_WRITE_PREVENTED",
@@ -1652,6 +1657,9 @@ class SecureToolExecutor(
                 if (autoCtx != null) {
                     val receipt = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(execResult.output)
                     val isPublicOutput = liveTool.outputDataClassification == DataClassification.PUBLIC
+                    val businessOutcome = BusinessOutcomes.assess(
+                        liveTool.trustRef.appId, liveTool.aapToolName, request.arguments, execResult.output
+                    )
                     val confirmedSaved = runCatching {
                         autoCtx.operationLedger.markConfirmedSuccess(
                             taskId = autoCtx.taskId,
@@ -1659,6 +1667,7 @@ class SecureToolExecutor(
                             businessObjectId = receipt.businessObjectId,
                             businessRevision = receipt.businessRevision,
                             statusCode = execResult.status.name,
+                            businessOutcome = businessOutcome,
                             dataClassification = liveTool.outputDataClassification,
                             cloudEgressApproved = isPublicOutput
                         )
@@ -1691,6 +1700,7 @@ class SecureToolExecutor(
                         businessObjectId = receipt.businessObjectId,
                         businessRevision = receipt.businessRevision,
                         statusCode = execResult.status.name,
+                        businessOutcome = businessOutcome,
                         updatedAtEpochMs = System.currentTimeMillis()
                     )
                     if (confirmedRecord != null) {

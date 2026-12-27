@@ -42,7 +42,7 @@ interface AlarmDao {
     @Query("SELECT * FROM alarms WHERE enabled = 1")
     fun enabled(): List<AlarmRecord>
 
-    @Query("SELECT * FROM alarms WHERE state IN ('SCHEDULED','SNOOZED','RINGING') AND nextAt >= :now AND issue IS NULL ORDER BY nextAt, id LIMIT 1")
+    @Query("SELECT * FROM alarms WHERE state IN ('SCHEDULED','SNOOZED','RINGING') AND nextAt >= :now AND (issue IS NULL OR issue IN ('NOTIFICATIONS_DISABLED','CHANNEL_BLOCKED')) ORDER BY nextAt, id LIMIT 1")
     fun next(now: Long): AlarmRecord?
 
     @Query("SELECT * FROM alarms WHERE id = :id")

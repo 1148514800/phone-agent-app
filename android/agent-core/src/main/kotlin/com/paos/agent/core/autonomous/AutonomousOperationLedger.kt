@@ -81,7 +81,8 @@ data class AutonomousOperationRecord(
     val dataClassification: DataClassification? = null,
     val cloudEgressApproved: Boolean = false,
     val egressGrantKeys: Set<String> = emptySet(),
-    val usedOneTimeEgress: Boolean = false
+    val usedOneTimeEgress: Boolean = false,
+    val businessOutcome: BusinessOutcome? = null
 )
 
 data class BusinessReceiptMetadata(
@@ -196,7 +197,8 @@ interface AutonomousOperationLedger {
         cloudEgressApproved: Boolean = false,
         egressGrantKeys: Set<String> = emptySet(),
         usedOneTimeEgress: Boolean = false,
-        updatedAtEpochMs: Long = System.currentTimeMillis()
+        updatedAtEpochMs: Long = System.currentTimeMillis(),
+        businessOutcome: BusinessOutcome? = null
     ): Boolean
 
     /**
@@ -284,7 +286,7 @@ object LogicalIdempotencyKeyGenerator {
         return key
     }
 
-    private val idKeys = listOf("id", "eventId", "noteId", "todoId", "albumId", "itemId", "recordId", "objectId", "taskId", "entityId")
+    private val idKeys = listOf("id", "eventId", "noteId", "todoId", "alarmId", "albumId", "itemId", "recordId", "objectId", "taskId", "entityId")
     private val containers = listOf("item", "record", "entity", "data", "event", "note", "todo", "album")
 
     // Optional receipt metadata is not the tool contract. A composite id or revision must not
@@ -374,7 +376,8 @@ class InMemoryAutonomousOperationLedger : AutonomousOperationLedger {
         cloudEgressApproved: Boolean,
         egressGrantKeys: Set<String>,
         usedOneTimeEgress: Boolean,
-        updatedAtEpochMs: Long
+        updatedAtEpochMs: Long,
+        businessOutcome: BusinessOutcome?
     ): Boolean {
         if (failOnMarkConfirmed) return false
         val updated = mutex.withLock {
@@ -384,6 +387,7 @@ class InMemoryAutonomousOperationLedger : AutonomousOperationLedger {
                 state = AutonomousOperationState.CONFIRMED_SUCCESS,
                 businessObjectId = businessObjectId ?: cur.businessObjectId,
                 businessRevision = businessRevision ?: cur.businessRevision,
+                businessOutcome = businessOutcome ?: cur.businessOutcome,
                 statusCode = statusCode,
                 cloudEgressBlocked = cloudEgressBlocked,
                 dataClassification = dataClassification ?: cur.dataClassification,

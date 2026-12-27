@@ -140,7 +140,7 @@ class AlarmBinderE2eTest {
             discover()
             val app = app("alarm")
             assertEquals("com.paos.alarm", app.packageName)
-            assertEquals("0.1.0", app.appVersion)
+            assertEquals("0.1.1", app.appVersion)
             assertEquals(listOf("0.1"), app.supportedProtocolVersions)
             assertEquals(setOf("alarm.create", "alarm.update", "alarm.set_enabled", "alarm.delete",
                 "alarm.get", "alarm.list", "alarm.next"), app.tools.map { it.name }.toSet())
@@ -295,7 +295,10 @@ class AlarmBinderE2eTest {
             }
             val prompt = "查明早 $tag 的会议，提前一小时叫醒我，再加一条晨跑待办。"
             val first = runtime.executeRun(prompt, emptyList(), LocalScript(
-                { req -> ModelResult.Success("", listOf(req.invoke("meetings", "calendar.list", range))) },
+                { req -> ModelResult.Success("", listOf(
+                    req.invoke("meetings", "calendar.list", range),
+                    req.invoke("existing", "alarm.list", buildJsonObject { put("date", tomorrow.toString()) })
+                )) },
                 { req ->
                     val meeting = req.data("meetings").getValue("items").jsonArray.single { it.jsonObject.text("eventId") == eventId }
                     val wake = OffsetDateTime.parse(meeting.jsonObject.text("startAt"))
@@ -311,17 +314,21 @@ class AlarmBinderE2eTest {
                 },
                 { req ->
                     todoId = req.data("run").text("todoId")
-                    val wake = req.data("wake")
-                    val outcome = if (wake.flag("registered")) "已注册" else "未注册，${wake.text("issue")}"
-                    ModelResult.Success("$tag 闹钟$outcome，晨跑待办已保存。", emptyList())
+                    assertTrue(req.data("wake").flag("saved"))
+                    ModelResult.Success("保证准时响铃，所有操作均已成功！", emptyList())
                 }
             ))
-            assertEquals(RunState.COMPLETED, first.finalState)
             val alarm = alarms().single()
+            val expectedState = if (alarm.flag("registered")) RunState.COMPLETED else RunState.FAILED
+            assertEquals(expectedState, first.finalState)
+            assertFalse(first.assistantMessage.orEmpty().contains("保证准时响铃"))
             assertEquals(7, alarm.getValue("hour").jsonPrimitive.int)
             assertEquals(tomorrow.toString(), alarm.text("date"))
             assertEquals(alarm.text("alarmId"), first.toolRecords.single { it.aapToolName == "alarm.create" }.businessObjectId)
-            if (!alarm.flag("registered")) assertTrue(first.assistantMessage!!.contains("未注册"))
+            if (!alarm.flag("registered")) {
+                assertEquals("PARTIALLY_COMPLETED", first.verificationStatus)
+                assertTrue(first.assistantMessage!!.contains("未"))
+            }
             val task = call("todo.get", buildJsonObject { put("todoId", todoId) }).output()
             assertEquals("晨跑 $tag", task.text("title"))
             assertEquals(tomorrow.toString(), task.text("dueDate"))
@@ -329,12 +336,11 @@ class AlarmBinderE2eTest {
             val history = listOf(ModelMessage(ChatRole.USER, prompt), ModelMessage(ChatRole.ASSISTANT, first.assistantMessage))
             val followup = runtime.executeRun("把刚才那个闹钟的贪睡改成十分钟。", history, LocalScript(
                 { req ->
-                    val prior = req.messages.last { it.role == ChatRole.ASSISTANT }.content!!
-                    val label = prior.substringBefore(' ')
-                    ModelResult.Success("", listOf(req.invoke("lookup", "alarm.list", buildJsonObject { put("label", label) })))
+                    val id = first.toolRecords.single { it.aapToolName == "alarm.create" }.businessObjectId
+                    ModelResult.Success("", listOf(req.invoke("lookup", "alarm.get", buildJsonObject { put("alarmId", id) })))
                 },
                 { req ->
-                    val match = req.data("lookup").getValue("items").jsonArray.single().jsonObject
+                    val match = req.data("lookup")
                     val patch = buildJsonObject {
                         target(match).forEach { (k, v) -> put(k, v) }
                         put("snoozeMinutes", 10)
@@ -346,7 +352,7 @@ class AlarmBinderE2eTest {
                     ModelResult.Success("贪睡已改为十分钟。", emptyList())
                 }
             ))
-            assertEquals(RunState.COMPLETED, followup.finalState)
+            assertEquals(expectedState, followup.finalState)
             val after = alarms().single()
             assertEquals(alarm.text("alarmId"), after.text("alarmId"))
             assertEquals(10, after.getValue("snoozeMinutes").jsonPrimitive.int)

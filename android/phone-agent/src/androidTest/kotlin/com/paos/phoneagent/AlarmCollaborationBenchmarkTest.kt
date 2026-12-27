@@ -1,0 +1,121 @@
+package com.paos.phoneagent
+
+import android.app.AlarmManager
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.paos.gateway.AndroidPackageEndpointDiscovery
+import com.paos.gateway.AppConnectionStatus
+import com.paos.gateway.GatewayAgentToolExecutor
+import com.paos.gateway.InMemoryAppIdentityRegistryStore
+import com.paos.gateway.InMemoryCallHistoryStore
+import com.paos.gateway.InMemoryPermissionStore
+import com.paos.gateway.PhoneGateway
+import com.paos.memory.MemoryCategory
+import com.paos.memory.MemorySourceType
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.UUID
+
+/**
+ * Disposable emulator only. Scripted provider, actual AgentRuntime, approval and Binder transports.
+ * All evidence comes from fresh reads, not the scripted final answer. Never loads a model or a key.
+ */
+@RunWith(AndroidJUnit4::class)
+class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
+    private val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
+    private val manager = checkNotNull(app.getSystemService(AlarmManager::class.java))
+    private val gateway = PhoneGateway(
+        discovery = AndroidPackageEndpointDiscovery(app, pinnedCertSha256 = BuildConfig.PAOS_CERT_SHA256.ifBlank { null }),
+        permissionStore = InMemoryPermissionStore(),
+        historyStore = InMemoryCallHistoryStore(),
+        identityRegistryStore = InMemoryAppIdentityRegistryStore(),
+        gatewayCallerId = "android:pkg=${app.packageName}"
+    )
+    override val adapter = GatewayAgentToolExecutor(gateway)
+    private val args = InstrumentationRegistry.getArguments()
+    private fun identity(name: String) = gateway.apps.value.single {
+        it.appId == "paos.$name" && it.status == AppConnectionStatus.CONNECTED
+    }.identity
+
+    override fun grant(name: String, vararg permissions: String) {
+        permissions.forEach { gateway.permissionStore.grant(identity(name), "$name.$it") }
+    }
+
+    /** Fixture and independent observation calls have no access to production permission grants. */
+    override suspend fun call(tool: String, input: JsonObject): JsonObject {
+        val key = if (tool.substringAfter('.') in setOf("create", "delete", "cancel_task"))
+            UUID.randomUUID().toString() else null
+        val reply = gateway.callTool("paos." + tool.substringBefore('.'), tool, input, key).envelope
+        check(reply.isSuccess) { "$tool:${reply.error?.data?.errorType}" }
+        return checkNotNull(reply.result).getValue("output").jsonObject
+    }
+
+    override fun revokeAlarmWrite() {
+        gateway.permissionStore.revoke(identity("alarm"), "alarm.write")
+    }
+
+    override suspend fun nextAlarmTime(): Long? {
+        val next = manager.nextAlarmClock ?: return null
+        check(next.showIntent?.creatorPackage == "com.paos.alarm")
+        return next.triggerTime
+    }
+
+    override fun elapsedMs() = SystemClock.elapsedRealtime()
+
+    override fun memoryEnabled() = app.memorySettingsStore.memoryEnabled.value
+
+    override suspend fun createMemory() = app.memoryLifecycleManager.createMemory(
+        MemoryCategory.HABIT, "起床习惯", "平时起床时间 06:45，贪睡 10 分钟",
+        listOf("起床习惯"), MemorySourceType.USER_CONFIRMED
+    ).getOrThrow().memoryId
+
+    override suspend fun loadMemory(key: String) = checkNotNull(app.memoryRepository.getById(key))
+
+    override suspend fun removeMemory(key: String) {
+        check(app.memoryLifecycleManager.deleteMemory(key))
+    }
+
+    @Test
+    fun runSelectedScenarios(): Unit = runBlocking {
+        assumeTrue(args.getString("paosAlarmBenchmark") == "true")
+        assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish") || Build.PRODUCT.startsWith("sdk_gphone"))
+        val expected = checkNotNull(args.getString("alarmExpected"))
+        require(expected in setOf("SCHEDULED", "NOTIFICATIONS_DISABLED", "CHANNEL_BLOCKED", "EXACT_DENIED"))
+        val selected = args.getString("alarmScenarios")?.split(',')?.map { it.toInt() } ?: (1..24).toList()
+        val cases = selected.distinct().filter { (it in 19..20) == (expected != "SCHEDULED") }
+        require(cases.isNotEmpty() && cases.all { it in 1..24 })
+        val failures = mutableListOf<String>()
+        try {
+            gateway.rescanApps(timeoutMs = 120_000)
+            grant("alarm", "read", "delete")
+            check(call("alarm.list").items().isEmpty()) { "An empty test alarm database is required" }
+            check(manager.nextAlarmClock == null) { "A dedicated emulator without other alarm clocks is required" }
+            for (number in cases) {
+                val scenario = Scenario(number, expected)
+                val error = runCatching { scenario.run() }.exceptionOrNull()
+                val cleanup = runCatching { scenario.cleanup() }.exceptionOrNull()
+                val failure = error ?: cleanup
+                val evidence = JsonObject(scenario.evidence(failure) + ("device" to JsonPrimitive("emulator")))
+                InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+                    putString("stream", "\nPAOS_ALARM_BENCH $evidence\n")
+                })
+                if (failure != null) {
+                    val line = failure.stackTrace.firstOrNull { it.className.contains("AlarmBenchmark") }?.lineNumber
+                    failures += "$number:${failure.javaClass.simpleName}@$line"
+                }
+                if (cleanup != null) break
+            }
+            check(failures.isEmpty()) { "Failed scenarios: " + failures.joinToString() }
+        } finally {
+            gateway.shutdown()
+        }
+    }
+
+}

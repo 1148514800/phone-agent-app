@@ -91,6 +91,8 @@ run_instrument() {
   local runner="${test%.*}.test/androidx.test.runner.AndroidJUnitRunner"
   if [[ "$test" == com.paos.alarm.* ]]; then
     runner="com.paos.alarm.test/androidx.test.runner.AndroidJUnitRunner"
+  elif [[ "$test" == com.paos.calendar.ui.* ]]; then
+    runner="com.paos.calendar.test/androidx.test.runner.AndroidJUnitRunner"
   fi
   echo "[RUN +${SECONDS}s] $test"
 
@@ -905,7 +907,7 @@ adb -s "$SERIAL" install -r "$GALLERY_TEST_APK"
 run_instrument 21 com.paos.gallery.GalleryAppInstrumentedTest
 run_instrument 3 com.paos.phoneagent.GalleryHandoffE2eTest
 run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByGalleryAgentService
-echo "=== Alarm 0.1 offline UI, real delivery and trusted Binder calls ==="
+echo "=== Alarm 0.1.1 offline UI, real delivery and trusted Binder calls ==="
 "$SCRIPT_DIR/emulator.sh" verify-serial "$SERIAL"
 adb -s "$SERIAL" install -r "$ALARM_APK"
 adb -s "$SERIAL" install -r "$ALARM_TEST_APK"
@@ -915,6 +917,8 @@ if [ "$(adb -s "$SERIAL" shell getprop ro.build.version.sdk | tr -d '\r')" -ge 3
   adb -s "$SERIAL" shell pm grant com.paos.alarm android.permission.POST_NOTIFICATIONS
 fi
 run_instrument 5 com.paos.alarm.ui.AlarmUiTest
+run_instrument 1 com.paos.alarm.ui.AlarmHandoffUiTest
+run_instrument 2 com.paos.alarm.ring.RingAudioFaultTest
 run_instrument 2 com.paos.alarm.ring.RingNotificationTest
 run_instrument 1 com.paos.alarm.ring.AlarmDeliveryTest -e paosAlarmDelivery true
 run_instrument 1 com.paos.untrusted.caller.UntrustedCallerSecurityTest#differentlySignedCallerCannotBindToAlarmService
@@ -926,12 +930,15 @@ echo ""
 # Android force-stops the target after instrumentation. Make it available before Binder checks.
 adb -s "$SERIAL" shell am start -W -n com.paos.alarm/.ui.MainActivity
 run_instrument 2 com.paos.phoneagent.AlarmBinderE2eTest -e alarmExpected SCHEDULED
+adb -s "$SERIAL" install -r "$CALENDAR_TEST_APK"
+run_instrument 1 com.paos.calendar.ui.CalendarAlarmShortcutTest
+run_instrument 1 com.paos.calendar.ui.AssistantDraftE2eTest
 if [ "$(adb -s "$SERIAL" shell getprop ro.build.version.sdk | tr -d '\r')" -ge 33 ]; then
   "$SCRIPT_DIR/emulator.sh" verify-serial "$SERIAL"
   adb -s "$SERIAL" shell pm revoke com.paos.alarm android.permission.POST_NOTIFICATIONS
   adb -s "$SERIAL" shell am start -W -n com.paos.alarm/.ui.MainActivity
   denial_rc=0
-  run_instrument 1 com.paos.phoneagent.AlarmBinderE2eTest#discoveryApprovalReplayAndCrud -e alarmExpected NOTIFICATIONS_DISABLED || denial_rc=$?
+  run_instrument 2 com.paos.phoneagent.AlarmBinderE2eTest -e alarmExpected NOTIFICATIONS_DISABLED || denial_rc=$?
   "$SCRIPT_DIR/emulator.sh" verify-serial "$SERIAL"
   adb -s "$SERIAL" shell pm grant com.paos.alarm android.permission.POST_NOTIFICATIONS
   if [ "$denial_rc" -ne 0 ]; then exit "$denial_rc"; fi

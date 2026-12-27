@@ -1,5 +1,6 @@
 package com.paos.alarm.ring
 
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -25,17 +26,20 @@ class RingService : Service() {
     private val engine get() = (application as AlarmApplication).engine
     private var observer: Job? = null
     private var lastStartId = 0
+    private var visible: Pair<String, Int?>? = null
     private lateinit var session: RingSession
 
     override fun onCreate() {
         super.onCreate()
         session = RingSession(
             scope,
-            acquire = { event, playing ->
+            acquire = { event, report ->
                 promote(event)
-                RingOutput.open(this, event, playing)
+                RingOutput.open(this, event, report)
             },
-            started = { engine.markStarted(it) },
+            report = { token, status ->
+                engine.reportAudio(token, status.phase.name, status.issue, status.at)
+            },
             finish = { token, action -> engine.finish(token, action) },
             failed = { token ->
                 if (engine.ringing.value.firstOrNull()?.token == token) shutdown()
@@ -53,7 +57,15 @@ class RingService : Service() {
                     observer = scope.launch(start = CoroutineStart.LAZY) {
                         engine.ringing.collect { queue ->
                             val next = queue.firstOrNull()
-                            if (next == null) shutdown() else session.show(next)
+                            if (next == null) {
+                                shutdown()
+                            } else {
+                                session.show(next)
+                                // Never reopen full screen or restart a player on an error update.
+                                if (visible?.first == next.token && visible?.second != RingNotifications.hint(next)) {
+                                    runCatching { promote(next, refresh = true) }
+                                }
+                            }
                         }
                     }
                     // StateFlow immediately supplies the head. Promote before audio focus or disk IO.
@@ -70,15 +82,16 @@ class RingService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun promote(event: RingEvent) {
-        RingNotifications.ensureChannel(this)
+    private fun promote(event: RingEvent, refresh: Boolean = false) {
+        if (!refresh) RingNotifications.ensureChannel(this)
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
         fun post(fullScreen: Boolean) {
             ServiceCompat.startForeground(
-                this, RingNotifications.ID, RingNotifications.build(this, event, fullScreen), type
+                this, RingNotifications.ID, RingNotifications.build(this, event, fullScreen, refresh), type
             )
+            visible = event.token to RingNotifications.hint(event)
         }
-        val allowed = AlarmAccess.fullScreen(this)
+        val allowed = !refresh && AlarmAccess.fullScreen(this)
         try {
             post(allowed)
         } catch (denied: SecurityException) {
@@ -91,6 +104,7 @@ class RingService : Service() {
     private fun shutdown() {
         observer?.cancel()
         observer = null
+        visible = null
         session.close()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(lastStartId)
@@ -131,7 +145,7 @@ private class RingOutput : AutoCloseable {
 
     companion object {
         @Suppress("DEPRECATION")
-        fun open(context: Context, event: RingEvent, playing: () -> Unit): RingOutput {
+        fun open(context: Context, event: RingEvent, report: (AudioStatus) -> Unit): RingOutput {
             val output = RingOutput()
             try {
                 val power = context.getSystemService(PowerManager::class.java)
@@ -139,13 +153,22 @@ private class RingOutput : AutoCloseable {
                 output.wakeLock?.acquire(MAX_RING_MS + 5_000L)
                 if (event.vibrate) runCatching {
                     val motor = context.getSystemService(Vibrator::class.java)
-                    if (motor?.hasVibrator() == true) {
+                    val filter = context.getSystemService(NotificationManager::class.java)?.currentInterruptionFilter
+                    if (motor?.hasVibrator() == true && filter != NotificationManager.INTERRUPTION_FILTER_NONE) {
                         val pulse = VibrationEffect.createWaveform(longArrayOf(0, 350, 150, 350, 1_200), 0)
                         motor.vibrate(pulse, alarmAttributes)
                         output.vibrator = motor
                     }
                 }
-                output.audio = AlarmAudio.start(context, event.ringtone, event.gradual, onPlaying = playing)
+                val vibrating = output.vibrator != null
+                try {
+                    output.audio = AlarmAudio.start(
+                        context, event.ringtone, event.gradual, vibrating = vibrating, report = report
+                    )
+                } catch (_: Exception) {
+                    val phase = if (vibrating) AudioPhase.VIBRATION_ONLY else AudioPhase.FAILED
+                    report(AudioStatus(phase, "OUTPUT_FAILED"))
+                }
                 return output
             } catch (error: Exception) {
                 output.close()

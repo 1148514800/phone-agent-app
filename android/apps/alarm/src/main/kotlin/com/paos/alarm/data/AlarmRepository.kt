@@ -88,18 +88,24 @@ class AlarmRepository internal constructor(
             val alarm = checkNotNull(old).copy(spec = rule, revision = row.revision, updatedAt = now, event = null)
             AlarmTimes.recover(alarm, clock, engine.scheduler.elapsed, boot, false)
         } else AlarmTimes.initial(row, clock)
-        if (old != null) invalidate(old)
-        // The receipt and the desired configuration become durable in one Room transaction.
-        // A retry cannot create a second alarm even if the process dies in register().
-        database.runInTransaction {
-            if (proposed == null) alarms.remove(desired.id) else alarms.put(desired)
-            if (request != null) {
-                alarms.record(Receipt.of(request, desired))
-                alarms.trimReceipts()
+        if (old != null) detach(old)
+        // Keep the old system registration until the mutation and its receipt are durable.
+        // A rollback must leave the previous alarm working, even before the next app launch.
+        try {
+            database.runInTransaction {
+                if (proposed == null) alarms.remove(desired.id) else alarms.put(desired)
+                if (request != null) {
+                    alarms.record(Receipt.of(request, desired))
+                    alarms.trimReceipts()
+                }
             }
+        } catch (failure: Exception) {
+            if (old != null) runCatching { restoreMirror(old) }
+            throw failure
         }
+        if (old != null) invalidate(old)
         if (proposed == null || !desired.spec.enabled) return@serialized desired
-        val saved = schedule(desired)
+        val saved = schedule(desired, old?.takeIf { it.registered })
         if (request != null) alarms.record(Receipt.of(request, saved))
         saved
     }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="event_alarm">设置提醒闹钟</string>
+    <string name="event_alarm_minutes">提前 %1$d 分钟</string>
+    <string name="event_alarm_hour">提前 1 小时</string>
+    <string name="event_alarm_custom">自定义</string>
+    <string name="event_alarm_input">提前分钟数</string>
+    <string name="event_alarm_range">请输入 1 至 10080 分钟</string>
+    <string name="event_alarm_wake">安排起床时间</string>
+    <string name="event_alarm_continue">交给手机助手</string>
+    <string name="event_alarm_missing">手机助手不可用，请安装或更新。</string>
+</resources>

@@ -53,6 +53,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.paos.alarm.AlarmApplication
 import com.paos.alarm.R
 import com.paos.alarm.data.RingEvent
+import com.paos.alarm.ring.RingNotifications
 import com.paos.alarm.ring.prepareAlarmWindow
 import com.paos.locale.PaosDesign
 import com.paos.locale.paosChange
@@ -90,7 +91,7 @@ class RingActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 // This guard spans queue changes so a second tap cannot dismiss the next alarm.
                 var busy by remember { mutableStateOf(false) }
-                var failed by remember { mutableStateOf(false) }
+                var failed by remember(head?.token) { mutableStateOf(false) }
                 if (head == null) {
                     LaunchedEffect(Unit) { if (engine.ringing.value.isEmpty()) finish() }
                 } else {
@@ -100,8 +101,11 @@ class RingActivity : ComponentActivity() {
                             failed = false
                             scope.launch {
                                 try {
-                                    engine.finish(head.token, action)
-                                    delay(700L)
+                                    if (engine.finish(head.token, action)) {
+                                        delay(700L)
+                                    } else if (engine.ringing.value.firstOrNull()?.token == head.token) {
+                                        failed = true
+                                    }
                                 } catch (cancel: CancellationException) {
                                     throw cancel
                                 } catch (_: Exception) {
@@ -151,40 +155,54 @@ internal fun RingScreen(
 ) {
     val compact = LocalConfiguration.current.screenHeightDp < 520
     val label = event.label?.takeIf { showLabel && it.isNotBlank() } ?: stringResource(R.string.alarm_ringing)
+    val hint = if (failed && !event.snoozeFailed) R.string.alarm_write_failed else RingNotifications.hint(event)
     val now = Instant.ofEpochMilli(currentMinute()).atZone(ZoneId.systemDefault()).toLocalTime()
     Surface(Modifier.fillMaxSize().testTag("alarm_ringing_screen")) {
         Box(Modifier.safeDrawingPadding(), contentAlignment = Alignment.Center) {
             Column(
-                Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                Modifier.widthIn(max = 480.dp).fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = if (compact) 8.dp else 24.dp)
                     .paosChange(event.token),
                 verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (!compact) {
-                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                        Icon(Icons.Default.Alarm, null, Modifier.padding(18.dp).size(40.dp))
+                // Keep Dismiss on screen even in landscape and with enlarged text.
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (!compact) {
+                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                            Icon(Icons.Default.Alarm, null, Modifier.padding(18.dp).size(40.dp))
+                        }
+                    }
+                    Text(
+                        text = label, modifier = Modifier.testTag("alarm_ring_title"),
+                        style = MaterialTheme.typography.headlineSmall, maxLines = if (compact) 1 else 2,
+                        overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
+                    )
+                    AlarmTime(now, size = if (compact) 52 else 80)
+                    Button(
+                        onClick = { onAction("SNOOZE") }, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp)
+                            .paosPress(!busy).testTag("alarm_ring_snooze")
+                    ) {
+                        Icon(Icons.Default.Snooze, null)
+                        Text(
+                            stringResource(R.string.ring_snooze, event.snoozeMinutes),
+                            modifier = Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold, textAlign = TextAlign.Center
+                        )
                     }
                 }
-                Text(
-                    text = label, modifier = Modifier.testTag("alarm_ring_title"),
-                    style = MaterialTheme.typography.headlineSmall, maxLines = if (compact) 1 else 2,
-                    overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
+                if (hint != null) Text(
+                    text = stringResource(hint), modifier = Modifier.testTag("alarm_ring_status"),
+                    color = if (failed || event.snoozeFailed || event.audioState == "FAILED")
+                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
-                AlarmTime(now, size = if (compact) 52 else 80)
-                if (failed) Text(stringResource(R.string.alarm_write_failed), color = MaterialTheme.colorScheme.error)
-                Button(
-                    onClick = { onAction("SNOOZE") }, enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp)
-                        .paosPress(!busy).testTag("alarm_ring_snooze")
-                ) {
-                    Icon(Icons.Default.Snooze, null)
-                    Text(
-                        stringResource(R.string.ring_snooze, event.snoozeMinutes),
-                        modifier = Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center
-                    )
-                }
                 OutlinedButton(
                     onClick = { onAction("DISMISS") }, enabled = !busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)

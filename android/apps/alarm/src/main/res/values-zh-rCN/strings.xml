@@ -49,9 +49,9 @@
     <string name="alarm_exact">精确闹钟</string>
     <string name="alarm_exact_missing">未授权精确闹钟，无法安排响铃</string>
     <string name="alarm_notifications">通知权限</string>
-    <string name="alarm_notifications_missing">未开启通知，无法安排响铃</string>
+    <string name="alarm_notifications_missing">开启通知以设置新闹钟、操作响铃</string>
     <string name="alarm_channel">响铃通知</string>
-    <string name="alarm_channel_blocked">响铃通知已关闭，无法安排响铃</string>
+    <string name="alarm_channel_blocked">开启响铃通知以设置新闹钟、操作响铃</string>
     <string name="alarm_channel_low">请将响铃通知设为高优先级</string>
     <string name="alarm_fullscreen">全屏响铃</string>
     <string name="alarm_no_fullscreen">全屏响铃未开启</string>

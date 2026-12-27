@@ -5,6 +5,7 @@ import com.paos.agent.core.ToolExecutionRecord
 import com.paos.agent.core.autonomous.AutonomousOperationLedger
 import com.paos.agent.core.autonomous.AutonomousOperationRecord
 import com.paos.agent.core.autonomous.AutonomousOperationState
+import com.paos.agent.core.autonomous.BusinessOutcome
 import com.paos.agent.core.autonomous.AutonomousTaskCheckpoint
 import com.paos.agent.core.autonomous.LedgerErrorKind
 import com.paos.agent.core.autonomous.LedgerReadResult
@@ -275,10 +276,12 @@ class SessionRepository(
             cloudEgressApproved: Boolean,
             egressGrantKeys: Set<String>,
             usedOneTimeEgress: Boolean,
-            updatedAtEpochMs: Long
+            updatedAtEpochMs: Long,
+            businessOutcome: BusinessOutcome?
         ): Boolean = updateState(taskId, logicalOperationId, allowFromConfirmed = true) {
             it.copy(
                 state = AutonomousOperationState.CONFIRMED_SUCCESS,
+                businessOutcome = businessOutcome ?: it.businessOutcome,
                 businessObjectId = businessObjectId ?: it.businessObjectId,
                 businessRevision = businessRevision ?: it.businessRevision,
                 statusCode = statusCode,

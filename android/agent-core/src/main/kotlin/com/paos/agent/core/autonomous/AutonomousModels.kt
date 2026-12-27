@@ -330,7 +330,8 @@ data class TaskEvidenceRef(
      * NEVER serialized into encrypted checkpoints or cloud prompts!
      */
     @kotlinx.serialization.Transient
-    val localVerifiedFields: Map<String, String> = emptyMap()
+    val localVerifiedFields: Map<String, String> = emptyMap(),
+    val businessOutcome: BusinessOutcome? = null
 ) {
     companion object {
         fun fromToolRecord(
@@ -382,7 +383,8 @@ data class TaskEvidenceRef(
                 cloudEgressApproved = egressApproved,
                 egressGrantKeys = record.egressGrantKeys,
                 usedOneTimeEgress = record.usedOneTimeEgress,
-                localVerifiedFields = record.verifiedBusinessFields
+                localVerifiedFields = record.verifiedBusinessFields,
+                businessOutcome = record.businessOutcome
             )
         }
     }

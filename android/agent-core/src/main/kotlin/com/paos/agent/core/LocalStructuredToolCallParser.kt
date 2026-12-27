@@ -48,7 +48,8 @@ object LocalStructuredToolCallParser {
         val wantTodo = listOf("待办", "任务", "清单", "todo", "todos", "to-do", "task").any { lower.contains(it) }
         val wantCalendar = listOf("日程", "日历", "行程", "会议", "什么安排", "哪些安排", "有什么安排", "有哪些安排", "calendar", "schedule", "event", "meeting").any { lower.contains(it) }
 
-        val activeDomains = listOf(wantNotes, wantTodo, wantCalendar).count { it }
+        val wantAlarm = com.paos.agent.core.autonomous.BusinessOutcomes.isAlarmRequest(lower)
+        val activeDomains = listOf(wantNotes, wantTodo, wantCalendar, wantAlarm).count { it }
         if (activeDomains == 0) {
             // Avoid distracting small 0.5B–2B local models with tool schemas on pure inline-text
             // summarization/translation/rewrite prompts that reference zero APP domains.
@@ -68,6 +69,7 @@ object LocalStructuredToolCallParser {
         val filtered = authorizedTools.filter { tool ->
             val n = tool.name.lowercase()
             (wantNotes && n.contains("note")) ||
+                (wantAlarm && n.contains("alarm")) ||
                 (wantTodo && n.contains("todo")) ||
                 (wantCalendar && (n.contains("calendar") || n.contains("event"))) ||
                 mentioned(n.substringBefore("__", "")) ||

@@ -382,6 +382,9 @@ class PlanningEngine(
         appendLine("- Query ONLY the apps/records genuinely needed for the goal; never mechanically scan all apps or create unsolicited items.")
         appendLine("- Advice vs. Action: If the user only asks for suggestions/advice without asking to create/save/modify, set adviceOnly=true and use read-only steps ONLY (no unsolicited writes).")
         appendLine("- Check before creating: When deriving todos or calendar events from notes/meetings, gather source content and check existing todos/events first to avoid duplicates and schedule conflicts.")
+        if (catalog.allTools.any { it.aapToolName.startsWith("alarm.") }) {
+            appendLine(com.paos.agent.core.AlarmEvidence.GUIDANCE)
+        }
         appendLine("- Foreground handoff tools: When a step uses a visual/foreground capture tool that returns PENDING_HANDOFF with a resultTool, place visual capture in its own earlier step and make downstream writing steps depend on it; if multiple pages or views must be read, plan separate sequential capture steps before synthesizing.")
         appendLine("- Reuse already-fetched information and verified object IDs from earlier steps or recent conversation objects; never guess object IDs.")
         appendLine("- Clarification: Set needsClarification=true (with a concise clarificationQuestion and empty steps) ONLY when critical target information is genuinely missing and cannot be discovered by reading authorized tools (including visual capture tools). Respect each app's actual required fields (e.g. a date-only todo does not require clock time or timezone).")

@@ -2127,7 +2127,10 @@ class AgentSessionController(
                         }
                     }
                     synchronized(sessionHistory) {
-                        if (sessionGeneration.get() == myGen && !isPartiallyCompleted) {
+                        // The verified local reply can reveal a withheld registration outcome.
+                        // Never turn it into unscoped model history on the next user turn.
+                        val withheld = result.toolRecords.any { it.cloudEgressBlocked && it.businessOutcome != null }
+                        if (sessionGeneration.get() == myGen && !isPartiallyCompleted && !withheld) {
                             // User's own prompt never derives from private tool/memory outputs, so never tag it
                             // with oneTimeEgressScoped / egressProvenance / memoryProvenance.
                             sessionHistory.add(
@@ -2757,7 +2760,8 @@ class AgentSessionController(
                 val res = runtime.retryTimedOutWriteWithSameKey(retry)
                 if (res.isSuccess) {
                     val isReplayed = res.status == ToolExecutionStatus.REPLAYED
-                    val label = if (isReplayed) {
+                    val outcome = retry.verifiedOutcome(res)
+                    val label = outcome?.message(isZhLocaleProvider()) ?: if (isReplayed) {
                         "Safe retry confirmed original write succeeded (replayed with same idempotencyKey; zero duplicate created)."
                     } else {
                         "Safe retry succeeded with original idempotencyKey."
@@ -2766,7 +2770,11 @@ class AgentSessionController(
                         _messages.value = _messages.value + ChatUiMessage(
                             isUser = false,
                             text = label,
-                            noticeCode = if (isReplayed) SessionNoticeCode.SAFE_RETRY_REPLAYED else SessionNoticeCode.SAFE_RETRY_SUCCEEDED,
+                            noticeCode = when {
+                                outcome != null -> null
+                                isReplayed -> SessionNoticeCode.SAFE_RETRY_REPLAYED
+                                else -> SessionNoticeCode.SAFE_RETRY_SUCCEEDED
+                            },
                             toolRecords = listOf(
                                 ToolExecutionRecord(
                                     toolCallId = "safe-retry-${retry.operationId}",
@@ -2777,6 +2785,7 @@ class AgentSessionController(
                                     sideEffect = SideEffect.WRITE,
                                     argumentKeys = retry.argumentKeys,
                                     status = res.status.name,
+                                    businessOutcome = outcome,
                                     idempotencyKey = retry.idempotencyKey,
                                     durationMs = res.durationMs,
                                     deviceId = retry.trustRef.deviceId,

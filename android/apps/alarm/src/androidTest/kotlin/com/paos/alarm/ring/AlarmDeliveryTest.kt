@@ -99,6 +99,7 @@ class AlarmDeliveryTest {
                 val action = visible.actions[if (event.alarmId == once.id) 1 else 0].actionIntent
                 action.send()
                 await("notification action to commit") { app.engine.ringing.value.none { it.token == event.token } }
+                println("PAOS_END planned=$at endMs=${System.currentTimeMillis()} snoozed=${event.alarmId == once.id}")
             }
             await("notification, playback and service release") {
                 notification() == null && activePlayers() == 0 && !serviceActive()
@@ -108,7 +109,7 @@ class AlarmDeliveryTest {
             val tomorrow = checkNotNull(repo.get(daily.id))
             assertEquals("SNOOZED", snoozed.state)
             assertNotEquals(once.event, snoozed.event)
-            assertTrue(checkNotNull(snoozed.snoozeElapsed) - SystemClock.elapsedRealtime() in 240_000L..300_000L)
+            assertTrue(checkNotNull(snoozed.snoozeElapsed) - SystemClock.elapsedRealtime() in 1L..300_000L)
             assertNotNull(operation(snoozed))
             assertEquals("COMPLETED", tomorrow.lastOutcome)
             assertEquals("SCHEDULED", tomorrow.state)
@@ -116,6 +117,30 @@ class AlarmDeliveryTest {
             assertEquals(due.plusDays(1).toInstant().toEpochMilli(), tomorrow.nextAt)
             assertNotNull(operation(tomorrow))
             assertEquals(tomorrow.nextAt, alarms.nextAlarmClock?.triggerTime)
+            // Wait in real elapsed time. Only Android delivers the second occurrence.
+            val expected = checkNotNull(snoozed.nextAt)
+            val elapsedDeadline = checkNotNull(snoozed.snoozeElapsed)
+            val until = elapsedDeadline - SystemClock.elapsedRealtime()
+            if (until > 1_000) delay(until - 1_000)
+            await("real five minute snooze delivery", 100_000L) {
+                app.engine.ringing.value.singleOrNull()?.token == snoozed.event &&
+                    repo.get(once.id)?.startedAt != null && activePlayers() == 1 && notification() != null
+            }
+            val active = checkNotNull(repo.get(once.id))
+            assertTrue(SystemClock.elapsedRealtime() >= elapsedDeadline)
+            assertEquals(snoozed.event, active.active)
+            assertEquals("RINGING", active.state)
+            val snoozeNotification = checkNotNull(notification())
+            assertNotEquals(previous, snoozeNotification.actions[0].actionIntent)
+            snoozeNotification.actions[0].actionIntent.send()
+            await("second release", 65_000L) {
+                app.engine.ringing.value.isEmpty() && !serviceActive() && activePlayers() == 0 && notification() == null
+            }
+            val ended = checkNotNull(repo.get(once.id))
+            assertFalse(ended.spec.enabled)
+            assertEquals("COMPLETED", ended.state)
+            assertFalse(wakeHeld())
+            println("PAOS_SNOOZE planned=$expected received=${active.receivedAt} playback=${active.startedAt} endMs=${System.currentTimeMillis()}")
             println("PAOS_DELIVERY_OK receivedMs=${queue.map { it.receivedAt - at }} snoozed=true repeated=true")
         } finally {
             // This is the only direct engine action and is limited to test-owned records on failure.

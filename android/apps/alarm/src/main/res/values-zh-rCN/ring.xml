@@ -7,4 +7,10 @@
     <string name="ring_default_tone">系统默认闹铃</string>
     <string name="ring_beep">离线提示音</string>
     <string name="ring_tone_unavailable">原铃声不可用 · 离线提示音</string>
+    <string name="ring_snooze_failed">贪睡失败，闹钟仍在运行</string>
+    <string name="ring_vibration_only">声音不可用，仅振动</string>
+    <string name="ring_output_failed">闹钟无法播放</string>
+    <string name="ring_interrupted">闹铃声已中断</string>
+    <string name="ring_waiting">正在等待音频</string>
+    <string name="ring_fallback">已改用离线提示音</string>
 </resources>
