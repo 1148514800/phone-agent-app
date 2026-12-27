@@ -13,7 +13,7 @@
       "skipped": 0
     },
     "android:agent-core:test": {
-      "tests": 222,
+      "tests": 223,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -116,7 +116,7 @@
     }
   },
   "totals": {
-    "tests": 587,
+    "tests": 588,
     "failures": 0,
     "errors": 0,
     "skipped": 21

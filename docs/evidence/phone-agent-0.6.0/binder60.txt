@@ -1,0 +1,21 @@
+INSTRUMENTATION_STATUS: test=endToEndDiscoveryPermissionsCrudIdempotencyAndNegativeCasesOverBinder
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: test=endToEndDiscoveryPermissionsCrudIdempotencyAndNegativeCasesOverBinder
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: test=conformanceVectorsMatchOverRealBinderTransport
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: test=conformanceVectorsMatchOverRealBinderTransport
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: test=discoveryApprovalReplayAndCrud
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: test=discoveryApprovalReplayAndCrud
+INSTRUMENTATION_STATUS_CODE: -2
+INSTRUMENTATION_STATUS: test=calendarTodoAndFollowupThroughAgentRuntime
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: test=calendarTodoAndFollowupThroughAgentRuntime
+INSTRUMENTATION_STATUS_CODE: -2
+Time: 212.362
+1) discoveryApprovalReplayAndCrud(com.paos.phoneagent.AlarmBinderE2eTest)
+2) calendarTodoAndFollowupThroughAgentRuntime(com.paos.phoneagent.AlarmBinderE2eTest)
+Tests run: 4,  Failures: 2
+INSTRUMENTATION_CODE: -1

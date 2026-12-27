@@ -1,0 +1,3 @@
+PAOS_ALARM_DISCOVERY {"attempt":1,"device":"emulator","expected":"SCHEDULED","elapsedMs":41738,"connected":["paos.alarm","paos.calendar","paos.camera","paos.gallery","paos.notes","paos.todo"],"missing":""}
+PAOS_ALARM_START 22 SCHEDULED
+PAOS_ALARM_BENCH {"scenario":22,"model":"script","expected":"SCHEDULED","status":"FAIL","calls":2,"finalState":"FAILED","trace":[{"tool":"alarm.create","status":"OUTCOME_UNKNOWN","durationMs":0,"outcome":null}],"elapsedMs":23139,"verifiedMs":33877,"timeAccurate":null,"wrongWrite":null,"tokens":null,"registered":null,"accurate":null,"duplicate":false,"falseSuccess":null,"clarified":null,"exception":"ProbeFailure","probe":"REPLAY_DENIED_UNAVAILABLE","line":283,"device":"emulator","suiteMs":47798}

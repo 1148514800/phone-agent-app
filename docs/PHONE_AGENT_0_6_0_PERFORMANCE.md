@@ -10,7 +10,7 @@
 
 ## 真实网关代码与合成端点
 
-下表为 v0.5.5 到交付构建的总耗时，单位毫秒。每行十对样本。6、20、50 个应用分别公开 24、80、200 个只读工具。单目标始终四个候选，三目标始终十二个。[最终构建完整表](evidence/phone-agent-0.6.0/clean/comparison.txt)含准备时间、元数据字节数、命中和无关故障场景。
+下表为 v0.5.5 到三轮对照构建 `c0d246a` 的总耗时，单位毫秒。每行十对样本。6、20、50 个应用分别公开 24、80、200 个只读工具。单目标始终四个候选，三目标始终十二个。[对照构建完整表](evidence/phone-agent-0.6.0/clean/comparison.txt)含准备时间、元数据字节数、命中和无关故障场景。
 
 | 应用数 | 操作 | 首次打开端点 | 总耗时 p50 | 总耗时 p95 |
 |---:|---|---|---|---|
@@ -48,19 +48,19 @@
 
 ## 维护成本
 
-按两份提交中各模块 `src/main/kotlin/**/*.kt` 物理行数统计，含注释和空白，不含测试、资源、生成文件和文档。
+网关及请求测量使用 `c0d246a`。最终构建 `231c5a7` 仅调整显式本地原键重试的复核时间，以上合成任务均不经过该分支。以下按基线和最终构建两份提交中各模块 `src/main/kotlin/**/*.kt` 物理行数统计，含注释和空白，不含测试、资源、生成文件和文档。
 
 | 模块 | v0.5.5 | v0.6.0 | 增量 |
 |---|---:|---:|---:|
-| agent-core | 18,223 | 18,368 | +145 |
+| agent-core | 18,223 | 18,374 | +151 |
 | phone-gateway | 1,669 | 1,892 | +223 |
 | transport-binder | 860 | 891 | +31 |
 | phone-agent | 24,751 | 24,900 | +149 |
 | protocol-core | 1,714 | 1,740 | +26 |
-| 合计 | 47,217 | 47,791 | +574 |
+| 合计 | 47,217 | 47,797 | +580 |
 
 - PhoneGateway 从 598 行缩至 373 行。安装清单、槽位竞争和归属发布归入 EndpointCatalog，元数据重试归入 EndpointMetadata。新增的目录和资源生命周期有真实代码成本。
-- SecureToolExecutor 从 2,038 行缩至 1,883 行，ToolReceipts 用 105 行集中普通读写、同键重试和远端回执的共有规则。GoalVerifier 从 1,319 行缩至 1,312 行。AgentRuntime 从 2,922 行增至 2,945 行，PlanningEngine 保持 406 行。没有新增规划器、调度服务或持久化目录。
+- SecureToolExecutor 从 2,038 行缩至 1,889 行，ToolReceipts 用 105 行集中普通读写、同键重试和远端回执的共有规则。GoalVerifier 从 1,319 行缩至 1,312 行。AgentRuntime 从 2,922 行增至 2,945 行，PlanningEngine 保持 406 行。没有新增规划器、调度服务或持久化目录。
 - CapabilityDemand 复用 TaskRouter 的命名空间提示。通用操作事实、原审批、定义摘要、版本、来源复查、分页和部分成功与具体业务规则分开。AlarmEvidence、AlarmSourceBinding、CalendarEvidence、CalendarRequest、SourceTimeEvidence 和 SourceTimeParser 继续解释具体事件、日期、提前量和系统调度语义。只维护协议兼容性的 APP 无需新增运行时分支。需要证明外部副作用时仍需可信的业务断言和反例。详见[新应用指南](APP_DEVELOPMENT_GUIDE.md)。
 
 ## 体验与后台资源

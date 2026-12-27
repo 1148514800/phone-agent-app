@@ -1,0 +1,19 @@
+INSTRUMENTATION_STATUS: test=differentlySignedCallerCannotBindToAlarmService
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: test=differentlySignedCallerCannotBindToAlarmService
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: test=differentlySignedCallerCannotBindToNotesService
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: test=differentlySignedCallerCannotBindToNotesService
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: test=differentlySignedCallerCannotBindToTodoService
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: test=differentlySignedCallerCannotBindToTodoService
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: test=differentlySignedCallerCannotBindToCalendarService
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: test=differentlySignedCallerCannotBindToCalendarService
+INSTRUMENTATION_STATUS_CODE: 0
+Time: 1.424
+OK (4 tests)
+INSTRUMENTATION_CODE: -1

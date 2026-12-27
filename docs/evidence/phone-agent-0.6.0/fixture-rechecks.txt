@@ -1,0 +1,23 @@
+suite55 no fixture recheck recorded
+suite60r1 no fixture recheck recorded
+suiteFr1 22 PAOS_FIXTURE_RECHECK paos.alarm
+suiteGr1 2 PAOS_FIXTURE_RECHECK paos.alarm
+suiteGr1 3 PAOS_FIXTURE_RECHECK paos.alarm
+suiteGr1 9 PAOS_FIXTURE_RECHECK paos.alarm
+suiteGr1 10 PAOS_FIXTURE_RECHECK paos.alarm
+suiteGr1 10 PAOS_FIXTURE_RECHECK paos.calendar
+deniedGr1 no fixture recheck recorded
+suiteGr2 no fixture recheck recorded
+deniedGr2 no fixture recheck recorded
+suiteGr3 no fixture recheck recorded
+deniedGr3 19 PAOS_FIXTURE_RECHECK paos.alarm
+deniedGr3 20 PAOS_FIXTURE_RECHECK paos.alarm
+supplement setup PAOS_FIXTURE_RELEASED
+supplement 13 PAOS_FIXTURE_RECHECK paos.alarm
+supplement 13 PAOS_FIXTURE_RECHECK paos.todo
+supplement 14 PAOS_FIXTURE_RECHECK paos.notes
+supplement 16 PAOS_FIXTURE_RECHECK paos.camera
+supplement 17 PAOS_FIXTURE_RECHECK paos.gallery
+replayR1 no fixture recheck recorded
+replayR2 no fixture recheck recorded
+replayR3 22 PAOS_FIXTURE_RECHECK paos.alarm

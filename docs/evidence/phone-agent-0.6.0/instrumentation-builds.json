@@ -1,0 +1,54 @@
+{
+  "gateway": {
+    "source": "c0d246a001c0621e7c2dd9c07e91c33afa0b90c3",
+    "instrumentationApkSha256": "8e5ac3fc7a406d3c840cb67a50af7675a979567b72070a4c868e286d689aef1c",
+    "tests": [
+      "costG",
+      "ledgerG",
+      "suiteGr1",
+      "deniedGr1",
+      "suiteGr2",
+      "deniedGr2",
+      "suiteGr3",
+      "deniedGr3",
+      "binder60"
+    ]
+  },
+  "supplement": {
+    "source": "84872d3f82fa9e2fa7754f73e24384419f4f9fb8",
+    "instrumentationApkSha256": "9a88dbe2cbb78cd97ccabbf05be1c3fbb52756d5d7e7202ebec3116dfd00e5c6",
+    "tests": [
+      "supplement"
+    ]
+  },
+  "final": {
+    "source": "231c5a762c780f93416232f2e92005a27eee651e",
+    "instrumentationApkSha256": "8057ba69d58b73e4281cecd79b510a657af2613280996b1e8f03ebe12ea447eb",
+    "tests": [
+      "replayR1",
+      "replayR2",
+      "replayR3"
+    ]
+  },
+  "compat": {
+    "source": "2598868d7e13c89304810b46d080f40aea984bd0",
+    "instrumentationApkSha256": "d9e926d5c64a9c79880b266551c29d7f4a53cd31fe7608be1bfca629dcb5c831",
+    "tests": [
+      "binderR"
+    ]
+  },
+  "generation": {
+    "source": "b129d53530b7f38ba6aef34dcfb229ab1da33348",
+    "instrumentationApkSha256": "47a38bb314d20fb8f2800099b5427f4512ed1c5b63c5ad0a6a1c2692bab93cfb",
+    "tests": [
+      "binderS"
+    ]
+  },
+  "callerBudget": {
+    "source": "bf82aca6689b1fe4684335718565c319a6bef9c3",
+    "instrumentationApkSha256": "447faa69aeaab40fcfd0dd946c3b6a76d96609a8ffd175eee87230eadbccacb5",
+    "tests": [
+      "binderT"
+    ]
+  }
+}

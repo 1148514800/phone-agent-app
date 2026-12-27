@@ -1,0 +1,67 @@
+Read-only API 34 software AVD, business peers from previous same-signed suite.
+Test setup in the ephemeral write layer. No physical device.
+[installG]
+Installing ../PAOS-Phone-Agent-0.6.0/PAOS-Phone-Agent-0.6.0.apk
+Success
+Installing ../paos-release-agent-060/android/phone-agent/build/outputs/apk/androidTest/debug/phone-agent-debug-androidTest.apk
+Success
+versionName=0.6.0
+package:com.paos.test.fixtures
+checkG started 18:30:20
+costG started 18:32:34
+ledgerG started 18:41:36
+suiteGr1 started 18:43:21
+[roundsG]
+android.permission.POST_NOTIFICATIONS: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+deniedGr1 started 19:01:09
+android.permission.POST_NOTIFICATIONS: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+suiteGr2 started 19:06:51
+android.permission.POST_NOTIFICATIONS: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+deniedGr2 started 19:24:01
+android.permission.POST_NOTIFICATIONS: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+suiteGr3 started 19:27:20
+android.permission.POST_NOTIFICATIONS: granted=false, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+deniedGr3 started 19:43:35
+android.permission.POST_NOTIFICATIONS: granted=true, flags=[ USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]
+Installing ../paos-release-agent-060/android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk
+Success
+Installing ../paos-release-agent-060/android/apps/untrusted-caller/build/outputs/apk/androidTest/debug/untrusted-caller-debug-androidTest.apk
+Success
+binder60 started 19:48:33
+[runSupplement]
+Installing ../paos-probe-agent-060/android/phone-agent/build/outputs/apk/androidTest/debug/phone-agent-debug-androidTest.apk
+Success
+checkH started 19:53:40
+supplement started 19:54:58
+checkHafter started 20:01:42
+[afterSupplement]
+Installing ../PAOS-Phone-Agent-0.6.0/PAOS-Phone-Agent-0.6.0.apk
+Success
+Installing ../paos-final-agent-060/android/phone-agent/build/outputs/apk/androidTest/debug/phone-agent-debug-androidTest.apk
+Success
+versionName=0.6.0
+package:com.paos.test.fixtures
+checkR started 20:04:32
+replayR1 started 20:05:51
+replayR2 started 20:08:22
+replayR3 started 20:10:46
+checkRafter started 20:13:11
+[compatR]
+Installing ../paos-check-agent-060/android/phone-agent/build/outputs/apk/androidTest/debug/phone-agent-debug-androidTest.apk
+Success
+binderR started 20:14:46
+checkBinderR started 20:18:54
+[compatS]
+Installing ../paos-check2-agent-060/android/phone-agent/build/outputs/apk/androidTest/debug/phone-agent-debug-androidTest.apk
+Success
+binderS started 20:22:07
+checkBinderS started 20:24:13
+[compatT]
+Installing ../paos-check3-agent-060/android/phone-agent/build/outputs/apk/androidTest/debug/phone-agent-debug-androidTest.apk
+Success
+binderT started 20:27:11
+checkBinderT started 20:30:24
+[shutdown]
+Package com.paos.test.fixtures new state: default
+android.permission.POST_NOTIFICATIONS: granted=true
+OK: killing emulator, bye bye

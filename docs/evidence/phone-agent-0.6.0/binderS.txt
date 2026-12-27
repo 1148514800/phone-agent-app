@@ -1,0 +1,8 @@
+INSTRUMENTATION_STATUS: test=discoveryApprovalReplayAndCrud
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: test=discoveryApprovalReplayAndCrud
+INSTRUMENTATION_STATUS_CODE: -2
+Time: 75.064
+1) discoveryApprovalReplayAndCrud(com.paos.phoneagent.AlarmBinderE2eTest)
+Tests run: 1,  Failures: 1
+INSTRUMENTATION_CODE: -1

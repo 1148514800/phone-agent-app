@@ -1,5 +1,5 @@
 {
-  "source": "c0d246a001c0621e7c2dd9c07e91c33afa0b90c3",
+  "source": "231c5a762c780f93416232f2e92005a27eee651e",
   "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
   "previous": {
     "PAOS-Alarm-0.1.2.apk": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
@@ -30,7 +30,7 @@
       "code": 28,
       "file": "PAOS-Phone-Agent-0.6.0.apk",
       "bytes": 62157637,
-      "sha256": "0e8598f16db92f7512a993c91c781028b43f51d616d4e92f9102ccbf79ad1a18",
+      "sha256": "c8b26d6adc27aaec8dc337c40cd6d62a159afa7b8f28ce1ef3530a44cbf35d03",
       "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
       "schemes": [
         "v2"

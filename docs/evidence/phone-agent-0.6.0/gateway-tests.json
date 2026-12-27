@@ -1,0 +1,147 @@
+{
+  "modules": {
+    "android:protocol-core:test": {
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:memory-core:test": {
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:agent-core:test": {
+      "tests": 222,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:model-openai-compatible:test": {
+      "tests": 44,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 20
+    },
+    "android:transport-binder:testDebugUnitTest": {
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:agent-sdk:testDebugUnitTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:app-locale:testDebugUnitTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:phone-gateway:testDebugUnitTest": {
+      "tests": 34,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:phone-agent:testDebugUnitTest": {
+      "tests": 91,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:apps:notes:testDebugUnitTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:apps:todo:testDebugUnitTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:apps:calendar:testDebugUnitTest": {
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:apps:camera:testDebugUnitTest": {
+      "tests": 48,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:apps:gallery:testDebugUnitTest": {
+      "tests": 41,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android:apps:alarm:testDebugUnitTest": {
+      "tests": 37,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "network-core:test": {
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1
+    },
+    "transport-https:test": {
+      "tests": 20,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "desktop-gateway:test": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "desktop-cli:test": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  },
+  "totals": {
+    "tests": 587,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 21
+  },
+  "skipped": [
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S17_avoidDuplicateExistingTodo",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S16_invalidToolArgsSelfCorrection",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S12_followUpModifyEventTo3pm",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S05_deleteSpecificObject",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S09_meetingMinutesActionExtraction",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S03_singleAppCreateExactTitleAndContent",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S15_calendarConflictAdjustment",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S11_multiTurnThatTodoJustCreated",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S19_controlledPostCheckpointInterruptAndZeroDuplicateResume",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S18_partialPermissionUnavailableDegradation",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S02_singleAppQuery",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S04_modifySpecificObject",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S06_createMultipleTodosFromNote",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S08_triAppCollaborationBilingual",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S07_scheduleCalendarFromTodo",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S14_savePreviousSummaryToNote",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S10_openGoalDrivenPlanAndExecute",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S01_generalChatFastPath",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S20_dishonestModelClaimOrWrongContentDetected",
+    "com.paos.model.openai.RealCloudLlmBenchmarkTest.liveBench_S13_disambiguateMultipleSimilarObjects",
+    "com.paos.network.NetworkCoreTest.private identity and trust files use 0600 on POSIX file systems"
+  ]
+}

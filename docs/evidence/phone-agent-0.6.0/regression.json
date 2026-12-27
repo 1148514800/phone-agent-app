@@ -87,6 +87,7 @@
       "cancellationAfterCommitKeepsTheUnresolvedBarrier",
       "remoteConfirmationFailureKeepsJournalUntilOriginalKeyConfirmed",
       "lateReplyCannotRecreateRevokedRemoteRecord",
+      "localRetryReservesOnlyTheManifestCheckAndKeepsBusinessDeadline",
       "authenticatedRemoteReceiptWithheldByEgressIsACommitWithoutOutput",
       "retryChecksOriginalAuthorizationDefinitionAndInstanceBeforeDelivery",
       "dismissingUnknownRemoteWriteDoesNotAuthorizeAutomaticReplay",
@@ -98,7 +99,7 @@
     "errors": 0,
     "failures": 0,
     "skipped": 0,
-    "tests": 16
+    "tests": 17
   },
   "com.paos.agent.core.autonomous.AutonomousPlanningRegressionTest": {
     "cases": [

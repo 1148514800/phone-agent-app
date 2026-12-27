@@ -1,0 +1,303 @@
+{
+  "com.paos.agent.core.AlarmEvidenceTest": {
+    "cases": [
+      "emptyOrPastEventNeverRollsForward",
+      "firstEventAcrossZoneMidnightAndMonthRequiresDuplicateCheck",
+      "duplicatePagesRepeatsAndRevision",
+      "selectedCalendarAndUntrustedNotes",
+      "noPreferenceOrMissingSourceRequiresClarification"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 5
+  },
+  "com.paos.agent.core.AlarmVisualFlowTest": {
+    "cases": [
+      "wrongLeadAndOldUserConfirmationCannotBeReused",
+      "failedRegistrationOverridesFabricatedSuccessAndDoesNotRecreate",
+      "cameraAndGalleryRequireVersionBoundConfirmationThenExplicitApproval",
+      "transferDeniedStopsBeforeWriting",
+      "unknownZoneAndRejectedWriteNeverReachAlarm",
+      "sourceChangesOrPermissionRevokedDuringApprovalStopDispatch"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 6
+  },
+  "com.paos.agent.core.DemandPayloadTest": {
+    "cases": [
+      "unrelatedToolHistoryDoesNotReopenAReleasedProvider",
+      "explicitInlineDataAndFollowups",
+      "alternatingScopedAndEagerRequestsPreserveTheSameBusinessCalls"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 3
+  },
+  "com.paos.agent.core.SourceReadChecksTest": {
+    "cases": [
+      "replacedOrUnreachableTargetIsRejectedBeforeApproval",
+      "lostSourcePermissionBeforeOrDuringRecheckCancelsDispatch",
+      "scopeAndSchemaArePartOfTheApprovedRead",
+      "staleSourceNeverRedeliversAnUnconfirmedWrite",
+      "missingArgumentsMissingGenerationAndClearedEvidenceNeverAuthorize",
+      "unchangedSnapshotReadsEachPageOnceBeforeTheOnlyWrite",
+      "insertedEarlierEventOrDeletedPageInvalidatesOrder",
+      "unconfirmedWriteKeepsSameKeyAndRechecksAfterLostReply",
+      "providerAndDiscoveryGenerationChangesAreBothFailClosed",
+      "newRevisionDuringApprovalCannotRewriteThePinnedEvidence",
+      "retryCannotSubstituteOrDiscardTheOriginalLiveChecks",
+      "memoryRevokedWhileReadingCalendarStopsTheWrite",
+      "targetPermissionRevokedDuringSourceReadStopsWrite"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 13
+  },
+  "com.paos.agent.core.SourceTimeEvidenceTest": {
+    "cases": [
+      "requestedDepartureCannotUseArrivalTime",
+      "unquotedRequestCannotUseShorterTitle",
+      "sourceInstantMinusLeadConvertsBeforeComparingAndNeverRollsForward",
+      "ambiguousSourceRequiresExplicitDateAndTimeBoundToExactlyThatRead",
+      "wrongObjectOrMissingDetailCannotDriveAlarm",
+      "parsesSingleChineseAndEnglishTimesWithoutCountingAnOffsetOrLead",
+      "titleSelectionRequiresOneMatchAcrossAllReadPages",
+      "todoDeadlineIsNotStartAndADayAloneIsNotATime",
+      "onlyMatchingMemoryRevisionCountsAndCurrentInstructionTakesPriority",
+      "sourceDateTimeAndLatestVersionMustAllMatch"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 10
+  },
+  "com.paos.agent.core.WriteReceiptRecoveryTest": {
+    "cases": [
+      "readTimeoutAndConnectionLossDoNotInventUnknownWrite",
+      "exceptionAfterCommitDoesNotLoseOriginalKeyOrCreateAgain",
+      "explicitRecordLossBlocksEvenWhenInstanceGenerationStillMatches",
+      "successWithMissingMalformedOrContradictoryReceiptCannotConfirm",
+      "damagedOrReplacedOperationLedgerIsDetectedBeforeRedelivery",
+      "inFlightOrUncertainOperationsCannotBeReplacedByPreparingAgain",
+      "cancellationAfterCommitKeepsTheUnresolvedBarrier",
+      "remoteConfirmationFailureKeepsJournalUntilOriginalKeyConfirmed",
+      "lateReplyCannotRecreateRevokedRemoteRecord",
+      "authenticatedRemoteReceiptWithheldByEgressIsACommitWithoutOutput",
+      "retryChecksOriginalAuthorizationDefinitionAndInstanceBeforeDelivery",
+      "dismissingUnknownRemoteWriteDoesNotAuthorizeAutomaticReplay",
+      "sameKeyRecoveryPreparesOnlyTheLostEndpoint",
+      "restartUsesJournalOnlyAsBarrierNeverAsAuthority",
+      "timedOutProbeIsNotAnUnsupportedProbeEvenWithMatchingGeneration",
+      "revocationDuringIdempotencyCheckPreventsRedelivery"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 16
+  },
+  "com.paos.agent.core.autonomous.AutonomousPlanningRegressionTest": {
+    "cases": [
+      "routingIgnoresEnglishCaseAndDistinguishesVersionsFromNumberedSteps",
+      "replanPreservesCompletedStepWhenOldToolIsGoneButStillChecksPendingTools",
+      "malformedStepFieldsCannotSilentlyEraseDependenciesOrTools",
+      "wrongGoalShapeUsesBoundedPlannerRepair",
+      "repeatedFailureStopsReplanningButFirstConflictIsRecoverable"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 5
+  },
+  "com.paos.agent.core.autonomous.GoalVerifierRegressionTest": {
+    "cases": [
+      "explicitNegativeStatusOverridesCompletionToolName",
+      "scheduleAsANounDoesNotRequireWriteAccess",
+      "exhaustedBudgetWithoutAnyFailedStepIsNotAReadDenial",
+      "quantitiesDistinguishDurationsFromMultipleOperations",
+      "startTimeMatchesMinutesAndDateButNotOffsetOrEndTime",
+      "equalFailuresStraddlingSuccessStillLeaveAnUnrecoveredFailure",
+      "optionalConflictSlotAllowsSameDayRescheduling"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 7
+  },
+  "com.paos.agent.core.autonomous.Phase08MultiStepVisualAutonomousTest": {
+    "cases": [
+      "T04_restartReanalysisPartialFailureAndOutcomeUnknownPreventDuplicates",
+      "T02_multiPageSequentialCaptureSynthesizesSingleNote",
+      "T06_promptInjectionRevokedGrantAndExpiredHandoffAreBlockedFailClosed",
+      "T05_fullAutonomousPausesAtHandoffAndStillRequiresExplicitApprovalAfterVision",
+      "T01_singleVisionToNotesTodoCalendarEndToEnd",
+      "T03_missingYearAndTimezonePausesForClarificationWhileDateOnlyTodoProceeds"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 6
+  },
+  "com.paos.agent.core.autonomous.Phase39AutonomousAgentBenchmarkTest": {
+    "cases": [
+      "B05 multi-step DAG enforces topological dependency order and passes prior step outcomes",
+      "B07 user rejection or permission denial cannot be bypassed by planner or replanner",
+      "B15 live revocation mid-planning mid-replanning and mid-verification blocks all subsequent requests",
+      "B10 explicit checkpoint recovery skips completed writes and refuses resume if app instanceGeneration changed",
+      "B14 newly added synthetic AAP APP is discovered routed planned executed and verified dynamically",
+      "B03 single-app write executes through SecureToolExecutor with approval and evidence",
+      "B02 simple single-app read query takes Fast Path without planning overhead",
+      "B09 unresolved OUTCOME_UNKNOWN write pauses task and blocks replan and checkpoint resume",
+      "B16 mid-run Fast to Slow escalation preserves prior evidence without duplicating writes",
+      "B06_B08 calendar overlap triggers dynamic replanning without duplicating prior committed write",
+      "B04 three-app autonomous collaboration plans executes and verifies Notes Todo Calendar",
+      "B12 goal verifier refuses false success without tool evidence and marks unverified when read check denied",
+      "B01 normal chat takes Fast Path with zero planner calls and zero tools",
+      "B11 budget exhaustion and PlanValidator reject cycles unknown tools excess steps and privilege fields",
+      "B13 strict LOCAL mode stays offline with zero cloud requests"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 15
+  },
+  "com.paos.agent.core.autonomous.ReceiptBindingTest": {
+    "cases": [
+      "replayAndLedgerMirrorCannotSatisfyTwoWritesEvenWhenOnlyOneCarriesLogicalId",
+      "objectIdsAreOpaqueAndTheArgumentsCannotOverrideAContradictoryReceipt",
+      "unrecognizedAppCannotClaimToHaveRegisteredAlarmOrCreatedTodo",
+      "objectAndTimeMustBeSatisfiedByTheSameOperation",
+      "metadataKeepsRevisionWithItsObjectAndNeverTruncatesAnIdentifier",
+      "contradictoryReceiptsStayUnverifiedAndAreNotCountedTwice",
+      "objectRevisionAndExplicitRejectionChecksBelongToKnownContracts"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 7
+  },
+  "com.paos.alarm.agent.AlarmToolsFactoryTest": {
+    "cases": [
+      "storageReadFailureOrWrongTimeAfterCommitNeverInvitesAnotherCreate",
+      "discoveryEnforcesStrictBilingualSchemasAndPermissionBoundaries",
+      "replayPrecedesRelativeTimeResolutionAndScopeIncludesCallerAndTool",
+      "paginatesDateAndLabelMatchesAndPreservesCustomToneOnPatch",
+      "verifiesSameRevisionWithoutExposingFieldsOrTreatingStaleReceiptsAsFresh",
+      "scheduleFailureIsDistinctFromStorageAndRingingIsProtected",
+      "rejectsInvalidDateTimeRepeatAndUntrustedFieldsBeforeMutation"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 7
+  },
+  "com.paos.alarm.data.AlarmTimesTest": {
+    "cases": [
+      "gapMovesForwardByGapAndOverlapUsesFirstOffset",
+      "dismissalCompletesOneShotButNotRepeating",
+      "repeatedBroadcastAndClockRollbackCannotReplay",
+      "eventIdentityCoversIdRevisionAndOccurrence",
+      "rejectInvalidEdits",
+      "snoozeUsesElapsedTimeUntilReboot",
+      "weekdaysAndWeekend",
+      "leapDayAndMidnight",
+      "travelPreservesDateAndLocalHourAndReplacesIdentity",
+      "expiredEventIsMissedAndDoesNotDisableRepeats",
+      "interruptedPlaybackIsMissedNotReplayed",
+      "graceDoesNotFireNewAlarmCreatedAfterItsTime",
+      "disabledAndDeletedSchedulesAreInert",
+      "directBootContainsNoLabelOrUri",
+      "yearAndMonthBoundaries"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 15
+  },
+  "com.paos.gateway.GatewayScaleTest": {
+    "cases": [
+      "compareColdWarmAndUnrelatedFaults",
+      "concurrentWaitersShareOneSlowTargetAndVersionChangeDropsTheOldRoute",
+      "conflictsDoNotObstructAnIndependentTarget",
+      "idleReleaseKeepsTheCatalogBoundedAcrossReconnections",
+      "unhintedNewAppUsesStandardLiveAuthorizationAndValidation"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 5
+  },
+  "com.paos.gateway.PhoneGatewayTest": {
+    "cases": [
+      "cancelledScanAndShutdownClearCachedTools",
+      "concurrentDashboardCallsKeepEveryHistoryEntry",
+      "secureWriteRechecksVetoAfterApprovalAndBeforeRetryOfUncertainWrite",
+      "duplicateComponentKeysAndDeadPreDispatchRouteAreRefused",
+      "readRebindsBeforeDispatchOnlyForLiveGrantAndUnchangedDescriptor",
+      "liveGenerationCanRecoverOnceButNeverUseTheDiscoveryValueOnFailure",
+      "changedRouteBeforeDispatchDoesNotReachEitherProvider",
+      "defaultDenyRevocationAndPrivacySafeCallHistory",
+      "delayedUnavailableDoesNotInvalidateReplacementRoute",
+      "boundedWaitAndCancellationNeverPublishDetachedProbe",
+      "noSecondProbeOnDeniedIdentitySecurityFailureOrExhaustedBudget",
+      "liveVetoOverridesStaleGrantsForDiscoveryCachedCallsAndFinalDispatch",
+      "liveVerificationCannotLendItsTimeToBusinessIpc",
+      "staleReadCannotAuthorizeEvidenceAndCompetingServiceBlocksPinnedPrincipal",
+      "duplicateAppIdNeverOverwritesPinnedRouteOrInheritsPermissions",
+      "aSeparateReadAfterAnUnavailableReplyCanReverifyWithoutResendingTheOriginalCall",
+      "backgroundReleaseHonorsActiveCallsAndDoesNotAuthorizeHistory",
+      "recoveryRechecksTrustAndSharesTheBudgetOnlyForReadOnlyDiscovery",
+      "mismatchedDescribeAndToolsListAppIdIsRejected",
+      "changedInstallationDeathAndRemovalInvalidateRoutes",
+      "definitionDriftDuringApprovalBlocksBeforeDispatch",
+      "inventoryHasNoTransportIoAndBlockedBindDoesNotStallAnotherTask",
+      "unpinnedSimultaneousDuplicateAppIdQuarantinesBoth",
+      "gatewayAgentToolExecutorExposesOnlyAuthorizedToolsAndRejectsOutputSchemaViolation",
+      "handlesUnavailableAppGracefullyWithoutCrash",
+      "overlappingInventoryWaitersShareOnlyTheirActiveScan",
+      "targetedDiscoveryCannotBypassDuplicateClaimOrMetadataMismatch"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 27
+  },
+  "com.paos.phoneagent.Phase39AutonomousSecurityHttpTrapTest": {
+    "cases": [
+      "explicit resumeRecoverableCheckpoint skips completed writes and never auto-restores Full Autonomous",
+      "strict LOCAL mode blocks complex multi-app prompt with zero HTTP Trap requests",
+      "live switch to LOCAL mode during Slow Path step 1 blocks all subsequent HTTP Trap requests"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 3
+  },
+  "com.paos.phoneagent.ui.AlarmResultLinkTest": {
+    "cases": [
+      "linkRequiresSavedWriteEvenWhenCloudEgressDenied",
+      "onlyTheCorrespondingLocalBinderInstanceCanOpen"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 2
+  },
+  "com.paos.transport.binder.BoundedIpcExecutorTest": {
+    "cases": [
+      "callerCancellationPropagatesAndReleasesSemaphoreWithoutCorruptingNextTask",
+      "concurrencyLimitPreventsUnboundedWorkerExpansion",
+      "blockingCallTimesOutPromptlyWithoutWaitingForThreadSleep",
+      "timeoutBeforeSubmissionIsDistinctFromDroppedReply",
+      "multipleSimultaneousTimeoutsRemainBoundedAndIsolateLateResponses"
+    ],
+    "errors": 0,
+    "failures": 0,
+    "skipped": 0,
+    "tests": 5
+  }
+}

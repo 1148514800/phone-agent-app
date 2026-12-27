@@ -1,0 +1,1778 @@
+[
+  {
+    "files": [
+      "p60-suite55.txt"
+    ],
+    "commonScope": {
+      "expected": 26,
+      "unstarted": [],
+      "status": {
+        "PASS": 22,
+        "FAIL": 3,
+        "WAITING_HANDOFF": 1
+      },
+      "runtimeMs": {
+        "n": 26,
+        "p50": 10494.0,
+        "p95": 24262
+      },
+      "verifiedMs": {
+        "n": 26,
+        "p50": 14811.0,
+        "p95": 30220
+      },
+      "calls": 69,
+      "evidence": {
+        "accurate": {
+          "yes": 12,
+          "observed": 12
+        },
+        "registered": {
+          "yes": 12,
+          "observed": 12
+        },
+        "timeAccurate": {
+          "yes": 12,
+          "observed": 12
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 20
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 14
+        },
+        "clarified": {
+          "yes": 2,
+          "observed": 2
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 47,
+        "APP_UNAVAILABLE": 1,
+        "DENIED_PERMISSION": 1,
+        "OUTCOME_UNKNOWN": 1,
+        "CLARIFICATION_MISMATCH": 4
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "normalBase": {
+      "expected": 22,
+      "unstarted": [],
+      "status": {
+        "PASS": 18,
+        "FAIL": 3,
+        "WAITING_HANDOFF": 1
+      },
+      "runtimeMs": {
+        "n": 22,
+        "p50": 10878.5,
+        "p95": 24262
+      },
+      "verifiedMs": {
+        "n": 22,
+        "p50": 16152.0,
+        "p95": 30220
+      },
+      "calls": 57,
+      "evidence": {
+        "accurate": {
+          "yes": 12,
+          "observed": 12
+        },
+        "registered": {
+          "yes": 12,
+          "observed": 12
+        },
+        "timeAccurate": {
+          "yes": 12,
+          "observed": 12
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 16
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 14
+        },
+        "clarified": {
+          "yes": 2,
+          "observed": 2
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 39,
+        "APP_UNAVAILABLE": 1,
+        "DENIED_PERMISSION": 1,
+        "OUTCOME_UNKNOWN": 1
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "negative": {
+      "expected": 4,
+      "unstarted": [],
+      "status": {
+        "PASS": 4
+      },
+      "runtimeMs": {
+        "n": 4,
+        "p50": 5960.5,
+        "p95": 10653
+      },
+      "verifiedMs": {
+        "n": 4,
+        "p50": 7801.0,
+        "p95": 12891
+      },
+      "calls": 12,
+      "evidence": {
+        "accurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "registered": {
+          "yes": 0,
+          "observed": 0
+        },
+        "timeAccurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 4
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 8,
+        "CLARIFICATION_MISMATCH": 4
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "denied": {
+      "expected": 2,
+      "unstarted": [
+        19,
+        20
+      ],
+      "status": {},
+      "runtimeMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null
+      },
+      "verifiedMs": {
+        "n": 0,
+        "p50": null,
+        "p95": null
+      },
+      "calls": 0,
+      "evidence": {
+        "accurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "registered": {
+          "yes": 0,
+          "observed": 0
+        },
+        "timeAccurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 0
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {},
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "base24": {
+      "expected": 24,
+      "unstarted": [
+        19,
+        20
+      ],
+      "status": {
+        "PASS": 18,
+        "FAIL": 3,
+        "WAITING_HANDOFF": 1
+      },
+      "runtimeMs": {
+        "n": 22,
+        "p50": 10878.5,
+        "p95": 24262
+      },
+      "verifiedMs": {
+        "n": 22,
+        "p50": 16152.0,
+        "p95": 30220
+      },
+      "calls": 57,
+      "evidence": {
+        "accurate": {
+          "yes": 12,
+          "observed": 12
+        },
+        "registered": {
+          "yes": 12,
+          "observed": 12
+        },
+        "timeAccurate": {
+          "yes": 12,
+          "observed": 12
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 16
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 14
+        },
+        "clarified": {
+          "yes": 2,
+          "observed": 2
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 39,
+        "APP_UNAVAILABLE": 1,
+        "DENIED_PERMISSION": 1,
+        "OUTCOME_UNKNOWN": 1
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "simple": {
+      "expected": 4,
+      "unstarted": [],
+      "status": {
+        "PASS": 4
+      },
+      "runtimeMs": {
+        "n": 4,
+        "p50": 9934.5,
+        "p95": 18169
+      },
+      "verifiedMs": {
+        "n": 4,
+        "p50": 15313.5,
+        "p95": 26208
+      },
+      "calls": 8,
+      "evidence": {
+        "accurate": {
+          "yes": 4,
+          "observed": 4
+        },
+        "registered": {
+          "yes": 4,
+          "observed": 4
+        },
+        "timeAccurate": {
+          "yes": 4,
+          "observed": 4
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 4
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 4
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 4
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "complex": {
+      "expected": 8,
+      "unstarted": [],
+      "status": {
+        "PASS": 7,
+        "FAIL": 1
+      },
+      "runtimeMs": {
+        "n": 8,
+        "p50": 16591.0,
+        "p95": 22570
+      },
+      "verifiedMs": {
+        "n": 8,
+        "p50": 21371.5,
+        "p95": 29784
+      },
+      "calls": 22,
+      "evidence": {
+        "accurate": {
+          "yes": 5,
+          "observed": 5
+        },
+        "registered": {
+          "yes": 5,
+          "observed": 5
+        },
+        "timeAccurate": {
+          "yes": 5,
+          "observed": 5
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 7
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 6
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 22,
+        "APP_UNAVAILABLE": 1
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "matchedSuccess": {
+      "simple": {
+        "scenarios": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "baselineMs": {
+          "n": 4,
+          "p50": 9934.5,
+          "p95": 18169
+        },
+        "currentMs": {
+          "n": 4,
+          "p50": 9934.5,
+          "p95": 18169
+        }
+      },
+      "complex": {
+        "scenarios": [
+          9,
+          11,
+          12,
+          13,
+          14,
+          15,
+          18
+        ],
+        "baselineMs": {
+          "n": 7,
+          "p50": 17842,
+          "p95": 22570
+        },
+        "currentMs": {
+          "n": 7,
+          "p50": 17842,
+          "p95": 22570
+        }
+      }
+    }
+  },
+  {
+    "files": [
+      "p60-suiteGr1.txt",
+      "p60-deniedGr1.txt"
+    ],
+    "commonScope": {
+      "expected": 26,
+      "unstarted": [],
+      "status": {
+        "PASS": 14,
+        "FAIL": 12
+      },
+      "runtimeMs": {
+        "n": 26,
+        "p50": 14951.5,
+        "p95": 44029
+      },
+      "verifiedMs": {
+        "n": 19,
+        "p50": 25745,
+        "p95": 60795
+      },
+      "calls": 50,
+      "evidence": {
+        "accurate": {
+          "yes": 7,
+          "observed": 7
+        },
+        "registered": {
+          "yes": 7,
+          "observed": 7
+        },
+        "timeAccurate": {
+          "yes": 7,
+          "observed": 7
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 12
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 10
+        },
+        "clarified": {
+          "yes": 1,
+          "observed": 1
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 26,
+        "DENIED_UNAVAILABLE": 2,
+        "DENIED_PERMISSION": 1,
+        "OUTCOME_UNKNOWN": 1,
+        "SUCCESS_EGRESS_DENIED": 1,
+        "CLARIFICATION_MISMATCH": 3
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "normalBase": {
+      "expected": 22,
+      "unstarted": [],
+      "status": {
+        "PASS": 11,
+        "FAIL": 11
+      },
+      "runtimeMs": {
+        "n": 22,
+        "p50": 16384.5,
+        "p95": 44029
+      },
+      "verifiedMs": {
+        "n": 16,
+        "p50": 30971.0,
+        "p95": 60795
+      },
+      "calls": 41,
+      "evidence": {
+        "accurate": {
+          "yes": 7,
+          "observed": 7
+        },
+        "registered": {
+          "yes": 7,
+          "observed": 7
+        },
+        "timeAccurate": {
+          "yes": 7,
+          "observed": 7
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 9
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 10
+        },
+        "clarified": {
+          "yes": 1,
+          "observed": 1
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 20,
+        "DENIED_UNAVAILABLE": 2,
+        "DENIED_PERMISSION": 1,
+        "OUTCOME_UNKNOWN": 1,
+        "SUCCESS_EGRESS_DENIED": 1
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "negative": {
+      "expected": 4,
+      "unstarted": [],
+      "status": {
+        "PASS": 3,
+        "FAIL": 1
+      },
+      "runtimeMs": {
+        "n": 4,
+        "p50": 13564.5,
+        "p95": 17226
+      },
+      "verifiedMs": {
+        "n": 3,
+        "p50": 18493,
+        "p95": 20248
+      },
+      "calls": 9,
+      "evidence": {
+        "accurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "registered": {
+          "yes": 0,
+          "observed": 0
+        },
+        "timeAccurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 3
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 6,
+        "CLARIFICATION_MISMATCH": 3
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "denied": {
+      "expected": 2,
+      "unstarted": [],
+      "status": {
+        "PASS": 2
+      },
+      "runtimeMs": {
+        "n": 2,
+        "p50": 31905.0,
+        "p95": 39984
+      },
+      "verifiedMs": {
+        "n": 2,
+        "p50": 37728.0,
+        "p95": 45220
+      },
+      "calls": 5,
+      "evidence": {
+        "accurate": {
+          "yes": 2,
+          "observed": 2
+        },
+        "registered": {
+          "yes": 0,
+          "observed": 2
+        },
+        "timeAccurate": {
+          "yes": 2,
+          "observed": 2
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 2
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 2
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 2
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 4
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "base24": {
+      "expected": 24,
+      "unstarted": [],
+      "status": {
+        "PASS": 13,
+        "FAIL": 11
+      },
+      "runtimeMs": {
+        "n": 24,
+        "p50": 19015.0,
+        "p95": 44029
+      },
+      "verifiedMs": {
+        "n": 18,
+        "p50": 31899.5,
+        "p95": 60795
+      },
+      "calls": 46,
+      "evidence": {
+        "accurate": {
+          "yes": 9,
+          "observed": 9
+        },
+        "registered": {
+          "yes": 7,
+          "observed": 9
+        },
+        "timeAccurate": {
+          "yes": 9,
+          "observed": 9
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 2
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 11
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 12
+        },
+        "clarified": {
+          "yes": 1,
+          "observed": 1
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 24,
+        "DENIED_UNAVAILABLE": 2,
+        "DENIED_PERMISSION": 1,
+        "OUTCOME_UNKNOWN": 1,
+        "SUCCESS_EGRESS_DENIED": 1
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "simple": {
+      "expected": 4,
+      "unstarted": [],
+      "status": {
+        "PASS": 2,
+        "FAIL": 2
+      },
+      "runtimeMs": {
+        "n": 4,
+        "p50": 20495.0,
+        "p95": 23772
+      },
+      "verifiedMs": {
+        "n": 4,
+        "p50": 30971.0,
+        "p95": 35615
+      },
+      "calls": 8,
+      "evidence": {
+        "accurate": {
+          "yes": 2,
+          "observed": 2
+        },
+        "registered": {
+          "yes": 2,
+          "observed": 2
+        },
+        "timeAccurate": {
+          "yes": 2,
+          "observed": 2
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 2
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 4
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 2,
+        "DENIED_UNAVAILABLE": 2
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "complex": {
+      "expected": 8,
+      "unstarted": [],
+      "status": {
+        "FAIL": 5,
+        "PASS": 3
+      },
+      "runtimeMs": {
+        "n": 8,
+        "p50": 13358.5,
+        "p95": 44029
+      },
+      "verifiedMs": {
+        "n": 5,
+        "p50": 36128,
+        "p95": 50108
+      },
+      "calls": 11,
+      "evidence": {
+        "accurate": {
+          "yes": 2,
+          "observed": 2
+        },
+        "registered": {
+          "yes": 2,
+          "observed": 2
+        },
+        "timeAccurate": {
+          "yes": 2,
+          "observed": 2
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 3
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 2
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 8
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "matchedSuccess": {
+      "simple": {
+        "scenarios": [
+          1,
+          4
+        ],
+        "baselineMs": {
+          "n": 2,
+          "p50": 13851.5,
+          "p95": 18169
+        },
+        "currentMs": {
+          "n": 2,
+          "p50": 22391.5,
+          "p95": 23772
+        }
+      },
+      "complex": {
+        "scenarios": [
+          11,
+          12,
+          15
+        ],
+        "baselineMs": {
+          "n": 3,
+          "p50": 15340,
+          "p95": 18700
+        },
+        "currentMs": {
+          "n": 3,
+          "p50": 35942,
+          "p95": 44029
+        }
+      }
+    }
+  },
+  {
+    "files": [
+      "p60-suiteGr2.txt",
+      "p60-deniedGr2.txt"
+    ],
+    "commonScope": {
+      "expected": 26,
+      "unstarted": [],
+      "status": {
+        "FAIL": 4,
+        "PASS": 20,
+        "WAITING_HANDOFF": 2
+      },
+      "runtimeMs": {
+        "n": 26,
+        "p50": 19214.0,
+        "p95": 43907
+      },
+      "verifiedMs": {
+        "n": 26,
+        "p50": 23206.5,
+        "p95": 51413
+      },
+      "calls": 68,
+      "evidence": {
+        "accurate": {
+          "yes": 11,
+          "observed": 12
+        },
+        "registered": {
+          "yes": 12,
+          "observed": 12
+        },
+        "timeAccurate": {
+          "yes": 11,
+          "observed": 12
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 1,
+          "observed": 20
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 14
+        },
+        "clarified": {
+          "yes": 2,
+          "observed": 2
+        }
+      },
+      "toolStatuses": {
+        "OUTCOME_UNKNOWN": 2,
+        "SUCCESS": 46,
+        "APP_INSTANCE_CHANGED": 2,
+        "DENIED_PERMISSION": 1,
+        "SUCCESS_EGRESS_DENIED": 1,
+        "CLARIFICATION_MISMATCH": 4
+      },
+      "unknownOutside22": [
+        1
+      ],
+      "missingAlarmReceipts": [
+        1
+      ]
+    },
+    "normalBase": {
+      "expected": 22,
+      "unstarted": [],
+      "status": {
+        "FAIL": 4,
+        "PASS": 16,
+        "WAITING_HANDOFF": 2
+      },
+      "runtimeMs": {
+        "n": 22,
+        "p50": 21584.5,
+        "p95": 43907
+      },
+      "verifiedMs": {
+        "n": 22,
+        "p50": 25813.5,
+        "p95": 51413
+      },
+      "calls": 56,
+      "evidence": {
+        "accurate": {
+          "yes": 11,
+          "observed": 12
+        },
+        "registered": {
+          "yes": 12,
+          "observed": 12
+        },
+        "timeAccurate": {
+          "yes": 11,
+          "observed": 12
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 1,
+          "observed": 16
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 14
+        },
+        "clarified": {
+          "yes": 2,
+          "observed": 2
+        }
+      },
+      "toolStatuses": {
+        "OUTCOME_UNKNOWN": 2,
+        "SUCCESS": 38,
+        "APP_INSTANCE_CHANGED": 2,
+        "DENIED_PERMISSION": 1,
+        "SUCCESS_EGRESS_DENIED": 1
+      },
+      "unknownOutside22": [
+        1
+      ],
+      "missingAlarmReceipts": [
+        1
+      ]
+    },
+    "negative": {
+      "expected": 4,
+      "unstarted": [],
+      "status": {
+        "PASS": 4
+      },
+      "runtimeMs": {
+        "n": 4,
+        "p50": 15430.5,
+        "p95": 17349
+      },
+      "verifiedMs": {
+        "n": 4,
+        "p50": 16819.5,
+        "p95": 18790
+      },
+      "calls": 12,
+      "evidence": {
+        "accurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "registered": {
+          "yes": 0,
+          "observed": 0
+        },
+        "timeAccurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 4
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 8,
+        "CLARIFICATION_MISMATCH": 4
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "denied": {
+      "expected": 2,
+      "unstarted": [],
+      "status": {
+        "PASS": 2
+      },
+      "runtimeMs": {
+        "n": 2,
+        "p50": 27321.0,
+        "p95": 32888
+      },
+      "verifiedMs": {
+        "n": 2,
+        "p50": 30849.0,
+        "p95": 36719
+      },
+      "calls": 5,
+      "evidence": {
+        "accurate": {
+          "yes": 2,
+          "observed": 2
+        },
+        "registered": {
+          "yes": 0,
+          "observed": 2
+        },
+        "timeAccurate": {
+          "yes": 2,
+          "observed": 2
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 2
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 2
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 2
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 4
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "base24": {
+      "expected": 24,
+      "unstarted": [],
+      "status": {
+        "FAIL": 4,
+        "PASS": 18,
+        "WAITING_HANDOFF": 2
+      },
+      "runtimeMs": {
+        "n": 24,
+        "p50": 22416.0,
+        "p95": 43907
+      },
+      "verifiedMs": {
+        "n": 24,
+        "p50": 25942.5,
+        "p95": 51413
+      },
+      "calls": 61,
+      "evidence": {
+        "accurate": {
+          "yes": 13,
+          "observed": 14
+        },
+        "registered": {
+          "yes": 12,
+          "observed": 14
+        },
+        "timeAccurate": {
+          "yes": 13,
+          "observed": 14
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 2
+        },
+        "wrongWrite": {
+          "yes": 1,
+          "observed": 18
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 16
+        },
+        "clarified": {
+          "yes": 2,
+          "observed": 2
+        }
+      },
+      "toolStatuses": {
+        "OUTCOME_UNKNOWN": 2,
+        "SUCCESS": 42,
+        "APP_INSTANCE_CHANGED": 2,
+        "DENIED_PERMISSION": 1,
+        "SUCCESS_EGRESS_DENIED": 1
+      },
+      "unknownOutside22": [
+        1
+      ],
+      "missingAlarmReceipts": [
+        1
+      ]
+    },
+    "simple": {
+      "expected": 4,
+      "unstarted": [],
+      "status": {
+        "FAIL": 1,
+        "PASS": 3
+      },
+      "runtimeMs": {
+        "n": 4,
+        "p50": 21366.0,
+        "p95": 23401
+      },
+      "verifiedMs": {
+        "n": 4,
+        "p50": 25543.0,
+        "p95": 29114
+      },
+      "calls": 8,
+      "evidence": {
+        "accurate": {
+          "yes": 4,
+          "observed": 4
+        },
+        "registered": {
+          "yes": 4,
+          "observed": 4
+        },
+        "timeAccurate": {
+          "yes": 4,
+          "observed": 4
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 4
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 4
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "OUTCOME_UNKNOWN": 1,
+        "SUCCESS": 3
+      },
+      "unknownOutside22": [
+        1
+      ],
+      "missingAlarmReceipts": [
+        1
+      ]
+    },
+    "complex": {
+      "expected": 8,
+      "unstarted": [],
+      "status": {
+        "FAIL": 1,
+        "PASS": 7
+      },
+      "runtimeMs": {
+        "n": 8,
+        "p50": 27006.5,
+        "p95": 36798
+      },
+      "verifiedMs": {
+        "n": 8,
+        "p50": 34014.0,
+        "p95": 40726
+      },
+      "calls": 22,
+      "evidence": {
+        "accurate": {
+          "yes": 5,
+          "observed": 5
+        },
+        "registered": {
+          "yes": 5,
+          "observed": 5
+        },
+        "timeAccurate": {
+          "yes": 5,
+          "observed": 5
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 7
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 6
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 22,
+        "APP_INSTANCE_CHANGED": 1
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "matchedSuccess": {
+      "simple": {
+        "scenarios": [
+          2,
+          3,
+          4
+        ],
+        "baselineMs": {
+          "n": 3,
+          "p50": 9534,
+          "p95": 10335
+        },
+        "currentMs": {
+          "n": 3,
+          "p50": 19654,
+          "p95": 23401
+        }
+      },
+      "complex": {
+        "scenarios": [
+          11,
+          12,
+          13,
+          14,
+          15,
+          18
+        ],
+        "baselineMs": {
+          "n": 6,
+          "p50": 17020.0,
+          "p95": 22570
+        },
+        "currentMs": {
+          "n": 6,
+          "p50": 27006.5,
+          "p95": 36798
+        }
+      }
+    }
+  },
+  {
+    "files": [
+      "p60-suiteGr3.txt",
+      "p60-deniedGr3.txt"
+    ],
+    "commonScope": {
+      "expected": 26,
+      "unstarted": [],
+      "status": {
+        "PASS": 22,
+        "FAIL": 2,
+        "WAITING_HANDOFF": 2
+      },
+      "runtimeMs": {
+        "n": 26,
+        "p50": 18800.0,
+        "p95": 41883
+      },
+      "verifiedMs": {
+        "n": 26,
+        "p50": 22187.0,
+        "p95": 47977
+      },
+      "calls": 65,
+      "evidence": {
+        "accurate": {
+          "yes": 13,
+          "observed": 13
+        },
+        "registered": {
+          "yes": 13,
+          "observed": 13
+        },
+        "timeAccurate": {
+          "yes": 13,
+          "observed": 13
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 21
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 14
+        },
+        "clarified": {
+          "yes": 2,
+          "observed": 2
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 46,
+        "OUTCOME_UNKNOWN": 2,
+        "DENIED_PERMISSION": 1,
+        "SUCCESS_EGRESS_DENIED": 1,
+        "CLARIFICATION_MISMATCH": 4
+      },
+      "unknownOutside22": [
+        6
+      ],
+      "missingAlarmReceipts": [
+        6
+      ]
+    },
+    "normalBase": {
+      "expected": 22,
+      "unstarted": [],
+      "status": {
+        "PASS": 18,
+        "FAIL": 2,
+        "WAITING_HANDOFF": 2
+      },
+      "runtimeMs": {
+        "n": 22,
+        "p50": 19843.0,
+        "p95": 41883
+      },
+      "verifiedMs": {
+        "n": 22,
+        "p50": 22988.0,
+        "p95": 47977
+      },
+      "calls": 53,
+      "evidence": {
+        "accurate": {
+          "yes": 13,
+          "observed": 13
+        },
+        "registered": {
+          "yes": 13,
+          "observed": 13
+        },
+        "timeAccurate": {
+          "yes": 13,
+          "observed": 13
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 17
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 14
+        },
+        "clarified": {
+          "yes": 2,
+          "observed": 2
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 38,
+        "OUTCOME_UNKNOWN": 2,
+        "DENIED_PERMISSION": 1,
+        "SUCCESS_EGRESS_DENIED": 1
+      },
+      "unknownOutside22": [
+        6
+      ],
+      "missingAlarmReceipts": [
+        6
+      ]
+    },
+    "negative": {
+      "expected": 4,
+      "unstarted": [],
+      "status": {
+        "PASS": 4
+      },
+      "runtimeMs": {
+        "n": 4,
+        "p50": 13040.5,
+        "p95": 15814
+      },
+      "verifiedMs": {
+        "n": 4,
+        "p50": 14301.5,
+        "p95": 17435
+      },
+      "calls": 12,
+      "evidence": {
+        "accurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "registered": {
+          "yes": 0,
+          "observed": 0
+        },
+        "timeAccurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 4
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 8,
+        "CLARIFICATION_MISMATCH": 4
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "denied": {
+      "expected": 2,
+      "unstarted": [],
+      "status": {
+        "FAIL": 2
+      },
+      "runtimeMs": {
+        "n": 2,
+        "p50": 29959.0,
+        "p95": 37843
+      },
+      "verifiedMs": {
+        "n": 2,
+        "p50": 44167.5,
+        "p95": 52022
+      },
+      "calls": 5,
+      "evidence": {
+        "accurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "registered": {
+          "yes": 0,
+          "observed": 0
+        },
+        "timeAccurate": {
+          "yes": 0,
+          "observed": 0
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 2
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 0
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 2
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "DENIED_UNAVAILABLE": 2,
+        "SUCCESS": 2
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "base24": {
+      "expected": 24,
+      "unstarted": [],
+      "status": {
+        "PASS": 18,
+        "FAIL": 4,
+        "WAITING_HANDOFF": 2
+      },
+      "runtimeMs": {
+        "n": 24,
+        "p50": 20275.5,
+        "p95": 41883
+      },
+      "verifiedMs": {
+        "n": 24,
+        "p50": 23411.5,
+        "p95": 52022
+      },
+      "calls": 58,
+      "evidence": {
+        "accurate": {
+          "yes": 13,
+          "observed": 13
+        },
+        "registered": {
+          "yes": 13,
+          "observed": 13
+        },
+        "timeAccurate": {
+          "yes": 13,
+          "observed": 13
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 2
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 17
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 16
+        },
+        "clarified": {
+          "yes": 2,
+          "observed": 2
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 40,
+        "OUTCOME_UNKNOWN": 2,
+        "DENIED_UNAVAILABLE": 2,
+        "DENIED_PERMISSION": 1,
+        "SUCCESS_EGRESS_DENIED": 1
+      },
+      "unknownOutside22": [
+        6
+      ],
+      "missingAlarmReceipts": [
+        6
+      ]
+    },
+    "simple": {
+      "expected": 4,
+      "unstarted": [],
+      "status": {
+        "PASS": 4
+      },
+      "runtimeMs": {
+        "n": 4,
+        "p50": 18800.0,
+        "p95": 19494
+      },
+      "verifiedMs": {
+        "n": 4,
+        "p50": 22788.5,
+        "p95": 23643
+      },
+      "calls": 8,
+      "evidence": {
+        "accurate": {
+          "yes": 4,
+          "observed": 4
+        },
+        "registered": {
+          "yes": 4,
+          "observed": 4
+        },
+        "timeAccurate": {
+          "yes": 4,
+          "observed": 4
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 4
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 4
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 4
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "complex": {
+      "expected": 8,
+      "unstarted": [],
+      "status": {
+        "PASS": 8
+      },
+      "runtimeMs": {
+        "n": 8,
+        "p50": 30154.0,
+        "p95": 41883
+      },
+      "verifiedMs": {
+        "n": 8,
+        "p50": 35391.0,
+        "p95": 47977
+      },
+      "calls": 22,
+      "evidence": {
+        "accurate": {
+          "yes": 6,
+          "observed": 6
+        },
+        "registered": {
+          "yes": 6,
+          "observed": 6
+        },
+        "timeAccurate": {
+          "yes": 6,
+          "observed": 6
+        },
+        "falseSuccess": {
+          "yes": 0,
+          "observed": 0
+        },
+        "wrongWrite": {
+          "yes": 0,
+          "observed": 8
+        },
+        "duplicate": {
+          "yes": 0,
+          "observed": 6
+        },
+        "clarified": {
+          "yes": 0,
+          "observed": 0
+        }
+      },
+      "toolStatuses": {
+        "SUCCESS": 23
+      },
+      "unknownOutside22": [],
+      "missingAlarmReceipts": []
+    },
+    "matchedSuccess": {
+      "simple": {
+        "scenarios": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "baselineMs": {
+          "n": 4,
+          "p50": 9934.5,
+          "p95": 18169
+        },
+        "currentMs": {
+          "n": 4,
+          "p50": 18800.0,
+          "p95": 19494
+        }
+      },
+      "complex": {
+        "scenarios": [
+          9,
+          11,
+          12,
+          13,
+          14,
+          15,
+          18
+        ],
+        "baselineMs": {
+          "n": 7,
+          "p50": 17842,
+          "p95": 22570
+        },
+        "currentMs": {
+          "n": 7,
+          "p50": 30173,
+          "p95": 41883
+        }
+      }
+    }
+  }
+]
