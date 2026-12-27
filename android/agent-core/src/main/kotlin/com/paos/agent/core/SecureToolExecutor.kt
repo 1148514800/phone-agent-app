@@ -1012,9 +1012,24 @@ class SecureToolExecutor(
 
         // Phase 3.8.1 P1-01: Capture target APP live instance generation BEFORE waiting for approval
         // so APP data clear during user approval is deterministically detected and blocked!
-        val instanceGenBeforeApproval = runCatching {
+        val instanceGenBeforeApproval = try {
             toolExecutor.queryAppInstanceGeneration(liveToolBeforeApproval.trustRef)
-        }.getOrNull()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        // A live answer must also match discovery. Two matching post-reset probes
+        // alone would allow a stale conversation to act on a replacement database.
+        val advertised = liveToolBeforeApproval.appInstanceGeneration
+        if (advertised != null && advertised != instanceGenBeforeApproval) {
+            val reason = if (instanceGenBeforeApproval == null) "APP_UNAVAILABLE" else "APP_INSTANCE_CHANGED"
+            return blockedOutcome(
+                blockedStatus = reason, status = ToolExecutionStatus.FAILED, errorType = reason,
+                message = "Could not verify the discovered app instance. Refresh apps and check the target.",
+                effectiveTool = liveToolBeforeApproval
+            )
+        }
 
         val approvalStartNs = System.nanoTime()
         var waitHandle: PendingRemoteWaitHandle? = null

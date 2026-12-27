@@ -42,6 +42,7 @@ class SourceReadChecksTest {
     private var active: AgentCallableTool? = read
     private var activeWrite: AgentCallableTool? = write
     private var providerGeneration = read.appInstanceGeneration
+    private var targetGeneration = write.appInstanceGeneration
     private var onApproval: () -> Unit = {}
     private var onRead: () -> Unit = {}
     private var writeStatus = ToolExecutionStatus.SUCCESS
@@ -51,7 +52,7 @@ class SourceReadChecksTest {
     private val transport = object : AgentToolExecutor {
         override suspend fun listAuthorizedTools() = listOfNotNull(active, activeWrite)
         override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef) =
-            if (trustRef == read.trustRef) providerGeneration else write.appInstanceGeneration
+            if (trustRef == read.trustRef) providerGeneration else targetGeneration
 
         override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
             calls += request
@@ -103,6 +104,16 @@ class SourceReadChecksTest {
         assertTrue(writes.isEmpty())
         assertNull(journal.load())
         assertFalse(secure.hasUnresolvedWrite())
+    }
+
+    @Test fun replacedOrUnreachableTargetIsRejectedBeforeApproval() = runBlocking {
+        targetGeneration = "new-instance"
+        assertEquals("APP_INSTANCE_CHANGED", secure.execute(request(0)).blockedStatus)
+        targetGeneration = null
+        assertEquals("APP_UNAVAILABLE", secure.execute(request(0)).blockedStatus)
+        assertEquals(0, approvals)
+        assertTrue(calls.isEmpty())
+        assertNull(journal.load())
     }
 
     @Test fun unchangedSnapshotReadsEachPageOnceBeforeTheOnlyWrite() = runBlocking {
