@@ -1,5 +1,7 @@
 package com.paos.agent.core
 
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.agent.core.autonomous.AutonomousOperationLedger
 import com.paos.agent.core.autonomous.AutonomousOperationRecord
 import com.paos.agent.core.autonomous.AutonomousOperationState
@@ -27,11 +29,17 @@ internal suspend fun AgentToolExecutor.invokeBound(
     definitionHash: String = tool.toolDefinitionHash(),
     verificationBudgetMs: Long = 0L
 ): AgentToolCallResult {
+    val remaining = ActiveDeadline.remaining()
+    if (remaining <= 0) return AgentToolCallResult(
+        status = ToolExecutionStatus.DENIED_UNAVAILABLE, errorType = "EXECUTION_TIMEOUT",
+        safeErrorMessage = "Task deadline reached before dispatch."
+    )
+    val businessMs = minOf(timeoutMs.coerceAtLeast(1L), remaining)
     val request = AgentToolCallRequest(
         trustRef = tool.trustRef, aapToolName = tool.aapToolName, arguments = arguments,
-        idempotencyKey = idempotencyKey, timeoutMs = timeoutMs.coerceAtLeast(1L),
+        idempotencyKey = idempotencyKey, timeoutMs = businessMs,
         expectedAppInstanceGeneration = expectedGeneration, expectedToolDefinitionHash = definitionHash,
-        verificationBudgetMs = verificationBudgetMs.coerceIn(0L, com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS)
+        verificationBudgetMs = verificationBudgetMs.coerceIn(0L, minOf(remaining - businessMs, com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS))
     )
     val write = tool.sideEffect != SideEffect.READ_ONLY
     val start = System.nanoTime()
@@ -68,8 +76,8 @@ internal suspend fun AgentToolExecutor.invokeBound(
     val output = result.output ?: return missing("MISSING_RECEIPT")
     // Read payloads are already schema-validated in AAP. Only recheck the small
     // write receipt at this final point before making a durable commit claim.
-    if (write && (JsonSchemaValidator.validate(tool.outputSchema, output).isNotEmpty() ||
-            !BusinessOutcomes.consistentWrite(tool.trustRef.appId, tool.aapToolName, arguments, output)))
+    if (write && traceStage(TraceStage.RECEIPT) { JsonSchemaValidator.validate(tool.outputSchema, output).isNotEmpty() ||
+            !BusinessOutcomes.consistentWrite(tool.trustRef.appId, tool.aapToolName, arguments, output) })
         return missing("INVALID_WRITE_RECEIPT")
     return result
 }
@@ -80,7 +88,7 @@ internal suspend fun AutonomousOperationLedger.confirmReceipt(
     operation: AutonomousOperationRecord,
     arguments: JsonObject,
     result: AgentToolCallResult
-): AutonomousOperationRecord? {
+): AutonomousOperationRecord? = traceStage(TraceStage.LEDGER) {
     val metadata = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(result.output)
     val confirmation = operation.copy(
         state = AutonomousOperationState.CONFIRMED_SUCCESS,

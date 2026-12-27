@@ -1,6 +1,11 @@
 package com.paos.gateway
 
+import com.paos.protocol.TaskTrace
+import com.paos.protocol.TraceResult
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.protocol.AapClient
+import com.paos.protocol.AppDescribeResult
 import com.paos.protocol.AapCodec
 import com.paos.protocol.AapConstants
 import com.paos.protocol.AapErrorType
@@ -99,14 +104,14 @@ class PhoneGateway(
     ): String? = catalog.withRoute(appId) { route ->
         if (route == null || (expectedApp != null && expectedApp != route.app)) return@withRoute null
         val client = AapClient(route.transport)
+        lateinit var desc: AppDescribeResult
         val env = route.endpoint.readMetadata(timeoutMs, firstLimitMs = 2_000L) {
             if (!catalog.isCurrent(route)) return@readMetadata AapResponseEnvelope.error(
                 id = JsonNull, errorType = AapErrorType.APP_UNAVAILABLE, message = "Discovery changed"
             )
-            client.describe(metadataCaller, timeoutMs = it)
+            client.describe(metadataCaller, timeoutMs = it) { value -> desc = value }
         }
         if (!env.isSuccess || !catalog.isCurrent(route)) return@withRoute null
-        val desc = client.decodeDescribe(env)
         if (desc.appId != appId || desc.appVersion != route.app.appVersion ||
             AapConstants.PROTOCOL_VERSION !in desc.supportedProtocolVersions) {
             catalog.invalidate(route, "App identity or version changed")
@@ -189,6 +194,7 @@ class PhoneGateway(
         verificationBudgetMs: Long
     ): GatewayCallResult {
         fun reject(type: AapErrorType, message: String, details: JsonObject? = null): GatewayCallResult {
+            TaskTrace.current()?.record(TraceStage.DISPATCH, 0, TraceResult.NOT_SENT)
             val env = AapResponseEnvelope.error(
                 id = JsonPrimitive("gw-${UUID.randomUUID()}"),
                 errorType = type,
@@ -260,7 +266,7 @@ class PhoneGateway(
                     if (!catalog.isCurrent(route)) return@readMetadata AapResponseEnvelope.error(
                         id = JsonNull, errorType = AapErrorType.APP_UNAVAILABLE, message = "Discovery changed"
                     )
-                    client.confirmTools(metadataCaller, appId, route.app.tools, it)
+                    traceStage(TraceStage.MANIFEST) { client.confirmTools(metadataCaller, appId, route.app.tools, it, route.template) }
                 }
             }
             if (reply == null || !reply.isSuccess) {
@@ -287,7 +293,7 @@ class PhoneGateway(
         val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = granted)
         val businessBudget = minOf(timeoutMs, remaining())
         if (businessBudget <= 0) return reject(AapErrorType.EXECUTION_TIMEOUT, "Deadline reached before dispatch")
-        val verified = client.callToolDetailed(
+        val verified = traceStage(TraceStage.EXECUTION) { client.callToolDetailed(
             caller = caller,
             toolName = toolName,
             arguments = arguments,
@@ -295,7 +301,7 @@ class PhoneGateway(
             protocolVersion = protocolVersion,
             timeoutMs = businessBudget,
             expectedAppInstanceGeneration = expectedAppInstanceGeneration ?: route.app.instanceGeneration
-        )
+        ) }
         var envelope = verified.envelope
         var rawResponse = verified.rawResponseJson
 
@@ -353,20 +359,30 @@ class PhoneGateway(
         durationMs: Long
     ) {
         val replayed = envelope.result?.get("replayed")?.jsonPrimitive?.booleanOrNull ?: false
-        historyStore.record(
-            CallHistoryEntry(
-                id = UUID.randomUUID().toString(),
-                timestampIso = Instant.now().toString(),
-                appId = appId,
-                toolName = toolName,
-                argumentKeys = arguments.keys.sorted(),
-                success = envelope.isSuccess,
-                errorCode = envelope.error?.code,
-                errorType = envelope.error?.data?.errorType,
-                replayed = replayed,
-                durationMs = durationMs
-            )
-        )
+        // This is the diagnostic history, not the durable write barrier. A storage
+        // failure here must not destroy a verified reply or turn a refusal into doubt.
+        try {
+            traceStage(TraceStage.HISTORY) {
+                historyStore.record(
+                    CallHistoryEntry(
+                        id = UUID.randomUUID().toString(),
+                        timestampIso = Instant.now().toString(),
+                        appId = appId,
+                        toolName = toolName,
+                        argumentKeys = arguments.keys.sorted(),
+                        success = envelope.isSuccess,
+                        errorCode = envelope.error?.code,
+                        errorType = envelope.error?.data?.errorType,
+                        replayed = replayed,
+                        durationMs = durationMs
+                    )
+                )
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // No raw arguments, results or exception messages in production logs.
+        }
     }
 
     private fun elapsedMs(startedNs: Long): Long = (System.nanoTime() - startedNs) / 1_000_000L

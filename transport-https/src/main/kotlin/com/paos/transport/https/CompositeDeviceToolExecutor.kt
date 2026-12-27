@@ -64,7 +64,8 @@ class CompositeDeviceToolExecutor(
     override val pinsLocalGeneration: Boolean get() = localExecutor.pinsLocalGeneration
 
     override suspend fun findAuthorizedLocalTool(ref: AgentAppTrustRef, name: String) =
-        localExecutor.findAuthorizedLocalTool(ref, name)
+        if (localExecutor is LocalBinderToolSource) localExecutor.findAuthorizedLocalTool(ref, name)
+        else super<LocalBinderToolSource>.findAuthorizedLocalTool(ref, name)
 
     override fun localCapabilityHints() = localExecutor.localCapabilityHints()
 

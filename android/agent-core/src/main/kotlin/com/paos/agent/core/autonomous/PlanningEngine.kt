@@ -1,5 +1,7 @@
 package com.paos.agent.core.autonomous
 
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.agent.core.ChatRole
 import com.paos.agent.core.ModelErrorType
 import com.paos.agent.core.ModelMessage
@@ -241,7 +243,7 @@ class PlanningEngine(
         preservedCompletedSteps: List<PlanStep>,
         originalUserGoal: String,
         originalRequirements: List<GoalRequirement>
-    ): PlanningOutcome {
+    ): PlanningOutcome = traceStage(TraceStage.PLAN) {
         val messages = mutableListOf(
             ModelMessage(role = ChatRole.SYSTEM, content = systemPrompt),
             ModelMessage(role = ChatRole.USER, content = userPrompt)
@@ -280,9 +282,9 @@ class PlanningEngine(
                         )
                     }
                     if (modelProvider.streamingEnabled) {
-                        modelProvider.completeStream(request) { _ -> }
+                        traceStage(TraceStage.MODEL) { modelProvider.completeStream(request) { _ -> } }
                     } else {
-                        modelProvider.complete(request)
+                        traceStage(TraceStage.MODEL) { modelProvider.complete(request) }
                     }
                 }
             } catch (ce: CancellationException) {

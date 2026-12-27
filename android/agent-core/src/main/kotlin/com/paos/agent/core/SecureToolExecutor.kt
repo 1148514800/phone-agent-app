@@ -1,5 +1,7 @@
 package com.paos.agent.core
 
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.agent.core.autonomous.AutonomousOperationContext
 import com.paos.agent.core.autonomous.AutonomousOperationLedger
 import com.paos.agent.core.autonomous.AutonomousOperationRecord
@@ -479,8 +481,14 @@ class SecureToolExecutor(
         }
 
         // 5. WRITE tool: serialize ALL writes across Phone Agent, Manual Debug, Remote Devices, and Safe Retry
-        return writeMutex.withLock {
-            executeWriteLocked(request, liveToolInitial)
+        var locked = false
+        try {
+            withTimeoutOrNull(ActiveDeadline.remaining()) { writeMutex.lock(); locked = true }
+            currentCoroutineContext().ensureActive()
+            if (!locked || ActiveDeadline.remaining() <= 0) return deadlineExpired(liveToolInitial)
+            return executeWriteLocked(request, liveToolInitial)
+        } finally {
+            if (locked) writeMutex.unlock()
         }
     }
 
@@ -674,7 +682,7 @@ class SecureToolExecutor(
         val summary = unknown.toPersistedSummary()
         _unresolvedWrite.value = unknown
         _unresolvedWriteSummary.value = summary
-        pendingWriteJournal.save(summary)
+        traceStage(TraceStage.LEDGER) { pendingWriteJournal.save(summary) }
         return unknown
     }
 
@@ -707,6 +715,11 @@ class SecureToolExecutor(
             executionDurationMs = elapsedMs(startNs)
         )
     }
+
+    private fun deadlineExpired(tool: AgentCallableTool) = blockedOutcome(
+        blockedStatus = "NOT_DISPATCHED", status = ToolExecutionStatus.DENIED_UNAVAILABLE,
+        errorType = "EXECUTION_TIMEOUT", message = "Task budget exhausted before dispatch.", effectiveTool = tool
+    )
 
     private suspend fun executeWriteLocked(
         request: SecureToolExecutionRequest,
@@ -966,6 +979,7 @@ class SecureToolExecutor(
             )
         }
 
+        if (ActiveDeadline.remaining() <= 0) return deadlineExpired(liveToolBeforeApproval)
         val approvalStartNs = System.nanoTime()
         var waitHandle: PendingRemoteWaitHandle? = null
         val receipt = try {
@@ -996,7 +1010,11 @@ class SecureToolExecutor(
             coroutineScope {
                 val approvalDeferred = async {
                     withTimeout(request.approvalTimeoutMs.coerceAtLeast(1L)) {
-                        approvalGate.requestApproval(approvalReq)
+                        traceStage(TraceStage.APPROVAL) {
+                            val budget = currentCoroutineContext()[ActiveDeadline]
+                            if (budget == null) approvalGate.requestApproval(approvalReq)
+                            else budget.awaitingUser { approvalGate.requestApproval(approvalReq) }
+                        }
                     }
                 }
                 if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE) {
@@ -1416,6 +1434,7 @@ class SecureToolExecutor(
             return it.copy(approvalDurationMs = approvalDurationMs)
         }
 
+        if (ActiveDeadline.remaining() <= 0) return deadlineExpired(liveTool)
         val liveInstanceGen = capturedInstanceGeneration
             ?: liveGeneration(liveTool)
 
@@ -1440,7 +1459,7 @@ class SecureToolExecutor(
                 planRevision = autoCtx.planRevision,
                 dataClassification = liveTool.outputDataClassification
             )
-            val preparedSaved = runCatching { autoCtx.operationLedger.recordPrepared(candidateRec) }.getOrDefault(false)
+            val preparedSaved = runCatching { traceStage(TraceStage.LEDGER) { autoCtx.operationLedger.recordPrepared(candidateRec) } }.getOrDefault(false)
             if (!preparedSaved) {
                 return blockedOutcome(
                     blockedStatus = "OPERATION_LEDGER_WRITE_FAILED",
@@ -1479,7 +1498,7 @@ class SecureToolExecutor(
             logicalOperationId = autoCtx?.logicalOperationId
         )
         val summary = preRecordedWrite.toPersistedSummary()
-        if (!pendingWriteJournal.save(summary)) {
+        if (!traceStage(TraceStage.LEDGER) { pendingWriteJournal.save(summary) }) {
             if (autoCtx != null) {
                 runCatching {
                     autoCtx.operationLedger.markDefinitelyFailed(autoCtx.taskId, autoCtx.logicalOperationId, "JOURNAL_PERSIST_FAILED")
@@ -1498,7 +1517,7 @@ class SecureToolExecutor(
 
         if (autoCtx != null) {
             val dispatchedSaved = runCatching {
-                autoCtx.operationLedger.markDispatched(autoCtx.taskId, autoCtx.logicalOperationId)
+                traceStage(TraceStage.LEDGER) { autoCtx.operationLedger.markDispatched(autoCtx.taskId, autoCtx.logicalOperationId) }
             }.getOrDefault(false)
             if (!dispatchedSaved) {
                 clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
@@ -1741,25 +1760,28 @@ class SecureToolExecutor(
         trustRef: AgentAppTrustRef,
         aapToolName: String,
         restore: Boolean = false
-    ): AgentCallableTool? {
+    ): AgentCallableTool? = traceStage(TraceStage.AUTHORIZE) {
         fun exact(tools: List<AgentCallableTool>) = tools.singleOrNull {
             it.trustRef.grantScopeKey == trustRef.grantScopeKey && it.aapToolName == aapToolName
         }
         return boundedProbe {
             if (!trustRef.isLocalBinderTransport) return@boundedProbe exact(toolExecutor.listAuthorizedTools())
-            val active = exact(authorizedLocalTools())
+            suspend fun local() = if (toolExecutor is LocalBinderToolSource)
+                toolExecutor.findAuthorizedLocalTool(trustRef, aapToolName)
+            else exact(toolExecutor.listAuthorizedTools())
+            val active = local()
             if (active != null || !restore || !toolExecutor.supportsTargetedDiscovery) return@boundedProbe active
             toolExecutor.prepareLocalApps(setOf(trustRef.appId))
-            exact(authorizedLocalTools())
+            local()
         }
     }
 
     private suspend fun liveGeneration(tool: AgentCallableTool): String? =
-        boundedProbe { toolExecutor.queryAppInstanceGeneration(tool.trustRef) }
+        boundedProbe { traceStage(TraceStage.GENERATION) { toolExecutor.queryAppInstanceGeneration(tool.trustRef) } }
 
     /** A failed probe is distinct from a provider explicitly reporting UNKNOWN. */
     private suspend fun <T> boundedProbe(block: suspend () -> T): T? = try {
-        withTimeoutOrNull(defaultToolTimeoutMs.coerceAtLeast(1L)) { block() }
+        withTimeoutOrNull(minOf(ActiveDeadline.remaining(), defaultToolTimeoutMs.coerceAtLeast(1L))) { block() }
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (_: Exception) {

@@ -1,5 +1,7 @@
 package com.paos.agent.core
 
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.protocol.CanonicalJson
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
@@ -44,9 +46,9 @@ internal class SourceReadChecks {
         }
         val sourceDay = day
         val sourceZone = zone
-        return {
+        return { traceStage(TraceStage.SOURCE) {
             try {
-                withTimeoutOrNull(timeoutMs) {
+                withTimeoutOrNull(minOf(ActiveDeadline.remaining(), timeoutMs)) {
                     if (recheckPolicy?.invoke() != null) return@withTimeoutOrNull false
                     for ((key, receipt) in snapshot) {
                         val tool = receipt.tool
@@ -72,7 +74,7 @@ internal class SourceReadChecks {
             } catch (_: Exception) {
                 false
             }
-        }
+        } }
     }
 
     private companion object { const val MAX_READS = 32 }

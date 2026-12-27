@@ -8,6 +8,16 @@ import com.paos.agent.core.autonomous.LedgerReadResult
 import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
+import com.paos.protocol.TaskTrace
+import com.paos.protocol.TraceStage
+import com.paos.protocol.TraceResult
+import com.paos.protocol.traceStage
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -305,5 +315,79 @@ class WriteReceiptRecoveryTest {
         assertFalse(row().cloudEgressApproved)
         assertTrue(row().cloudEgressBlocked)
         assertNull(journal.load())
+    }
+
+    @Test fun approvalPausesButGuardsAndLedgerConsumeTheSameRemainingBudget() = runBlocking {
+        var now = 0L
+        var waited = 0L
+        val clock = ActiveDeadline(1_000, { waited += it }) { now }
+        val delayed = object : ApprovalGate {
+            override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
+                now += 4_000_000_000L
+                return request.approve()
+            }
+        }
+        val executor = SecureToolExecutor(transport, delayed, journal, autonomousOperationLedger = ledger)
+        val receipt = withContext(clock) {
+            executor.execute(request.copy(
+                timeoutMs = 500, verificationBudgetMs = 4_000,
+                verifySources = { now += 300_000_000; true }
+            ))
+        }
+        assertTrue(receipt.isSuccess)
+        assertEquals(4_000_000_000L, waited)
+        assertEquals(300L, clock.elapsedMs())
+        assertEquals(500L, calls.single().timeoutMs)
+        assertEquals(200L, calls.single().verificationBudgetMs)
+        assertEquals(AutonomousOperationState.CONFIRMED_SUCCESS, row().state)
+    }
+
+    @Test fun exhaustedAfterApprovalIsNotAnUnknownOrDispatchedWrite() = runBlocking {
+        var now = 0L
+        val result = withContext(ActiveDeadline(100) { now }) {
+            secure.execute(request.copy(verifySources = { now += 105_000_000; true }))
+        }
+        assertFalse(result.isSuccess)
+        assertFalse(result.outcomeUncertain)
+        assertFalse(secure.hasUnresolvedWrite())
+        assertTrue(calls.isEmpty() && db.isEmpty())
+    }
+
+    @Test fun slowInventoryTerminatesOnceBeforeAnyModelOrCall() = runBlocking {
+        val slow = object : AgentToolExecutor by transport {
+            override suspend fun prepareLocalApps(appIds: Set<String>?) { delay(5_000) }
+        }
+        val runtime = AgentRuntime(slow, gate, InMemoryCloudEgressStore(), limits = AgentRunLimits(maxRunActiveDurationMs = 50))
+        val events = async(start = CoroutineStart.UNDISPATCHED) { runtime.events.take(2).toList() }
+        val model = object : ModelProvider {
+            override val providerName = "Test"
+            override val modelId = "Test"
+            override val providerFingerprint = "Test"
+            override val endpointHost = "test.invalid"
+            override suspend fun testConnection() = ConnectionTestReport(true, true, true, "test")
+            override suspend fun complete(request: ModelRequest): ModelResult = error("unexpected inference")
+        }
+        val result = runtime.executeRun("Set an alarm", emptyList(), model)
+        assertEquals(RunState.FAILED, result.finalState)
+        assertEquals(RunState.FAILED, runtime.status.value.state)
+        assertEquals(0, result.totalModelTurns)
+        assertTrue(withTimeout(1_000) { events.await() }.last() is AgentRunEvent.RunFailed)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun traceIsBoundedAndScopedToItsOwnTaskIncludingAsyncFailures() = runBlocking {
+        val trace = TaskTrace()
+        withContext(trace) {
+            withContext(Dispatchers.Default) {
+                assertSame(trace, TaskTrace.current())
+                runCatching { traceStage(TraceStage.MODEL) { throw CancellationException("private-fixture") } }
+            }
+            repeat(1_050) { traceStage(TraceStage.GOAL) { Unit } }
+        }
+        assertNull(TaskTrace.current())
+        assertEquals(1024, trace.snapshot().size)
+        assertEquals(27, trace.dropped)
+        assertEquals(TraceResult.CANCELLED, trace.snapshot().first().result)
+        assertFalse(trace.snapshot().toString().contains("private-fixture"))
     }
 }

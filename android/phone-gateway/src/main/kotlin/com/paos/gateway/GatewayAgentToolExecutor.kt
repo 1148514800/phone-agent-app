@@ -5,6 +5,7 @@ import com.paos.agent.core.AgentCallableTool
 import com.paos.agent.core.AgentToolCallRequest
 import com.paos.agent.core.AgentToolCallResult
 import com.paos.agent.core.AgentToolExecutor
+import com.paos.agent.core.LocalBinderToolSource
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.protocol.AapErrorType
 import com.paos.protocol.SideEffect
@@ -23,9 +24,24 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 class GatewayAgentToolExecutor(
     private val gateway: PhoneGateway
-) : AgentToolExecutor {
+) : AgentToolExecutor, LocalBinderToolSource {
+
+    override suspend fun listAuthorizedLocalBinderTools() = listAuthorizedTools()
 
     override val supportsTargetedDiscovery: Boolean get() = true
+
+    override val pinsLocalGeneration = true
+
+    override suspend fun findAuthorizedLocalTool(ref: AgentAppTrustRef, name: String): AgentCallableTool? {
+        val app = gateway.currentApps().singleOrNull {
+            it.status == AppConnectionStatus.CONNECTED && it.identity.grantScopeKey == ref.grantScopeKey
+        } ?: return null
+        val tool = app.tools.singleOrNull { it.name == name } ?: return null
+        return if (gateway.effectiveGrantsFor(app.identity).containsAll(tool.requiredPermissions))
+            app.toCallable(tool) else null
+    }
+
+    override fun localCapabilityHints() = gateway.apps.value.mapNotNull { it.discoveryHint }
 
     override suspend fun prepareLocalApps(appIds: Set<String>?) {
         when {
@@ -71,19 +87,7 @@ class GatewayAgentToolExecutor(
             safeErrorMessage = "The authorized tool definition changed before dispatch."
         )
 
-        // 3. Re-verify live permissions right before crossing Binder (handles revocation after approval!)
-        val liveGrants = gateway.effectiveGrantsFor(liveApp.identity)
-        val missingPerms = toolDescriptor.requiredPermissions.filterNot { it in liveGrants }
-        if (missingPerms.isNotEmpty()) {
-            return AgentToolCallResult(
-                status = ToolExecutionStatus.DENIED_PERMISSION,
-                errorCode = AapErrorType.PERMISSION_DENIED.code,
-                errorType = AapErrorType.PERMISSION_DENIED.name,
-                safeErrorMessage = "Permission denied: missing ${missingPerms.joinToString()} for '${liveApp.appId}'."
-            )
-        }
-
-        // 4. Execute through authoritative Gateway callTool (propagating expectedAppInstanceGeneration end-to-end!)
+        // PhoneGateway checks grants before verification and again immediately before dispatch.
         val callRes = gateway.callTool(
             appId = liveApp.appId,
             toolName = toolDescriptor.name,

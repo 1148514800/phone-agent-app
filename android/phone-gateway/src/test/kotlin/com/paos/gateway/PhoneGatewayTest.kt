@@ -8,6 +8,10 @@ import com.paos.agent.core.SecureToolExecutionRequest
 import com.paos.agent.core.SecureToolExecutor
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.agent.core.TrustedCallerPrincipal
+import com.paos.protocol.TaskTrace
+import com.paos.protocol.TraceStage
+import com.paos.protocol.TraceResult
+import kotlinx.coroutines.withContext
 import com.paos.protocol.AapCodec
 import com.paos.protocol.AapDispatcher
 import com.paos.protocol.AapErrorType
@@ -993,5 +997,72 @@ class PhoneGatewayTest {
         assertFalse(result.isOutcomeUncertain)
         assertEquals(1, target.opens)
         assertEquals(0, target.calls)
+    }
+
+    @Test fun exactTemplateStillRequiresFreshListAndRejectsDriftOrMismatchedEnvelope() = runTest {
+        for (change in listOf("same", "whitespace", "staleId", "permission", "schema", "oversize", "instance")) {
+            var mutations = 0
+            val one = peer()
+            fun api(generation: String) = InMemoryAapTransport(sampleDispatcher("paos.future", generation) { mutations++ })
+            one.delegate = api("v1")
+            val gateway = TestCatalog(one).gateway
+            val app = gateway.ensureAllApps().single()
+            gateway.permissionStore.grant(app.identity, "notes.write")
+            val adapter = GatewayAgentToolExecutor(gateway)
+            val tool = adapter.listAuthorizedTools().single()
+            val transport = api(if (change == "instance") "v2" else "v1")
+            one.delegate = object : AapTransport {
+                override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                    val raw = transport.sendRaw(requestJson, caller, timeoutMs)
+                    if (!requestJson.contains("tools/list")) return raw
+                    return when (change) {
+                        "whitespace" -> " $raw"
+                        "staleId" -> raw.replaceFirst("list-", "lost-")
+                        "permission" -> raw.replace("notes.write", "notes.other")
+                        "schema" -> raw.replace("\"minLength\":1", "\"minLength\":2")
+                        "oversize" -> raw + " ".repeat(com.paos.protocol.AapConstants.MAX_PAYLOAD_BYTES)
+                        else -> raw
+                    }
+                }
+            }
+            val trace = TaskTrace()
+            val receipt = withContext(trace) {
+                adapter.executeTool(AgentToolCallRequest(
+                    tool.trustRef, tool.aapToolName, buildJsonObject { put("title", "aa"); put("content", "private") },
+                    idempotencyKey = "stable-001", expectedAppInstanceGeneration = tool.appInstanceGeneration,
+                    expectedToolDefinitionHash = tool.toolDefinitionHash()
+                ))
+            }
+            val ok = change == "same" || change == "whitespace"
+            assertEquals(change, ok, receipt.isSuccess)
+            assertEquals(change, if (ok) 1 else 0, mutations)
+            assertEquals(change, change == "same" || change == "instance",
+                trace.snapshot().any { it.stage == TraceStage.MANIFEST_HIT })
+            assertEquals(change, 1, trace.snapshot().count { it.stage == TraceStage.RPC_LIST })
+            assertTrue(trace.snapshot().none { "private" in it.toString() })
+            if (change == "instance") assertEquals("APP_INSTANCE_CHANGED", receipt.errorType)
+            gateway.shutdown()
+        }
+    }
+
+    @Test fun failedDiagnosticHistoryCannotTurnCommitIntoUnknownOrEraseDenial() = runTest {
+        val p = peer()
+        val history = object : CallHistoryStore by InMemoryCallHistoryStore() {
+            override fun record(entry: CallHistoryEntry) = error("disk unavailable")
+        }
+        val gateway = PhoneGateway(TestCatalog(p), InMemoryPermissionStore(), history)
+        val app = gateway.ensureAllApps().single()
+        val args = buildJsonObject { put("title", "abc"); put("content", "def") }
+        suspend fun write() = gateway.callTool(app.appId, "notes.create", args, idempotencyKey = "stable-001",
+            verifyToolDefinition = true).envelope
+        val trace = TaskTrace()
+        withContext(trace) {
+            assertEquals("PERMISSION_DENIED", write().error?.data?.errorType)
+            gateway.permissionStore.grant(app.identity, "notes.write")
+            assertTrue(write().isSuccess)
+        }
+        assertEquals(1, p.calls)
+        assertEquals(2, trace.snapshot().count { it.stage == TraceStage.HISTORY && it.result == TraceResult.ERROR })
+        gateway.shutdown()
     }
 }

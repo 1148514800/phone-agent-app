@@ -1,5 +1,9 @@
 package com.paos.agent.core
 
+import com.paos.protocol.TaskTrace
+import com.paos.protocol.TraceResult
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.agent.core.autonomous.AutonomousOperationContext
 import com.paos.agent.core.autonomous.AutonomousStepExecutionBinding
 import com.paos.agent.core.autonomous.BusinessActionKind
@@ -32,6 +36,8 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -109,7 +115,9 @@ data class ToolExecutionRecord(
     val usedOneTimeEgress: Boolean = false,
     /** Phase 3.10 Section 8: Local-only structured business fields (title/status/time/content excerpt) for content verification. */
     val verifiedBusinessFields: Map<String, String> = emptyMap(),
-    val businessOutcome: BusinessOutcome? = null
+    val businessOutcome: BusinessOutcome? = null,
+    /** Local receipt constraint for checkpoints only. Never placed in a model request. */
+    internal val verifiedGeneration: String? = null
 ) {
     fun displayOrigin(): String = "$deviceName / $appName / $aapToolName"
 }
@@ -248,7 +256,9 @@ data class AgentRunExecutionPolicy(
     val verificationGoal: String? = null,
     /** In-memory structured dependencies shared only by this execution's sequential steps. */
     internal val alarmEvidence: AlarmEvidence? = null,
+    internal val onUserWaitNs: ((Long) -> Unit)? = null,
     internal val discoveryPrepared: Boolean = false,
+    internal val discoveryExpanded: Boolean = false,
     internal val candidateAppIds: Set<String>? = null,
     /** The host may reconcile pre-existing autonomous authority, never a model grant. */
     val afterLocalDiscovery: (suspend () -> Unit)? = null
@@ -407,7 +417,7 @@ class AgentRuntime(
         priorMessages: List<ModelMessage>,
         modelProvider: ModelProvider,
         executionPolicy: AgentRunExecutionPolicy = AgentRunExecutionPolicy.INTERACTIVE_DEFAULT
-    ): AgentRunResult {
+    ): AgentRunResult = traceStage(TraceStage.RUN) {
         if (!runMutex.tryLock()) {
             return AgentRunResult(
                 runId = "busy-${UUID.randomUUID().toString().take(8)}",
@@ -452,7 +462,7 @@ class AgentRuntime(
         var modelTurns = 0
         var newlyBilledModelTurns = 0
         var toolCallsExecuted = 0
-        var activeElapsedMs = 0L
+        val deadline = ActiveDeadline(effectiveMaxRunDurationMs, executionPolicy.onUserWaitNs)
         var promptTokensSum = 0
         var completionTokensSum = 0
         var hasUsage = false
@@ -533,14 +543,14 @@ class AgentRuntime(
                 runId = runId, state = RunState.WAITING_APPROVAL, activeToolName = tool.aapToolName,
                 hasUncertainWrite = hasUncertainWrite, statusMessage = "Waiting for cloud data egress confirmation..."
             )
-            val decision = (foreground ?: cloudEgressPrompt).requestOneTimeEgress(
+            val decision = deadline.awaitingUser { traceStage(TraceStage.APPROVAL) { (foreground ?: cloudEgressPrompt).requestOneTimeEgress(
                 CloudEgressPromptRequest(
                     runId = runId, trustRef = tool.trustRef, aapToolName = tool.aapToolName,
                     providerName = modelProvider.providerName, endpointHost = modelProvider.endpointHost,
                     dataScope = scope, classification = classification, outputPreviewSummary = preview,
                     providerFingerprint = fingerprint
                 )
-            )
+            ) } }
             currentCoroutineContext().ensureActive()
             if (decision == CloudEgressPromptDecision.DENY || liveDenial() != null) return OutputEgressDecision(allowed = false)
             return if (decision == CloudEgressPromptDecision.ALLOW_ALWAYS && scope != CloudEgressDataScope.SENSITIVE_ONE_TIME_ONLY) {
@@ -572,8 +582,21 @@ class AgentRuntime(
                 statusMessage = "Discovering authorized tools..."
             )
 
-            val scoped = CapabilityDemand.prepare(secureExecutor.liveToolExecutor, executionPolicy, verificationGoal)
-            val discoveredTools = CapabilityDemand.authorized(secureExecutor.liveToolExecutor, scoped)
+            val (scoped, discoveredTools) = withTimeoutOrNull(deadline.remainingMs()) {
+                val policy = CapabilityDemand.prepare(secureExecutor.liveToolExecutor, executionPolicy, verificationGoal,
+                    pendingWrite = hasUncertainWrite)
+                policy to CapabilityDemand.authorized(secureExecutor.liveToolExecutor, policy)
+            } ?: run {
+                val reason = "Discovery exceeded the active task budget."
+                _status.value = AgentRunStatusSnapshot(runId, RunState.FAILED, hasUncertainWrite = hasUncertainWrite, statusMessage = reason)
+                if (emitOuterEvents) emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "DISCOVERY_TIMEOUT", hasUncertainWrite) }
+                return AgentRunResult(
+                    runId = runId, finalState = RunState.FAILED, assistantMessage = null,
+                    toolRecords = emptyList(), errorMessage = reason,
+                    hasUncertainWrite = hasUncertainWrite, pendingWriteRetry = pendingWriteRetry,
+                    activeElapsedMs = deadline.elapsedMs()
+                )
+            }
             if (executionPolicy.userClarifications.isEmpty() &&
                 AlarmEvidence.ambiguousReminder(verificationGoal) &&
                 discoveredTools.any { it.aapToolName == "alarm.create" } &&
@@ -716,7 +739,7 @@ class AgentRuntime(
                 partialAssistantText = if (keepPartial) partialTurnText.toString().ifBlank { null } else null,
                 hadSideEffects = hadSideEffects,
                 producedVisibleOutput = producedVisibleOutput,
-                activeElapsedMs = activeElapsedMs,
+                activeElapsedMs = deadline.elapsedMs(),
                 countedModelTurns = newlyBilledModelTurns,
                 userConfirmationsCount = userConfirmationsCount,
                 consumedVisionSources = consumedVisionSources.toList(),
@@ -729,6 +752,7 @@ class AgentRuntime(
             fun timedOut(): AgentRunResult {
                 val message = "Agent run timed out after ${effectiveMaxRunDurationMs}ms of active execution."
                 _status.value = AgentRunStatusSnapshot(runId, RunState.FAILED, hasUncertainWrite = hasUncertainWrite, statusMessage = message)
+                if (emitOuterEvents) emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "ACTIVE_TIMEOUT", hasUncertainWrite) }
                 return failure(message)
             }
 
@@ -756,7 +780,7 @@ class AgentRuntime(
                     return failure(errMsg)
                 }
 
-                val remainingRunMs = effectiveMaxRunDurationMs - activeElapsedMs
+                val remainingRunMs = deadline.remainingMs()
                 if (remainingRunMs <= 0L) {
                     return timedOut()
                 }
@@ -795,7 +819,6 @@ class AgentRuntime(
                 )
 
                 val modelTurnTimeout = limits.modelTimeoutMs.coerceAtMost(remainingRunMs)
-                val modelStartNs = System.nanoTime()
                 val turnGrants = runPersistentGrantsUsed.toSet()
                 val turnOnce = runOneTimeGrants.toSet()
                 val taskTools = taskEgressTools.toSet()
@@ -804,8 +827,12 @@ class AgentRuntime(
                         runCatching {
                             val appKeys = turnGrants + turnOnce
                             val identityValid = if (foreground == null || appKeys.isEmpty()) true else {
-                                val liveTools = runBlocking { secureExecutor.listAuthorizedTools() }
-                                appKeys.all { key -> covers(liveTools, key) }
+                                val liveTools = runBlocking {
+                                    withTimeoutOrNull(minOf(deadline.remainingMs(), modelTurnTimeout)) {
+                                        secureExecutor.listAuthorizedTools()
+                                    }
+                                }
+                                liveTools != null && appKeys.all { key -> covers(liveTools, key) }
                             }
                             when {
                                 !identityValid || !turnGrants.all(::persistentAllowed) -> "CLOUD_EGRESS_REVOKED"
@@ -831,10 +858,13 @@ class AgentRuntime(
                 } else {
                     newlyBilledModelTurns += 1
                     try {
-                        withTimeout(modelTurnTimeout) {
+                        traceStage(TraceStage.MODEL) { withTimeout(minOf(modelTurnTimeout, deadline.remainingMs())) {
                             val turnJob = currentCoroutineContext().job
                             val checkedRequest = if (cloudSendRecheck == null) modelRequest else modelRequest.copy(
-                                cloudSendRecheck = { if (turnJob.isActive) cloudSendRecheck() else "MODEL_TURN_ENDED" }
+                                cloudSendRecheck = {
+                                    val denial = if (turnJob.isActive) cloudSendRecheck() else "MODEL_TURN_ENDED"
+                                    if (turnJob.isActive && deadline.remainingMs() > 0) denial else "MODEL_TURN_ENDED"
+                                }
                             )
                             checkedRequest.cloudSendRecheck?.invoke()?.let {
                                 return@withTimeout ModelResult.Failure(ModelError(ModelErrorType.AUTHORIZATION_REVOKED, it))
@@ -855,7 +885,7 @@ class AgentRuntime(
                             } else {
                                 modelProvider.complete(checkedRequest)
                             }
-                        }
+                        } }
                     } catch (_: TimeoutCancellationException) {
                         runCatching { modelProvider.cancelActiveRequest() }
                         ModelResult.Failure(
@@ -865,8 +895,6 @@ class AgentRuntime(
                                 retryable = true
                             )
                         )
-                    } finally {
-                        activeElapsedMs += elapsedMs(modelStartNs)
                     }
                 }
 
@@ -1007,7 +1035,7 @@ class AgentRuntime(
                                     usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
                                     hadSideEffects = hadSideEffects,
                                     producedVisibleOutput = true,
-                                    activeElapsedMs = activeElapsedMs,
+                                    activeElapsedMs = deadline.elapsedMs(),
                                     countedModelTurns = newlyBilledModelTurns,
                                     userConfirmationsCount = userConfirmationsCount,
                                     pendingClarification = clarificationRef,
@@ -1089,7 +1117,7 @@ class AgentRuntime(
                                 usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
                                 hadSideEffects = hadSideEffects,
                                 producedVisibleOutput = producedVisibleOutput || baseAnswer.isNotBlank(),
-                                activeElapsedMs = activeElapsedMs,
+                                activeElapsedMs = deadline.elapsedMs(),
                                 countedModelTurns = newlyBilledModelTurns,
                                 userConfirmationsCount = userConfirmationsCount,
                                 consumedVisionSources = consumedVisionSources.toList(),
@@ -1196,7 +1224,7 @@ class AgentRuntime(
                                 return failure(errMsg)
                             }
 
-                            val remainingBeforeToolMs = effectiveMaxRunDurationMs - activeElapsedMs
+                            val remainingBeforeToolMs = deadline.remainingMs()
                             if (remainingBeforeToolMs <= 0L) {
                                 return timedOut()
                             }
@@ -1462,7 +1490,7 @@ class AgentRuntime(
                                         usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
                                         hadSideEffects = hadSideEffects,
                                         producedVisibleOutput = true,
-                                        activeElapsedMs = activeElapsedMs,
+                                        activeElapsedMs = deadline.elapsedMs(),
                                         countedModelTurns = newlyBilledModelTurns,
                                         userConfirmationsCount = userConfirmationsCount,
                                         pendingClarification = mismatchClar,
@@ -1501,7 +1529,7 @@ class AgentRuntime(
                                         usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
                                         hadSideEffects = hadSideEffects,
                                         producedVisibleOutput = true,
-                                        activeElapsedMs = activeElapsedMs,
+                                        activeElapsedMs = deadline.elapsedMs(),
                                         countedModelTurns = newlyBilledModelTurns,
                                         userConfirmationsCount = userConfirmationsCount,
                                         pendingClarification = clarificationPause,
@@ -1515,7 +1543,7 @@ class AgentRuntime(
                                 }
                             }
                             val effectiveToolTimeout = limits.toolTimeoutMs
-                                .coerceAtMost(effectiveMaxRunDurationMs - activeElapsedMs)
+                                .coerceAtMost(deadline.remainingMs())
                                 .coerceAtLeast(1L)
 
                             activeToolCallId = toolCall.id
@@ -1597,7 +1625,7 @@ class AgentRuntime(
                                 toolResult = AgentToolCallResult(ToolExecutionStatus.FAILED,
                                     safeErrorMessage = "Already saved. Do not repeat this operation."),
                                 blockedStatus = "DUPLICATE_WRITE_PREVENTED"
-                            ) else secureExecutor.execute(
+                            ) else withContext(deadline) { secureExecutor.execute(
                                 SecureToolExecutionRequest(
                                     caller = localCaller,
                                     runId = runId,
@@ -1612,7 +1640,7 @@ class AgentRuntime(
                                     // for that check. Never let a business call borrow the reserve.
                                     verificationBudgetMs = if (tool.trustRef.isLocalBinderTransport &&
                                         secureExecutor.liveToolExecutor.supportsTargetedDiscovery
-                                    ) (effectiveMaxRunDurationMs - activeElapsedMs - effectiveToolTimeout)
+                                    ) (deadline.remainingMs() - effectiveToolTimeout)
                                         .coerceIn(0L, com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS)
                                     else 0L,
                                     approvalTimeoutMs = limits.approvalTimeoutMs,
@@ -1671,12 +1699,19 @@ class AgentRuntime(
                                         )
                                     }
                                 )
-                            )
+                            ) }
                             activeToolCallId = null
                             activeToolAlias = null
-                            // Only active execution time counts against active run budget (approval pause excluded!)
-                            activeElapsedMs += outcome.executionDurationMs
 
+                            TaskTrace.current()?.record(TraceStage.OUTCOME, 0, when {
+                                outcome.outcomeUncertain -> TraceResult.UNKNOWN
+                                outcome.toolResult.errorType == "EXECUTION_TIMEOUT" -> TraceResult.TIMEOUT
+                                outcome.toolResult.status == ToolExecutionStatus.DENIED_UNAVAILABLE -> TraceResult.UNAVAILABLE
+                                outcome.blockedStatus != null || !outcome.toolResult.isSuccess -> TraceResult.REJECTED
+                                outcome.toolResult.remoteEgressDenied -> TraceResult.WITHHELD
+                                outcome.toolResult.status == ToolExecutionStatus.REPLAYED -> TraceResult.REPLAYED
+                                else -> TraceResult.OK
+                            })
                             if (outcome.outcomeUncertain || secureExecutor.hasUnresolvedWrite()) {
                                 hasUncertainWrite = true
                             }
@@ -1740,11 +1775,17 @@ class AgentRuntime(
                             }
 
                             val execResult = outcome.toolResult
+                            val verifiedGeneration = tool.appInstanceGeneration?.takeIf {
+                                execResult.isSuccess && it.isNotBlank() && tool.trustRef.isLocalBinderTransport &&
+                                    secureExecutor.liveToolExecutor.pinsLocalGeneration
+                            }
 
                             val receiptMeta = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(execResult.output)
                             val businessOutcome = if (isWriteOp && execResult.isSuccess) {
                                 BusinessOutcomes.assess(tool.trustRef.appId, tool.aapToolName, parsedArgs, execResult.output)
                             } else null
+                            if (businessOutcome?.verified == false)
+                                TaskTrace.current()?.record(TraceStage.EXTERNAL, 0, TraceResult.UNVERIFIED)
                             // Record confirmed local write BEFORE Cloud Egress prompt so cancelling during egress
                             // never loses an already-committed write fact!
                             if (isWriteOp && execResult.isSuccess) {
@@ -1765,6 +1806,7 @@ class AgentRuntime(
                                     deviceName = tool.trustRef.deviceName,
                                     targetGrantScopeKey = tool.trustRef.grantScopeKey,
                                     logicalOperationId = logicalOpId,
+                                    verifiedGeneration = verifiedGeneration,
                                     businessObjectId = receiptMeta.businessObjectId,
                                     businessRevision = receiptMeta.businessRevision,
                                     businessOutcome = businessOutcome,
@@ -1943,6 +1985,7 @@ class AgentRuntime(
                                     deviceName = tool.trustRef.deviceName,
                                     targetGrantScopeKey = tool.trustRef.grantScopeKey,
                                     logicalOperationId = logicalOpId,
+                                    verifiedGeneration = verifiedGeneration,
                                     businessObjectId = receiptMeta.businessObjectId,
                                     businessRevision = receiptMeta.businessRevision,
                                     businessOutcome = businessOutcome,
@@ -2009,7 +2052,7 @@ class AgentRuntime(
                                         usedOneTimeEgress = runUsedOneTimeEgress,
                                         memoryProvenanceUsed = executionPolicy.memoryProvenanceTokens + priorMemoryTokens,
                                         usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
-                                        activeElapsedMs = activeElapsedMs,
+                                        activeElapsedMs = deadline.elapsedMs(),
                                         countedModelTurns = newlyBilledModelTurns,
                                         userConfirmationsCount = userConfirmationsCount,
                                         hasUncertainWrite = hasUncertainWrite,
@@ -2106,7 +2149,7 @@ class AgentRuntime(
                                     usedOneTimeMemory = executionPolicy.usedOneTimeMemoryGrant,
                                     hadSideEffects = hadSideEffects,
                                     producedVisibleOutput = producedVisibleOutput,
-                                    activeElapsedMs = activeElapsedMs,
+                                    activeElapsedMs = deadline.elapsedMs(),
                                     countedModelTurns = newlyBilledModelTurns,
                                     escalatedMidRunReason = escalationReason,
                                     userConfirmationsCount = userConfirmationsCount
@@ -2195,7 +2238,7 @@ class AgentRuntime(
                 partialAssistantText = localAnswer ?: partialTurnText.toString().ifBlank { null },
                 hadSideEffects = hadSideEffects || uncertain || committedBeforeCancel != null,
                 producedVisibleOutput = producedVisibleOutput,
-                activeElapsedMs = activeElapsedMs,
+                activeElapsedMs = deadline.elapsedMs(),
                 countedModelTurns = newlyBilledModelTurns
             )
         } finally {
@@ -2343,7 +2386,6 @@ class AgentRuntime(
         return textLen + callsLen + 24
     }
 
-    private fun elapsedMs(startNs: Long): Long = (System.nanoTime() - startNs) / 1_000_000L
 
     /**
      * Phase 3.10 Section 8: Captures strictly local-only structured business fields from tool inputs
@@ -2789,24 +2831,32 @@ class AgentRuntime(
             ) {
                 return "Visual analysis source lacks required task/version metadata (VISION_SOURCE_METADATA_MISSING); write blocked fail-closed."
             }
-            val liveTools = runCatching { secureExecutor.liveToolExecutor.listAuthorizedTools() }.getOrElse {
+            val liveTools = try {
+                withTimeoutOrNull(minOf(ActiveDeadline.remaining(), 5_000L)) {
+                    secureExecutor.liveToolExecutor.listAuthorizedTools()
+                }.orEmpty()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
                 return "Unable to query authorized tools to verify visual source '${src.sourceId}' (VISION_SOURCE_UNVERIFIABLE); write blocked fail-closed."
             }
             val resultToolDesc = liveTools.firstOrNull {
                 it.trustRef.grantScopeKey == src.targetGrantScopeKey && it.aapToolName == src.resultTool
             } ?: return "Visual source permission '${src.resultTool}' was revoked before dispatch (VISION_SOURCE_REVOKED); write was NOT executed."
 
-            val liveCheck = runCatching {
-                secureExecutor.liveToolExecutor.executeTool(
-                    AgentToolCallRequest(
-                        trustRef = resultToolDesc.trustRef,
-                        aapToolName = resultToolDesc.aapToolName,
-                        arguments = buildJsonObject { put("taskId", src.handoffTaskId) },
-                        idempotencyKey = null,
-                        timeoutMs = 5_000L
+            val liveCheck = try {
+                if (resultToolDesc.sideEffect != SideEffect.READ_ONLY) return "Visual source is not read-only."
+                traceStage(TraceStage.SOURCE) {
+                    secureExecutor.liveToolExecutor.invokeBound(
+                        resultToolDesc, buildJsonObject { put("taskId", src.handoffTaskId) },
+                        null, resultToolDesc.appInstanceGeneration, 5_000L
                     )
-                )
-            }.getOrNull() ?: return "Unable to verify live visual source '${src.sourceId}' before dispatch (VISION_SOURCE_UNAVAILABLE); write blocked fail-closed."
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                null
+            } ?: return "Unable to verify live visual source '${src.sourceId}' before dispatch (VISION_SOURCE_UNAVAILABLE); write blocked fail-closed."
 
             if (!liveCheck.isSuccess || liveCheck.output == null) {
                 return "Live visual source verification failed (${liveCheck.errorType ?: liveCheck.status}); write blocked fail-closed."

@@ -1,5 +1,7 @@
 package com.paos.agent.core
 
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.protocol.CanonicalJson
 import com.paos.protocol.AapConstants
 import com.paos.protocol.DataClassification
@@ -52,7 +54,7 @@ data class AgentCallableTool(
      * data classification, idempotency, input/output schemas) used for live drift checks and
      * proactive task authorization pinning.
      */
-    fun toolDefinitionHash(): String {
+    fun toolDefinitionHash(): String = traceStage(TraceStage.DEFINITION_HASH) {
         val canonicalObj = buildJsonObject {
             put("aapToolName", aapToolName)
             put("sideEffect", sideEffect.name)
@@ -150,8 +152,14 @@ interface AgentToolExecutor {
     /** Opt in only when this executor supports run-scoped, lazy local discovery. */
     val supportsTargetedDiscovery: Boolean get() = false
 
+    /** Local discovery hints only. Never a callable manifest, an app grant, or a remote query. */
+    fun localCapabilityHints(): List<LocalCapabilityHint> = emptyList()
+
     /** Returns ONLY currently connected, conflict-free, and user-authorized tools. */
     suspend fun listAuthorizedTools(): List<AgentCallableTool>
+
+    /** Only true for local transports that enforce the requested generation inside tools/call. */
+    val pinsLocalGeneration: Boolean get() = false
 
     /** Executes a single structured tool request after re-checking identity and permissions. */
     suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult
@@ -179,5 +187,11 @@ interface AgentToolExecutor {
  * Return the live authorized local list, applying the same checks as full discovery.
  */
 interface LocalBinderToolSource {
+    /** Point lookup preserves the same live grant and unique identity checks as enumeration. */
+    suspend fun findAuthorizedLocalTool(ref: AgentAppTrustRef, name: String): AgentCallableTool? {
+        val tools = listAuthorizedLocalBinderTools()
+        return tools.singleOrNull { it.trustRef.grantScopeKey == ref.grantScopeKey && it.aapToolName == name }
+    }
+
     suspend fun listAuthorizedLocalBinderTools(): List<AgentCallableTool>
 }

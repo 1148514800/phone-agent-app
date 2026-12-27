@@ -72,7 +72,8 @@ class ExecutionBudgetTracker(
     initialModelCalls: Int = 0,
     initialToolCalls: Int = 0,
     initialReplans: Int = 0,
-    initialActiveElapsedMs: Long = 0L
+    initialActiveElapsedMs: Long = 0L,
+    trackWallTime: Boolean = false
 ) {
     var modelCallsUsed: Int = initialModelCalls
         private set
@@ -80,8 +81,15 @@ class ExecutionBudgetTracker(
         private set
     var replansUsed: Int = initialReplans
         private set
-    var activeElapsedMs: Long = initialActiveElapsedMs
-        private set
+    // Account for discovery, serialization, ledger and verification gaps without
+    // adding model/tool durations twice. Replay-only trackers retain explicit billing.
+    private val origin = if (trackWallTime) System.nanoTime() else null
+    private val carriedMs = initialActiveElapsedMs
+    private var excludedNs = 0L
+    private var billedMs = initialActiveElapsedMs
+    val activeElapsedMs: Long get() = origin?.let {
+        maxOf(billedMs, carriedMs + (System.nanoTime() - it - excludedNs) / 1_000_000L)
+    } ?: billedMs
     var planningDurationMs: Long = 0L
         private set
     var promptTokensUsed: Int = 0
@@ -107,6 +115,7 @@ class ExecutionBudgetTracker(
         val prefetched = if (policy.initialPrefetchedModelResult == null) 0 else 1
         val turns = remainingModelCalls().coerceAtMost(Int.MAX_VALUE - prefetched) + prefetched
         return policy.copy(
+            onUserWaitNs = { excludedNs += it },
             maxModelTurnsOverride = minOf(turns, policy.maxModelTurnsOverride ?: Int.MAX_VALUE, if (step) 6 else Int.MAX_VALUE),
             maxToolCallsOverride = minOf(remainingToolCalls(), policy.maxToolCallsOverride ?: Int.MAX_VALUE, if (step) 10 else Int.MAX_VALUE),
             maxRunActiveDurationMsOverride = minOf(remainingActiveDurationMs(), policy.maxRunActiveDurationMsOverride ?: Long.MAX_VALUE)
@@ -137,7 +146,7 @@ class ExecutionBudgetTracker(
     }
 
     fun recordActiveDurationMs(durationMs: Long) {
-        if (durationMs > 0L) activeElapsedMs += durationMs
+        if (durationMs > 0L) billedMs += durationMs
     }
 
     fun recordPlanningDurationMs(durationMs: Long) {

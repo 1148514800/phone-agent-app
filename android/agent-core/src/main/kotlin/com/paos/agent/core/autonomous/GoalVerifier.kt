@@ -1,5 +1,7 @@
 package com.paos.agent.core.autonomous
 
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.agent.core.AgentRunResult
 import com.paos.agent.core.AlarmEvidence
 import com.paos.agent.core.ChatRole
@@ -31,7 +33,7 @@ object GoalRequirementExtractor {
         userGoal: String,
         initialPlan: TaskPlan? = null,
         catalog: CapabilityCatalog? = null
-    ): List<GoalRequirement> {
+    ): List<GoalRequirement> = traceStage(TraceStage.REQUIREMENTS) {
         val text = userGoal.trim()
         // A prohibition ("do not create an alarm") cannot be an immutable write requirement.
         if (text.isEmpty() || AlarmEvidence.adviceOnly(text)) return emptyList()
@@ -144,10 +146,12 @@ object GoalRequirementExtractor {
         userGoal: String,
         catalog: CapabilityCatalog? = null,
         planIntent: PlanIntentSummary? = null
-    ): Map<String, Int> {
-        val reqs = extract(userGoal, catalog = catalog).filter { it.immutableFromUserGoal }
+    ): Map<String, Int> = quotasFor(extract(userGoal, catalog = catalog), planIntent)
+
+    internal fun quotasFor(reqs: List<GoalRequirement>, planIntent: PlanIntentSummary? = null): Map<String, Int> {
         val quotas = linkedMapOf<String, Int>()
         for (req in reqs) {
+            if (!req.immutableFromUserGoal) continue
             if (req.expectedSideEffect != SideEffect.WRITE && req.expectedSideEffect != SideEffect.DESTRUCTIVE) continue
             val action = (req.expectedActionKind ?: BusinessActionKind.CREATE).name
             val key = if (!req.expectedAppIdHint.isNullOrBlank()) {
@@ -493,7 +497,7 @@ class GoalVerifier(
         isEgressGrantAllowed: (String) -> Boolean = { true },
         allowOneTimeArtifacts: Boolean = true,
         isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null
-    ): GoalVerificationReport {
+    ): GoalVerificationReport = traceStage(TraceStage.GOAL) {
         val canonicalAll = buildCanonicalEvidencePool(evidenceRefs, operationLedgerRecords)
         val verifiedToolEvidence = evidenceRefs.filter { isVerifiedSuccess(it) }
         val canonicalCommittedWrites = canonicalAll.filter { it.writeCommitted }
@@ -792,7 +796,14 @@ class GoalVerifier(
         evidence: List<TaskEvidenceRef>,
         hasAuthorizedWriteTools: Boolean,
         catalog: CapabilityCatalog? = null
-    ): GoalVerificationReport {
+    ): GoalVerificationReport = verifyParsedGoal(
+        userGoal, result, evidence, hasAuthorizedWriteTools, GoalRequirementExtractor.extract(userGoal, catalog = catalog)
+    )
+
+    internal fun verifyParsedGoal(
+        userGoal: String, result: AgentRunResult, evidence: List<TaskEvidenceRef>,
+        hasAuthorizedWriteTools: Boolean, userReqs: List<GoalRequirement>
+    ): GoalVerificationReport = traceStage(TraceStage.GOAL) {
         val verified = evidence.filter { isVerifiedSuccess(it) }
         val canonicalAll = buildCanonicalEvidencePool(evidence, emptyList())
         val committedWrites = canonicalAll.filter { it.writeCommitted }
@@ -849,7 +860,6 @@ class GoalVerifier(
         }
 
         // Phase 3.9.2 P1-04 #10/#11: ALWAYS check external business requirements, even if `!hasAuthorizedWriteTools`!
-        val userReqs = GoalRequirementExtractor.extract(userGoal, catalog = catalog)
         if (userReqs.isNotEmpty()) {
             val requiresAnyWrite = userReqs.any {
                 it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE
@@ -1286,9 +1296,9 @@ class GoalVerifier(
             withTimeout(timeout) {
                 if (livePolicyRecheck?.invoke() != null) return@withTimeout null
                 if (modelProvider.streamingEnabled) {
-                    modelProvider.completeStream(req) { _ -> }
+                    traceStage(TraceStage.MODEL) { modelProvider.completeStream(req) { _ -> } }
                 } else {
-                    modelProvider.complete(req)
+                    traceStage(TraceStage.MODEL) { modelProvider.complete(req) }
                 }
             }
         } catch (ce: CancellationException) {

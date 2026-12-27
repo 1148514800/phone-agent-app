@@ -68,7 +68,8 @@ class InMemoryAapTransport(
 
 data class VerifiedClientResponse(
     val envelope: AapResponseEnvelope,
-    val rawResponseJson: String
+    val rawResponseJson: String,
+    internal val matchedTemplate: Boolean = false
 )
 
 /**
@@ -78,11 +79,39 @@ data class VerifiedClientResponse(
  * Never crashes callers with uncaught parsing exceptions.
  */
 class AapClient(private val transport: AapTransport) {
+    /**
+     * A comparison template, never a cached answer. Built only after full list validation.
+     * Compare all characters, including a fresh UUID in the one known top-level id slot.
+     * Any different encoding, fields, error or size fallback takes the strict decoder.
+     */
+    class ListTemplate internal constructor(
+        private val accepted: ToolsListResult,
+        private val envelope: AapResponseEnvelope
+    ) {
+        private val canonical by lazy { AapCodec.encodeResponse(envelope) }
+
+        internal fun match(raw: String, id: JsonPrimitive): AapResponseEnvelope? {
+            val prefix = """{"jsonrpc":"2.0","id":""""
+            val tail = prefix.length + id.content.length
+            val expected = canonical
+            if (raw.length != expected.length || !expected.startsWith(prefix) ||
+                !expected.startsWith("""","result":{""", tail) || !raw.startsWith(prefix) ||
+                !raw.startsWith(id.content, prefix.length) ||
+                !raw.regionMatches(tail, expected, tail, expected.length - tail)) return null
+            TaskTrace.current()?.record(TraceStage.MANIFEST_HIT, 0)
+            return envelope.copy(id = id)
+        }
+
+        internal fun applies(appId: String?, version: String, tools: List<ToolDescriptor>?) =
+            accepted.appId == appId && accepted.protocolVersion == version && accepted.tools == tools
+    }
+
 
     suspend fun describe(
         caller: CallerContext,
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
-        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
+        onVerified: ((AppDescribeResult) -> Unit)? = null
     ): AapResponseEnvelope {
         val reqId = "desc-${UUID.randomUUID()}"
         val req = AapCodec.buildRequestJson(
@@ -90,7 +119,7 @@ class AapClient(private val transport: AapTransport) {
             method = AapConstants.METHOD_APP_DESCRIBE,
             params = buildJsonObject { put("protocolVersion", protocolVersion) }
         )
-        val env = sendAndValidateEnvelope(req, JsonPrimitive(reqId), caller, timeoutMs).envelope
+        val env = sendAndValidateEnvelope(req, JsonPrimitive(reqId), caller, timeoutMs, TraceStage.RPC_DESCRIBE).envelope
         if (env.isError) return env
 
         val decoded = runCatching { decodeDescribe(env) }.getOrElse {
@@ -105,6 +134,7 @@ class AapClient(private val transport: AapTransport) {
         if (decoded.appId.isBlank() || decoded.appName.isBlank() || decoded.appVersion.isBlank()) {
             return protocolViolation(JsonPrimitive(reqId), "app/describe returned blank identity metadata")
         }
+        onVerified?.invoke(decoded)
         return env
     }
 
@@ -112,9 +142,10 @@ class AapClient(private val transport: AapTransport) {
         caller: CallerContext,
         expectedAppId: String? = null,
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
-        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
+        onVerified: ((ListTemplate) -> Unit)? = null
     ): AapResponseEnvelope {
-        return fetchTools(caller, expectedAppId, protocolVersion, timeoutMs, null)
+        return fetchTools(caller, expectedAppId, protocolVersion, timeoutMs, null, onVerified = onVerified)
     }
 
     /** Revalidate the entire previously accepted list on the same route. Only return a
@@ -123,16 +154,19 @@ class AapClient(private val transport: AapTransport) {
         caller: CallerContext,
         expectedAppId: String,
         acceptedTools: List<ToolDescriptor>,
-        timeoutMs: Long
+        timeoutMs: Long,
+        template: ListTemplate? = null
     ): AapResponseEnvelope =
-        fetchTools(caller, expectedAppId, AapConstants.PROTOCOL_VERSION, timeoutMs, acceptedTools)
+        fetchTools(caller, expectedAppId, AapConstants.PROTOCOL_VERSION, timeoutMs, acceptedTools, template)
 
     private suspend fun fetchTools(
         caller: CallerContext,
         expectedAppId: String?,
         protocolVersion: String,
         timeoutMs: Long,
-        acceptedTools: List<ToolDescriptor>?
+        acceptedTools: List<ToolDescriptor>?,
+        template: ListTemplate? = null,
+        onVerified: ((ListTemplate) -> Unit)? = null
     ): AapResponseEnvelope {
         val reqId = "list-${UUID.randomUUID()}"
         val req = AapCodec.buildRequestJson(
@@ -140,7 +174,10 @@ class AapClient(private val transport: AapTransport) {
             method = AapConstants.METHOD_TOOLS_LIST,
             params = buildJsonObject { put("protocolVersion", protocolVersion) }
         )
-        val env = sendAndValidateEnvelope(req, JsonPrimitive(reqId), caller, timeoutMs).envelope
+        val comparison = template?.takeIf { it.applies(expectedAppId, protocolVersion, acceptedTools) }
+        val verified = sendAndValidateEnvelope(req, JsonPrimitive(reqId), caller, timeoutMs, TraceStage.RPC_LIST, comparison)
+        val env = verified.envelope
+        if (verified.matchedTemplate) return env
         if (env.isError) return env
 
         val decoded = runCatching { decodeToolsList(env) }.getOrElse {
@@ -187,6 +224,7 @@ class AapClient(private val transport: AapTransport) {
                 )
             }
         }
+        onVerified?.invoke(ListTemplate(decoded, env))
         return env
     }
 
@@ -235,7 +273,7 @@ class AapClient(private val transport: AapTransport) {
             params = params
         )
         val expectedId = JsonPrimitive(reqId)
-        val verified = sendAndValidateEnvelope(req, expectedId, caller, timeoutMs)
+        val verified = sendAndValidateEnvelope(req, expectedId, caller, timeoutMs, TraceStage.RPC_CALL)
         val env = verified.envelope
         if (env.isError) return verified
 
@@ -281,10 +319,27 @@ class AapClient(private val transport: AapTransport) {
         requestJson: String,
         expectedId: JsonPrimitive,
         caller: CallerContext,
-        timeoutMs: Long
+        timeoutMs: Long,
+        stage: TraceStage,
+        comparison: ListTemplate? = null
     ): VerifiedClientResponse {
         val raw = try {
-            transport.sendRaw(requestJson, caller, timeoutMs)
+            val trace = TaskTrace.current()
+            if (trace == null) transport.sendRaw(requestJson, caller, timeoutMs)
+            else {
+                val start = System.nanoTime()
+                var response: String? = null
+                var result = TraceResult.ERROR
+                try {
+                    transport.sendRaw(requestJson, caller, timeoutMs).also { response = it; result = TraceResult.OK }
+                } catch (e: CancellationException) {
+                    result = if (e is TimeoutCancellationException) TraceResult.TIMEOUT else TraceResult.CANCELLED
+                    throw e
+                } finally {
+                    trace.record(stage, System.nanoTime() - start, result,
+                        requestJson.toByteArray().size, response?.toByteArray()?.size ?: 0)
+                }
+            }
         } catch (e: CancellationException) {
             // Never swallow caller coroutine cancellation!
             throw e
@@ -300,7 +355,8 @@ class AapClient(private val transport: AapTransport) {
             )
             return VerifiedClientResponse(err, AapCodec.encodeResponse(err))
         }
-        val env = AapCodec.parseResponseSafe(raw, expectedId = expectedId)
+        comparison?.match(raw, expectedId)?.let { return VerifiedClientResponse(it, raw, matchedTemplate = true) }
+        val env = traceStage(TraceStage.DECODE) { AapCodec.parseResponseSafe(raw, expectedId = expectedId) }
         val effectiveRaw = if (env.isError && raw != AapCodec.encodeResponse(env)) {
             // If parseResponseSafe synthesized an error for a malformed raw response, encode the clean error
             if (runCatching { AapCodec.parseResponse(raw, expectedId) }.isFailure) {

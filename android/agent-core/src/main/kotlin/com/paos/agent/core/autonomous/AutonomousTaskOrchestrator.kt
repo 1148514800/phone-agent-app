@@ -1,5 +1,7 @@
 package com.paos.agent.core.autonomous
 
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.agent.core.AgentRunEvent
 import com.paos.agent.core.AgentRunExecutionPolicy
 import com.paos.agent.core.AgentRunResult
@@ -20,6 +22,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -69,20 +72,22 @@ class AutonomousTaskOrchestrator(
         isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null,
         recentBusinessObjects: List<BusinessObjectReference> = emptyList(),
         onAfterLedgerConfirmedBeforeJournalClear: (suspend (AutonomousOperationRecord) -> Unit)? = null
-    ): AutonomousExecutionResult {
+    ): AutonomousExecutionResult = traceStage(TraceStage.TASK) {
         val taskId = "task-${UUID.randomUUID().toString().take(10)}"
         val logicalRunId = executionPolicy.runIdOverride?.takeIf { it.isNotBlank() }
             ?: "auto-${UUID.randomUUID().toString().take(10)}"
-        val budget = ExecutionBudgetTracker(budgetConfig)
+        val budget = ExecutionBudgetTracker(budgetConfig, trackWallTime = true)
         val opSeqCounter = AtomicInteger(0)
 
-        val scopedPolicy = CapabilityDemand.prepare(runtime.secureExecutor.liveToolExecutor, executionPolicy,
-            userGoal, recentBusinessObjects.mapTo(linkedSetOf()) { it.appId })
-        val initialCatalog = discoverLiveCatalog(scopedPolicy, modelProvider)
+        val scopedPolicy = withTimeoutOrNull(budget.remainingActiveDurationMs()) {
+            CapabilityDemand.prepare(runtime.secureExecutor.liveToolExecutor, executionPolicy,
+                userGoal, recentBusinessObjects.mapTo(linkedSetOf()) { it.appId }, pendingWrite = runtime.hasUnresolvedWrite())
+        } ?: executionPolicy.copy(discoveryPrepared = true, candidateAppIds = emptySet(), maxRunActiveDurationMsOverride = 0)
+        val initialCatalog = discoverLiveCatalog(scopedPolicy, modelProvider, budget)
         val routeDecision = if (forcePath == TaskExecutionPath.FAST || forcePath == TaskExecutionPath.SLOW) {
             TaskRouteDecision(forcePath, "FORCED_${forcePath.name}")
         } else {
-            router.routeInitial(userGoal, initialCatalog, modelProvider.capabilities)
+            traceStage(TraceStage.ROUTE) { router.routeInitial(userGoal, initialCatalog, modelProvider.capabilities) }
         }
 
         runtime.publishEvent { ts, seq -> AgentRunEvent.RunStarted(logicalRunId, ts, seq) }
@@ -98,18 +103,19 @@ class AutonomousTaskOrchestrator(
         }
 
         // === FAST PATH (zero extra LLM planning overhead, with safe mid-run P2-01 escalation!) ===
-        val operationQuotas = GoalRequirementExtractor.buildOperationQuotas(userGoal, initialCatalog)
-        val requestedWriteQuota = if (operationQuotas.isEmpty()) 1 else (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
-        val isCloudProvider = modelProvider.capabilities.kind == ModelProviderKind.CLOUD
-        val fastEgressChecker: (String) -> Boolean = isEgressGrantAllowed ?: { true }
-        val recentObjectsDirective = StepArtifactManager.formatUntrustedRecentObjectsContext(
-            references = recentBusinessObjects.filter { scopedPolicy.candidateAppIds?.contains(it.appId) != false },
-            isCloudModel = isCloudProvider,
-            isEgressGrantAllowed = fastEgressChecker,
-            allowOneTimeEgress = true,
-            isOneTimeEgressStillValid = isOneTimeEgressStillValid
-        )
         if (routeDecision.path == TaskExecutionPath.FAST) {
+            val requirements = GoalRequirementExtractor.extract(userGoal, catalog = initialCatalog)
+            val operationQuotas = GoalRequirementExtractor.quotasFor(requirements)
+            val requestedWriteQuota = if (operationQuotas.isEmpty()) 1 else (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
+            val isCloudProvider = modelProvider.capabilities.kind == ModelProviderKind.CLOUD
+            val fastEgressChecker: (String) -> Boolean = isEgressGrantAllowed ?: { true }
+            val recentObjectsDirective = StepArtifactManager.formatUntrustedRecentObjectsContext(
+                references = recentBusinessObjects.filter { scopedPolicy.candidateAppIds?.contains(it.appId) != false },
+                isCloudModel = isCloudProvider,
+                isEgressGrantAllowed = fastEgressChecker,
+                allowOneTimeEgress = true,
+                isOneTimeEgressStillValid = isOneTimeEgressStillValid
+            )
             val fastAttemptStartSeq = opSeqCounter.get() + 1
             val midRunProbe: ((List<ToolExecutionRecord>, Int) -> String?)? =
                 if (forcePath == TaskExecutionPath.FAST) {
@@ -153,8 +159,8 @@ class AutonomousTaskOrchestrator(
             if (fastResult.finalState == RunState.WAITING_HANDOFF && fastResult.pendingHandoff != null) {
                 val handoff = fastResult.pendingHandoff.copy(stepId = "step-1")
                 val observedGens = mutableMapOf<String, String>()
-                val liveCatalogForHandoff = discoverLiveCatalog(scopedPolicy, modelProvider)
-                val handoffEvidence = collectEvidence("step-1", fastResult.toolRecords, liveCatalogForHandoff, observedGens)
+                val liveCatalogForHandoff = discoverLiveCatalog(scopedPolicy, modelProvider, budget)
+                val handoffEvidence = collectEvidence("step-1", fastResult.toolRecords, liveCatalogForHandoff, observedGens, budget)
                 val handoffArtifacts = StepArtifactManager.buildArtifactsForStep(
                     stepId = "step-1",
                     toolRecords = fastResult.toolRecords,
@@ -262,8 +268,8 @@ class AutonomousTaskOrchestrator(
             if (fastResult.pendingClarification != null) {
                 val clarification = fastResult.pendingClarification.copy(taskId = taskId, stepId = "step-1")
                 val observedGens = mutableMapOf<String, String>()
-                val liveCatalogForClar = discoverLiveCatalog(scopedPolicy, modelProvider)
-                val clarEvidence = collectEvidence("step-1", fastResult.toolRecords, liveCatalogForClar, observedGens)
+                val liveCatalogForClar = discoverLiveCatalog(scopedPolicy, modelProvider, budget)
+                val clarEvidence = collectEvidence("step-1", fastResult.toolRecords, liveCatalogForClar, observedGens, budget)
                 val clarArtifacts = StepArtifactManager.buildArtifactsForStep(
                     stepId = "step-1",
                     toolRecords = fastResult.toolRecords,
@@ -363,7 +369,7 @@ class AutonomousTaskOrchestrator(
                 fastResult.finalState == RunState.COMPLETED ->
                     FastToSlowEscalationDecision(false, "FAST_PATH_COMPLETED")
                 else -> {
-                    val liveCatalogAfterFast = discoverLiveCatalog(scopedPolicy, modelProvider)
+                    val liveCatalogAfterFast = discoverLiveCatalog(scopedPolicy, modelProvider, budget)
                     router.evaluateMidRunEscalation(userGoal, fastResult, liveCatalogAfterFast, modelProvider.capabilities)
                 }
             }
@@ -384,8 +390,8 @@ class AutonomousTaskOrchestrator(
                     )
                 }
                 val observedGens = mutableMapOf<String, String>()
-                val liveCatalogForFast = discoverLiveCatalog(scopedPolicy, modelProvider)
-                val preservedEvidence = collectEvidence("fast-prior", fastResult.toolRecords, liveCatalogForFast, observedGens)
+                val liveCatalogForFast = discoverLiveCatalog(scopedPolicy, modelProvider, budget)
+                val preservedEvidence = collectEvidence("fast-prior", fastResult.toolRecords, liveCatalogForFast, observedGens, budget)
                 val fastArtifacts = StepArtifactManager.buildArtifactsForStep(
                     stepId = "fast-prior",
                     toolRecords = fastResult.toolRecords,
@@ -447,12 +453,12 @@ class AutonomousTaskOrchestrator(
             val hasWriteTools = initialCatalog.allTools.any {
                 it.sideEffect == SideEffect.WRITE || it.sideEffect == SideEffect.DESTRUCTIVE
             }
-            val verification = goalVerifier.verifyFastPath(
+            val verification = goalVerifier.verifyParsedGoal(
                 userGoal = userGoal,
                 result = fastResult,
                 evidence = evidence,
                 hasAuthorizedWriteTools = hasWriteTools,
-                catalog = initialCatalog
+                userReqs = requirements
             ).let { BusinessOutcomes.explainIncomplete(userGoal, evidence, it) }
                 .let { BusinessOutcomes.requireAssociations(userGoal, fastSources, it) }
             val honestFastResult = verifiedReply(userGoal, fastResult, verification)
@@ -536,7 +542,7 @@ class AutonomousTaskOrchestrator(
             budgetConfig
         }
         val budget = ExecutionBudgetTracker(
-            config = effectiveBudgetConfig,
+            config = effectiveBudgetConfig, trackWallTime = true,
             initialModelCalls = checkpoint.budgetUsage.modelCallsUsed.coerceAtMost(effectiveBudgetConfig.maxModelCalls),
             initialToolCalls = checkpoint.budgetUsage.toolCallsUsed.coerceAtMost(effectiveBudgetConfig.maxToolCalls),
             initialReplans = checkpoint.budgetUsage.replansUsed.coerceAtMost(effectiveBudgetConfig.maxReplans),
@@ -551,9 +557,11 @@ class AutonomousTaskOrchestrator(
         runtime.publishEvent { ts, seq -> AgentRunEvent.RunStarted(logicalRunId, ts, seq) }
 
         // A restored plan may reference more apps than its original natural-language request.
-        val restoredPolicy = CapabilityDemand.prepare(runtime.secureExecutor.liveToolExecutor, executionPolicy,
-            checkpoint.userGoal, recovery = true)
-        val liveCatalog = discoverLiveCatalog(restoredPolicy, modelProvider)
+        val restoredPolicy = withTimeoutOrNull(budget.remainingActiveDurationMs()) {
+            CapabilityDemand.prepare(runtime.secureExecutor.liveToolExecutor, executionPolicy,
+                checkpoint.userGoal, recovery = true)
+        } ?: executionPolicy.copy(discoveryPrepared = true, candidateAppIds = emptySet(), maxRunActiveDurationMsOverride = 0)
+        val liveCatalog = discoverLiveCatalog(restoredPolicy, modelProvider, budget)
         val ledgerRead = try {
             operationLedger.listForTask(checkpoint.taskId)
         } catch (e: Exception) {
@@ -589,7 +597,7 @@ class AutonomousTaskOrchestrator(
                 isEgressGrantAllowed = egressChecker,
                 areMemoryTokensValid = memChecker,
                 liveCatalog = liveCatalog,
-                queryAppInstanceGeneration = { ref -> runtime.secureExecutor.queryAppInstanceGeneration(ref) },
+                queryAppInstanceGeneration = { ref -> readGeneration(ref, budget) },
                 hasUnresolvedWrite = runtime.hasUnresolvedWrite(),
                 persistedLedgerRecords = ledgerRecords,
                 ledgerReadError = ledgerReadError
@@ -1182,7 +1190,7 @@ class AutonomousTaskOrchestrator(
 
             // === PHASE A: Generate & Validate Initial Plan (unless resuming an existing plan) ===
             var catalogPolicy = executionPolicy
-            var liveCatalog = discoverLiveCatalog(catalogPolicy, modelProvider)
+            var liveCatalog = discoverLiveCatalog(catalogPolicy, modelProvider, budget)
             var executionOrder: List<String>
 
             if (currentPlan == null) {
@@ -1628,7 +1636,7 @@ class AutonomousTaskOrchestrator(
                 }
 
                 // Refresh live capabilities before each step to detect mid-task permission revocations or APP drift!
-                liveCatalog = discoverLiveCatalog(catalogPolicy, modelProvider)
+                liveCatalog = discoverLiveCatalog(catalogPolicy, modelProvider, budget)
                 if (step.suggestedTools.isNotEmpty() && BusinessOutcomes.conditionalAlarm(userGoal) &&
                     step.suggestedTools.all { ref ->
                         val tool = liveCatalog.resolveToolIdentifier(ref)?.tool
@@ -1726,7 +1734,11 @@ class AutonomousTaskOrchestrator(
                     val reg = liveCatalog.resolveToolIdentifier(toolRef) ?: continue
                     val scopeKey = reg.tool.trustRef.grantScopeKey
                     if (scopeKey !in observedAppGenerations) {
-                        val gen = runCatching { runtime.secureExecutor.queryAppInstanceGeneration(reg.tool.trustRef) }.getOrNull()
+                        // Local AAP receipts pin the instance actually used, not a speculative
+                        // generation of a plan suggestion. Other transports retain the live probe.
+                        if (!reg.tool.appInstanceGeneration.isNullOrBlank() && reg.tool.trustRef.isLocalBinderTransport &&
+                            runtime.secureExecutor.liveToolExecutor.pinsLocalGeneration) continue
+                        val gen = readGeneration(reg.tool.trustRef, budget)
                         if (!gen.isNullOrBlank()) {
                             observedAppGenerations[scopeKey] = gen
                         }
@@ -1922,7 +1934,7 @@ class AutonomousTaskOrchestrator(
                 sameRunOneTimeGrants.addAll(stepResult.oneTimeGrantsUsed)
 
                 // Capture live instance generation & full targetGrantScopeKey for any app touched by tool execution
-                val stepEvidence = collectEvidence(step.stepId, stepResult.toolRecords, liveCatalog, observedAppGenerations)
+                val stepEvidence = collectEvidence(step.stepId, stepResult.toolRecords, liveCatalog, observedAppGenerations, budget)
                 allEvidenceRefs.addAll(stepEvidence)
                 if (accumulatedVisionSources.isNotEmpty()) {
                     val currentSourceIds = accumulatedVisionSources.map { it.sourceId }.distinct()
@@ -2217,11 +2229,16 @@ class AutonomousTaskOrchestrator(
                     if (canReplan is BudgetCheckResult.Allowed && unifiedCloudSendRecheck() == null) {
                         // A failed plan may be missing a dependency. Expand once, and only on
                         // an already budgeted replan. All permissions and evidence remain live.
-                        if (catalogPolicy.candidateAppIds?.isNotEmpty() == true) {
-                            runtime.secureExecutor.liveToolExecutor.prepareLocalApps(null)
-                            catalogPolicy = catalogPolicy.copy(candidateAppIds = null)
+                        if (!catalogPolicy.discoveryExpanded && catalogPolicy.candidateAppIds?.isNotEmpty() == true &&
+                            !hadSideEffects && !hasUncertainWrite && !runtime.hasUnresolvedWrite() &&
+                            allEvidenceRefs.none { it.writeCommitted || it.outcomeUncertain }
+                        ) {
+                            withTimeoutOrNull(budget.remainingActiveDurationMs()) {
+                                runtime.secureExecutor.liveToolExecutor.prepareLocalApps(null)
+                                catalogPolicy = catalogPolicy.copy(candidateAppIds = null, discoveryExpanded = true)
+                            }
                         }
-                        val refreshedCatalog = discoverLiveCatalog(catalogPolicy, modelProvider)
+                        val refreshedCatalog = discoverLiveCatalog(catalogPolicy, modelProvider, budget)
                         val replanRecentObjects = StepArtifactManager.formatUntrustedRecentObjectsContext(
                             references = recentBusinessObjects,
                             isCloudModel = isCloudProvider,
@@ -2694,31 +2711,41 @@ class AutonomousTaskOrchestrator(
         }
     }
 
+    private suspend fun readGeneration(ref: com.paos.agent.core.AgentAppTrustRef, budget: ExecutionBudgetTracker) =
+        try {
+            withTimeoutOrNull(budget.remainingActiveDurationMs()) {
+                traceStage(TraceStage.GENERATION) { runtime.secureExecutor.queryAppInstanceGeneration(ref) }
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
+
     private suspend fun collectEvidence(
         stepId: String,
         records: List<ToolExecutionRecord>,
         catalog: CapabilityCatalog,
-        generations: MutableMap<String, String>
+        generations: MutableMap<String, String>,
+        budget: ExecutionBudgetTracker
     ) = records.map { record ->
         val ref = catalog.resolveEvidenceTarget(record)
         val generation = ref?.let {
-            generations[it.grantScopeKey] ?: try {
-                runtime.secureExecutor.queryAppInstanceGeneration(it)?.also { gen -> generations[it.grantScopeKey] = gen }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
+            record.verifiedGeneration?.also { gen -> generations.putIfAbsent(it.grantScopeKey, gen) }
+                ?: generations[it.grantScopeKey] ?: readGeneration(it, budget)?.also { gen -> generations[it.grantScopeKey] = gen }
         }
         TaskEvidenceRef.fromToolRecord(stepId, record, generation, record.targetGrantScopeKey ?: ref?.grantScopeKey)
     }
 
     private suspend fun discoverLiveCatalog(
         executionPolicy: AgentRunExecutionPolicy,
-        modelProvider: ModelProvider
-    ): CapabilityCatalog {
+        modelProvider: ModelProvider,
+        budget: ExecutionBudgetTracker
+    ): CapabilityCatalog = traceStage(TraceStage.CATALOG) {
         val discovered = try {
-            CapabilityDemand.authorized(runtime.secureExecutor.liveToolExecutor, executionPolicy)
+            withTimeoutOrNull(budget.remainingActiveDurationMs()) {
+                CapabilityDemand.authorized(runtime.secureExecutor.liveToolExecutor, executionPolicy)
+            }.orEmpty()
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {

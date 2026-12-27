@@ -1,5 +1,8 @@
 package com.paos.phoneagent.session
 
+import com.paos.protocol.TaskTrace
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.agent.core.AgentAppTrustRef
 import com.paos.agent.core.AgentRunEvent
 import com.paos.agent.core.AgentRunExecutionPolicy
@@ -1715,7 +1718,7 @@ class AgentSessionController(
         )
         _messages.value = _messages.value + userUiMsg + streamingPlaceholder
 
-        activeJob = scope.launch {
+        activeJob = scope.launch(TaskTrace.current() ?: kotlin.coroutines.EmptyCoroutineContext) {
             if (cancelBackgroundIfRunning && runCoordinator.isBackgroundTaskRunning()) {
                 runCoordinator.cancelActiveBackgroundTask()
             }
@@ -2269,7 +2272,7 @@ class AgentSessionController(
             }
 
             if (sessionGeneration.get() == myGen) {
-                replaceMessageByIdOrAppend(assistantMsgId, finalMsg)
+                traceStage(TraceStage.PRESENT) { replaceMessageByIdOrAppend(assistantMsgId, finalMsg) }
                 _liveToolSteps.value = emptyList()
             }
 
@@ -2738,7 +2741,7 @@ class AgentSessionController(
             return
         }
         val myGen = sessionGeneration.get()
-        activeJob = scope.launch {
+        activeJob = scope.launch(TaskTrace.current() ?: kotlin.coroutines.EmptyCoroutineContext) {
             if (cancelBackgroundIfRunning && runCoordinator.isBackgroundTaskRunning()) {
                 runCoordinator.cancelActiveBackgroundTask()
             }
@@ -2959,7 +2962,7 @@ class AgentSessionController(
             modelSourceName = provider.modelId
         )
 
-        activeJob = scope.launch {
+        activeJob = scope.launch(TaskTrace.current() ?: kotlin.coroutines.EmptyCoroutineContext) {
             if (cancelBackgroundIfRunning && runCoordinator.isBackgroundTaskRunning()) {
                 runCoordinator.cancelActiveBackgroundTask()
             }

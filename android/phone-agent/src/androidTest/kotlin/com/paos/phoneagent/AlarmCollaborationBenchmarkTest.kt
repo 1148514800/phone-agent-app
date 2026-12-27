@@ -7,6 +7,8 @@ import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.paos.protocol.TaskTrace
+import kotlinx.coroutines.withContext
 import com.paos.gateway.AndroidPackageEndpointDiscovery
 import com.paos.gateway.AppConnectionStatus
 import com.paos.gateway.EndpointDiscovery
@@ -166,7 +168,19 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
                 val began = elapsedMs()
                 emit("PAOS_ALARM_START $number $expected")
                 val scenario = Scenario(number, expected)
-                val error = runCatching { scenario.run() }.exceptionOrNull()
+                val trace = if (args.getString("paosTrace") == "true") TaskTrace() else null
+                val error = runCatching {
+                    if (trace == null) scenario.run() else withContext(trace) { scenario.run() }
+                }.exceptionOrNull()
+                trace?.let {
+                    // Emit after the scenario, in bounded chunks, and never include fixture data.
+                    it.snapshot().chunked(32).forEachIndexed { i, rows ->
+                        val fields = rows.joinToString(" ") { r ->
+                            "${r.stage},${r.offsetNs},${r.elapsedNs},${r.result},${r.requestBytes},${r.responseBytes}"
+                        }
+                        emit("PAOS_DEVICE_TRACE $number $i dropped=${it.dropped} $fields")
+                    }
+                }
                 val cleanup = runCatching { scenario.cleanup() }.exceptionOrNull()
                 val failure = error ?: cleanup
                 val evidence = buildJsonObject {
