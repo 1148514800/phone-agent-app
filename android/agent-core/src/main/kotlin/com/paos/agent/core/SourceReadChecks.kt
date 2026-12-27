@@ -61,7 +61,7 @@ internal class SourceReadChecks {
                     }
                     // A grant can change while a different page is being read.
                     if (snapshot.isNotEmpty()) {
-                        val live = secure.listAuthorizedTools()
+                        val live = secure.authorizedLocalTools()
                         if (snapshot.any { (_, r) -> live.none { it == r.tool } }) return@withTimeoutOrNull false
                     }
                     recheckPolicy?.invoke() == null && ZoneId.systemDefault() == sourceZone &&

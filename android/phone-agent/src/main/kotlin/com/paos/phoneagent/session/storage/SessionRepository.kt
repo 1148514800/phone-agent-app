@@ -247,14 +247,10 @@ class SessionRepository(
 
         override suspend fun recordPrepared(record: AutonomousOperationRecord): Boolean = runCatching {
             database.withTransaction {
-                val existing = dao.getOperationRecord(opKey(record.taskId, record.logicalOperationId))
-                if (existing != null) {
-                    if (existing.state == AutonomousOperationState.CONFIRMED_SUCCESS.name) return@withTransaction false
-                    val dec = decryptOpStrict(existing)
-                    if (dec !is LedgerReadResult.Success || dec.value.state == AutonomousOperationState.CONFIRMED_SUCCESS) {
-                        return@withTransaction false
-                    }
-                }
+                // Reserve an operation exactly once. In-flight and uncertain rows are
+                // barriers too, and a corrupt row must never be overwritten.
+                if (dao.getOperationRecord(opKey(record.taskId, record.logicalOperationId)) != null)
+                    return@withTransaction false
                 dao.upsertOperationRecord(toEntity(record))
                 true
             }

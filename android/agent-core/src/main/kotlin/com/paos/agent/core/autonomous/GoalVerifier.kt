@@ -452,7 +452,11 @@ private data class CanonicalOpEvidence(
     val businessObjectId: String?,
     val targetObjectIdArg: String?,
     val localVerifiedFields: Map<String, String> = emptyMap(),
-    val businessOutcome: BusinessOutcome? = null
+    val businessOutcome: BusinessOutcome? = null,
+    val scope: String? = null,
+    val generation: String? = null,
+    val revision: Int? = null,
+    val conflict: Boolean = false
 )
 
 /**
@@ -899,60 +903,58 @@ class GoalVerifier(
         evidenceRefs: List<TaskEvidenceRef>,
         ledgerRecords: List<AutonomousOperationRecord>
     ): List<CanonicalOpEvidence> {
+        // Older checkpoint mirrors can carry the idempotency key but no logical id.
+        // Resolve both aliases before merging, independent of receipt arrival order.
+        val aliases = mutableMapOf<String, String>()
+        fun alias(id: String?, key: String?) {
+            if (!id.isNullOrBlank() && !key.isNullOrBlank()) aliases.putIfAbsent(key, id)
+        }
+        ledgerRecords.forEach { alias(it.logicalOperationId, it.idempotencyKey) }
+        evidenceRefs.forEach { if (isVerifiedSuccess(it)) alias(it.logicalOperationId, it.idempotencyKey) }
         val byKey = linkedMapOf<String, CanonicalOpEvidence>()
+        fun merge(next: CanonicalOpEvidence) {
+            val old = byKey[next.dedupKey]
+            fun mismatch(a: Any?, b: Any?) = a != null && b != null && a != b
+            byKey[next.dedupKey] = if (old == null) next else old.copy(
+                conflict = old.conflict || old.appId != next.appId || old.aapToolName != next.aapToolName ||
+                    old.sideEffect != next.sideEffect || mismatch(old.scope, next.scope) ||
+                    mismatch(old.generation, next.generation) ||
+                    mismatch(old.businessObjectId, next.businessObjectId) || mismatch(old.revision, next.revision) ||
+                    mismatch(old.targetObjectIdArg, next.targetObjectIdArg) || mismatch(old.businessOutcome, next.businessOutcome) ||
+                    old.localVerifiedFields.any { (key, value) -> mismatch(value, next.localVerifiedFields[key]) },
+                scope = old.scope ?: next.scope,
+                generation = old.generation ?: next.generation,
+                revision = old.revision ?: next.revision,
+                writeCommitted = old.writeCommitted || next.writeCommitted,
+                businessObjectId = old.businessObjectId ?: next.businessObjectId,
+                targetObjectIdArg = old.targetObjectIdArg ?: next.targetObjectIdArg,
+                localVerifiedFields = old.localVerifiedFields + next.localVerifiedFields,
+                businessOutcome = old.businessOutcome ?: next.businessOutcome
+            )
+        }
         for ((idx, ev) in evidenceRefs.withIndex()) {
             if (!isVerifiedSuccess(ev)) continue
-            val key = canonicalKey(ev.logicalOperationId, ev.idempotencyKey, "${ev.stepId}|${ev.toolCallId}|${ev.aapToolName}|$idx")
-            val existing = byKey[key]
-            val candidate = CanonicalOpEvidence(
-                dedupKey = key,
-                stepId = ev.stepId,
-                appId = ev.appId,
-                aapToolName = ev.aapToolName,
-                sideEffect = ev.sideEffect,
-                actionKind = GoalRequirementExtractor.inferToolActionKind(ev.aapToolName, ev.sideEffect),
-                writeCommitted = ev.writeCommitted,
-                businessObjectId = ev.businessObjectId ?: existing?.businessObjectId,
-                targetObjectIdArg = ev.targetObjectIdArg ?: existing?.targetObjectIdArg,
-                localVerifiedFields = (existing?.localVerifiedFields.orEmpty()) + ev.localVerifiedFields,
-                businessOutcome = ev.businessOutcome
-            )
-            byKey[key] = if (existing != null) {
-                existing.copy(
-                    writeCommitted = existing.writeCommitted || candidate.writeCommitted,
-                    businessObjectId = existing.businessObjectId ?: candidate.businessObjectId,
-                    targetObjectIdArg = existing.targetObjectIdArg ?: candidate.targetObjectIdArg,
-                    localVerifiedFields = existing.localVerifiedFields + candidate.localVerifiedFields,
-                    businessOutcome = candidate.businessOutcome ?: existing.businessOutcome
-                )
-            } else {
-                candidate
-            }
+            val key = canonicalKey(ev.idempotencyKey?.let(aliases::get) ?: ev.logicalOperationId,
+                ev.idempotencyKey, "${ev.stepId}|${ev.toolCallId}|${ev.aapToolName}|$idx")
+            merge(CanonicalOpEvidence(
+                dedupKey = key, stepId = ev.stepId, appId = ev.appId, aapToolName = ev.aapToolName,
+                sideEffect = ev.sideEffect, actionKind = GoalRequirementExtractor.inferToolActionKind(ev.aapToolName, ev.sideEffect),
+                writeCommitted = ev.writeCommitted, businessObjectId = ev.businessObjectId, targetObjectIdArg = ev.targetObjectIdArg,
+                localVerifiedFields = ev.localVerifiedFields, businessOutcome = ev.businessOutcome,
+                scope = ev.targetGrantScopeKey, revision = ev.businessRevision, generation = ev.appInstanceGeneration
+            ))
         }
         for (rec in ledgerRecords) {
             if (rec.state != AutonomousOperationState.CONFIRMED_SUCCESS) continue
-            val key = canonicalKey(rec.logicalOperationId, rec.idempotencyKey, "ledger|${rec.stepId}|${rec.operationSequence}|${rec.aapToolName}")
-            val existing = byKey[key]
-            if (existing != null) {
-                byKey[key] = existing.copy(
-                    writeCommitted = true,
-                    businessObjectId = existing.businessObjectId ?: rec.businessObjectId,
-                    businessOutcome = rec.businessOutcome ?: existing.businessOutcome
-                )
-            } else {
-                byKey[key] = CanonicalOpEvidence(
-                    dedupKey = key,
-                    stepId = rec.stepId,
-                    appId = rec.targetAppId,
-                    aapToolName = rec.aapToolName,
-                    sideEffect = rec.sideEffect,
-                    actionKind = GoalRequirementExtractor.inferToolActionKind(rec.aapToolName, rec.sideEffect),
-                    writeCommitted = true,
-                    businessObjectId = rec.businessObjectId,
-                    businessOutcome = rec.businessOutcome,
-                    targetObjectIdArg = null
-                )
-            }
+            val key = canonicalKey(aliases[rec.idempotencyKey] ?: rec.logicalOperationId,
+                rec.idempotencyKey, "ledger|${rec.stepId}|${rec.operationSequence}|${rec.aapToolName}")
+            merge(CanonicalOpEvidence(
+                dedupKey = key, stepId = rec.stepId, appId = rec.targetAppId, aapToolName = rec.aapToolName,
+                sideEffect = rec.sideEffect, actionKind = GoalRequirementExtractor.inferToolActionKind(rec.aapToolName, rec.sideEffect),
+                writeCommitted = true, businessObjectId = rec.businessObjectId, targetObjectIdArg = null,
+                businessOutcome = rec.businessOutcome, scope = rec.targetGrantScopeKey,
+                revision = rec.businessRevision, generation = rec.appInstanceGeneration
+            ))
         }
         return byKey.values.toList()
     }
@@ -961,25 +963,16 @@ class GoalVerifier(
     private fun businessReport(
         goal: String, writes: List<CanonicalOpEvidence>, count: Int
     ): GoalVerificationReport? {
-        val results = writes.mapNotNull { write ->
-            write.businessOutcome ?: BusinessOutcome.ALARM_UNVERIFIED.takeIf {
-                BusinessOutcomes.required(write.appId, write.aapToolName)
-            }
-        }
-        if (results.isEmpty()) return null
-        val problem = results.firstOrNull { !it.verified }
-        return GoalVerificationReport(
-            status = when (problem) {
-                null -> GoalVerificationStatus.COMPLETED
-                BusinessOutcome.ALARM_UNVERIFIED -> GoalVerificationStatus.UNVERIFIED
-                else -> GoalVerificationStatus.PARTIALLY_COMPLETED
-            },
-            summary = BusinessOutcomes.summary(goal, results, writes.map { it.aapToolName }),
-            verifiedEvidenceCount = count,
-            writeCommittedCount = writes.size,
-            writeCommittedButUnverified = problem != null,
-            unverifiedReasonCode = problem?.name
+        if (writes.any { it.conflict }) return GoalVerificationReport(
+            status = GoalVerificationStatus.UNVERIFIED,
+            summary = if (goal.any { it in '一'..'龥' }) "操作回执不一致，请在原应用核对，避免重复提交。"
+                else "Conflicting receipts. Check the original app before retrying.",
+            writeCommittedCount = writes.size, writeCommittedButUnverified = true,
+            unverifiedReasonCode = "CONFLICTING_WRITE_RECEIPTS"
         )
+        val outcomes = writes.mapNotNull { BusinessOutcomes.checked(it.appId, it.aapToolName, it.businessOutcome) }
+        if (outcomes.isEmpty()) return null
+        return BusinessOutcomes.report(goal, outcomes, writes.map { it.appId to it.aapToolName }, count)
     }
 
     private fun canonicalKey(logicalOpId: String?, idempotencyKey: String?, fallback: String): String = when {
@@ -1048,7 +1041,11 @@ class GoalVerifier(
                     }
                     // Phase 3.10 Section 8: Deterministic business-content verification (title, content keywords,
                     // status/completion, date/time, duration) so creating "今日计划" for requested "明日计划" NEVER passes!
-                    val contentMatching = structurallyMatching.filter { ev -> matchesBusinessContent(req, ev) }
+                    val target = req.expectedTargetObjectId
+                    val targeted = if (target.isNullOrBlank()) structurallyMatching
+                        else structurallyMatching.filter { it.matchesTarget(target) }
+                    if (targeted.isEmpty()) return wrongTarget(verifiedEvidenceCount, committedWrites.size)
+                    val contentMatching = targeted.filter { ev -> matchesBusinessContent(req, ev) }
                     if (contentMatching.isEmpty()) {
                         return GoalVerificationReport(
                             status = GoalVerificationStatus.FAILED,
@@ -1081,28 +1078,24 @@ class GoalVerifier(
                     availableMatching.take(req.expectedMinCount).forEach { consumedKeys.add(it.dedupKey) }
                 }
 
-                if (!req.expectedTargetObjectId.isNullOrBlank()) {
-                    val expectedId = req.expectedTargetObjectId
-                    val pool = if (requiresMutation) committedWrites else canonicalPool
-                    val anyTargeted = pool.any { ev ->
-                        (ev.businessObjectId.equals(expectedId, ignoreCase = true) ||
-                            ev.targetObjectIdArg.equals(expectedId, ignoreCase = true)) &&
-                            (if (requiresMutation) matchesRequirement(req, ev) else true)
-                    }
-                    if (!anyTargeted) {
-                        return GoalVerificationReport(
-                            status = if (pool.isNotEmpty()) GoalVerificationStatus.FAILED else GoalVerificationStatus.UNVERIFIED,
-                            summary = "Goal targeted business object '$expectedId', but no matching operation operated on that object.",
-                            verifiedEvidenceCount = verifiedEvidenceCount,
-                            writeCommittedCount = committedWrites.size,
-                            unverifiedReasonCode = "TARGET_OBJECT_ID_MISMATCH"
-                        )
-                    }
-                }
+                if (!requiresMutation && !req.expectedTargetObjectId.isNullOrBlank() &&
+                    canonicalPool.none { it.matchesTarget(req.expectedTargetObjectId) && matchesRequirement(req, it) }
+                ) return wrongTarget(verifiedEvidenceCount, committedWrites.size)
             }
         }
         return null
     }
+
+    private fun CanonicalOpEvidence.matchesTarget(id: String) =
+        !conflict && businessObjectId == id && (targetObjectIdArg == null || targetObjectIdArg == id)
+
+    private fun wrongTarget(count: Int, committed: Int) = GoalVerificationReport(
+        status = if (count > 0 || committed > 0) GoalVerificationStatus.FAILED else GoalVerificationStatus.UNVERIFIED,
+        summary = "The requested object does not match the operation receipt.",
+        verifiedEvidenceCount = count,
+        writeCommittedCount = committed,
+        unverifiedReasonCode = "TARGET_OBJECT_ID_MISMATCH"
+    )
 
     private fun matchesRequirement(req: GoalRequirement, ev: CanonicalOpEvidence): Boolean {
         // 1. Strict sideEffect check (WRITE never satisfies DESTRUCTIVE, DESTRUCTIVE never satisfies CREATE/UPDATE!)

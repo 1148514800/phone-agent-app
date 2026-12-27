@@ -92,6 +92,34 @@ internal object BusinessOutcomes {
     private fun JsonObject.flag(key: String) = (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
     private fun JsonObject.number(key: String) = (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
 
+    /**
+     * Contradictions in known local contracts override a nominal success envelope.
+     * Never infer semantics from an arbitrary provider's field names. A missing or
+     * inconsistent reply does not prove that the mutation failed.
+     */
+    fun consistentWrite(app: String, name: String, args: JsonObject, output: JsonObject): Boolean {
+        fun sameObject(key: String): Boolean {
+            val id = args[key] as? JsonPrimitive ?: return false
+            return id.isString && id.content.isNotBlank() && output[key] == id
+        }
+        return when (app to name) {
+            "paos.notes" to "notes.delete" -> sameObject("noteId") && output.flag("deleted") == true
+            "paos.todo" to "todo.delete" -> sameObject("todoId") && output.flag("deleted") == true
+            "paos.calendar" to "calendar.delete" -> sameObject("eventId") && output.flag("deleted") == true
+            "paos.todo" to "todo.complete" -> sameObject("todoId") && output.text("status") == "completed"
+            "paos.calendar" to "calendar.update" -> sameObject("eventId") && output.flag("updated") == true &&
+                output.flag("revisionMismatch") == false && nextRevision(args, output)
+            "paos.calendar" to "calendar.create" -> "created" !in output ||
+                (output.flag("created") == true && !output.text("eventId").isNullOrBlank() && output.number("revision") == 1L)
+            else -> true
+        }
+    }
+
+    private fun nextRevision(args: JsonObject, output: JsonObject): Boolean {
+        val revision = output.number("revision") ?: return false
+        return revision > 1L && args.number("expectedRevision") == revision - 1
+    }
+
     /** Run on the trusted local IPC response, before egress and journal clearing, including same-key retry. */
     fun assess(app: String, name: String, args: JsonObject, output: JsonObject?): BusinessOutcome? {
         if (!required(app, name)) return null
@@ -100,7 +128,7 @@ internal object BusinessOutcomes {
         val id = receipt.text("id")?.takeIf { it.isNotBlank() } ?: return unknown
         val revision = receipt.number("revision") ?: return unknown
         if (receipt.text("alarmId") != id || revision <= 0L ||
-            (name != "alarm.create" && (args.text("alarmId") != id || args.number("expectedRevision") != revision - 1))) return unknown
+            (name != "alarm.create" && (args.text("alarmId") != id || !nextRevision(args, receipt)))) return unknown
 
         val enabled = receipt.flag("enabled") ?: return unknown
         val registered = receipt.flag("registered") ?: return unknown
@@ -134,14 +162,37 @@ internal object BusinessOutcomes {
         }
     }
 
-    fun summary(goal: String, results: List<BusinessOutcome>, committedTools: Collection<String>): String {
+    /** Only locally registered app/tool contracts can supply a goal-level verdict. */
+    fun checked(app: String, name: String, outcome: BusinessOutcome?): BusinessOutcome? =
+        if (required(app, name)) outcome ?: BusinessOutcome.ALARM_UNVERIFIED else null
+
+    fun report(
+        goal: String, results: List<BusinessOutcome>, committed: List<Pair<String, String>>, count: Int
+    ): GoalVerificationReport? {
+        if (results.isEmpty()) return null
+        val problem = results.firstOrNull { !it.verified }
+        return GoalVerificationReport(
+            status = when (problem) {
+                null -> GoalVerificationStatus.COMPLETED
+                BusinessOutcome.ALARM_UNVERIFIED -> GoalVerificationStatus.UNVERIFIED
+                else -> GoalVerificationStatus.PARTIALLY_COMPLETED
+            },
+            summary = summary(goal, results, committed),
+            verifiedEvidenceCount = count,
+            writeCommittedCount = committed.size,
+            writeCommittedButUnverified = problem != null,
+            unverifiedReasonCode = problem?.name
+        )
+    }
+
+    private fun summary(goal: String, results: List<BusinessOutcome>, committedTools: Collection<Pair<String, String>>): String {
         val zh = goal.any { it in '一'..'龥' }
         val messages = mutableListOf<String>()
         for ((tool, count) in committedTools.groupingBy { it }.eachCount()) {
             val line = when (tool) {
-                "todo.create" -> if (zh) "待办已创建。" else "To-do created."
-                "notes.create" -> if (zh) "笔记已创建。" else "Note created."
-                "calendar.create" -> if (zh) "日程已创建。" else "Calendar event created."
+                "paos.todo" to "todo.create" -> if (zh) "待办已创建。" else "To-do created."
+                "paos.notes" to "notes.create" -> if (zh) "笔记已创建。" else "Note created."
+                "paos.calendar" to "calendar.create" -> if (zh) "日程已创建。" else "Calendar event created."
                 else -> continue
             }
             messages += if (count > 1) "$line ×$count" else line
@@ -203,17 +254,18 @@ internal object BusinessOutcomes {
                 GoalVerificationStatus.FAILED, GoalVerificationStatus.WAITING_USER) ||
             report.unverifiedReasonCode?.startsWith("ALARM_") == true ||
             report.unverifiedReasonCode == "OUTCOME_UNKNOWN_WRITE" ||
-            report.unverifiedReasonCode == "OPERATION_LEDGER_UNAVAILABLE") return report
+            report.unverifiedReasonCode == "OPERATION_LEDGER_UNAVAILABLE" ||
+            report.unverifiedReasonCode == "CONFLICTING_WRITE_RECEIPTS") return report
         val alarmAttempt = evidence.any { required(it.appId, it.aapToolName) }
         if (!alarmAttempt && (!isAlarmRequest(goal) ||
                 GoalRequirementExtractor.extract(goal).none { it.expectedAppIdHint == "paos.alarm" })) return report
         val committed = evidence.filter { it.writeCommitted }.distinctBy {
             it.logicalOperationId ?: it.idempotencyKey ?: "${it.stepId}/${it.toolCallId}"
         }
-        val outcomes = committed.mapNotNull { it.businessOutcome }
+        val outcomes = committed.mapNotNull { checked(it.appId, it.aapToolName, it.businessOutcome) }
         val denied = evidence.any { it.permissionDenied } ||
             report.unverifiedReasonCode == "REQUIRED_PERMISSION_OR_TOOL_UNAVAILABLE"
-        val saved = summary(goal, outcomes, committed.map { it.aapToolName })
+        val saved = summary(goal, outcomes, committed.map { it.appId to it.aapToolName })
         val zh = goal.any { it in '一'..'龥' }
         val detail = when {
             outcomes.isEmpty() -> missing(goal, denied)
@@ -224,10 +276,10 @@ internal object BusinessOutcomes {
     }
 
     fun runtimeSummary(goal: String, records: List<ToolExecutionRecord>): String? {
-        val results = records.mapNotNull { it.businessOutcome }
-        if (results.isEmpty()) return null
         val committed = records.filter { it.status == "SUCCESS" || it.status == "SUCCESS_EGRESS_DENIED" || it.status == "REPLAYED" }
-        return summary(goal, results, committed.map { it.aapToolName })
+        val results = committed.mapNotNull { checked(it.appId, it.aapToolName, it.businessOutcome) }
+        if (results.isEmpty()) return null
+        return summary(goal, results, committed.map { it.appId to it.aapToolName })
     }
 
     // Compare only unambiguous, explicit values. Source times in a calendar/note/photo are

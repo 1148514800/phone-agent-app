@@ -4,7 +4,6 @@ import com.paos.agent.core.autonomous.AutonomousOperationContext
 import com.paos.agent.core.autonomous.AutonomousOperationLedger
 import com.paos.agent.core.autonomous.AutonomousOperationRecord
 import com.paos.agent.core.autonomous.AutonomousOperationState
-import com.paos.agent.core.autonomous.BusinessOutcomes
 import com.paos.agent.core.autonomous.LedgerReadResult
 import com.paos.agent.core.autonomous.LogicalIdempotencyKeyGenerator
 import com.paos.protocol.AapConstants
@@ -28,6 +27,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -290,9 +290,6 @@ class SecureToolExecutor(
     private val _unresolvedWriteSummary = MutableStateFlow<PersistedPendingWriteSummary?>(pendingWriteJournal.load())
     val unresolvedWriteSummary: StateFlow<PersistedPendingWriteSummary?> = _unresolvedWriteSummary.asStateFlow()
 
-    /** Tracks remote writes confirmed within THIS process lifetime (vs. reloaded from disk after restart). */
-    private val inSessionConfirmedLedgerKeys = ConcurrentHashMap.newKeySet<String>()
-
     /** Active undispatched remote approval waiters indexed by handleId for targeted revocation cancellation. */
     private val pendingRemoteApprovals = ConcurrentHashMap<String, PendingRemoteWaitHandle>()
 
@@ -398,7 +395,8 @@ class SecureToolExecutor(
         }
 
         // 1. Resolve live authorized tool from underlying executor
-        val liveToolInitial = findLiveAuthorizedTool(request.trustRef, request.aapToolName)
+        val liveToolInitial = findLiveAuthorizedTool(request.trustRef, request.aapToolName,
+            restore = request.expectedToolDefinition?.sideEffect == SideEffect.READ_ONLY)
         if (liveToolInitial == null) {
             val expectedIsWrite = request.expectedToolDefinition != null &&
                 request.expectedToolDefinition.sideEffect != SideEffect.READ_ONLY
@@ -506,16 +504,10 @@ class SecureToolExecutor(
                 activeJournal.aapToolName == retry.aapToolName
             // A persisted summary alone has neither the approved arguments nor its
             // source verification closures. Never accept reconstructed authorization.
-            val inMemoryMatches = activeInMemory != null && (
-                activeInMemory.operationId == retry.operationId &&
-                    activeInMemory.idempotencyKey == retry.idempotencyKey &&
-                    activeInMemory.trustRef.grantScopeKey == retry.trustRef.grantScopeKey &&
-                    activeInMemory.aapToolName == retry.aapToolName &&
-                    activeInMemory.canonicalArgsHash == retry.canonicalArgsHash &&
-                    activeInMemory.preDispatchGuard === retry.preDispatchGuard &&
-                    activeInMemory.verifySources === retry.verifySources &&
-                    activeInMemory.appInstanceGeneration == retry.appInstanceGeneration
-                )
+            val inMemoryMatches = activeInMemory == retry &&
+                activeInMemory.preDispatchGuard === retry.preDispatchGuard &&
+                activeInMemory.verifySources === retry.verifySources &&
+                activeJournal.callerNamespace == retry.callerNamespace
             if (!journalMatches || !inMemoryMatches) {
                 return@withLock AgentToolCallResult(
                     status = ToolExecutionStatus.FAILED,
@@ -541,7 +533,16 @@ class SecureToolExecutor(
                 )
             }
 
-            val liveTool = findLiveAuthorizedTool(retry.trustRef, retry.aapToolName)
+            val ledger = autonomousOperationLedger
+            val operation = if (retry.taskId == null) null else {
+                val row = ledger?.let { originalPendingRecord(it, retry) }
+                if (row == null) return@withLock AgentToolCallResult(
+                    status = ToolExecutionStatus.OUTCOME_UNKNOWN, errorType = "OPERATION_LEDGER_UNAVAILABLE",
+                    safeErrorMessage = "Original pending operation could not be verified. No retry was sent."
+                )
+                row
+            }
+            val liveTool = findLiveAuthorizedTool(retry.trustRef, retry.aapToolName, restore = true)
                 ?: return@withLock AgentToolCallResult(
                     status = ToolExecutionStatus.DENIED_PERMISSION,
                     errorType = "PERMISSION_DENIED",
@@ -556,11 +557,9 @@ class SecureToolExecutor(
                 )
             }
 
-            val defMatches = liveTool.sideEffect == retry.approvedSideEffect &&
-                (retry.approvedInputSchema == null || liveTool.inputSchema == retry.approvedInputSchema) &&
-                (retry.approvedOutputSchema == null || liveTool.outputSchema == retry.approvedOutputSchema) &&
-                (retry.approvedDataClassification == null || liveTool.outputDataClassification == retry.approvedDataClassification)
-            if (!defMatches) {
+            val caller = checkNotNull(retry.approvedCaller)
+            checkRemoteAuth(caller, liveTool, AuthorizationCheckStage.PRE_RETRY)?.let { return@withLock it.toolResult }
+            if (retry.approvedToolHash == null || retry.approvedToolHash != liveTool.toolDefinitionHash()) {
                 return@withLock AgentToolCallResult(
                     status = ToolExecutionStatus.FAILED,
                     errorType = "TOOL_DEFINITION_CHANGED",
@@ -578,7 +577,7 @@ class SecureToolExecutor(
             }
 
             // Phase 3.8.1 P1-01: Refuse safe retry if target APP data was cleared/re-initialized OR live generation unavailable!
-            val liveInstanceGen = runCatching { toolExecutor.queryAppInstanceGeneration(liveTool.trustRef) }.getOrNull()
+            val liveInstanceGen = liveGeneration(liveTool)
             if (retry.appInstanceGeneration != null && (liveInstanceGen == null || liveInstanceGen != retry.appInstanceGeneration)) {
                 return@withLock AgentToolCallResult(
                     status = ToolExecutionStatus.FAILED,
@@ -586,20 +585,10 @@ class SecureToolExecutor(
                     safeErrorMessage = "Safe retry refused: '${liveTool.trustRef.appName}' data/instance generation changed or unavailable since original write (app data may have been cleared). Verify manually and mark resolved."
                 )
             }
-            if (retry.appInstanceGeneration == null && retry.callerNamespace.startsWith("remote:")) {
-                val presence = toolExecutor.checkIdempotencyRecordPresence(
-                    trustRef = liveTool.trustRef,
-                    aapToolName = liveTool.aapToolName,
-                    idempotencyKey = retry.idempotencyKey
-                )
-                if (presence != IdempotencyRecordPresence.PRESENT) {
-                    return@withLock AgentToolCallResult(
-                        status = ToolExecutionStatus.FAILED,
-                        errorType = "MANUAL_VERIFICATION_REQUIRED",
-                        safeErrorMessage = "Safe retry refused: target app '${liveTool.trustRef.appName}' does not expose verifiable instance generation or idempotency record continuity. Verify manually."
-                    )
-                }
-            }
+            if (!canReplay(retry)) return@withLock AgentToolCallResult(
+                status = ToolExecutionStatus.FAILED, errorType = "MANUAL_VERIFICATION_REQUIRED",
+                safeErrorMessage = "Cannot establish continuity of the original idempotency record. Check the app."
+            )
 
             if (retry.verifySources?.invoke() == false) return@withLock AgentToolCallResult(
                 status = ToolExecutionStatus.DENIED_PERMISSION,
@@ -615,95 +604,70 @@ class SecureToolExecutor(
                 )
             }
 
-            if ((retry.verifySources != null || retry.preDispatchGuard != null) &&
-                findLiveAuthorizedTool(retry.trustRef, retry.aapToolName) != liveTool
-            ) return@withLock AgentToolCallResult(
+            if (findLiveAuthorizedTool(retry.trustRef, retry.aapToolName) != liveTool) return@withLock AgentToolCallResult(
                 status = ToolExecutionStatus.DENIED_PERMISSION,
                 errorType = "PERMISSION_DENIED",
                 safeErrorMessage = "Target no longer authorized after source verification."
             )
-            val result = try {
-                withTimeout(defaultToolTimeoutMs) {
-                    toolExecutor.executeTool(
-                        AgentToolCallRequest(
-                            trustRef = liveTool.trustRef,
-                            aapToolName = liveTool.aapToolName,
-                            arguments = retry.arguments,
-                            idempotencyKey = retry.idempotencyKey,
-                            timeoutMs = defaultToolTimeoutMs,
-                            expectedAppInstanceGeneration = retry.appInstanceGeneration
-                        )
-                    )
-                }
-            } catch (_: TimeoutCancellationException) {
-                AgentToolCallResult(
-                    status = ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN,
-                    errorType = "EXECUTION_TIMEOUT",
-                    safeErrorMessage = "Safe retry timed out; outcome remains OUTCOME_UNKNOWN. You may retry again with the same key."
-                )
-            }
-
+            checkRemoteAuth(caller, liveTool, AuthorizationCheckStage.PRE_DISPATCH)?.let { return@withLock it.toolResult }
+            val result = toolExecutor.invokeBound(
+                liveTool, retry.arguments, retry.idempotencyKey, retry.appInstanceGeneration, defaultToolTimeoutMs, retry.approvedToolHash
+            )
             if (result.isSuccess) {
-                // Phase 3.9.1 / 3.9.2 P1-01: Update durable autonomous operation ledger BEFORE clearing PendingWriteJournal!
-                // Fail closed on ANY ledger read/decryption failure: NEVER clear PendingWriteJournal if ledger is unavailable!
-                val ledger = autonomousOperationLedger
-                if (ledger != null) {
-                    val lookup = try {
-                        ledger.findByIdempotencyKey(retry.idempotencyKey)
-                    } catch (e: Exception) {
-                        LedgerReadResult.Failure(
-                            com.paos.agent.core.autonomous.LedgerErrorKind.READ_ERROR,
-                            "Operation ledger read threw: ${e.javaClass.simpleName}"
-                        )
-                    }
-                    when (lookup) {
-                        is LedgerReadResult.Failure -> {
-                            return@withLock AgentToolCallResult(
-                                status = ToolExecutionStatus.OUTCOME_UNKNOWN,
-                                errorType = "OPERATION_LEDGER_UNAVAILABLE",
-                                safeErrorMessage = "Safe retry succeeded on target app, but operation ledger could not be read (${lookup.kind}); PendingWriteJournal preserved for safety."
-                            )
-                        }
-                        is LedgerReadResult.Success -> {
-                            val existingLedgerRec = lookup.value
-                            if (existingLedgerRec != null) {
-                                val receipt = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(result.output)
-                                val isPublicOutput = liveTool.outputDataClassification == DataClassification.PUBLIC
-                                val persisted = runCatching {
-                                    ledger.markConfirmedSuccess(
-                                        taskId = existingLedgerRec.taskId,
-                                        logicalOperationId = existingLedgerRec.logicalOperationId,
-                                        businessObjectId = receipt.businessObjectId,
-                                        businessRevision = receipt.businessRevision,
-                                        statusCode = result.status.name,
-                                        businessOutcome = BusinessOutcomes.assess(
-                                            liveTool.trustRef.appId, liveTool.aapToolName, retry.arguments, result.output
-                                        ),
-                                        dataClassification = liveTool.outputDataClassification,
-                                        cloudEgressApproved = isPublicOutput
-                                    )
-                                }.getOrDefault(false)
-                                if (!persisted) {
-                                    return@withLock AgentToolCallResult(
-                                        status = ToolExecutionStatus.OUTCOME_UNKNOWN,
-                                        errorType = "OPERATION_EVIDENCE_PERSIST_FAILED",
-                                        safeErrorMessage = "Safe retry succeeded on target app, but operation ledger persistence failed; PendingWriteJournal preserved for safety."
-                                    )
-                                }
-                            }
-                        }
-                    }
+                if (operation != null && ledger?.confirmReceipt(operation, retry.arguments, result) == null) {
+                    return@withLock AgentToolCallResult(
+                        status = ToolExecutionStatus.OUTCOME_UNKNOWN, errorType = "OPERATION_EVIDENCE_PERSIST_FAILED",
+                        safeErrorMessage = "The app replied but confirmation could not be saved. The pending write is retained."
+                    )
                 }
                 clearUnresolvedIfOwnedBy(retry.operationId)
             } else if (result.isOutcomeUncertain) {
-                val updated = retry.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
-                val updatedSummary = updated.toPersistedSummary()
-                _unresolvedWrite.value = updated
-                _unresolvedWriteSummary.value = updatedSummary
-                pendingWriteJournal.save(updatedSummary)
+                retainUnknown(retry)
             }
             sanitizeToolResult(result)
         }
+    }
+
+    private suspend fun originalPendingRecord(
+        ledger: AutonomousOperationLedger, retry: PendingWriteRetry
+    ): AutonomousOperationRecord? {
+        val lookup = try {
+            ledger.findByIdempotencyKey(retry.idempotencyKey)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            return null
+        }
+        val row = (lookup as? LedgerReadResult.Success)?.value ?: return null
+        return row.takeIf {
+            it.taskId == retry.taskId && it.logicalOperationId == retry.logicalOperationId &&
+                (it.state == AutonomousOperationState.OUTCOME_UNKNOWN || it.state == AutonomousOperationState.DISPATCHED) &&
+                it.idempotencyKey == retry.idempotencyKey && it.canonicalArgsHash == retry.canonicalArgsHash &&
+                it.targetGrantScopeKey == retry.trustRef.grantScopeKey && it.targetAppId == retry.trustRef.appId &&
+                it.appInstanceGeneration == retry.appInstanceGeneration && it.aapToolName == retry.aapToolName &&
+                it.sideEffect == retry.approvedSideEffect && it.dataClassification == retry.approvedDataClassification
+        }
+    }
+
+    private suspend fun canReplay(retry: PendingWriteRetry): Boolean {
+        val presence = boundedProbe {
+            toolExecutor.checkIdempotencyRecordPresence(retry.trustRef, retry.aapToolName, retry.idempotencyKey)
+        }
+        return when (presence) {
+            null, IdempotencyRecordPresence.MISSING -> false
+            IdempotencyRecordPresence.PRESENT -> true
+            IdempotencyRecordPresence.UNKNOWN -> !retry.appInstanceGeneration.isNullOrBlank() ||
+                (!retry.trustRef.isLocalBinderTransport && retry.approvedCaller?.sourceKind != CallSourceKind.REMOTE_DEVICE)
+        }
+    }
+
+    private fun retainUnknown(operation: PendingWriteRetry): PendingWriteRetry {
+        val unknown = operation.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
+        val summary = unknown.toPersistedSummary()
+        _unresolvedWrite.value = unknown
+        _unresolvedWriteSummary.value = summary
+        pendingWriteJournal.save(summary)
+        return unknown
     }
 
     private suspend fun executeReadOnlyTool(
@@ -724,28 +688,10 @@ class SecureToolExecutor(
 
         request.onStateChanged?.invoke(SecureExecutionPhase.EXECUTING_TOOL, "Executing ${liveTool.aapToolName}...")
         val startNs = System.nanoTime()
-        val result = try {
-            withTimeout(request.timeoutMs.coerceAtLeast(1L)) {
-                toolExecutor.executeTool(
-                    AgentToolCallRequest(
-                        trustRef = liveTool.trustRef,
-                        aapToolName = liveTool.aapToolName,
-                        arguments = request.arguments,
-                        idempotencyKey = null,
-                        expectedAppInstanceGeneration = request.expectedToolDefinition?.appInstanceGeneration
-                            ?: liveTool.appInstanceGeneration,
-                        timeoutMs = request.timeoutMs.coerceAtLeast(1L)
-                    )
-                )
-            }
-        } catch (_: TimeoutCancellationException) {
-            AgentToolCallResult(
-                status = ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN,
-                errorType = "EXECUTION_TIMEOUT",
-                safeErrorMessage = "Read tool '${liveTool.aapToolName}' timed out after ${request.timeoutMs}ms.",
-                durationMs = elapsedMs(startNs)
-            )
-        }
+        val result = toolExecutor.invokeBound(
+            liveTool, request.arguments, null,
+            request.expectedToolDefinition?.appInstanceGeneration ?: liveTool.appInstanceGeneration, request.timeoutMs
+        )
         return SecureToolExecutionOutcome(
             toolResult = sanitizeToolResult(result),
             effectiveTool = liveTool,
@@ -769,8 +715,8 @@ class SecureToolExecutor(
         }
 
         val canonicalArgsHash = CanonicalJson.sha256Hex(request.arguments)
+        val proposedDefinition = liveToolBeforeApproval.toolDefinitionHash()
         val serverIdempotencyKey = buildNamespacedIdempotencyKey(request, liveToolBeforeApproval.trustRef, canonicalArgsHash)
-        val liveDefHash = computeToolDefinitionHash(liveToolBeforeApproval)
 
         // Gallery 0.5 Section 2: Live pre-approval vision source/version verification before prompting user!
         request.preDispatchGuard?.invoke()?.let { guardReason ->
@@ -845,61 +791,12 @@ class SecureToolExecutor(
         val autoCtx = request.autonomousContext
         var needsExplicitDuplicateConfirmation = false
         if (autoCtx != null) {
-            val sameLogicalRes = try {
-                autoCtx.operationLedger.findByLogicalOperationId(autoCtx.taskId, autoCtx.logicalOperationId)
-            } catch (e: Exception) {
-                LedgerReadResult.Failure(
-                    com.paos.agent.core.autonomous.LedgerErrorKind.READ_ERROR,
-                    "Operation ledger lookup threw: ${e.javaClass.simpleName}"
-                )
-            }
-            when (sameLogicalRes) {
-                is LedgerReadResult.Failure -> return blockedOutcome(
-                    blockedStatus = "OPERATION_LEDGER_UNAVAILABLE",
-                    status = ToolExecutionStatus.FAILED,
-                    errorType = "OPERATION_LEDGER_UNAVAILABLE",
-                    message = "Operation ledger unavailable (${sameLogicalRes.kind}); refusing write dispatch to prevent duplicate execution.",
-                    effectiveTool = liveToolBeforeApproval,
-                    idempotencyKey = serverIdempotencyKey
-                )
-                is LedgerReadResult.Success -> {
-                    val sameLogicalOp = sameLogicalRes.value
-                    if (sameLogicalOp != null) {
-                        return when (sameLogicalOp.state) {
-                            AutonomousOperationState.CONFIRMED_SUCCESS -> blockedOutcome(
-                                blockedStatus = "DUPLICATE_WRITE_PREVENTED",
-                                status = ToolExecutionStatus.FAILED,
-                                errorType = "DUPLICATE_WRITE_PREVENTED",
-                                message = "Write '${sameLogicalOp.logicalOperationId}' already committed; refused duplicate dispatch.",
-                                effectiveTool = liveToolBeforeApproval,
-                                idempotencyKey = sameLogicalOp.idempotencyKey
-                            )
-                            AutonomousOperationState.DISPATCHED, AutonomousOperationState.OUTCOME_UNKNOWN -> blockedOutcome(
-                                blockedStatus = "WRITE_PAUSED_PENDING_RESOLUTION",
-                                status = ToolExecutionStatus.OUTCOME_UNKNOWN,
-                                errorType = "WRITE_PAUSED_PENDING_RESOLUTION",
-                                message = "Write '${sameLogicalOp.logicalOperationId}' is in ${sameLogicalOp.state.name}; resolve via Safe Retry or manual verification first.",
-                                effectiveTool = liveToolBeforeApproval,
-                                idempotencyKey = sameLogicalOp.idempotencyKey,
-                                outcomeUncertain = true
-                            )
-                            else -> blockedOutcome(
-                                blockedStatus = "LOGICAL_OPERATION_CONFLICT",
-                                status = ToolExecutionStatus.IDEMPOTENCY_CONFLICT,
-                                errorType = "LOGICAL_OPERATION_CONFLICT",
-                                message = "Logical operation '${sameLogicalOp.logicalOperationId}' already recorded with state=${sameLogicalOp.state.name}.",
-                                effectiveTool = liveToolBeforeApproval,
-                                idempotencyKey = sameLogicalOp.idempotencyKey
-                            )
-                        }
-                    }
-                }
-            }
-
             // Full task ledger scan verifies ALL rows decrypt cleanly, checks for any unresolved write,
             // and distinguishes legitimate identical-args writes from replan/recovery duplicates!
             val taskLedgerRes = try {
                 autoCtx.operationLedger.listForTask(autoCtx.taskId)
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (e: Exception) {
                 LedgerReadResult.Failure(
                     com.paos.agent.core.autonomous.LedgerErrorKind.READ_ERROR,
@@ -916,6 +813,36 @@ class SecureToolExecutor(
                     idempotencyKey = serverIdempotencyKey
                 )
                 is LedgerReadResult.Success -> taskLedgerRes.value
+            }
+
+            taskRecords.firstOrNull { it.logicalOperationId == autoCtx.logicalOperationId }?.let { sameLogicalOp ->
+                return when (sameLogicalOp.state) {
+                    AutonomousOperationState.CONFIRMED_SUCCESS -> blockedOutcome(
+                        blockedStatus = "DUPLICATE_WRITE_PREVENTED",
+                        status = ToolExecutionStatus.FAILED,
+                        errorType = "DUPLICATE_WRITE_PREVENTED",
+                        message = "Write '${sameLogicalOp.logicalOperationId}' already committed; refused duplicate dispatch.",
+                        effectiveTool = liveToolBeforeApproval,
+                        idempotencyKey = sameLogicalOp.idempotencyKey
+                    )
+                    AutonomousOperationState.DISPATCHED, AutonomousOperationState.OUTCOME_UNKNOWN -> blockedOutcome(
+                        blockedStatus = "WRITE_PAUSED_PENDING_RESOLUTION",
+                        status = ToolExecutionStatus.OUTCOME_UNKNOWN,
+                        errorType = "WRITE_PAUSED_PENDING_RESOLUTION",
+                        message = "Write '${sameLogicalOp.logicalOperationId}' is in ${sameLogicalOp.state.name}; resolve via Safe Retry or manual verification first.",
+                        effectiveTool = liveToolBeforeApproval,
+                        idempotencyKey = sameLogicalOp.idempotencyKey,
+                        outcomeUncertain = true
+                    )
+                    else -> blockedOutcome(
+                        blockedStatus = "LOGICAL_OPERATION_CONFLICT",
+                        status = ToolExecutionStatus.IDEMPOTENCY_CONFLICT,
+                        errorType = "LOGICAL_OPERATION_CONFLICT",
+                        message = "Logical operation '${sameLogicalOp.logicalOperationId}' already recorded with state=${sameLogicalOp.state.name}.",
+                        effectiveTool = liveToolBeforeApproval,
+                        idempotencyKey = sameLogicalOp.idempotencyKey
+                    )
+                }
             }
 
             // P1-03 #7: NEVER allow generating a new key while an earlier write in this task is DISPATCHED / OUTCOME_UNKNOWN!
@@ -1000,7 +927,6 @@ class SecureToolExecutor(
                 return handleRemoteLedgerReplayLocked(
                     request = request,
                     liveTool = liveToolBeforeApproval,
-                    liveDefHash = liveDefHash,
                     canonicalArgsHash = canonicalArgsHash,
                     ledgerRecord = ledgerRecord
                 )
@@ -1012,13 +938,7 @@ class SecureToolExecutor(
 
         // Phase 3.8.1 P1-01: Capture target APP live instance generation BEFORE waiting for approval
         // so APP data clear during user approval is deterministically detected and blocked!
-        val instanceGenBeforeApproval = try {
-            toolExecutor.queryAppInstanceGeneration(liveToolBeforeApproval.trustRef)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
+        val instanceGenBeforeApproval = liveGeneration(liveToolBeforeApproval)
         // A live answer must also match discovery. Two matching post-reset probes
         // alone would allow a stale conversation to act on a replacement database.
         val advertised = liveToolBeforeApproval.appInstanceGeneration
@@ -1137,6 +1057,7 @@ class SecureToolExecutor(
                 receipt.approvedTrustScopeKey == liveToolBeforeApproval.trustRef.grantScopeKey &&
                 receipt.approvedToolName == liveToolBeforeApproval.aapToolName &&
                 receipt.approvedCanonicalArgsHash == canonicalArgsHash &&
+                CanonicalJson.sha256Hex(request.arguments) == canonicalArgsHash &&
                 (receipt.approvedCallerNamespace == request.caller.callerNamespace ||
                     (request.caller.sourceKind == CallSourceKind.LOCAL_AGENT && receipt.approvedCallerNamespace == "local:agent"))
 
@@ -1172,7 +1093,9 @@ class SecureToolExecutor(
                     approvalDurationMs = approvalDurationMs
                 )
             }
-            if (!toolDefinitionMatches(liveToolBeforeApproval, liveToolAfterApproval)) {
+            if (!toolDefinitionMatches(liveToolBeforeApproval, liveToolAfterApproval) ||
+                proposedDefinition != liveToolAfterApproval.toolDefinitionHash()
+            ) {
                 return blockedOutcome(
                     blockedStatus = "TOOL_DEFINITION_CHANGED",
                     status = ToolExecutionStatus.FAILED,
@@ -1190,9 +1113,7 @@ class SecureToolExecutor(
 
             // Phase 3.8.1 P1-01: Re-check target APP live instance generation AFTER approval!
             // If target APP data was cleared while waiting for user approval, refuse with APP_INSTANCE_CHANGED.
-            val instanceGenAfterApproval = runCatching {
-                toolExecutor.queryAppInstanceGeneration(liveToolAfterApproval.trustRef)
-            }.getOrNull()
+            val instanceGenAfterApproval = liveGeneration(liveToolAfterApproval)
             if (instanceGenBeforeApproval != null &&
                 (instanceGenAfterApproval == null || instanceGenAfterApproval != instanceGenBeforeApproval)
             ) {
@@ -1244,6 +1165,7 @@ class SecureToolExecutor(
                 serverIdempotencyKey = serverIdempotencyKey,
                 approvalDurationMs = approvalDurationMs,
                 waitHandle = waitHandle,
+                approvedDefinition = proposedDefinition,
                 capturedInstanceGeneration = instanceGenAfterApproval ?: instanceGenBeforeApproval
             )
         } finally {
@@ -1254,7 +1176,6 @@ class SecureToolExecutor(
     private suspend fun handleRemoteLedgerReplayLocked(
         request: SecureToolExecutionRequest,
         liveTool: AgentCallableTool,
-        liveDefHash: String,
         canonicalArgsHash: String,
         ledgerRecord: PersistedRemoteOpRecord
     ): SecureToolExecutionOutcome {
@@ -1297,7 +1218,7 @@ class SecureToolExecutor(
                 idempotencyKey = ledgerRecord.idempotencyKey
             )
         }
-        if (ledgerRecord.toolDefinitionHash != liveDefHash) {
+        if (ledgerRecord.toolDefinitionHash != liveTool.toolDefinitionHash()) {
             return blockedOutcome(
                 blockedStatus = "TOOL_DEFINITION_CHANGED",
                 status = ToolExecutionStatus.FAILED,
@@ -1310,17 +1231,10 @@ class SecureToolExecutor(
 
         // 5. Phase 3.8 Section 3.2 Problem B: Verify BOTH target APP instance generation AND business idempotency
         //    record presence BEFORE allowing automatic replay — EVEN within the same Gateway session!
-        val ledgerKey = InMemoryRemoteOperationLedger.ledgerKey(
-            request.caller.callerNamespace,
-            liveTool.trustRef.grantScopeKey,
-            liveTool.aapToolName,
-            ledgerRecord.idempotencyKey
-        )
-        val liveInstanceGen = runCatching { toolExecutor.queryAppInstanceGeneration(liveTool.trustRef) }.getOrNull()
+        val liveInstanceGen = liveGeneration(liveTool)
         if (ledgerRecord.appInstanceGeneration != null &&
             (liveInstanceGen == null || liveInstanceGen != ledgerRecord.appInstanceGeneration)
         ) {
-            inSessionConfirmedLedgerKeys.remove(ledgerKey)
             return blockedOutcome(
                 blockedStatus = "APP_INSTANCE_CHANGED",
                 status = ToolExecutionStatus.FAILED,
@@ -1331,18 +1245,15 @@ class SecureToolExecutor(
             )
         }
 
-        val presence = toolExecutor.checkIdempotencyRecordPresence(
-            trustRef = liveTool.trustRef,
-            aapToolName = liveTool.aapToolName,
-            idempotencyKey = ledgerRecord.idempotencyKey
-        )
-        if (presence == IdempotencyRecordPresence.MISSING) {
-            inSessionConfirmedLedgerKeys.remove(ledgerKey)
+        val presence = boundedProbe {
+            toolExecutor.checkIdempotencyRecordPresence(liveTool.trustRef, liveTool.aapToolName, ledgerRecord.idempotencyKey)
+        }
+        if (presence == null || presence == IdempotencyRecordPresence.MISSING) {
             return blockedOutcome(
                 blockedStatus = "MANUAL_VERIFICATION_REQUIRED",
                 status = ToolExecutionStatus.FAILED,
                 errorType = "MANUAL_VERIFICATION_REQUIRED",
-                message = "Remote replay refused: original business idempotency record is missing (target app data may have been cleared); manual verification required.",
+                message = "Remote replay refused: original business idempotency record is missing or probe failed. Verify manually.",
                 effectiveTool = liveTool,
                 idempotencyKey = ledgerRecord.idempotencyKey
             )
@@ -1351,7 +1262,6 @@ class SecureToolExecutor(
             liveInstanceGen != null &&
             liveInstanceGen == ledgerRecord.appInstanceGeneration
         if (presence == IdempotencyRecordPresence.UNKNOWN && !instanceContinuityProven) {
-            inSessionConfirmedLedgerKeys.remove(ledgerKey)
             return blockedOutcome(
                 blockedStatus = "MANUAL_VERIFICATION_REQUIRED",
                 status = ToolExecutionStatus.FAILED,
@@ -1369,6 +1279,7 @@ class SecureToolExecutor(
             serverIdempotencyKey = ledgerRecord.idempotencyKey,
             approvalDurationMs = 0L,
             waitHandle = null,
+            approvedDefinition = ledgerRecord.toolDefinitionHash,
             capturedInstanceGeneration = ledgerRecord.appInstanceGeneration ?: liveInstanceGen,
             isLedgerReplay = true
         )
@@ -1381,11 +1292,7 @@ class SecureToolExecutor(
     ): SecureToolExecutionOutcome {
         checkRemoteAuth(request.caller, liveTool, AuthorizationCheckStage.PRE_DISPATCH)?.let { return it }
 
-        val defMatches = liveTool.sideEffect == existingOp.approvedSideEffect &&
-            (existingOp.approvedInputSchema == null || liveTool.inputSchema == existingOp.approvedInputSchema) &&
-            (existingOp.approvedOutputSchema == null || liveTool.outputSchema == existingOp.approvedOutputSchema) &&
-            (existingOp.approvedDataClassification == null || liveTool.outputDataClassification == existingOp.approvedDataClassification)
-        if (!defMatches) {
+        if (existingOp.approvedToolHash == null || existingOp.approvedToolHash != liveTool.toolDefinitionHash()) {
             return blockedOutcome(
                 blockedStatus = "TOOL_DEFINITION_CHANGED",
                 status = ToolExecutionStatus.FAILED,
@@ -1398,7 +1305,7 @@ class SecureToolExecutor(
         }
 
         // Phase 3.8.1 P1-01: Never replay an uncertain write on a freshly wiped or unverifiable APP instance!
-        val liveInstanceGen = runCatching { toolExecutor.queryAppInstanceGeneration(liveTool.trustRef) }.getOrNull()
+        val liveInstanceGen = liveGeneration(liveTool)
         if (existingOp.appInstanceGeneration != null &&
             (liveInstanceGen == null || liveInstanceGen != existingOp.appInstanceGeneration)
         ) {
@@ -1413,50 +1320,26 @@ class SecureToolExecutor(
                 outcomeUncertain = true
             )
         }
-        if (existingOp.appInstanceGeneration == null) {
-            val presence = toolExecutor.checkIdempotencyRecordPresence(
-                trustRef = liveTool.trustRef,
-                aapToolName = liveTool.aapToolName,
-                idempotencyKey = existingOp.idempotencyKey
+        if (!canReplay(existingOp)) return blockedOutcome(
+            blockedStatus = "MANUAL_VERIFICATION_REQUIRED", status = ToolExecutionStatus.FAILED,
+            errorType = "MANUAL_VERIFICATION_REQUIRED", message = "Cannot verify the original operation. Check the target app.",
+            effectiveTool = liveTool, idempotencyKey = existingOp.idempotencyKey,
+            pendingWriteRetry = existingOp, outcomeUncertain = true
+        )
+        if (!request.isRequestAlive() || findLiveAuthorizedTool(request.trustRef, request.aapToolName) != liveTool)
+            return blockedOutcome(
+                blockedStatus = "DENIED_PERMISSION", status = ToolExecutionStatus.DENIED_PERMISSION,
+                errorType = "PERMISSION_DENIED", message = "Original caller or live tool no longer available.",
+                pendingWriteRetry = existingOp, outcomeUncertain = true
             )
-            if (presence != IdempotencyRecordPresence.PRESENT) {
-                return blockedOutcome(
-                    blockedStatus = "MANUAL_VERIFICATION_REQUIRED",
-                    status = ToolExecutionStatus.FAILED,
-                    errorType = "MANUAL_VERIFICATION_REQUIRED",
-                    message = "Remote retry refused: target app '${liveTool.trustRef.appName}' does not expose verifiable instance generation or idempotency record continuity; manual verification required.",
-                    effectiveTool = liveTool,
-                    idempotencyKey = existingOp.idempotencyKey,
-                    pendingWriteRetry = existingOp,
-                    outcomeUncertain = true
-                )
-            }
-        }
+        checkRemoteAuth(request.caller, liveTool, AuthorizationCheckStage.PRE_DISPATCH)?.let { return it }
 
         request.onStateChanged?.invoke(SecureExecutionPhase.EXECUTING_TOOL, "Retrying ${liveTool.aapToolName} with same key...")
         val startNs = System.nanoTime()
-        val result = try {
-            withTimeout(request.timeoutMs.coerceAtLeast(1L)) {
-                toolExecutor.executeTool(
-                    AgentToolCallRequest(
-                        trustRef = liveTool.trustRef,
-                        aapToolName = liveTool.aapToolName,
-                        arguments = request.arguments,
-                        idempotencyKey = existingOp.idempotencyKey,
-                        timeoutMs = request.timeoutMs.coerceAtLeast(1L),
-                        expectedAppInstanceGeneration = existingOp.appInstanceGeneration
-                    )
-                )
-            }
-        } catch (_: TimeoutCancellationException) {
-            AgentToolCallResult(
-                status = ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN,
-                errorType = "EXECUTION_TIMEOUT",
-                safeErrorMessage = "Remote safe retry timed out; outcome remains OUTCOME_UNKNOWN.",
-                durationMs = elapsedMs(startNs)
-            )
-        }
-
+        val result = toolExecutor.invokeBound(
+            liveTool, request.arguments, existingOp.idempotencyKey, existingOp.appInstanceGeneration, request.timeoutMs,
+            existingOp.approvedToolHash
+        )
         if (result.isSuccess) {
             clearUnresolvedIfOwnedBy(existingOp.operationId)
             recordRemoteOpInLedger(
@@ -1476,11 +1359,7 @@ class SecureToolExecutor(
                 executionDurationMs = elapsedMs(startNs)
             )
         } else if (result.isOutcomeUncertain) {
-            val updated = existingOp.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
-            val summary = updated.toPersistedSummary()
-            _unresolvedWrite.value = updated
-            _unresolvedWriteSummary.value = summary
-            pendingWriteJournal.save(summary)
+            val updated = retainUnknown(existingOp)
             return SecureToolExecutionOutcome(
                 toolResult = sanitizeToolResult(result),
                 effectiveTool = liveTool,
@@ -1495,7 +1374,7 @@ class SecureToolExecutor(
                 effectiveTool = liveTool,
                 idempotencyKey = existingOp.idempotencyKey,
                 pendingWriteRetry = existingOp,
-                outcomeUncertain = false,
+                outcomeUncertain = true,
                 executionDurationMs = elapsedMs(startNs)
             )
         }
@@ -1508,6 +1387,7 @@ class SecureToolExecutor(
         serverIdempotencyKey: String,
         approvalDurationMs: Long,
         waitHandle: PendingRemoteWaitHandle?,
+        approvedDefinition: String,
         capturedInstanceGeneration: String? = null,
         isLedgerReplay: Boolean = false
     ): SecureToolExecutionOutcome {
@@ -1530,7 +1410,7 @@ class SecureToolExecutor(
         }
 
         val liveInstanceGen = capturedInstanceGeneration
-            ?: runCatching { toolExecutor.queryAppInstanceGeneration(liveTool.trustRef) }.getOrNull()
+            ?: liveGeneration(liveTool)
 
         // Phase 3.9.1 P1-01: Durably persist PREPARED in autonomous operation ledger BEFORE saving journal or dispatching IPC!
         val autoCtx = request.autonomousContext
@@ -1551,8 +1431,7 @@ class SecureToolExecutor(
                 idempotencyKey = serverIdempotencyKey,
                 state = AutonomousOperationState.PREPARED,
                 planRevision = autoCtx.planRevision,
-                dataClassification = liveTool.outputDataClassification,
-                cloudEgressApproved = liveTool.outputDataClassification == DataClassification.PUBLIC
+                dataClassification = liveTool.outputDataClassification
             )
             val preparedSaved = runCatching { autoCtx.operationLedger.recordPrepared(candidateRec) }.getOrDefault(false)
             if (!preparedSaved) {
@@ -1586,7 +1465,11 @@ class SecureToolExecutor(
             callerNamespace = request.caller.callerNamespace,
             appInstanceGeneration = liveInstanceGen,
             preDispatchGuard = request.preDispatchGuard,
-            verifySources = request.verifySources
+            verifySources = request.verifySources,
+            approvedCaller = request.caller,
+            approvedToolHash = approvedDefinition,
+            taskId = autoCtx?.taskId,
+            logicalOperationId = autoCtx?.logicalOperationId
         )
         val summary = preRecordedWrite.toPersistedSummary()
         if (!pendingWriteJournal.save(summary)) {
@@ -1652,55 +1535,22 @@ class SecureToolExecutor(
         _unresolvedWriteSummary.value = summary
         waitHandle?.dispatched?.set(true)
 
-        var inFlightOp: PendingWriteRetry? = preRecordedWrite
-        request.onStateChanged?.invoke(SecureExecutionPhase.EXECUTING_TOOL, "Executing ${liveTool.aapToolName}...")
         val startNs = System.nanoTime()
-
         val execResult = try {
-            withTimeout(request.timeoutMs.coerceAtLeast(1L)) {
-                toolExecutor.executeTool(
-                    AgentToolCallRequest(
-                        trustRef = liveTool.trustRef,
-                        aapToolName = liveTool.aapToolName,
-                        arguments = request.arguments,
-                        idempotencyKey = serverIdempotencyKey,
-                        timeoutMs = request.timeoutMs.coerceAtLeast(1L),
-                        expectedAppInstanceGeneration = liveInstanceGen
-                    )
-                )
-            }
-        } catch (_: TimeoutCancellationException) {
-            AgentToolCallResult(
-                status = ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN,
-                errorType = "EXECUTION_TIMEOUT",
-                safeErrorMessage = "Tool execution timed out after ${request.timeoutMs}ms; remote write outcome is unknown.",
-                durationMs = elapsedMs(startNs)
-            )
+            request.onStateChanged?.invoke(SecureExecutionPhase.EXECUTING_TOOL, "Executing ${liveTool.aapToolName}...")
+            toolExecutor.invokeBound(liveTool, request.arguments, serverIdempotencyKey, liveInstanceGen, request.timeoutMs, approvedDefinition)
         } catch (ce: CancellationException) {
-            // Post-dispatch cancellation: MUST preserve OUTCOME_UNKNOWN in BOTH PendingWriteJournal and OperationLedger!
-            val active = inFlightOp
-            if (active != null) {
-                val unknownOp = active.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
-                val unknownSummary = unknownOp.toPersistedSummary()
-                _unresolvedWrite.value = unknownOp
-                _unresolvedWriteSummary.value = unknownSummary
-                pendingWriteJournal.save(unknownSummary)
-                if (autoCtx != null) {
-                    withContext(NonCancellable) {
-                        runCatching {
-                            autoCtx.operationLedger.markOutcomeUnknown(
-                                taskId = autoCtx.taskId,
-                                logicalOperationId = autoCtx.logicalOperationId,
-                                statusCode = "CANCELLED_IN_FLIGHT"
-                            )
-                        }
-                    }
+            retainUnknown(preRecordedWrite)
+            if (autoCtx != null) withContext(NonCancellable) {
+                runCatching {
+                    autoCtx.operationLedger.markOutcomeUnknown(
+                        autoCtx.taskId, autoCtx.logicalOperationId, "CANCELLED_IN_FLIGHT"
+                    )
                 }
             }
             throw ce
         }
 
-        inFlightOp = null
         val execDurationMs = elapsedMs(startNs)
 
         return when {
@@ -1708,30 +1558,11 @@ class SecureToolExecutor(
                 // Phase 3.9.1 P1-01 CRITICAL ORDERING:
                 // Persist CONFIRMED_SUCCESS evidence in autonomous operation ledger BEFORE clearing PendingWriteJournal!
                 if (autoCtx != null) {
-                    val receipt = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(execResult.output)
-                    val isPublicOutput = liveTool.outputDataClassification == DataClassification.PUBLIC
-                    val businessOutcome = BusinessOutcomes.assess(
-                        liveTool.trustRef.appId, liveTool.aapToolName, request.arguments, execResult.output
+                    val confirmedRecord = autoCtx.operationLedger.confirmReceipt(
+                        checkNotNull(preparedAutoRecord), request.arguments, execResult
                     )
-                    val confirmedSaved = runCatching {
-                        autoCtx.operationLedger.markConfirmedSuccess(
-                            taskId = autoCtx.taskId,
-                            logicalOperationId = autoCtx.logicalOperationId,
-                            businessObjectId = receipt.businessObjectId,
-                            businessRevision = receipt.businessRevision,
-                            statusCode = execResult.status.name,
-                            businessOutcome = businessOutcome,
-                            dataClassification = liveTool.outputDataClassification,
-                            cloudEgressApproved = isPublicOutput
-                        )
-                    }.getOrDefault(false)
-                    if (!confirmedSaved) {
-                        // Fail-closed: DO NOT clear PendingWriteJournal because confirmed evidence failed to persist!
-                        val unknownOp = preRecordedWrite.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
-                        val unknownSummary = unknownOp.toPersistedSummary()
-                        _unresolvedWrite.value = unknownOp
-                        _unresolvedWriteSummary.value = unknownSummary
-                        pendingWriteJournal.save(unknownSummary)
+                    if (confirmedRecord == null) {
+                        val unknownOp = retainUnknown(preRecordedWrite)
                         return SecureToolExecutionOutcome(
                             toolResult = AgentToolCallResult(
                                 status = ToolExecutionStatus.OUTCOME_UNKNOWN,
@@ -1748,17 +1579,7 @@ class SecureToolExecutor(
                             executionDurationMs = execDurationMs
                         )
                     }
-                    val confirmedRecord = preparedAutoRecord?.copy(
-                        state = AutonomousOperationState.CONFIRMED_SUCCESS,
-                        businessObjectId = receipt.businessObjectId,
-                        businessRevision = receipt.businessRevision,
-                        statusCode = execResult.status.name,
-                        businessOutcome = businessOutcome,
-                        updatedAtEpochMs = System.currentTimeMillis()
-                    )
-                    if (confirmedRecord != null) {
-                        autoCtx.onAfterLedgerConfirmedBeforeJournalClear?.invoke(confirmedRecord)
-                    }
+                    autoCtx.onAfterLedgerConfirmedBeforeJournalClear?.invoke(confirmedRecord)
                 }
                 clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
                 if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
@@ -1791,11 +1612,7 @@ class SecureToolExecutor(
                         )
                     }
                 }
-                val unknownOp = preRecordedWrite.copy(state = WriteOperationState.OUTCOME_UNKNOWN)
-                val unknownSummary = unknownOp.toPersistedSummary()
-                _unresolvedWrite.value = unknownOp
-                _unresolvedWriteSummary.value = unknownSummary
-                pendingWriteJournal.save(unknownSummary)
+                val unknownOp = retainUnknown(preRecordedWrite)
                 SecureToolExecutionOutcome(
                     toolResult = sanitizeToolResult(execResult),
                     effectiveTool = liveTool,
@@ -1877,43 +1694,47 @@ class SecureToolExecutor(
             aapToolName = liveTool.aapToolName,
             idempotencyKey = idempotencyKey,
             canonicalArgsHash = canonicalArgsHash,
-            toolDefinitionHash = computeToolDefinitionHash(liveTool),
+            toolDefinitionHash = liveTool.toolDefinitionHash(),
             idempotencyRequired = liveTool.idempotencyRequired,
             state = state,
             appInstanceGeneration = appInstanceGeneration
         )
-        val saved = remoteOperationLedger.save(rec)
-        if (saved && state == "CONFIRMED_SUCCESS") {
-            inSessionConfirmedLedgerKeys.add(
-                InMemoryRemoteOperationLedger.ledgerKey(
-                    caller.callerNamespace,
-                    liveTool.trustRef.grantScopeKey,
-                    liveTool.aapToolName,
-                    idempotencyKey
-                )
-            )
-        }
-        return saved
+        return remoteOperationLedger.save(rec)
     }
+
+    /** Reopen only a missing local route, not the peer network or unrelated apps.
+     * Any refetched tool still has to pass the original grant scope and definition checks. */
+    internal suspend fun authorizedLocalTools(): List<AgentCallableTool> =
+        if (toolExecutor is LocalBinderToolSource) toolExecutor.listAuthorizedLocalBinderTools()
+        else toolExecutor.listAuthorizedTools()
 
     private suspend fun findLiveAuthorizedTool(
         trustRef: AgentAppTrustRef,
-        aapToolName: String
+        aapToolName: String,
+        restore: Boolean = false
     ): AgentCallableTool? {
-        val list = try {
-            if (trustRef.isLocalBinderTransport && toolExecutor is LocalBinderToolSource) {
-                toolExecutor.listAuthorizedLocalBinderTools()
-            } else {
-                toolExecutor.listAuthorizedTools()
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            return null
-        }
-        return list.firstOrNull {
+        fun exact(tools: List<AgentCallableTool>) = tools.singleOrNull {
             it.trustRef.grantScopeKey == trustRef.grantScopeKey && it.aapToolName == aapToolName
         }
+        return boundedProbe {
+            if (!trustRef.isLocalBinderTransport) return@boundedProbe exact(toolExecutor.listAuthorizedTools())
+            val active = exact(authorizedLocalTools())
+            if (active != null || !restore || !toolExecutor.supportsTargetedDiscovery) return@boundedProbe active
+            toolExecutor.prepareLocalApps(setOf(trustRef.appId))
+            exact(authorizedLocalTools())
+        }
+    }
+
+    private suspend fun liveGeneration(tool: AgentCallableTool): String? =
+        boundedProbe { toolExecutor.queryAppInstanceGeneration(tool.trustRef) }
+
+    /** A failed probe is distinct from a provider explicitly reporting UNKNOWN. */
+    private suspend fun <T> boundedProbe(block: suspend () -> T): T? = try {
+        withTimeoutOrNull(defaultToolTimeoutMs.coerceAtLeast(1L)) { block() }
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        null
     }
 
     private fun toolDefinitionMatches(expected: AgentCallableTool, live: AgentCallableTool): Boolean =
@@ -2024,6 +1845,7 @@ class SecureToolExecutor(
         fun isValidClientOperationId(opId: String?): Boolean =
             !opId.isNullOrBlank() && VALID_OP_ID_REGEX.matches(opId)
 
+        /** Legacy paired-device grant fingerprint. Operation replay separately pins required permissions. */
         fun computeToolDefinitionHash(tool: AgentCallableTool): String {
             val obj = buildJsonObject {
                 put("sideEffect", tool.sideEffect.name)

@@ -3,6 +3,9 @@ package com.paos.phoneagent
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.paos.agent.core.ToolExecutionRecord
+import com.paos.agent.core.autonomous.AutonomousOperationRecord
+import com.paos.agent.core.autonomous.AutonomousOperationState
+import com.paos.agent.core.autonomous.LedgerReadResult
 import com.paos.phoneagent.session.storage.ChatContentCipher
 import com.paos.phoneagent.session.storage.SessionDatabase
 import com.paos.phoneagent.session.storage.SessionRepository
@@ -29,6 +32,27 @@ class SessionHistoryRegressionTest {
     })
 
     @After fun close() = db.close()
+
+    @Test fun pendingOperationSurvivesReopeningTheLedgerAndConflictingPreparation() = runBlocking {
+        val op = AutonomousOperationRecord(
+            taskId = "t", logicalOperationId = "op", stepId = "s", operationSequence = 1,
+            targetGrantScopeKey = "fixture-scope", targetAppId = "sample.books", targetAppName = "Books",
+            aapToolName = "books.create", sideEffect = SideEffect.WRITE, canonicalArgsHash = "hash",
+            idempotencyKey = "original-operation", state = AutonomousOperationState.PREPARED
+        )
+        val ledger = repo.createOperationLedger()
+        assertTrue(ledger.recordPrepared(op))
+        assertTrue(ledger.markDispatched("t", "op"))
+        assertFalse(ledger.recordPrepared(op.copy(idempotencyKey = "late-operation")))
+        assertTrue(ledger.markOutcomeUnknown("t", "op"))
+        val reopened = repo.createOperationLedger()
+        assertFalse(reopened.recordPrepared(op))
+        val original = (reopened.findByIdempotencyKey(op.idempotencyKey) as LedgerReadResult.Success).value
+        assertEquals(AutonomousOperationState.OUTCOME_UNKNOWN, original?.state)
+        assertTrue(reopened.markConfirmedSuccess("t", "op", "object-1", 1))
+        assertFalse(reopened.markOutcomeUnknown("t", "op"))
+        assertEquals(1, (reopened.listForTask("t") as LedgerReadResult.Success).value.size)
+    }
 
     @Test fun resavingMessageReplacesToolsWithoutLosingHistory() = runBlocking {
         val tool = ToolExecutionRecord("c", "app", "App", "app.list", "app__list", SideEffect.READ_ONLY, emptyList(), "SUCCESS")

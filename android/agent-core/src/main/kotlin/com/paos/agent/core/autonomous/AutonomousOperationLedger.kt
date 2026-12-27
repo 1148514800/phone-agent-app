@@ -184,6 +184,7 @@ data class AutonomousStepExecutionBinding(
  * - All read methods return [LedgerReadResult] so storage/decryption errors are NEVER silently treated as empty.
  */
 interface AutonomousOperationLedger {
+    /** Insert once per operation. An existing record (including an uncertain one) is never replaceable. */
     suspend fun recordPrepared(record: AutonomousOperationRecord): Boolean
     suspend fun markDispatched(taskId: String, logicalOperationId: String, updatedAtEpochMs: Long = System.currentTimeMillis()): Boolean
     suspend fun markConfirmedSuccess(
@@ -294,15 +295,17 @@ object LogicalIdempotencyKeyGenerator {
     fun extractBusinessReceiptMetadata(output: JsonObject?): BusinessReceiptMetadata {
         if (output == null) return BusinessReceiptMetadata()
         fun JsonObject.id() = idKeys.firstNotNullOfOrNull { key ->
-            (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.take(128)
+            (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                ?.takeIf { it.isNotBlank() && it.length <= 128 }
         }
-        fun JsonObject.revision() = (this["revision"] as? JsonPrimitive)?.intOrNull
+        fun JsonObject.revision() = (this["revision"] as? JsonPrimitive)
+            ?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 }
         val id = output.id()
-        val revision = output.revision()
-        if (id == null || revision == null) for (key in containers) {
+        val revision = if (id != null) output.revision() else null
+        if (revision == null) for (key in containers) {
             val nested = output[key] as? JsonObject ?: continue
             val nestedId = nested.id() ?: continue
-            if (id == null || id == nestedId) return BusinessReceiptMetadata(nestedId, revision ?: nested.revision())
+            if (id == null || id == nestedId) return BusinessReceiptMetadata(nestedId, nested.revision())
         }
         return BusinessReceiptMetadata(id, revision)
     }
@@ -344,9 +347,7 @@ class InMemoryAutonomousOperationLedger : AutonomousOperationLedger {
         if (failOnPrepare) return false
         val ok = mutex.withLock {
             val k = key(record.taskId, record.logicalOperationId)
-            val existing = records[k]
-            // P1-01 #7: NEVER overwrite or downgrade an already CONFIRMED_SUCCESS record!
-            if (existing?.state == AutonomousOperationState.CONFIRMED_SUCCESS) return@withLock false
+            if (k in records) return@withLock false
             records[k] = record
             true
         }
