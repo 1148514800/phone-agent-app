@@ -77,7 +77,14 @@ class PhoneAgentApplication : Application() {
     private var resumedActivityRef: WeakReference<Activity>? = null
     @Volatile
     private var startedActivityRef: WeakReference<Activity>? = null
-    private var idleRelease: Job? = null
+    @Volatile private var idleRelease: Job? = null
+    @Volatile private var activeHandoff: Pair<String, Long>? = null
+
+    // GrantCheckProvider needs the live route while the user works in the foreground peer.
+    // Keep only a successfully launched peer, at most for the existing deferred-task lifetime.
+    internal fun handoffLaunched(appId: String) {
+        activeHandoff = appId to (android.os.SystemClock.elapsedRealtime() + 30 * 60_000L)
+    }
 
     // One debounce per background transition. No polling and no long-lived binder service.
     @Synchronized internal fun releaseBackgroundApps() {
@@ -88,7 +95,14 @@ class PhoneAgentApplication : Application() {
             gateway.connectingAppIds.first { it.isEmpty() }
             runCoordinator.activeRun.first { it == null }
             if (startedActivityRef?.get() != null || phoneNetworkServer.isRunning.value) return@launch
-            // A handoff can reconnect via its pinned scope. Do not keep its service alive indefinitely.
+            val handoff = activeHandoff
+            if (handoff != null) {
+                gateway.releaseIdleConnections(setOf(handoff.first))
+                delay((handoff.second - android.os.SystemClock.elapsedRealtime()).coerceIn(0L, 30 * 60_000L))
+                runCoordinator.activeRun.first { it == null }
+                if (startedActivityRef?.get() != null || phoneNetworkServer.isRunning.value ||
+                    activeHandoff !== handoff) return@launch
+            }
             gateway.releaseIdleConnections()
         }
     }
@@ -120,6 +134,7 @@ class PhoneAgentApplication : Application() {
                 startedActivityRef = WeakReference(activity)
             }
             override fun onActivityResumed(activity: Activity) {
+                activeHandoff = null
                 synchronized(resumeMonitor) {
                     resumedActivityRef = WeakReference(activity)
                     startedActivityRef = WeakReference(activity)
@@ -385,9 +400,7 @@ class PhoneAgentApplication : Application() {
      * Single shared AgentSessionController (holds ONLY [secureToolExecutor], never PhoneGateway/PermissionStore).
      * Its [AgentRuntime] instance is shared with [proactiveTaskEngine] — never creating a second Agent Loop!
      */
-    @Volatile private var sessionInitialized = false
     val sessionController: AgentSessionController by lazy {
-        sessionInitialized = true
         AgentSessionController(
             secureToolExecutor = secureToolExecutor,
             interactionCoordinator = interactionCoordinator,

@@ -84,6 +84,7 @@ internal fun rememberHandoffLauncher(): (String, String, String) -> Unit {
                     intent.flags = 0
                     intent.putExtra("com.paos.taskId", task)
                     context.startActivityForResult(intent, 4106)
+                    (context.applicationContext as PhoneAgentApplication).handoffLaunched(id)
                 }.isFailure
             ) Toast.makeText(context, R.string.home_card_unavailable, Toast.LENGTH_SHORT).show()
         }

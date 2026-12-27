@@ -84,3 +84,32 @@ class GatewayDeviceCostTest {
         check(failures == 0) { "$failures target failures (see per-attempt records)" }
     }
 }
+
+/** An old, fully validated client must not silently jump to the next live Binder. */
+@RunWith(AndroidJUnit4::class)
+class BinderGenerationTest {
+    @Test fun oldClientCannotUseNewConnection(): Unit = runBlocking {
+        assumeTrue(Build.HARDWARE == "ranchu" &&
+            InstrumentationRegistry.getArguments().getString("paosGatewayCost") == "isolated")
+        val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
+        val endpoint = AndroidPackageEndpointDiscovery(app, BuildConfig.PAOS_CERT_SHA256)
+            .discover().trustedEndpoints.single { it.expectedAppId == "paos.alarm" }
+        val transport = endpoint.transport as com.paos.transport.binder.BinderAapTransport
+        val caller = com.paos.protocol.CallerContext("android:pkg=${app.packageName}", emptySet())
+        val client = com.paos.protocol.AapClient(transport)
+        try {
+            check(client.describe(caller, timeoutMs = 30_000).isSuccess)
+            val old = com.paos.protocol.AapClient(transport.connectedTransport())
+            endpoint.disconnect()
+            check(client.describe(caller, timeoutMs = 30_000).isSuccess)
+            val stale = old.describe(caller)
+            check(stale.isError && stale.error?.data?.details?.get("dispatched") ==
+                kotlinx.serialization.json.JsonPrimitive(false))
+            check(transport.isConnected())
+            check(client.describe(caller, timeoutMs = 30_000).isSuccess)
+        } finally {
+            endpoint.disconnect()
+        }
+        check(!transport.isConnected())
+    }
+}
