@@ -47,6 +47,7 @@ internal class EndpointCatalog(
     }
 
     private val inventory = Mutex()
+    @Volatile private var lastInventory: Any? = null
     private val registry = Mutex()
     private val pending = mutableSetOf<Slot>()
     private val slots = linkedMapOf<String, Slot>()
@@ -65,7 +66,11 @@ internal class EndpointCatalog(
 
     suspend fun prepare(ids: Set<String>?, timeoutMs: Long, force: Boolean = false): List<DiscoveredApp> {
         val budget = timeoutMs.coerceIn(1L, 60_000L)
-        val selected = refresh(force, ids)
+        val scanBudget = maxOf(AapConstants.DEFAULT_TIMEOUT_MS, budget)
+        val observed = lastInventory
+        val selected = withTimeoutOrNull(2 * scanBudget) {
+            refresh(force, ids, scanBudget, observed)
+        } ?: throw IllegalStateException("Inventory queue timed out")
         val width = if (ids == null) fullWidth else 2
         val permits = if (ids == null) full else targeted
         val queueBudget = ((selected.size + width - 1) / width + 1) * budget * 2
@@ -91,10 +96,16 @@ internal class EndpointCatalog(
         return current()
     }
 
-    private suspend fun refresh(force: Boolean, ids: Set<String>?): List<Pair<Slot, Int>> =
+    private suspend fun refresh(force: Boolean, ids: Set<String>?, budget: Long, observed: Any?): List<Pair<Slot, Int>> =
         inventory.withLock {
+            // Share only an authenticated scan completed while this caller was waiting.
+            // No TTL cache: a later request always sees a new installation snapshot.
+            if (!force && lastInventory != null && lastInventory !== observed) {
+                return@withLock registry.withLock { selectCandidates(ids) }
+            }
+            lastInventory = null
             val result = try {
-                withTimeoutOrNull(AapConstants.DEFAULT_TIMEOUT_MS) { discovery.discover() }
+                withTimeoutOrNull(budget) { discovery.discover() }
                     ?: throw IllegalStateException("Application inventory timed out")
             } catch (failure: Throwable) {
                 if (force || failure !is CancellationException) {
@@ -102,7 +113,7 @@ internal class EndpointCatalog(
                 }
                 throw failure
             }
-            registry.withLock state@{
+            registry.withLock {
                 val groups = result.trustedEndpoints.groupBy { it.endpointKey }
                 val incoming = groups.filterValues { it.size == 1 }.mapValues { it.value.single() }
                 rejected.value = result.rejectedEndpoints + groups.values.filter { it.size > 1 }.flatten().map {
@@ -118,15 +129,19 @@ internal class EndpointCatalog(
                     }
                 }
                 incoming.forEach { (key, endpoint) -> slots.getOrPut(key) { Slot(endpoint) } }
-                removeDeadRoutes()
-                publish()
-                if (ids != null && ids.isEmpty()) return@state emptyList()
-                slots.values.filter { slot ->
-                    // Older AAP peers need one live identity probe to detect competing claims.
-                    slot.route == null && (ids == null || slot.claimedId == null || slot.claimedId in ids)
-                }.map { it to it.attempts }
+                selectCandidates(ids).also { lastInventory = Any() }
             }
         }
+
+    private fun selectCandidates(ids: Set<String>?): List<Pair<Slot, Int>> {
+        removeDeadRoutes()
+        publish()
+        if (ids != null && ids.isEmpty()) return emptyList()
+        return slots.values.filter { slot ->
+            // Older AAP peers need one live identity probe to detect competing claims.
+            slot.route == null && (ids == null || slot.claimedId == null || slot.claimedId in ids)
+        }.map { it to it.attempts }
+    }
 
     private suspend fun probe(slot: Slot, expectedAttempt: Int, budget: Long) {
         val endpoint = slot.endpoint
@@ -303,6 +318,7 @@ internal class EndpointCatalog(
     suspend fun shutdown() = inventory.withLock { registry.withLock { clear() } }
 
     private fun clear() {
+        lastInventory = null
         slots.values.forEach(::retire)
         slots.clear()
         routes.clear()

@@ -696,6 +696,34 @@ class PhoneGatewayTest {
     }
 
     @Test
+    fun overlappingInventoryWaitersShareOnlyTheirActiveScan() = runTest {
+        val peer = peer()
+        val entered = CompletableDeferred<Unit>()
+        val ready = CompletableDeferred<Unit>()
+        var reads = 0
+        val gateway = PhoneGateway(object : EndpointDiscovery {
+            override suspend fun discover(): DiscoveryResult {
+                reads++
+                entered.complete(Unit)
+                ready.await()
+                return DiscoveryResult(listOf(peer.endpoint()), emptyList())
+            }
+        }, InMemoryPermissionStore(), InMemoryCallHistoryStore())
+        val initial = async { gateway.discoverApps() }
+        entered.await()
+        val foreground = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            gateway.ensureApps(setOf("paos.future"))
+        }
+        ready.complete(Unit)
+        initial.await()
+        assertEquals(AppConnectionStatus.CONNECTED, foreground.await().single().status)
+        assertEquals(1, reads)
+        gateway.discoverApps()
+        assertEquals(2, reads)
+        gateway.shutdown()
+    }
+
+    @Test
     fun inventoryHasNoTransportIoAndBlockedBindDoesNotStallAnotherTask() = runTest {
         val one = peer()
         val slow = peer("paos.slow").apply { gate = CompletableDeferred() }

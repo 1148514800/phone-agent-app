@@ -63,16 +63,17 @@ class AndroidPackageEndpointDiscovery(
         val rejected = mutableListOf<RejectedEndpoint>()
         val resolved = components()
         val byPackage = resolved.groupBy { it.packageName }
+        val identities = PackageIdentityVerifier.verifyTargets(appContext, byPackage.keys, pinnedCertSha256)
         for (svc in resolved) {
             val pkg = svc.packageName
             val cls = svc.name
-            val check = PackageIdentityVerifier.verifyTargetApp(appContext, pkg, pinnedCertSha256)
+            val check = identities.getValue(pkg)
             if (check is IdentityVerificationResult.Rejected) {
                 rejected.add(RejectedEndpoint(pkg, cls, check.reason))
                 continue
             }
             val identity = (check as IdentityVerificationResult.Verified).identity
-            val version = installedVersion(pkg)
+            val version = check.installVersion
             if (version == null || svc.applicationInfo.uid != identity.uid) {
                 rejected.add(RejectedEndpoint(pkg, cls, "Package changed during discovery"))
                 continue
@@ -95,7 +96,7 @@ class AndroidPackageEndpointDiscovery(
                     stillTrustedForDiscovery = {
                         val current = PackageIdentityVerifier.verifyTargetApp(appContext, pkg, pinnedCertSha256)
                         current is IdentityVerificationResult.Verified && current.identity == identity &&
-                            installedVersion(pkg) == version
+                            current.installVersion == version
                     },
                     // New services of this principal cannot bypass duplicate-appId checks.
                     // Other packages cannot supersede this pinned owner.

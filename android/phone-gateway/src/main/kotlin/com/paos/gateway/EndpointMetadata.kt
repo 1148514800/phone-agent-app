@@ -83,7 +83,10 @@ internal suspend fun DiscoveredEndpoint.verifyMetadata(caller: CallerContext, ti
         }
         return snapshot(status, "$method failed: ${data?.errorType ?: "ERROR"}", description)
     }
-    val reply = readMetadata(timeoutMs) { client.describe(caller, timeoutMs = it) }
+    // Cold Binder startup competes with app initialization. Borrow at most half the
+    // list budget. The enclosing deadline for both calls remains 2 * timeoutMs.
+    val describeMs = if (connectionState != null && !isConnected()) timeoutMs + timeoutMs / 2 else timeoutMs
+    val reply = readMetadata(describeMs) { client.describe(caller, timeoutMs = it) }
     if (reply.isError) return failure(reply, "app/describe")
     // AapClient has validated protocol, identity fields and response id before decoding.
     val description = client.decodeDescribe(reply)

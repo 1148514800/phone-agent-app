@@ -52,6 +52,7 @@ class GatewayDeviceCostTest {
                     put("connected", live.size)
                     val alarm = live.singleOrNull { it.appId == target }
                     put("alarm", alarm != null)
+                    put("targetStatus", apps.singleOrNull { it.appId == target }?.status?.name ?: "ABSENT")
                     if (alarm == null) {
                         failures++
                     } else {
@@ -73,7 +74,11 @@ class GatewayDeviceCostTest {
                     put("heapBytes", Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() })
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
-                    put("error", e.javaClass.simpleName)
+                    put("error", when (e.message) {
+                        "Application inventory timed out" -> "inventory_timeout"
+                        "Inventory queue timed out" -> "queue_timeout"
+                        else -> "exception"
+                    })
                     failures++
                 } finally {
                     gateway.shutdown()

@@ -93,7 +93,7 @@ class BinderAapTransport(
         val deadlineNs = System.nanoTime() + (timeoutMs.coerceAtLeast(1L) * 1_000_000L)
 
         // Always verify target app identity before binding/calling
-        when (val identityCheck = PackageIdentityVerifier.verifyTargetApp(
+        val stopped = when (val identityCheck = PackageIdentityVerifier.verifyTargetApp(
             context = appContext,
             targetPackageName = componentName.packageName,
             pinnedCertSha256 = pinnedCertSha256
@@ -113,12 +113,12 @@ class BinderAapTransport(
                     )
                 )
             }
-            is IdentityVerificationResult.Verified -> Unit
+            is IdentityVerificationResult.Verified -> identityCheck.stopped
         }
 
         // No business RPC is repeated at the transport layer. A higher layer must
         // recheck grants and credentials before any retry, including a read.
-        executeWithSingleRebind(requestJson, caller, requestId, deadlineNs, timeoutMs, requiredGeneration)
+        executeWithSingleRebind(requestJson, caller, requestId, deadlineNs, timeoutMs, requiredGeneration, stopped)
     }
 
     private fun timeoutResponse(requestId: JsonElement, timeoutMs: Long, dispatched: Boolean = true): String =
@@ -147,7 +147,8 @@ class BinderAapTransport(
         requestId: JsonElement,
         deadlineNs: Long,
         totalTimeoutMs: Long,
-        requiredGeneration: Long?
+        requiredGeneration: Long?,
+        stopped: Boolean
     ): String {
         val permissionsArray = caller.grantedPermissions.sorted().toTypedArray()
 
@@ -156,7 +157,7 @@ class BinderAapTransport(
             if (remainingForBind <= 0L) return timeoutResponse(requestId, totalTimeoutMs, dispatched = false)
 
             val handle = try {
-                if (requiredGeneration == null) ensureBound(remainingForBind)
+                if (requiredGeneration == null) ensureBound(remainingForBind, stopped)
                 else synchronized(stateLock) {
                     if (currentGeneration == requiredGeneration) service?.let { BoundHandle(currentGeneration, it) }
                     else null
@@ -306,7 +307,7 @@ class BinderAapTransport(
         )
     }
 
-    private suspend fun ensureBound(timeoutMs: Long): BoundHandle? {
+    private suspend fun ensureBound(timeoutMs: Long, targetStopped: Boolean): BoundHandle? {
         val bindStartNs = System.nanoTime()
         return withTimeout(timeoutMs.coerceAtLeast(1L)) {
             bindMutex.withLock {
@@ -321,7 +322,6 @@ class BinderAapTransport(
                     }
                 }
 
-                val targetStopped = isTargetPackageStopped()
                 // A running package may simply be cold. Do not unbind a legitimate pending
                 // service after 2.5s and launch a second activity for an unrelated reason.
                 val firstAttemptBudget = if (targetStopped) remainingBindBudgetMs.coerceAtMost(500L)

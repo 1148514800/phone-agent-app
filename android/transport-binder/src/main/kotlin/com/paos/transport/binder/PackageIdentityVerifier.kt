@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import com.paos.protocol.lowerHex
 import java.security.MessageDigest
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 data class VerifiedPackageIdentity(
     val packageName: String,
@@ -17,7 +19,11 @@ data class VerifiedPackageIdentity(
 }
 
 sealed class IdentityVerificationResult {
-    data class Verified(val identity: VerifiedPackageIdentity) : IdentityVerificationResult()
+    data class Verified(
+        val identity: VerifiedPackageIdentity,
+        val installVersion: Long? = null,
+        val stopped: Boolean = false
+    ) : IdentityVerificationResult()
     data class Rejected(val reason: String) : IdentityVerificationResult()
 }
 
@@ -81,18 +87,36 @@ object PackageIdentityVerifier {
         pinnedCertSha256: String? = null
     ): IdentityVerificationResult {
         val pm = context.packageManager
-        val appInfo = try {
-            pm.getApplicationInfo(targetPackageName, 0)
-        } catch (_: PackageManager.NameNotFoundException) {
+        return verifyTarget(pm, targetPackageName, pinnedCertSha256, getSigningCertSha256Set(pm, context.packageName))
+    }
+
+    /** One observation per package in this inventory only. No cross-scan identity cache. */
+    suspend fun verifyTargets(
+        context: Context, targets: Set<String>, pinnedCertSha256: String?
+    ): Map<String, IdentityVerificationResult> {
+        if (targets.isEmpty()) return emptyMap()
+        val pm = context.packageManager
+        val self = getSigningCertSha256Set(pm, context.packageName)
+        return targets.associateWith {
+            currentCoroutineContext().ensureActive()
+            verifyTarget(pm, it, pinnedCertSha256, self)
+        }
+    }
+
+    private fun verifyTarget(
+        pm: PackageManager, targetPackageName: String, pinnedCertSha256: String?, selfCerts: Set<String>
+    ): IdentityVerificationResult {
+        val pkg = signedPackage(pm, targetPackageName)
+        val appInfo = pkg?.applicationInfo
+        if (pkg == null || appInfo == null || pkg.packageName != targetPackageName ||
+            appInfo.packageName != targetPackageName) {
             return IdentityVerificationResult.Rejected("Package '$targetPackageName' is not installed")
         }
-
-        val selfCerts = getSigningCertSha256Set(pm, context.packageName)
         if (selfCerts.isEmpty()) {
             return IdentityVerificationResult.Rejected("Unable to read gateway signing certificate")
         }
 
-        val targetCerts = getSigningCertSha256Set(pm, targetPackageName)
+        val targetCerts = certificates(pkg)
         if (targetCerts.isEmpty()) {
             return IdentityVerificationResult.Rejected("Unable to read target signing certificate for $targetPackageName")
         }
@@ -109,22 +133,29 @@ object PackageIdentityVerifier {
                 packageName = targetPackageName,
                 uid = appInfo.uid,
                 certSha256 = matchedCert
-            )
+            ),
+            installVersion = pkg.lastUpdateTime,
+            stopped = appInfo.flags and android.content.pm.ApplicationInfo.FLAG_STOPPED != 0
         )
     }
 
+    fun getSigningCertSha256Set(pm: PackageManager, packageName: String): Set<String> =
+        signedPackage(pm, packageName)?.let(::certificates).orEmpty()
+
     @Suppress("DEPRECATION")
-    fun getSigningCertSha256Set(pm: PackageManager, packageName: String): Set<String> {
-        val pkgInfo: PackageInfo = try {
+    private fun signedPackage(pm: PackageManager, packageName: String): PackageInfo? =
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
             } else {
                 pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
             }
         } catch (_: PackageManager.NameNotFoundException) {
-            return emptySet()
+            null
         }
 
+    @Suppress("DEPRECATION")
+    private fun certificates(pkgInfo: PackageInfo): Set<String> {
         val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val signingInfo = pkgInfo.signingInfo ?: return emptySet()
             if (signingInfo.hasMultipleSigners()) {
