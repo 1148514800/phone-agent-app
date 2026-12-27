@@ -114,6 +114,26 @@ class AapClient(private val transport: AapTransport) {
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
         timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
     ): AapResponseEnvelope {
+        return fetchTools(caller, expectedAppId, protocolVersion, timeoutMs, null)
+    }
+
+    /** Revalidate the entire previously accepted list on the same route. Only return a
+     * match or failure. No new definitions can enter the catalog through this check. */
+    suspend fun confirmTools(
+        caller: CallerContext,
+        expectedAppId: String,
+        acceptedTools: List<ToolDescriptor>,
+        timeoutMs: Long
+    ): AapResponseEnvelope =
+        fetchTools(caller, expectedAppId, AapConstants.PROTOCOL_VERSION, timeoutMs, acceptedTools)
+
+    private suspend fun fetchTools(
+        caller: CallerContext,
+        expectedAppId: String?,
+        protocolVersion: String,
+        timeoutMs: Long,
+        acceptedTools: List<ToolDescriptor>?
+    ): AapResponseEnvelope {
         val reqId = "list-${UUID.randomUUID()}"
         val req = AapCodec.buildRequestJson(
             id = reqId,
@@ -140,6 +160,12 @@ class AapClient(private val transport: AapTransport) {
                 JsonPrimitive(reqId),
                 "tools/list appId '${decoded.appId}' does not match app/describe appId '$expectedAppId'"
             )
+        }
+        if (acceptedTools != null) {
+            // Equality includes every published tool field and nested input/output schema.
+            // A mismatch invalidates this route. New definitions require normal discovery.
+            return if (decoded.tools == acceptedTools) env
+                else protocolViolation(JsonPrimitive(reqId), "tools/list changed after verification")
         }
         val names = mutableSetOf<String>()
         for (tool in decoded.tools) {

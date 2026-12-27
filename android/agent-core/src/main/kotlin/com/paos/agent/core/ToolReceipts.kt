@@ -24,12 +24,14 @@ internal suspend fun AgentToolExecutor.invokeBound(
     idempotencyKey: String?,
     expectedGeneration: String?,
     timeoutMs: Long,
-    definitionHash: String = tool.toolDefinitionHash()
+    definitionHash: String = tool.toolDefinitionHash(),
+    verificationBudgetMs: Long = 0L
 ): AgentToolCallResult {
     val request = AgentToolCallRequest(
         trustRef = tool.trustRef, aapToolName = tool.aapToolName, arguments = arguments,
         idempotencyKey = idempotencyKey, timeoutMs = timeoutMs.coerceAtLeast(1L),
-        expectedAppInstanceGeneration = expectedGeneration, expectedToolDefinitionHash = definitionHash
+        expectedAppInstanceGeneration = expectedGeneration, expectedToolDefinitionHash = definitionHash,
+        verificationBudgetMs = verificationBudgetMs.coerceIn(0L, com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS)
     )
     val write = tool.sideEffect != SideEffect.READ_ONLY
     val start = System.nanoTime()
@@ -45,7 +47,7 @@ internal suspend fun AgentToolExecutor.invokeBound(
         durationMs = (System.nanoTime() - start) / 1_000_000L
     )
     val result = try {
-        withTimeout(request.timeoutMs) { executeTool(request) }
+        withTimeout(request.timeoutMs + request.verificationBudgetMs) { executeTool(request) }
     } catch (_: TimeoutCancellationException) {
         currentCoroutineContext().ensureActive() // propagate outer cancellation
         return missing("EXECUTION_TIMEOUT")

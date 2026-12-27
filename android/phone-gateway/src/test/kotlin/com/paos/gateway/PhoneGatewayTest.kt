@@ -873,6 +873,25 @@ class PhoneGatewayTest {
     }
 
     @Test
+    fun liveVerificationCannotLendItsTimeToBusinessIpc() = runTest {
+        val target = peer()
+        val records = ColdTransport(
+            InMemoryAapTransport(sampleDispatcher("paos.future", "G1", readOnly = true)), mutableMapOf()
+        )
+        target.delegate = records
+        val gateway = TestCatalog(target).gateway
+        val app = gateway.ensureAllApps().single()
+        gateway.permissionStore.grant(app.identity, "notes.read")
+        val args = buildJsonObject { put("title", "t"); put("content", "c") }
+        val reply = gateway.callTool(app.appId, "notes.get", args, timeoutMs = 1_000L,
+            verifyToolDefinition = true, verificationBudgetMs = 5_000L)
+        assertTrue(reply.envelope.isSuccess)
+        assertEquals(2, records.attempts.getValue("tools/list").size)
+        assertEquals(1_000L, records.attempts.getValue("tools/call").single())
+        gateway.shutdown()
+    }
+
+    @Test
     fun aSeparateReadAfterAnUnavailableReplyCanReverifyWithoutResendingTheOriginalCall() = runTest {
         val target = peer()
         target.delegate = ColdTransport(

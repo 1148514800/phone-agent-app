@@ -1608,6 +1608,13 @@ class AgentRuntime(
                                     expectedToolDefinition = tool,
                                     callSequence = opSeq,
                                     timeoutMs = effectiveToolTimeout,
+                                    // Live tools/list is an extra RPC. Reserve only remaining task time
+                                    // for that check. Never let a business call borrow the reserve.
+                                    verificationBudgetMs = if (tool.trustRef.isLocalBinderTransport &&
+                                        secureExecutor.liveToolExecutor.supportsTargetedDiscovery
+                                    ) (effectiveMaxRunDurationMs - activeElapsedMs - effectiveToolTimeout)
+                                        .coerceIn(0L, com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS)
+                                    else 0L,
                                     approvalTimeoutMs = limits.approvalTimeoutMs,
                                     allowDestructive = limits.allowDestructiveTools,
                                     autonomousContext = autoOpCtx,

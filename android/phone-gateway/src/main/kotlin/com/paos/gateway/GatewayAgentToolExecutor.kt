@@ -92,7 +92,8 @@ class GatewayAgentToolExecutor(
             timeoutMs = request.timeoutMs - (System.nanoTime() - startedNs) / 1_000_000L,
             expectedAppInstanceGeneration = request.expectedAppInstanceGeneration,
             expectedApp = liveApp,
-            verifyToolDefinition = request.expectedToolDefinitionHash != null
+            verifyToolDefinition = request.expectedToolDefinitionHash != null,
+            verificationBudgetMs = request.verificationBudgetMs
         )
 
         val env = callRes.envelope

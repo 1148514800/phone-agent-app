@@ -79,7 +79,9 @@ data class AgentToolCallRequest(
      */
     val expectedAppInstanceGeneration: String? = null,
     /** Security-relevant snapshot verified before approval. Recheck at the final local route. */
-    val expectedToolDefinitionHash: String? = null
+    val expectedToolDefinitionHash: String? = null,
+    /** Reserved only for live verification in the local gateway. Never added to tools/call. */
+    val verificationBudgetMs: Long = 0L
 )
 
 enum class WriteOperationState {

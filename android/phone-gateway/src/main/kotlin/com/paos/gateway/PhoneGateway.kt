@@ -161,14 +161,15 @@ class PhoneGateway(
         timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
         expectedAppInstanceGeneration: String? = null,
         expectedApp: DiscoveredApp? = null,
-        verifyToolDefinition: Boolean = false
+        verifyToolDefinition: Boolean = false,
+        verificationBudgetMs: Long = 0L
     ): GatewayCallResult {
         val started = System.nanoTime()
         val expected = expectedApp ?: resolveForCall(appId, toolName, timeoutMs)
         return catalog.withRoute(appId) { route ->
             invokeOnRoute(
                 route, appId, toolName, arguments, idempotencyKey, protocolVersion, timeoutMs,
-                expectedAppInstanceGeneration, expected, verifyToolDefinition, started
+                expectedAppInstanceGeneration, expected, verifyToolDefinition, started, verificationBudgetMs
             )
         }
     }
@@ -184,7 +185,8 @@ class PhoneGateway(
         expectedAppInstanceGeneration: String?,
         expectedApp: DiscoveredApp?,
         verifyToolDefinition: Boolean,
-        startedNs: Long
+        startedNs: Long,
+        verificationBudgetMs: Long
     ): GatewayCallResult {
         fun reject(type: AapErrorType, message: String, details: JsonObject? = null): GatewayCallResult {
             val env = AapResponseEnvelope.error(
@@ -247,20 +249,21 @@ class PhoneGateway(
         }
 
         val client = AapClient(route.transport)
-        fun remaining() = timeoutMs - elapsedMs(startedNs)
+        val extra = if (verifyToolDefinition) verificationBudgetMs.coerceIn(0L, AapConstants.DEFAULT_TIMEOUT_MS) else 0L
+        fun remaining() = timeoutMs - elapsedMs(startedNs) + extra
         // A provider may change its security declarations without dying. Never rely solely
         // on a candidate catalog or an approval made against an older tools/list.
         if (verifyToolDefinition) {
-            val budget = remaining()
+            val budget = minOf(timeoutMs, remaining())
             val reply = withTimeoutOrNull(budget) {
                 route.endpoint.readMetadata(budget) {
                     if (!catalog.isCurrent(route)) return@readMetadata AapResponseEnvelope.error(
                         id = JsonNull, errorType = AapErrorType.APP_UNAVAILABLE, message = "Discovery changed"
                     )
-                    client.listTools(metadataCaller, expectedAppId = appId, timeoutMs = it)
+                    client.confirmTools(metadataCaller, appId, route.app.tools, it)
                 }
             }
-            if (reply == null || !reply.isSuccess || client.decodeToolsList(reply).tools != route.app.tools) {
+            if (reply == null || !reply.isSuccess) {
                 catalog.invalidate(route, "Tool definitions changed or unavailable")
                 return reject(AapErrorType.APP_UNAVAILABLE, "Could not confirm the approved tool definition")
             }
@@ -282,7 +285,7 @@ class PhoneGateway(
         val granted = effectiveGrantsFor(route.app.identity)
         checkPermissions(granted)?.let { return it }
         val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = granted)
-        val businessBudget = remaining()
+        val businessBudget = minOf(timeoutMs, remaining())
         if (businessBudget <= 0) return reject(AapErrorType.EXECUTION_TIMEOUT, "Deadline reached before dispatch")
         val verified = client.callToolDetailed(
             caller = caller,

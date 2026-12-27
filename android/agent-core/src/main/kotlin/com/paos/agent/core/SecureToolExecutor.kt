@@ -215,7 +215,8 @@ data class SecureToolExecutionRequest(
     /** Gallery 0.5 Section 2: Optional live pre-dispatch guard invoked BOTH before approval AND immediately after approval before IPC dispatch. */
     val preDispatchGuard: (suspend () -> String?)? = null,
     /** Revalidate the exact read dependencies after approval and on explicit same-key retry. */
-    val verifySources: (suspend () -> Boolean)? = null
+    val verifySources: (suspend () -> Boolean)? = null,
+    val verificationBudgetMs: Long = 0L
 ) {
     companion object {
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 60_000L
@@ -691,7 +692,8 @@ class SecureToolExecutor(
         val startNs = System.nanoTime()
         val result = toolExecutor.invokeBound(
             liveTool, request.arguments, null,
-            request.expectedToolDefinition?.appInstanceGeneration ?: liveTool.appInstanceGeneration, request.timeoutMs
+            request.expectedToolDefinition?.appInstanceGeneration ?: liveTool.appInstanceGeneration, request.timeoutMs,
+            verificationBudgetMs = request.verificationBudgetMs
         )
         return SecureToolExecutionOutcome(
             toolResult = sanitizeToolResult(result),
@@ -1345,7 +1347,7 @@ class SecureToolExecutor(
         val startNs = System.nanoTime()
         val result = toolExecutor.invokeBound(
             liveTool, request.arguments, existingOp.idempotencyKey, existingOp.appInstanceGeneration, request.timeoutMs,
-            existingOp.approvedToolHash
+            existingOp.approvedToolHash, request.verificationBudgetMs
         )
         if (result.isSuccess) {
             finalizeReceipt(existingOp, liveTool)?.let { return it }
@@ -1536,7 +1538,10 @@ class SecureToolExecutor(
         val startNs = System.nanoTime()
         val execResult = try {
             request.onStateChanged?.invoke(SecureExecutionPhase.EXECUTING_TOOL, "Executing ${liveTool.aapToolName}...")
-            toolExecutor.invokeBound(liveTool, request.arguments, serverIdempotencyKey, liveInstanceGen, request.timeoutMs, approvedDefinition)
+            toolExecutor.invokeBound(
+                liveTool, request.arguments, serverIdempotencyKey, liveInstanceGen, request.timeoutMs,
+                approvedDefinition, request.verificationBudgetMs
+            )
         } catch (ce: CancellationException) {
             retainUnknown(preRecordedWrite)
             if (autoCtx != null) withContext(NonCancellable) {
