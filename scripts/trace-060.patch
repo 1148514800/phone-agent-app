@@ -1,0 +1,197 @@
+diff --git a/android/agent-core/src/main/kotlin/com/paos/agent/core/AgentRuntime.kt b/android/agent-core/src/main/kotlin/com/paos/agent/core/AgentRuntime.kt
+index ed6bd07..294345c 100644
+--- a/android/agent-core/src/main/kotlin/com/paos/agent/core/AgentRuntime.kt
++++ b/android/agent-core/src/main/kotlin/com/paos/agent/core/AgentRuntime.kt
+@@ -2,0 +3,2 @@ package com.paos.agent.core
++import com.paos.protocol.TraceStage
++import com.paos.protocol.traceStage
+@@ -410 +412 @@ class AgentRuntime(
+-    ): AgentRunResult {
++    ): AgentRunResult = traceStage(TraceStage.RUN) {
+@@ -536 +538 @@ class AgentRuntime(
+-            val decision = (foreground ?: cloudEgressPrompt).requestOneTimeEgress(
++            val decision = traceStage(TraceStage.APPROVAL) { (foreground ?: cloudEgressPrompt).requestOneTimeEgress(
+@@ -543 +545 @@ class AgentRuntime(
+-            )
++            ) }
+@@ -834 +836 @@ class AgentRuntime(
+-                        withTimeout(modelTurnTimeout) {
++                        traceStage(TraceStage.MODEL) { withTimeout(modelTurnTimeout) {
+@@ -858 +860 @@ class AgentRuntime(
+-                        }
++                        } }
+diff --git a/android/agent-core/src/main/kotlin/com/paos/agent/core/AgentToolExecutor.kt b/android/agent-core/src/main/kotlin/com/paos/agent/core/AgentToolExecutor.kt
+index 98afdc5..52473f9 100644
+--- a/android/agent-core/src/main/kotlin/com/paos/agent/core/AgentToolExecutor.kt
++++ b/android/agent-core/src/main/kotlin/com/paos/agent/core/AgentToolExecutor.kt
+@@ -2,0 +3,2 @@ package com.paos.agent.core
++import com.paos.protocol.TraceStage
++import com.paos.protocol.traceStage
+@@ -55 +57 @@ data class AgentCallableTool(
+-    fun toolDefinitionHash(): String {
++    fun toolDefinitionHash(): String = traceStage(TraceStage.DEFINITION_HASH) {
+diff --git a/android/agent-core/src/main/kotlin/com/paos/agent/core/SecureToolExecutor.kt b/android/agent-core/src/main/kotlin/com/paos/agent/core/SecureToolExecutor.kt
+index 35cb45d..cf4cf8a 100644
+--- a/android/agent-core/src/main/kotlin/com/paos/agent/core/SecureToolExecutor.kt
++++ b/android/agent-core/src/main/kotlin/com/paos/agent/core/SecureToolExecutor.kt
+@@ -2,0 +3,2 @@ package com.paos.agent.core
++import com.paos.protocol.TraceStage
++import com.paos.protocol.traceStage
+@@ -677 +679 @@ class SecureToolExecutor(
+-        pendingWriteJournal.save(summary)
++        traceStage(TraceStage.LEDGER) { pendingWriteJournal.save(summary) }
+@@ -999 +1001 @@ class SecureToolExecutor(
+-                        approvalGate.requestApproval(approvalReq)
++                        traceStage(TraceStage.APPROVAL) { approvalGate.requestApproval(approvalReq) }
+@@ -1443 +1445 @@ class SecureToolExecutor(
+-            val preparedSaved = runCatching { autoCtx.operationLedger.recordPrepared(candidateRec) }.getOrDefault(false)
++            val preparedSaved = runCatching { traceStage(TraceStage.LEDGER) { autoCtx.operationLedger.recordPrepared(candidateRec) } }.getOrDefault(false)
+@@ -1482 +1484 @@ class SecureToolExecutor(
+-        if (!pendingWriteJournal.save(summary)) {
++        if (!traceStage(TraceStage.LEDGER) { pendingWriteJournal.save(summary) }) {
+@@ -1501 +1503 @@ class SecureToolExecutor(
+-                autoCtx.operationLedger.markDispatched(autoCtx.taskId, autoCtx.logicalOperationId)
++                traceStage(TraceStage.LEDGER) { autoCtx.operationLedger.markDispatched(autoCtx.taskId, autoCtx.logicalOperationId) }
+@@ -1744 +1746 @@ class SecureToolExecutor(
+-    ): AgentCallableTool? {
++    ): AgentCallableTool? = traceStage(TraceStage.AUTHORIZE) {
+@@ -1758 +1760 @@ class SecureToolExecutor(
+-        boundedProbe { toolExecutor.queryAppInstanceGeneration(tool.trustRef) }
++        boundedProbe { traceStage(TraceStage.GENERATION) { toolExecutor.queryAppInstanceGeneration(tool.trustRef) } }
+diff --git a/android/agent-core/src/main/kotlin/com/paos/agent/core/SourceReadChecks.kt b/android/agent-core/src/main/kotlin/com/paos/agent/core/SourceReadChecks.kt
+index 7cb368e..c7ee7d5 100644
+--- a/android/agent-core/src/main/kotlin/com/paos/agent/core/SourceReadChecks.kt
++++ b/android/agent-core/src/main/kotlin/com/paos/agent/core/SourceReadChecks.kt
+@@ -2,0 +3,2 @@ package com.paos.agent.core
++import com.paos.protocol.TraceStage
++import com.paos.protocol.traceStage
+@@ -47 +49 @@ internal class SourceReadChecks {
+-        return {
++        return { traceStage(TraceStage.SOURCE) {
+@@ -75 +77 @@ internal class SourceReadChecks {
+-        }
++        } }
+diff --git a/android/agent-core/src/main/kotlin/com/paos/agent/core/ToolReceipts.kt b/android/agent-core/src/main/kotlin/com/paos/agent/core/ToolReceipts.kt
+index 8cbd0a0..f0479cc 100644
+--- a/android/agent-core/src/main/kotlin/com/paos/agent/core/ToolReceipts.kt
++++ b/android/agent-core/src/main/kotlin/com/paos/agent/core/ToolReceipts.kt
+@@ -2,0 +3,2 @@ package com.paos.agent.core
++import com.paos.protocol.TraceStage
++import com.paos.protocol.traceStage
+@@ -71,2 +73,2 @@ internal suspend fun AgentToolExecutor.invokeBound(
+-    if (write && (JsonSchemaValidator.validate(tool.outputSchema, output).isNotEmpty() ||
+-            !BusinessOutcomes.consistentWrite(tool.trustRef.appId, tool.aapToolName, arguments, output)))
++    if (write && traceStage(TraceStage.RECEIPT) { JsonSchemaValidator.validate(tool.outputSchema, output).isNotEmpty() ||
++            !BusinessOutcomes.consistentWrite(tool.trustRef.appId, tool.aapToolName, arguments, output) })
+@@ -83 +85 @@ internal suspend fun AutonomousOperationLedger.confirmReceipt(
+-): AutonomousOperationRecord? {
++): AutonomousOperationRecord? = traceStage(TraceStage.LEDGER) {
+diff --git a/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/AutonomousTaskOrchestrator.kt b/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/AutonomousTaskOrchestrator.kt
+index 875c7d0..dbb54dc 100644
+--- a/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/AutonomousTaskOrchestrator.kt
++++ b/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/AutonomousTaskOrchestrator.kt
+@@ -2,0 +3,2 @@ package com.paos.agent.core.autonomous
++import com.paos.protocol.TraceStage
++import com.paos.protocol.traceStage
+@@ -72 +74 @@ class AutonomousTaskOrchestrator(
+-    ): AutonomousExecutionResult {
++    ): AutonomousExecutionResult = traceStage(TraceStage.TASK) {
+@@ -85 +87 @@ class AutonomousTaskOrchestrator(
+-            router.routeInitial(userGoal, initialCatalog, modelProvider.capabilities)
++            traceStage(TraceStage.ROUTE) { router.routeInitial(userGoal, initialCatalog, modelProvider.capabilities) }
+diff --git a/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/GoalVerifier.kt b/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/GoalVerifier.kt
+index a3e5c92..966fc14 100644
+--- a/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/GoalVerifier.kt
++++ b/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/GoalVerifier.kt
+@@ -2,0 +3,2 @@ package com.paos.agent.core.autonomous
++import com.paos.protocol.TraceStage
++import com.paos.protocol.traceStage
+@@ -496 +498 @@ class GoalVerifier(
+-    ): GoalVerificationReport {
++    ): GoalVerificationReport = traceStage(TraceStage.GOAL) {
+@@ -795 +797 @@ class GoalVerifier(
+-    ): GoalVerificationReport {
++    ): GoalVerificationReport = traceStage(TraceStage.GOAL) {
+@@ -1289 +1291 @@ class GoalVerifier(
+-                    modelProvider.completeStream(req) { _ -> }
++                    traceStage(TraceStage.MODEL) { modelProvider.completeStream(req) { _ -> } }
+@@ -1291 +1293 @@ class GoalVerifier(
+-                    modelProvider.complete(req)
++                    traceStage(TraceStage.MODEL) { modelProvider.complete(req) }
+diff --git a/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/PlanningEngine.kt b/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/PlanningEngine.kt
+index bc62c16..1593f6d 100644
+--- a/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/PlanningEngine.kt
++++ b/android/agent-core/src/main/kotlin/com/paos/agent/core/autonomous/PlanningEngine.kt
+@@ -2,0 +3,2 @@ package com.paos.agent.core.autonomous
++import com.paos.protocol.TraceStage
++import com.paos.protocol.traceStage
+@@ -283 +285 @@ class PlanningEngine(
+-                        modelProvider.completeStream(request) { _ -> }
++                        traceStage(TraceStage.MODEL) { modelProvider.completeStream(request) { _ -> } }
+@@ -285 +287 @@ class PlanningEngine(
+-                        modelProvider.complete(request)
++                        traceStage(TraceStage.MODEL) { modelProvider.complete(request) }
+diff --git a/android/phone-agent/src/main/kotlin/com/paos/phoneagent/session/AgentSessionController.kt b/android/phone-agent/src/main/kotlin/com/paos/phoneagent/session/AgentSessionController.kt
+index 35e53ba..96cc1a8 100644
+--- a/android/phone-agent/src/main/kotlin/com/paos/phoneagent/session/AgentSessionController.kt
++++ b/android/phone-agent/src/main/kotlin/com/paos/phoneagent/session/AgentSessionController.kt
+@@ -2,0 +3,2 @@ package com.paos.phoneagent.session
++import com.paos.protocol.TraceStage
++import com.paos.protocol.traceStage
+@@ -2272 +2274 @@ class AgentSessionController(
+-                replaceMessageByIdOrAppend(assistantMsgId, finalMsg)
++                traceStage(TraceStage.PRESENT) { replaceMessageByIdOrAppend(assistantMsgId, finalMsg) }
+diff --git a/android/phone-gateway/src/main/kotlin/com/paos/gateway/PhoneGateway.kt b/android/phone-gateway/src/main/kotlin/com/paos/gateway/PhoneGateway.kt
+index 26c10b7..8cc4032 100644
+--- a/android/phone-gateway/src/main/kotlin/com/paos/gateway/PhoneGateway.kt
++++ b/android/phone-gateway/src/main/kotlin/com/paos/gateway/PhoneGateway.kt
+@@ -2,0 +3,2 @@ package com.paos.gateway
++import com.paos.protocol.TraceStage
++import com.paos.protocol.traceStage
+@@ -263 +265 @@ class PhoneGateway(
+-                    client.confirmTools(metadataCaller, appId, route.app.tools, it)
++                    traceStage(TraceStage.MANIFEST) { client.confirmTools(metadataCaller, appId, route.app.tools, it) }
+@@ -290 +292 @@ class PhoneGateway(
+-        val verified = client.callToolDetailed(
++        val verified = traceStage(TraceStage.EXECUTION) { client.callToolDetailed(
+@@ -298 +300 @@ class PhoneGateway(
+-        )
++        ) }
+diff --git a/android/protocol-core/src/main/kotlin/com/paos/protocol/AapTransport.kt b/android/protocol-core/src/main/kotlin/com/paos/protocol/AapTransport.kt
+index 0a1a0f9..f0d7262 100644
+--- a/android/protocol-core/src/main/kotlin/com/paos/protocol/AapTransport.kt
++++ b/android/protocol-core/src/main/kotlin/com/paos/protocol/AapTransport.kt
+@@ -93 +93 @@ class AapClient(private val transport: AapTransport) {
+-        val env = sendAndValidateEnvelope(req, JsonPrimitive(reqId), caller, timeoutMs).envelope
++        val env = sendAndValidateEnvelope(req, JsonPrimitive(reqId), caller, timeoutMs, TraceStage.RPC_DESCRIBE).envelope
+@@ -143 +143 @@ class AapClient(private val transport: AapTransport) {
+-        val env = sendAndValidateEnvelope(req, JsonPrimitive(reqId), caller, timeoutMs).envelope
++        val env = sendAndValidateEnvelope(req, JsonPrimitive(reqId), caller, timeoutMs, TraceStage.RPC_LIST).envelope
+@@ -238 +238 @@ class AapClient(private val transport: AapTransport) {
+-        val verified = sendAndValidateEnvelope(req, expectedId, caller, timeoutMs)
++        val verified = sendAndValidateEnvelope(req, expectedId, caller, timeoutMs, TraceStage.RPC_CALL)
+@@ -284 +284,2 @@ class AapClient(private val transport: AapTransport) {
+-        timeoutMs: Long
++        timeoutMs: Long,
++        stage: TraceStage
+@@ -287 +288,16 @@ class AapClient(private val transport: AapTransport) {
+-            transport.sendRaw(requestJson, caller, timeoutMs)
++            val trace = TaskTrace.current()
++            if (trace == null) transport.sendRaw(requestJson, caller, timeoutMs)
++            else {
++                val start = System.nanoTime()
++                var response: String? = null
++                var result = TraceResult.ERROR
++                try {
++                    transport.sendRaw(requestJson, caller, timeoutMs).also { response = it; result = TraceResult.OK }
++                } catch (e: CancellationException) {
++                    result = if (e is TimeoutCancellationException) TraceResult.TIMEOUT else TraceResult.CANCELLED
++                    throw e
++                } finally {
++                    trace.record(stage, System.nanoTime() - start, result,
++                        requestJson.toByteArray().size, response?.toByteArray()?.size ?: 0)
++                }
++            }
+@@ -303 +319 @@ class AapClient(private val transport: AapTransport) {
+-        val env = AapCodec.parseResponseSafe(raw, expectedId = expectedId)
++        val env = traceStage(TraceStage.DECODE) { AapCodec.parseResponseSafe(raw, expectedId = expectedId) }

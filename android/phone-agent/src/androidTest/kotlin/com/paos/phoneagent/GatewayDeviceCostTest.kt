@@ -29,7 +29,7 @@ class GatewayDeviceCostTest {
         assumeTrue(Build.HARDWARE == "ranchu" && args.getString("paosGatewayCost") == "isolated")
         val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
         val target = "paos.alarm"
-        val rounds = args.getString("rounds")?.toInt()?.coerceIn(1, 10) ?: 10
+        val rounds = args.getString("rounds")?.toInt()?.coerceIn(1, 20) ?: 10
         val source = AndroidPackageEndpointDiscovery(app, BuildConfig.PAOS_CERT_SHA256.ifBlank { null })
         val expected = setOf("paos.notes", "paos.todo", "paos.calendar", "paos.camera", "paos.gallery", target)
         check(source.discover().trustedEndpoints.map { it.packageName }.sorted() == expected.map { "com.$it" }.sorted())

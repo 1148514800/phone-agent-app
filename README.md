@@ -1,12 +1,14 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phone Agent v0.6.0 · versionCode 28 · AAP v0.1**
+**Phone Agent v0.6.1 · versionCode 29 · AAP v0.1**
 
 Phone Agent coordinates six independent Android apps. At startup it checks installed service identities. A greeting or a self-contained translation can run without binding a business app. Asking for the next alarm prepares Alarm. A request involving a meeting, an alarm and a to-do can prepare Calendar, Alarm and Todo together. Ambiguous requests, older components without an app ID constraint and explicit full refreshes may need broader discovery.
 
 A saved record, an external action and a verified user goal have separate outcomes. If a write loses its receipt, check the original operation in the owning app before trying again. Local app access and cloud sharing remain independent.
 
-See the [0.6.0 delivery and validation report](docs/PHONE_AGENT_0_6_0_REPORT.md), [discovery and Binder lifecycle](docs/PHONE_AGENT_BINDER.md), [receipts and recovery](docs/PHONE_AGENT_RECEIPTS.md) and [synthetic scale and request measurements](docs/PHONE_AGENT_SCALE.md).
+Version 0.6.1 isolates stalled Binder endpoints and budgets discovery, verification and dispatch together. The [validation report](docs/PHONE_AGENT_0_6_1_REPORT.md) separates host experiments from pending device measurements. The [three-version comparison](docs/PHONE_AGENT_0_6_1_COMPARISON.md) uses synthetic endpoints and scripted models.
+
+See the [0.6.0 baseline](docs/PHONE_AGENT_0_6_0_REPORT.md), [discovery and Binder lifecycle](docs/PHONE_AGENT_BINDER.md), [receipts and recovery](docs/PHONE_AGENT_RECEIPTS.md) and [synthetic scale and request measurements](docs/PHONE_AGENT_SCALE.md).
 
 PAOS explores an Agent-native personal OS architecture where AI Agents and devices interact across independent apps and devices via structured, permissioned, idempotent tool calls (**AAP v0.1**) rather than screenshots, accessibility scraping, or simulated GUI clicks.
 
@@ -49,7 +51,7 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.6.0, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.6.1, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
@@ -88,7 +90,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.6.0`, `versionCode=28`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.6.1`, `versionCode=29`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`

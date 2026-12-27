@@ -22,7 +22,7 @@ def read_rows(path, expected=10):
         row = json.loads(line.split(PREFIX, 1)[1])
         if row["round"] != len(rows) + 1:
             raise ValueError("missing, repeated or out-of-order trial")
-        if row["version"] not in ("0.5.5", "0.6.0") or (rows and rows[0]["version"] != row["version"]):
+        if row["version"] not in ("0.5.5", "0.6.0", "0.6.1") or (rows and rows[0]["version"] != row["version"]):
             raise ValueError("each file must describe one version")
         for key in TIMES + COUNTS:
             if key in row and (type(row[key]) is not int or row[key] < 0):
@@ -38,7 +38,7 @@ def read_rows(path, expected=10):
             raise ValueError("read without target")
         if "error" not in row:
             required = {"catalogMs", "targetMs", "connected", "alarm", "singleMs", "all", "totalMs", "cpuMs", "heapBytes"}
-            if row["version"] == "0.6.0":
+            if row["version"] in ("0.6.0", "0.6.1"):
                 required.add("boundAtCatalog")
             if row.get("alarm"):
                 required.update(("read0", "read1", "read0Ms", "read1Ms"))

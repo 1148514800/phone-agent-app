@@ -33,6 +33,13 @@ class GatewayDeviceReportTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.parse(self.failed, *tail)
 
+    def test_current_version_keeps_failed_targets_and_requires_binding_count(self):
+        first, second = (dict(row, version="0.6.1") for row in (self.failed, self.second))
+        self.assertEqual(1, summarize(self.parse(first, second))["targetConnected"])
+        del first["boundAtCatalog"]
+        with self.assertRaises(ValueError):
+            self.parse(first, second)
+
     def test_failed_attempt_kept_without_private_error(self):
         rows = self.parse(dict(version="0.6.0", round=1, error="test message", body="private"), self.second)
         self.assertEqual(dict(version="0.6.0", round=1, error="exception"), rows[0])
