@@ -4,6 +4,8 @@ import android.app.AlarmManager
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -40,6 +42,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AlarmRecoveryFixture {
     private val args = InstrumentationRegistry.getArguments()
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val run by lazy { UUID.fromString(args.getString("nonce")).toString() }
     private val label get() = "recovery-$run"
@@ -85,7 +88,9 @@ class AlarmRecoveryFixture {
     }
 
     private suspend fun prepare(): JsonObject {
-        check(findFixture() == null)
+        if (args.getString("phase") == "reclaim") {
+            check(call("alarm.list", buildJsonObject {}).value("totalCount") == "0") { "Empty Alarm database required" }
+        } else check(findFixture() == null)
         // A later instrumentation process may restart Alarm. Do not disturb any active plans.
         check(call("alarm.next", buildJsonObject {}).getValue("alarm") == JsonNull) { "Alarm already has plans" }
         val manager = checkNotNull(context.getSystemService(AlarmManager::class.java))
@@ -159,30 +164,153 @@ class AlarmRecoveryFixture {
         return buildJsonObject { put("clean", true) }
     }
 
+    private fun report(evidence: JsonObject) {
+        instrumentation.sendStatus(2, Bundle().apply { putString("paosRecovery", evidence.toString()) })
+    }
+
+    // Only fixed commands below. Never interpolate arguments or a PID into a shell command.
+    private fun shell(command: String) =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText().trim() }
+
+    private fun requireTestEmulator() {
+        check(args.getString("reclaimAvd") == "PAOS_Alarm_Test_34")
+        check(shell("getprop ro.kernel.qemu") == "1" && shell("am get-current-user") == "0")
+        val avd = shell("getprop ro.boot.qemu.avd_name").ifBlank { shell("getprop ro.kernel.qemu.avd_name") }
+        // The host verifies the AVD directory and name. Reject contradictions on images exposing the property.
+        check(avd.isBlank() || avd == args.getString("reclaimAvd"))
+        check(context.getSystemService(AlarmManager::class.java)?.nextAlarmClock == null)
+        check(ringService() == null) { "An alarm is already active" }
+    }
+
+    private fun ringService(): String? {
+        val dump = shell("dumpsys activity services com.paos.alarm")
+        check("ACTIVITY MANAGER SERVICES" in dump) { "Cannot inspect Alarm services" }
+        return dump.split(Regex("""(?m)^\s*\* ServiceRecord\{""")).drop(1).singleOrNull {
+            Regex("""com\.paos\.alarm/(?:com\.paos\.alarm)?\.ring\.RingService\b""")
+                .containsMatchIn(it.substringBefore('\n'))
+        }
+    }
+
+    private fun alarmPid(): Int? {
+        val pid = shell("pidof com.paos.alarm")
+        return if (pid.isEmpty()) null else pid.toInt().also { check(it > 1) }
+    }
+
+    private fun processGone(old: Int): Boolean {
+        val live = shell("ls -1 /proc").lineSequence().mapNotNull { it.toIntOrNull() }.toSet()
+        check(Process.myPid() in live) { "Cannot inspect running processes" }
+        return old !in live && alarmPid() == null
+    }
+
+    private fun background(): Boolean {
+        val resumed = shell("dumpsys activity activities").lineSequence()
+            .filter { ("ResumedActivity" in it || "mResumed" in it) && "ActivityRecord{" in it }.toList()
+        return resumed.isNotEmpty() && resumed.none { "com.paos.alarm/" in it }
+    }
+
+    /** No bind, launcher or other interaction with Alarm between unbinding and foreground service evidence. */
+    private suspend fun reclaim(): JsonObject {
+        val plan = prepare()
+        report(plan)
+        val due = plan.value("scheduledMs").toLong()
+        val manager = checkNotNull(context.getSystemService(AlarmManager::class.java))
+        fun checkRegistered() {
+            val clock = checkNotNull(manager.nextAlarmClock) { "System plan missing" }
+            check(clock.triggerTime == due && clock.showIntent?.creatorPackage == "com.paos.alarm")
+        }
+        gateway.shutdown()
+        shell("input keyevent KEYCODE_HOME")
+        withTimeout(30_000) { while (!background()) delay(500) }
+        val old = checkNotNull(alarmPid()) { "Missing original Alarm process" }
+        checkRegistered()
+        withTimeout(45_000) {
+            while (true) {
+                check(background() && alarmPid() == old && System.currentTimeMillis() < due - 15_000) {
+                    "Alarm no longer safe to reclaim"
+                }
+                shell("am kill --user 0 com.paos.alarm")
+                delay(1_000)
+                if (processGone(old)) break
+            }
+        }
+        val gone = System.currentTimeMillis()
+        checkRegistered()
+        val reclaimed = buildJsonObject {
+            plan.forEach { (key, value) -> put(key, value) }
+            put("oldPid", old)
+            put("backgroundVerified", true)
+            put("processGone", true)
+            put("goneObservedMs", gone)
+            put("registeredAfterExit", true)
+        }
+        report(reclaimed)
+        check(due - gone >= 10_000) { "Insufficient pre-delivery interval" }
+        delay((due - System.currentTimeMillis() - 15_000).coerceAtLeast(0))
+        check(processGone(old)) { "Alarm restarted before delivery" }
+        checkRegistered()
+        val before = System.currentTimeMillis()
+        check(before < due) { "Pre-delivery observation too late" }
+        delay(due - before)
+        val deliveryPid = withTimeout(120_000L) {
+            var found: Int? = null
+            while (found == null) {
+                val pid = alarmPid()
+                if (pid != null && pid != old) {
+                    val service = ringService()
+                    if (service != null && "isForeground=true" in service && "$pid:com.paos.alarm/" in service)
+                        found = pid
+                }
+                if (found == null) delay(750L)
+            }
+            checkNotNull(found)
+        }
+        val delivered = buildJsonObject {
+            reclaimed.forEach { (key, value) -> put(key, value) }
+            put("preDeliveryCheckMs", before)
+            put("deliveryPid", deliveryPid)
+            put("ringServiceObserved", true)
+            put("isForeground", true)
+            put("foregroundObservedMs", System.currentTimeMillis())
+        }
+        report(delivered)
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("am start --user 0 -n com.paos.alarm/.ui.MainActivity")
+        connect("observe")
+        val observed = observeAndDismiss()
+        check(observed.value("playbackStarted") == "true") { "No confirmed playback start" }
+        return JsonObject(delivered + observed)
+    }
+
+    private suspend fun connect(phase: String) {
+        val apps = gateway.rescanApps(timeoutMs = 120_000L)
+        val app = apps.single {
+            it.appId == "paos.alarm" && it.packageName == "com.paos.alarm" &&
+                it.status == AppConnectionStatus.CONNECTED
+        }
+        if (phase == "reclaim") check(app.appVersion == "0.1.2")
+        val grants = when (phase) {
+            "prepare", "reclaim" -> listOf("alarm.read", "alarm.write")
+            "observe" -> listOf("alarm.read")
+            "cleanup" -> listOf("alarm.read", "alarm.delete")
+            else -> error("Unknown fixture phase")
+        }
+        gateway.permissionStore.revokeAll(app.identity)
+        grants.forEach { gateway.permissionStore.grant(app.identity, it) }
+    }
+
     @Test fun stage(): Unit = runBlocking {
         assumeTrue(args.getString("alarmRecovery") == "emulator-5576" && Build.HARDWARE == "ranchu")
         check(BuildConfig.PAOS_CERT_SHA256.isNotBlank())
-        val phase = args.getString("phase")
+        val phase = checkNotNull(args.getString("phase"))
+        if (phase == "reclaim") requireTestEmulator()
         try {
-            gateway.rescanApps(timeoutMs = 120_000L)
-            val app = gateway.apps.value.single {
-                it.appId == "paos.alarm" && it.packageName == "com.paos.alarm" &&
-                    it.status == AppConnectionStatus.CONNECTED
-            }
-            val grants = when (phase) {
-                "prepare" -> listOf("alarm.read", "alarm.write")
-                "observe" -> listOf("alarm.read")
-                "cleanup" -> listOf("alarm.read", "alarm.delete")
-                else -> error("Unknown fixture phase")
-            }
-            grants.forEach { gateway.permissionStore.grant(app.identity, it) }
-            val report = when (phase) {
+            connect(phase)
+            report(when (phase) {
                 "prepare" -> prepare()
+                "reclaim" -> reclaim()
                 "observe" -> observeAndDismiss()
                 else -> cleanup()
-            }
-            InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
-                putString("paosRecovery", report.toString())
             })
         } finally {
             gateway.shutdown()

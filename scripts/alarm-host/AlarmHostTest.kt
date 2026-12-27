@@ -56,6 +56,27 @@ class AlarmHostTest {
     private val rule = AlarmSpec(7,0,"private",days=31,ringtone="content://private")
     @After fun close() = db.close()
 
+    @Test fun deniedForegroundNeverQueuesAudioAndPreservesTheNextDay() = runBlocking {
+        val once = repo.create(rule.copy(days = 0))
+        val repeat = repo.create(rule)
+        sim.advance(once)
+        for (row in listOf(once, repeat)) {
+            assertFalse(engine.fire(row.id, row.revision, row.event!!, foregroundGranted = false))
+            assertFalse(engine.fire(row.id, row.revision, row.event!!))
+            val missed = checkNotNull(repo.get(row.id))
+            assertNull(missed.active)
+            assertNull(missed.startedAt)
+            assertEquals("MISSED", missed.lastOutcome)
+            assertEquals("SCHEDULE_FAILED", missed.issue)
+        }
+        assertTrue(engine.ringing.value.isEmpty())
+        assertFalse(repo.get(once.id)!!.spec.enabled)
+        val next = repo.get(repeat.id)!!
+        assertEquals("SCHEDULED", next.state)
+        assertEquals(next.nextAt, sim.registrations[next.identity()])
+        assertNotEquals(repeat.event, next.event)
+    }
+
     @Test fun sameWriteAndConcurrentEdit() = runBlocking {
         val request = WriteRequest("key","hash")
         val rows = List(6) { async(Dispatchers.Default) { repo.create(rule, request) } }.awaitAll()
