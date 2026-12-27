@@ -8,6 +8,8 @@ import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapResponseEnvelope
 import com.paos.protocol.AppDescribeResult
 import com.paos.protocol.CallerContext
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.protocol.ToolDescriptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonPrimitive
@@ -69,7 +71,7 @@ internal suspend fun DiscoveredEndpoint.readMetadata(
         false
     }
     val budget = remaining()
-    return if (trusted && budget >= 500L) request(budget) else first
+    return if (trusted && budget >= 500L) traceStage(TraceStage.RECOVERY) { request(budget) } else first
 }
 
 internal suspend fun DiscoveredEndpoint.verifyMetadata(caller: CallerContext, timeoutMs: Long): DiscoveredApp {
@@ -86,7 +88,9 @@ internal suspend fun DiscoveredEndpoint.verifyMetadata(caller: CallerContext, ti
     // Cold Binder startup competes with app initialization. Borrow at most half the
     // list budget. The enclosing deadline for both calls remains 2 * timeoutMs.
     val describeMs = if (connectionState != null && !isConnected()) timeoutMs + timeoutMs / 2 else timeoutMs
-    val reply = readMetadata(describeMs) { client.describe(caller, timeoutMs = it) }
+    val reply = traceStage(TraceStage.DESCRIBE) {
+        readMetadata(describeMs) { client.describe(caller, timeoutMs = it) }
+    }
     if (reply.isError) return failure(reply, "app/describe")
     // AapClient has validated protocol, identity fields and response id before decoding.
     val description = client.decodeDescribe(reply)
@@ -97,7 +101,9 @@ internal suspend fun DiscoveredEndpoint.verifyMetadata(caller: CallerContext, ti
         return snapshot(AppConnectionStatus.INCOMPATIBLE_PROTOCOL, "Incompatible protocol", description)
     }
     val connected = AapClient(connectedTransport())
-    val list = readMetadata(timeoutMs) { connected.listTools(caller, expectedAppId = description.appId, timeoutMs = it) }
+    val list = traceStage(TraceStage.LIST) {
+        readMetadata(timeoutMs) { connected.listTools(caller, expectedAppId = description.appId, timeoutMs = it) }
+    }
     if (list.isError) return failure(list, "tools/list", description)
     val tools = client.decodeToolsList(list).tools
     return snapshot(AppConnectionStatus.CONNECTED, "Verified (${tools.size} tools)", description, tools)
