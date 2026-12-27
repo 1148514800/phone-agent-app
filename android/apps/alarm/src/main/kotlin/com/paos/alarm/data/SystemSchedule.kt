@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import com.paos.alarm.ring.AlarmAccess
+import com.paos.alarm.ring.RingService
 import com.paos.alarm.ui.MainActivity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -49,8 +50,11 @@ internal class AndroidSchedule(private val context: Context) : Scheduler {
     }
 
     private fun pending(row: AlarmRecord, flags: Int): PendingIntent? {
-        val target = Intent(context, FireReceiver::class.java).setData(Uri.parse(row.identity()))
-        return PendingIntent.getBroadcast(context, 0, target, PendingIntent.FLAG_IMMUTABLE or flags)
+        // Android grants the alarm exception at dispatch time. Do not spend that
+        // window starting an app process, opening Room and then requesting a service.
+        val target = Intent(context, RingService::class.java).setAction(RingService.FIRE)
+            .setData(Uri.parse(row.identity()))
+        return PendingIntent.getForegroundService(context, 0, target, PendingIntent.FLAG_IMMUTABLE or flags)
     }
 
     override fun cancel(row: AlarmRecord) {

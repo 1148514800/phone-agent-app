@@ -13,6 +13,7 @@ import android.os.Vibrator
 import androidx.core.app.ServiceCompat
 import com.paos.alarm.AlarmApplication
 import com.paos.alarm.data.RingEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -22,16 +23,16 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class RingService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+    private var validating = 0
+    private var promoted = false
+    private var deliveryLock: PowerManager.WakeLock? = null
     private val engine get() = (application as AlarmApplication).engine
     private var observer: Job? = null
     private var lastStartId = 0
     private var visible: Pair<String, Int?>? = null
-    private lateinit var session: RingSession
-
-    override fun onCreate() {
-        super.onCreate()
-        session = RingSession(
+    private val session by lazy {
+        RingSession(
             scope,
             acquire = { event, report ->
                 promote(event)
@@ -49,46 +50,100 @@ class RingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
+        val receivedAt = System.currentTimeMillis()
+        if (intent?.action == FIRE) {
+            deliver(intent, receivedAt)
+            return START_NOT_STICKY
+        }
         val head = engine.ringing.value.firstOrNull()
         when {
             head == null -> shutdown()
-            intent?.action == START -> {
-                if (observer == null) {
-                    observer = scope.launch(start = CoroutineStart.LAZY) {
-                        engine.ringing.collect { queue ->
-                            val next = queue.firstOrNull()
-                            if (next == null) {
-                                shutdown()
-                            } else {
-                                session.show(next)
-                                // Never reopen full screen or restart a player on an error update.
-                                if (visible?.first == next.token && visible?.second != RingNotifications.hint(next)) {
-                                    runCatching { promote(next, refresh = true) }
-                                }
-                            }
-                        }
-                    }
-                    // StateFlow immediately supplies the head. Promote before audio focus or disk IO.
-                    observer?.start()
-                }
-            }
+            intent?.action == START -> observe()
             observer == null -> shutdown()
-            else -> {
-                val token = intent?.data?.lastPathSegment
-                if (token == head.token) session.action(head.token, intent?.action.orEmpty())
+            intent?.data?.lastPathSegment == head.token -> session.action(head.token, intent.action.orEmpty())
+        }
+        return START_NOT_STICKY
+    }
+
+    private val serviceType: Int
+        get() = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
+
+    private fun deliver(intent: Intent, receivedAt: Long) {
+        val uri = intent.data
+        if (uri?.scheme != "paos-alarm" || uri.host != "fire" || uri.pathSegments.size != 3) {
+            if (observer == null) shutdown()
+            return
+        }
+        val (id, version, token) = uri.pathSegments
+        val revision = version.toLongOrNull()
+        if (revision == null) {
+            if (observer == null) shutdown()
+            return
+        }
+        if (!promoted) {
+            promoted = try {
+                startForeground(RingNotifications.ID, RingNotifications.validating(this))
+                true
+            } catch (_: RuntimeException) {
+                // Keep the occurrence fail-closed. If the process survives, the engine
+                // records the miss and arms the next regular instance.
+                false
             }
         }
-        // Never reconstruct a stopped alarm from a redelivered service intent.
-        return START_NOT_STICKY
+        val granted = promoted
+        validating++
+        if (validating == 1) {
+            deliveryLock = runCatching {
+                getSystemService(PowerManager::class.java)?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK, "PAOS:Delivery"
+                )?.apply { acquire(45_000L) }
+            }.getOrNull()
+        }
+        scope.launch {
+            try {
+                engine.fire(id, revision, token, receivedAt, foregroundGranted = granted)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                android.util.Log.w("PaosAlarm", "Unable to validate scheduled occurrence")
+            } finally {
+                validating--
+                if (engine.ringing.value.isNotEmpty()) observe() else shutdown()
+                if (validating == 0) releaseDeliveryLock()
+            }
+        }
+    }
+
+    private fun releaseDeliveryLock() {
+        runCatching { deliveryLock?.let { if (it.isHeld) it.release() } }
+        deliveryLock = null
+    }
+
+    private fun observe() {
+        if (observer != null) return
+        observer = scope.launch(start = CoroutineStart.LAZY) {
+            engine.ringing.collect { queue ->
+                val next = queue.firstOrNull()
+                if (next == null) {
+                    shutdown()
+                } else {
+                    session.show(next)
+                    if (visible?.first == next.token && visible?.second != RingNotifications.hint(next)) {
+                        runCatching { promote(next, refresh = true) }
+                    }
+                }
+            }
+        }
+        observer?.start()
     }
 
     private fun promote(event: RingEvent, refresh: Boolean = false) {
         if (!refresh) RingNotifications.ensureChannel(this)
-        val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
         fun post(fullScreen: Boolean) {
             ServiceCompat.startForeground(
-                this, RingNotifications.ID, RingNotifications.build(this, event, fullScreen, refresh), type
+                this, RingNotifications.ID, RingNotifications.build(this, event, fullScreen, refresh), serviceType
             )
+            promoted = true
             visible = event.token to RingNotifications.hint(event)
         }
         val allowed = !refresh && AlarmAccess.fullScreen(this)
@@ -106,12 +161,15 @@ class RingService : Service() {
         observer = null
         visible = null
         session.close()
+        if (validating > 0) return
+        promoted = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(lastStartId)
     }
 
     override fun onDestroy() {
         scope.cancel()
+        releaseDeliveryLock()
         session.close()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -120,6 +178,7 @@ class RingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        internal const val FIRE = "com.paos.alarm.ring.FIRE"
         private const val START = "com.paos.alarm.ring.START"
 
         /** Invoked by the exact alarm receiver only after it has validated and queued the occurrence. */

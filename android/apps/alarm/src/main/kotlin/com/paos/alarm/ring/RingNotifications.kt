@@ -34,6 +34,21 @@ object RingNotifications {
         )
     }
 
+    // Silent and private during cold validation. No controls or full-screen
+    // intent until the engine accepts the exact revision and occurrence token.
+    internal fun validating(context: Context): Notification =
+        Notification.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_alarm)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setVisibility(Notification.VISIBILITY_SECRET)
+            .setLocalOnly(true)
+            .setShowWhen(false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+            .setGroup("alarm_validation")
+            .build()
+
     internal fun hint(event: RingEvent): Int? = when {
         event.audioState == "FAILED" -> R.string.ring_output_failed
         event.snoozeFailed -> R.string.ring_snooze_failed

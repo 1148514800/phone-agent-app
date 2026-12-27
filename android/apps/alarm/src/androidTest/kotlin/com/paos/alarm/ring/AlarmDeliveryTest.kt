@@ -18,7 +18,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.paos.alarm.AlarmApplication
 import com.paos.alarm.data.AlarmRecord
 import com.paos.alarm.data.AlarmSpec
-import com.paos.alarm.data.FireReceiver
 import com.paos.alarm.data.identity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -157,8 +156,8 @@ class AlarmDeliveryTest {
     private fun notification(): Notification? = notifications.activeNotifications
         .singleOrNull { it.id == RingNotifications.ID }?.notification
 
-    private fun operation(record: AlarmRecord): PendingIntent? = PendingIntent.getBroadcast(
-        app, 0, Intent(app, FireReceiver::class.java).setData(Uri.parse(record.identity())),
+    private fun operation(record: AlarmRecord): PendingIntent? = PendingIntent.getForegroundService(
+        app, 0, Intent(app, RingService::class.java).setAction(RingService.FIRE).setData(Uri.parse(record.identity())),
         PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
     )
 

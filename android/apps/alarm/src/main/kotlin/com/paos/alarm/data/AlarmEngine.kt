@@ -252,7 +252,10 @@ class AlarmEngine internal constructor(
     // UI and AAP callers must still see credential storage failures.
     internal suspend fun restoreSystemPlans() = serialized(allowBootMirror = true) { reconcile(true) }
 
-    internal suspend fun fire(id: String, revision: Long, token: String, receivedAt: Long = scheduler.clock.millis()): Boolean = serialized(allowBootMirror = true) {
+    internal suspend fun fire(
+        id: String, revision: Long, token: String,
+        receivedAt: Long = scheduler.clock.millis(), foregroundGranted: Boolean = true
+    ): Boolean = serialized(allowBootMirror = true) {
         val stored = current(id) ?: return@serialized false
         if (revision != stored.revision) return@serialized false
         val resolved = forDelivery(stored, token)
@@ -267,9 +270,9 @@ class AlarmEngine internal constructor(
             return@serialized false
         }
         val received = eventRow.copy(receivedAt = receivedAt)
-        if (blocked == "EXACT_DENIED") {
+        if (blocked == "EXACT_DENIED" || !foregroundGranted) {
             val missed = AlarmTimes.finish(received, "TIMEOUT", clock, scheduler.elapsed, boot)
-            transition(missed.copy(issue = blocked), old, blocked)
+            transition(missed.copy(issue = blocked ?: "SCHEDULE_FAILED"), old, blocked)
             return@serialized false
         }
         transition(received.copy(issue = blocked), old, blocked)
