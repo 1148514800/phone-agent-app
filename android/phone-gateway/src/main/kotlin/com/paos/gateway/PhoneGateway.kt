@@ -98,7 +98,7 @@ class PhoneGateway(
         expectedApp: DiscoveredApp? = null
     ): String? = catalog.withRoute(appId) { route ->
         if (route == null || (expectedApp != null && expectedApp != route.app)) return@withRoute null
-        val client = AapClient(route.endpoint.transport)
+        val client = AapClient(route.transport)
         val env = route.endpoint.readMetadata(timeoutMs, firstLimitMs = 2_000L) {
             if (!catalog.isCurrent(route)) return@readMetadata AapResponseEnvelope.error(
                 id = JsonNull, errorType = AapErrorType.APP_UNAVAILABLE, message = "Discovery changed"
@@ -246,7 +246,7 @@ class PhoneGateway(
             )
         }
 
-        val client = AapClient(route.endpoint.transport)
+        val client = AapClient(route.transport)
         fun remaining() = timeoutMs - elapsedMs(startedNs)
         // A provider may change its security declarations without dying. Never rely solely
         // on a candidate catalog or an approval made against an older tools/list.

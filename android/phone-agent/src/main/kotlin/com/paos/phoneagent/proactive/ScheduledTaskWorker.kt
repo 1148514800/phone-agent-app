@@ -27,17 +27,17 @@ class ScheduledTaskWorker(
         if (revision < 0 || scheduledAtMs < 0L) return Result.success()
 
         val app = applicationContext as? PhoneAgentApplication ?: return Result.success()
-        // Ensure apps are discovered in a cold background process before checking live tool bindings
-        if (app.gateway.apps.value.isEmpty()) {
-            runCatching { app.gateway.rescanApps() }
+        try {
+            app.proactiveTaskEngine.executeScheduledOccurrence(
+                taskId = taskId,
+                expectedRevision = revision,
+                occurrenceId = occurrenceId,
+                scheduledAtEpochMs = scheduledAtMs,
+                isManualRun = false
+            )
+        } finally {
+            app.releaseBackgroundApps()
         }
-        app.proactiveTaskEngine.executeScheduledOccurrence(
-            taskId = taskId,
-            expectedRevision = revision,
-            occurrenceId = occurrenceId,
-            scheduledAtEpochMs = scheduledAtMs,
-            isManualRun = false
-        )
         return Result.success()
     }
 }

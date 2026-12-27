@@ -1818,11 +1818,13 @@ class AgentSessionController(
                 runtime.executeRun(text, emptyList(), provider,
                     executionPolicy = runExecutionPolicy.copy(deferredReceipt = deferredReceipt))
             } else {
-                if (startedAutonomous && authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS &&
-                    ledgerDenial(grantEpoch) == null
-                ) {
-                    runCatching { autoGrantLocalPermissionsForAutonomous?.invoke() }
-                }
+                val taskPolicy = if (!startedAutonomous) runExecutionPolicy else runExecutionPolicy.copy(
+                    afterLocalDiscovery = {
+                        if (authorityLevelProvider() == ExecutionAuthorityLevel.FULL_AUTONOMOUS &&
+                            ledgerDenial(grantEpoch) == null
+                        ) autoGrantLocalPermissionsForAutonomous?.invoke()
+                    }
+                )
                 val cpSink = sessionRepository?.let { repo ->
                     TaskCheckpointSink { cp, egressKeys, usedOnce, memTokens ->
                         val saved = repo.saveAutonomousCheckpoint(
@@ -1849,7 +1851,7 @@ class AgentSessionController(
                     userGoal = text,
                     priorMessages = priorSnapshot,
                     modelProvider = provider,
-                    executionPolicy = runExecutionPolicy,
+                    executionPolicy = taskPolicy,
                     conversationId = convId,
                     checkpointSink = cpSink,
                     credentialRevision = liveCredRev,

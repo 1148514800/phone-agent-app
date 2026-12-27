@@ -48,7 +48,7 @@ class PhoneNetworkForegroundService : Service() {
         val app = application as PhoneAgentApplication
         when (intent?.action) {
             ACTION_STOP -> {
-                app.phoneNetworkServer.stop()
+                app.stopNetworkSession()
                 stopForegroundCompat()
                 stopSelf()
                 return START_NOT_STICKY
@@ -82,6 +82,7 @@ class PhoneNetworkForegroundService : Service() {
                     stopForegroundCompat()
                     stopSelf()
                 } else {
+                    app.prepareNetworkApps()
                     val endpoint = app.phoneNetworkServer.listenEndpoint.value ?: "https://$bindHost:$boundPort"
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(
@@ -117,7 +118,7 @@ class PhoneNetworkForegroundService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Explicit foreground-session boundary: stop listening when user swipes app away
         val app = application as? PhoneAgentApplication
-        app?.phoneNetworkServer?.stop()
+        app?.stopNetworkSession()
         stopForegroundCompat()
         stopSelf()
         super.onTaskRemoved(rootIntent)
@@ -125,7 +126,7 @@ class PhoneNetworkForegroundService : Service() {
 
     override fun onDestroy() {
         val app = application as? PhoneAgentApplication
-        app?.phoneNetworkServer?.stop()
+        app?.stopNetworkSession()
         super.onDestroy()
     }
 

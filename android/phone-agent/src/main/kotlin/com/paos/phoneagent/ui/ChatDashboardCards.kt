@@ -87,6 +87,7 @@ enum class HomeCardLoadState {
     READY,
     NOT_INSTALLED,
     PERMISSION_REQUIRED,
+    IDLE,
     UNAVAILABLE
 }
 
@@ -117,7 +118,7 @@ object HomeDashboardLoader {
         val todoSummary = async {
             loadAppReadSummary(
                 gateway = gateway,
-                app = apps.firstOrNull { it.appId == "paos.todo" },
+                app = apps.singleOrNull { it.appId == "paos.todo" && it.status != AppConnectionStatus.IDENTITY_CONFLICT },
                 grants = grants,
                 requiredPerm = "todo.read",
                 toolName = "todo.list",
@@ -145,7 +146,7 @@ object HomeDashboardLoader {
         val calSummary = async {
             loadAppReadSummary(
                 gateway = gateway,
-                app = apps.firstOrNull { it.appId == "paos.calendar" },
+                app = apps.singleOrNull { it.appId == "paos.calendar" && it.status != AppConnectionStatus.IDENTITY_CONFLICT },
                 grants = grants,
                 requiredPerm = "calendar.read",
                 toolName = "calendar.list",
@@ -178,7 +179,7 @@ object HomeDashboardLoader {
         val notesSummary = async {
             loadAppReadSummary(
                 gateway = gateway,
-                app = apps.firstOrNull { it.appId == "paos.notes" },
+                app = apps.singleOrNull { it.appId == "paos.notes" && it.status != AppConnectionStatus.IDENTITY_CONFLICT },
                 grants = grants,
                 requiredPerm = "notes.read",
                 toolName = "notes.list",
@@ -205,13 +206,15 @@ object HomeDashboardLoader {
         args: JsonObject,
         parser: (JsonObject) -> Pair<Int, List<String>>
     ): HomeCardSummary {
-        if (app == null || app.status != AppConnectionStatus.CONNECTED) {
+        if (app == null) {
             return HomeCardSummary(HomeCardLoadState.NOT_INSTALLED)
         }
         val appGrants = grants[app.identity.grantScopeKey].orEmpty()
         if (requiredPerm !in appGrants) {
             return HomeCardSummary(HomeCardLoadState.PERMISSION_REQUIRED)
         }
+        if (app.status == AppConnectionStatus.DISCONNECTED) return HomeCardSummary(HomeCardLoadState.IDLE)
+        if (app.status != AppConnectionStatus.CONNECTED) return HomeCardSummary(HomeCardLoadState.UNAVAILABLE)
         return try {
             val result = gateway.callTool(
                 appId = app.appId,
@@ -222,7 +225,7 @@ object HomeDashboardLoader {
             if (err != null) {
                 return when (err.code) {
                     AapErrorType.PERMISSION_DENIED.code -> HomeCardSummary(HomeCardLoadState.PERMISSION_REQUIRED)
-                    AapErrorType.APP_UNAVAILABLE.code -> HomeCardSummary(HomeCardLoadState.NOT_INSTALLED)
+                    AapErrorType.APP_UNAVAILABLE.code -> HomeCardSummary(HomeCardLoadState.UNAVAILABLE)
                     else -> HomeCardSummary(HomeCardLoadState.UNAVAILABLE)
                 }
             }
@@ -260,6 +263,16 @@ fun ChatHomeDashboard(
     // Drop the old previews immediately if an app identity or its permissions change.
     val sources = remember(apps) { apps.map { Triple(it.appId, it.identity.grantScopeKey, it.status) } }
     var dashboard by remember(gateway, sources, grants, simpleMode) { mutableStateOf(HomeDashboardData()) }
+    LaunchedEffect(gateway, refreshNonce) {
+        if (refreshNonce > 0 && !simpleMode) {
+            val eligible = apps.filter { app ->
+                app.appId in setOf("paos.notes", "paos.todo", "paos.calendar") &&
+                    "${app.appId.removePrefix("paos.")}.read" in grants[app.identity.grantScopeKey].orEmpty() &&
+                    app.status != AppConnectionStatus.CONNECTED
+            }.mapTo(mutableSetOf()) { it.appId }
+            if (eligible.isNotEmpty()) runCatching { gateway.ensureApps(eligible) }
+        }
+    }
     LaunchedEffect(gateway, sources, grants, refreshNonce, simpleMode) {
         if (!simpleMode) dashboard = HomeDashboardLoader.load(gateway, apps, grants)
     }
@@ -379,7 +392,9 @@ fun ChatHomeDashboard(
                 .testTag("row_home_apps"),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val connectedApps = apps.filter { it.status == AppConnectionStatus.CONNECTED }
+            val connectedApps = apps.filter {
+                it.status == AppConnectionStatus.CONNECTED || it.status == AppConnectionStatus.DISCONNECTED
+            }
             if (connectedApps.isEmpty()) {
                 AssistChip(
                     onClick = onOpenApps,
@@ -388,7 +403,7 @@ fun ChatHomeDashboard(
                 )
             } else {
                 connectedApps.forEach { app ->
-                    val hasAnyGrant = grants[app.identity.grantScopeKey].orEmpty().isNotEmpty()
+                    val hasAnyGrant = app.status == AppConnectionStatus.CONNECTED && grants[app.identity.grantScopeKey].orEmpty().isNotEmpty()
                     AssistChip(
                         onClick = onOpenApps,
                         label = { Text(app.appName) },
@@ -610,6 +625,7 @@ private fun HomeSummaryCard(
                         }
                     }
                 }
+                HomeCardLoadState.IDLE -> Text(stringResource(R.string.app_preview_idle))
                 HomeCardLoadState.UNAVAILABLE -> {
                     Text(
                         stringResource(R.string.home_card_unavailable),

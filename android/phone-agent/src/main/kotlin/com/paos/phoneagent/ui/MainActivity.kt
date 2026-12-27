@@ -293,12 +293,13 @@ private fun PhoneAgentAppRoot(
     // Keep edits when visiting permissions or settings. Only the normal Send button submits.
     val composer = rememberSaveable { mutableStateOf(initialDraft) }
     var isScanning by remember { mutableStateOf(false) }
-    var lastScanMs by remember { mutableStateOf(0L) }
+    val connecting by gateway.connectingAppIds.collectAsState()
+    var scanFailed by remember { mutableStateOf(false) }
     var forceShowOnboarding by rememberSaveable { mutableStateOf(false) }
     var showDebugConsole by rememberSaveable { mutableStateOf(false) }
     var showPermissionCenter by rememberSaveable { mutableStateOf(false) }
     var showDevicesScreen by rememberSaveable { mutableStateOf(false) }
-    var detailAppId by rememberSaveable { mutableStateOf<String?>(null) }
+    var detailAppScope by rememberSaveable { mutableStateOf<String?>(null) }
     var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
     var openTaskEditorTrigger by remember { mutableIntStateOf(0) }
     var openMemoryCreateTrigger by remember { mutableIntStateOf(0) }
@@ -332,7 +333,7 @@ private fun PhoneAgentAppRoot(
             showDebugConsole = false
             showPermissionCenter = false
             showDevicesScreen = false
-            detailAppId = null
+            detailAppScope = null
             if (deepLinkTarget.first == MainActivity.MEMORY_DEEP_LINK_SENTINEL) {
                 selectedTab = 3
                 onDeepLinkConsumed()
@@ -345,33 +346,44 @@ private fun PhoneAgentAppRoot(
         }
     }
 
-    fun triggerRescan() {
+    // Startup and return from another app only reconcile package identities. No service binds.
+    fun triggerRescan(all: Boolean = true) {
         if (isScanning) return
         isScanning = true
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { gateway.rescanApps() }
+                scanFailed = false
+                withContext(Dispatchers.IO) {
+                    if (all) gateway.rescanApps() else gateway.discoverApps()
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                scanFailed = true
             } finally {
-                lastScanMs = android.os.SystemClock.elapsedRealtime()
                 isScanning = false
             }
         }
     }
 
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    androidx.compose.runtime.DisposableEffect(lifecycle) {
+    androidx.compose.runtime.DisposableEffect(lifecycle, gateway) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
-                // Returning from a vendor wake dialog must not immediately open it again.
-                (lastScanMs == 0L || android.os.SystemClock.elapsedRealtime() - lastScanMs > 30_000L) &&
-                (gateway.apps.value.isEmpty() || gateway.apps.value.any { it.status == AppConnectionStatus.DISCONNECTED ||
-                    it.status == AppConnectionStatus.UNAVAILABLE })) triggerRescan()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) triggerRescan(all = false)
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    val selectedDetailApp = detailAppId?.let { id -> apps.firstOrNull { it.appId == id } }
+    LaunchedEffect(showDebugConsole, forceShowOnboarding, showDevicesScreen) {
+        if (showDebugConsole || forceShowOnboarding || showDevicesScreen) {
+            withContext(Dispatchers.IO) { if (runCatching { gateway.ensureAllApps() }.isFailure) scanFailed = true }
+        }
+    }
+
+    val selectedDetailApp = detailAppScope?.let { scopeKey ->
+        apps.singleOrNull { it.status == AppConnectionStatus.CONNECTED && it.identity.grantScopeKey == scopeKey }
+    }
 
     BackHandler(
         enabled = forceShowOnboarding || showDebugConsole || showPermissionCenter ||
@@ -382,7 +394,7 @@ private fun PhoneAgentAppRoot(
             showDebugConsole -> showDebugConsole = false
             showPermissionCenter -> showPermissionCenter = false
             showDevicesScreen -> showDevicesScreen = false
-            selectedDetailApp != null -> detailAppId = null
+            selectedDetailApp != null -> detailAppScope = null
             else -> selectedTab = 0
         }
     }
@@ -502,7 +514,7 @@ private fun PhoneAgentAppRoot(
                 },
                 modelState = modelState,
                 onRescan = { triggerRescan() },
-                onBack = { detailAppId = null }
+                onBack = { detailAppScope = null }
             )
         } else {
             Scaffold(
@@ -708,7 +720,19 @@ private fun PhoneAgentAppRoot(
                                 callHistory = callHistory,
                                 modelState = modelState,
                                 onRescan = { triggerRescan() },
-                                onOpenAppDetail = { id -> detailAppId = id }
+                                connecting = connecting,
+                                scanFailed = scanFailed,
+                                onConnect = { id ->
+                                    scope.launch {
+                                        val loaded = runCatching { withContext(Dispatchers.IO) { gateway.ensureApps(setOf(id)) } }
+                                        if (loaded.isFailure) scanFailed = true
+                                    }
+                                },
+                                onOpenAppDetail = { id ->
+                                    detailAppScope = apps.singleOrNull {
+                                        it.appId == id && it.status == AppConnectionStatus.CONNECTED
+                                    }?.identity?.grantScopeKey
+                                }
                             )
                         }
                         2 -> TasksTabScreen(
@@ -1060,7 +1084,9 @@ private fun ChatHomeTab(
         }
     }
 
-    val isRunning = runStatus.state == RunState.THINKING ||
+    val waitingForApp = activeCoordinatedRun?.kind == CoordinatedRunKind.MANUAL_CHAT &&
+        gateway.connectingAppIds.collectAsState().value.isNotEmpty()
+    val isRunning = waitingForApp || runStatus.state == RunState.THINKING ||
         runStatus.state == RunState.WAITING_APPROVAL ||
         runStatus.state == RunState.EXECUTING_TOOL
 
@@ -1346,22 +1372,7 @@ private fun ChatHomeTab(
                 checkpoint = checkpoint,
                 onResume = { sessionController.resumeRecoverableCheckpoint(checkpoint) },
                 onDismiss = { sessionController.dismissRecoverableCheckpoint(checkpoint.taskId) },
-                onOpenHandoffApp = { appId, scopeKey, handoffTaskId ->
-                    val target = apps.singleOrNull {
-                        it.status == AppConnectionStatus.CONNECTED &&
-                            it.appId == appId &&
-                            it.identity.grantScopeKey == scopeKey
-                    }
-                    if (target != null) {
-                        val launch = context.packageManager.getLaunchIntentForPackage(target.packageName)
-                        if (launch != null && context is android.app.Activity) {
-                            launch.flags = 0
-                            launch.putExtra("com.paos.taskId", handoffTaskId)
-                            runCatching { context.startActivityForResult(launch, 4106) }
-                                .onFailure { android.widget.Toast.makeText(context, it.javaClass.simpleName, android.widget.Toast.LENGTH_SHORT).show() }
-                        }
-                    }
-                },
+                onOpenHandoffApp = rememberHandoffLauncher(),
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
             )
         }
@@ -1508,7 +1519,7 @@ private fun ChatHomeTab(
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = LocalizedStatusFormatter.runStateLabel(runStatus.state),
+                        text = if (waitingForApp) stringResource(R.string.app_connect_progress) else LocalizedStatusFormatter.runStateLabel(runStatus.state),
                         modifier = Modifier.paosChange(runStatus.state),
                         style = MaterialTheme.typography.bodySmall,
                         color = paosInfoContentColor()
@@ -1725,22 +1736,14 @@ private fun ChatBubbleItem(
         if (!msg.isUser && !msg.isStreaming) AlarmResultLink(msg.toolRecords)
         if (!msg.isUser && !msg.isStreaming) msg.toolRecords.pendingHandoff()?.let { handoff ->
             val apps by (context.applicationContext as PhoneAgentApplication).gateway.apps.collectAsState()
+            val open = rememberHandoffLauncher()
             val target = apps.singleOrNull {
-                it.status == AppConnectionStatus.CONNECTED && it.appId == handoff.appId &&
-                    it.identity.grantScopeKey == handoff.targetGrantScopeKey
+                it.isCandidateFor(handoff.appId, handoff.targetGrantScopeKey)
             }
             if (target != null) {
                 OutlinedButton(
                     modifier = Modifier.testTag("open_handoff_" + target.appId),
-                    onClick = {
-                        val launch = context.packageManager.getLaunchIntentForPackage(target.packageName)
-                        if (launch != null && context is android.app.Activity) {
-                            launch.flags = 0
-                            launch.putExtra("com.paos.taskId", handoff.businessObjectId)
-                            runCatching { context.startActivityForResult(launch, 4106) }
-                                .onFailure { android.widget.Toast.makeText(context, it.javaClass.simpleName, android.widget.Toast.LENGTH_SHORT).show() }
-                        }
-                    }
+                    onClick = { open(target.appId, target.identity.grantScopeKey, handoff.businessObjectId.orEmpty()) }
                 ) { Text(stringResource(R.string.apps_btn_open_app) + " · " + target.appName) }
                 if ("resultTool" in handoff.verifiedBusinessFields && !handoff.cloudEgressBlocked) {
                     val session = (context.applicationContext as PhoneAgentApplication).sessionController

@@ -70,10 +70,23 @@ class BinderAapTransport(
     /** Local hint only. Dispatch still verifies the live package, generation and caller. */
     fun isConnected(): Boolean = synchronized(stateLock) { service?.asBinder()?.isBinderAlive == true }
 
-    override suspend fun sendRaw(
+    /** A verified route must never rebind between metadata verification and dispatch. */
+    fun connectedTransport(): AapTransport {
+        val generation = synchronized(stateLock) { currentGeneration }
+        return object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long) =
+                sendChecked(requestJson, caller, timeoutMs, generation)
+        }
+    }
+
+    override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String =
+        sendChecked(requestJson, caller, timeoutMs, null)
+
+    private suspend fun sendChecked(
         requestJson: String,
         caller: CallerContext,
-        timeoutMs: Long
+        timeoutMs: Long,
+        requiredGeneration: Long?
     ): String = withContext(Dispatchers.IO) {
         val parsed = AapCodec.parseRequest(requestJson).getOrNull()
         val requestId = parsed?.id ?: JsonNull
@@ -105,7 +118,7 @@ class BinderAapTransport(
 
         // No business RPC is repeated at the transport layer. A higher layer must
         // recheck grants and credentials before any retry, including a read.
-        executeWithSingleRebind(requestJson, caller, requestId, deadlineNs, timeoutMs)
+        executeWithSingleRebind(requestJson, caller, requestId, deadlineNs, timeoutMs, requiredGeneration)
     }
 
     private fun timeoutResponse(requestId: JsonElement, timeoutMs: Long, dispatched: Boolean = true): String =
@@ -133,7 +146,8 @@ class BinderAapTransport(
         caller: CallerContext,
         requestId: JsonElement,
         deadlineNs: Long,
-        totalTimeoutMs: Long
+        totalTimeoutMs: Long,
+        requiredGeneration: Long?
     ): String {
         val permissionsArray = caller.grantedPermissions.sorted().toTypedArray()
 
@@ -142,7 +156,11 @@ class BinderAapTransport(
             if (remainingForBind <= 0L) return timeoutResponse(requestId, totalTimeoutMs, dispatched = false)
 
             val handle = try {
-                ensureBound(remainingForBind)
+                if (requiredGeneration == null) ensureBound(remainingForBind)
+                else synchronized(stateLock) {
+                    if (currentGeneration == requiredGeneration) service?.let { BoundHandle(currentGeneration, it) }
+                    else null
+                }
             } catch (_: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 return timeoutResponse(requestId, totalTimeoutMs, dispatched = false)
@@ -178,7 +196,7 @@ class BinderAapTransport(
             // Pre-dispatch liveness check: if cached binder already died BEFORE sending, rebind once safely!
             if (!handle.binder.asBinder().isBinderAlive) {
                 invalidateGeneration(handle.generation)
-                if (attempt == 0) continue
+                if (requiredGeneration == null && attempt == 0) continue
                 return AapCodec.encodeResponse(
                     AapResponseEnvelope.error(
                         id = requestId,

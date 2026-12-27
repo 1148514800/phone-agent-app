@@ -116,6 +116,38 @@ class DemandPayloadTest {
         put("timeoutMs", request.timeoutMs)
     }.toString().toByteArray(Charsets.UTF_8).size
 
+    @Test fun unrelatedToolHistoryDoesNotReopenAReleasedProvider() = runBlocking {
+        val key = CloudEgressGrantKey(catalog.first().trustRef.grantScopeKey, "synthetic", CloudEgressDataScope.APP_SUMMARY)
+        val grants = InMemoryCloudEgressStore().apply { grant(key.appGrantScopeKey, key.providerFingerprint, key.dataScope) }
+        for (task in cases.filter { it.name == "chat" || it.name == "alarm" }) {
+            val source = Source(true)
+            val model = Script(task)
+            val runtime = AgentRuntime(source, object : ApprovalGate {
+                override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt = error("No writes")
+            }, grants)
+            val prior = listOf(ModelMessage(ChatRole.ASSISTANT, "notes-derived", egressProvenance = setOf(key)))
+            val result = runtime.executeRun(task.goal, prior, model)
+            assertEquals(RunState.COMPLETED, result.finalState)
+            assertTrue("paos.notes" !in source.ready)
+            assertTrue(key !in result.egressProvenanceUsed)
+            assertTrue(model.requests.all { r -> r.messages.none { it.content == "notes-derived" } })
+        }
+    }
+
+    @Test fun explicitInlineDataAndFollowups() {
+        assertEquals(emptySet<String>(), CapabilityDemand.select("翻译：明天会议推迟到十点"))
+        assertEquals(emptySet<String>(), CapabilityDemand.select("Summarize: my photo album is ready."))
+        assertEquals(emptySet<String>(), CapabilityDemand.select("翻译：“明早七点设置闹钟”"))
+        assertEquals(emptySet<String>(), CapabilityDemand.select("Translate: \"set an alarm for 7\""))
+        assertEquals(setOf("paos.notes"), CapabilityDemand.select("翻译：“Hello”，并保存到笔记"))
+        assertEquals(setOf("paos.notes"), CapabilityDemand.select("Read my notes"))
+        assertEquals(setOf("paos.alarm"), CapabilityDemand.select("把刚才那个改成七点", setOf("paos.alarm")))
+        assertEquals(setOf("paos.alarm", "paos.calendar", "paos.todo"),
+            CapabilityDemand.select("根据明天第一个会议提前一小时叫我起床，并创建晨跑待办"))
+        assertEquals(setOf("paos.next"), CapabilityDemand.select("Open paos.next"))
+        assertEquals(null, CapabilityDemand.select("Track my expenses"))
+    }
+
     private suspend fun runCase(case: Case, targeted: Boolean, round: Int): Int {
         val source = Source(targeted)
         val provider = Script(case)

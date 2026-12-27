@@ -673,13 +673,24 @@ class AgentRuntime(
                 }
             }
 
-            val safePrior = filterValidPriorMessages(
+            fun covers(tools: List<AgentCallableTool>, key: CloudEgressGrantKey) = tools.any { tool ->
+                tool.trustRef.grantScopeKey == key.appGrantScopeKey &&
+                    CloudEgressClassifier.requiredScopeForClassification(
+                        CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
+                    ) == key.dataScope
+            }
+
+            // Never reopen an unrelated service for historical context. Drop its derived text
+            // before accumulating this run's grants, and still recheck every retained scope at send.
+            val safePrior = trimHistoryMessages(filterValidPriorMessages(
                 priorMessages = priorMessages,
                 activeProviderFingerprint = modelProvider.providerFingerprint,
-                persistentAllowed = ::persistentAllowed,
+                persistentAllowed = { key ->
+                    (!scoped.discoveryPrepared || covers(authorizedTools, key)) && persistentAllowed(key)
+                },
                 interactive = taskEvaluator == null && executionPolicy.allowInteractivePrompts,
                 priorMemoryTokenValidator = executionPolicy.priorMemoryTokenValidator
-            )
+            ))
             safePrior.forEach { msg -> runPersistentGrantsUsed.addAll(msg.egressProvenance) }
             val priorMemoryTokens = safePrior.flatMapTo(mutableSetOf()) { it.memoryProvenance }
 
@@ -722,7 +733,7 @@ class AgentRuntime(
             }
 
             workingMessages.add(ModelMessage(role = ChatRole.SYSTEM, content = systemPrompt))
-            workingMessages.addAll(trimHistoryMessages(safePrior))
+            workingMessages.addAll(safePrior)
             workingMessages.add(ModelMessage(role = ChatRole.USER, content = userMessage.trim()))
 
             val seenToolCallIdsAcrossRun = mutableSetOf<String>()
@@ -794,12 +805,7 @@ class AgentRuntime(
                             val appKeys = turnGrants + turnOnce
                             val identityValid = if (foreground == null || appKeys.isEmpty()) true else {
                                 val liveTools = runBlocking { secureExecutor.listAuthorizedTools() }
-                                appKeys.all { key -> liveTools.any { tool ->
-                                    tool.trustRef.grantScopeKey == key.appGrantScopeKey &&
-                                        CloudEgressClassifier.requiredScopeForClassification(
-                                            CloudEgressClassifier.effectiveClassification(tool.outputDataClassification)
-                                        ) == key.dataScope
-                                } }
+                                appKeys.all { key -> covers(liveTools, key) }
                             }
                             when {
                                 !identityValid || !turnGrants.all(::persistentAllowed) -> "CLOUD_EGRESS_REVOKED"

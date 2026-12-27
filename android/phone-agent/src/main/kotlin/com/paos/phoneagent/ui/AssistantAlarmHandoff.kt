@@ -8,6 +8,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -51,19 +57,58 @@ internal fun List<DiscoveredApp>.localAlarm(scope: String): DiscoveredApp? = sin
         it.identity.deviceId == TrustedAppIdentity.LOCAL_DEVICE_ID && it.identity.grantScopeKey == scope
 }
 
+/** A disconnected identity can offer a navigation action, never authorize a launch. */
+internal fun DiscoveredApp.isCandidateFor(id: String, scope: String?): Boolean =
+    (status == AppConnectionStatus.CONNECTED || status == AppConnectionStatus.DISCONNECTED) &&
+        appId == id && identity.grantScopeKey == scope &&
+        identity.deviceId == TrustedAppIdentity.LOCAL_DEVICE_ID &&
+        identity.transportKind == TrustedAppIdentity.TRANSPORT_ANDROID_BINDER
+
+@Composable
+internal fun rememberHandoffLauncher(): (String, String, String) -> Unit {
+    val context = LocalContext.current
+    val gateway = (context.applicationContext as PhoneAgentApplication).gateway
+    val coroutine = rememberCoroutineScope()
+    val launchJob = remember { androidx.compose.runtime.mutableStateOf<Job?>(null) }
+    return launch@{ id, scope, task ->
+        if (task.isBlank() || context !is Activity || launchJob.value?.isActive == true) return@launch
+        launchJob.value = coroutine.launch {
+            val current = withContext(Dispatchers.IO) {
+                runCatching { gateway.ensureApps(setOf(id)) }.getOrNull()?.singleOrNull {
+                    it.status == AppConnectionStatus.CONNECTED && it.isCandidateFor(id, scope)
+                }
+            }
+            val intent = current?.let { context.packageManager.getLaunchIntentForPackage(it.packageName) }
+            if (current == null || intent == null || intent.component?.packageName != current.packageName ||
+                current !in gateway.apps.value || runCatching {
+                    intent.flags = 0
+                    intent.putExtra("com.paos.taskId", task)
+                    context.startActivityForResult(intent, 4106)
+                }.isFailure
+            ) Toast.makeText(context, R.string.home_card_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
 @Composable
 internal fun AlarmResultLink(records: List<ToolExecutionRecord>) {
     val scope = records.firstNotNullOfOrNull { it.savedAlarmScope() } ?: return
     val context = LocalContext.current
     val gateway = (context.applicationContext as PhoneAgentApplication).gateway
     val apps by gateway.apps.collectAsState()
-    if (apps.localAlarm(scope) == null) return
+    val coroutine = rememberCoroutineScope()
+    val launchJob = remember { androidx.compose.runtime.mutableStateOf<Job?>(null) }
+    if (apps.none { it.isCandidateFor("paos.alarm", scope) && it.packageName == AssistantDraftContract.ALARM_PACKAGE }) return
     OutlinedButton(
         modifier = Modifier.paosPress().testTag("open_alarm_result"),
         onClick = {
-            val current = gateway.apps.value.localAlarm(scope)
-            if (current == null || !context.openAlarm(current.packageName)) {
-                Toast.makeText(context, R.string.open_alarm_unavailable, Toast.LENGTH_SHORT).show()
+            if (launchJob.value?.isActive != true) launchJob.value = coroutine.launch {
+                val current = withContext(Dispatchers.IO) {
+                    runCatching { gateway.ensureApps(setOf("paos.alarm")).localAlarm(scope) }.getOrNull()
+                }
+                if (current == null || current !in gateway.apps.value || !context.openAlarm(current.packageName)) {
+                    Toast.makeText(context, R.string.open_alarm_unavailable, Toast.LENGTH_SHORT).show()
+                }
             }
         }
     ) { Text(stringResource(R.string.open_alarm_result)) }

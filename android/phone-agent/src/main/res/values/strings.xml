@@ -879,4 +879,11 @@
     <string name="checkpoint_clarification_hint">Completed %1$d/%2$d steps · Reply below to confirm missing details without re-shooting.</string>
     <string name="tasks_paused_title">Paused Multi-Step Task</string>
     <string name="chat_input_clarification_placeholder">Reply with missing details to continue this task…</string>
+    <string name="app_connect_progress">Connecting to app…</string>
+    <string name="app_connecting_short">Connecting</string>
+    <string name="app_discovered">Available on demand</string>
+    <string name="app_last_known">Previously connected</string>
+    <string name="app_connect_btn">Connect</string>
+    <string name="app_inventory_error">Cannot check installed apps. Refresh to try again.</string>
+    <string name="app_preview_idle">Refresh to load</string>
 </resources>

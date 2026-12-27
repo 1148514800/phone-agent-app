@@ -18,8 +18,18 @@ internal object CapabilityDemand {
     fun select(goal: String, recentIds: Set<String> = emptySet()): Set<String>? {
         val text = goal.trim().lowercase()
         // Quoted inline text is data, even if its subject happens to be an app.
-        if (inline.containsMatchIn(text) && text.indexOfAny(charArrayOf(':', '：')) in 1..32 &&
-            !action.containsMatchIn(text)) return emptySet()
+        val separator = text.indexOfAny(charArrayOf(':', '：'))
+        if (inline.containsMatchIn(text) && separator in 1..32) {
+            val payload = text.substring(separator + 1).trim()
+            val end = when (payload.firstOrNull()) {
+                '“' -> '”'
+                '「' -> '」'
+                '"', '\'' -> payload.first()
+                else -> null
+            }
+            val quoted = end != null && payload.length >= 2 && payload.indexOf(end, 1) == payload.lastIndex
+            if (!action.containsMatchIn(text) || (quoted && !action.containsMatchIn(text.take(separator)))) return emptySet()
+        }
         val hints = TaskRouter.namespaceHints(text).mapTo(linkedSetOf()) { "paos.$it" }
         explicitId.findAll(text).forEach { hints.add(it.value) }
         if (reference.containsMatchIn(text) && recentIds.isNotEmpty()) hints.addAll(recentIds)

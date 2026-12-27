@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class BoundRoute(val endpoint: DiscoveredEndpoint, val app: DiscoveredApp) {
+    val transport = endpoint.connectedTransport()
     var users = 0
     var observer: Job? = null
 }
@@ -94,7 +95,7 @@ internal class EndpointCatalog(
         inventory.withLock {
             val result = try {
                 withTimeoutOrNull(AapConstants.DEFAULT_TIMEOUT_MS) { discovery.discover() }
-                    ?: DiscoveryResult(emptyList(), emptyList())
+                    ?: throw IllegalStateException("Application inventory timed out")
             } catch (failure: Throwable) {
                 if (force || failure !is CancellationException) {
                     withContext(NonCancellable) { registry.withLock { clear() } }
@@ -157,6 +158,9 @@ internal class EndpointCatalog(
                         val known = slot.claimedId
                         slot.info = if (known != null && app.supportedProtocolVersions.isNotEmpty() && known != app.appId) {
                             slot.info.copy(status = AppConnectionStatus.INVALID_MANIFEST, statusDetail = "appId changed", tools = emptyList())
+                        } else if (known != null && app.supportedProtocolVersions.isEmpty()) {
+                            // Keep only the established lookup key on failure, never the old manifest.
+                            app.copy(appId = known, identity = app.identity.copy(appId = known), tools = emptyList())
                         } else app
                         if (slot.info.supportedProtocolVersions.isNotEmpty()) slot.claimedId = slot.info.appId
                         if (slot.info.status == AppConnectionStatus.CONNECTED) {

@@ -579,7 +579,7 @@ class ProactiveTaskEngine(
         }
 
         // 5. Evaluate independent proactive task authorization & live APP permissions/tool hashes
-        val policyResult = policy.evaluateBeforeRun(task)
+        val policyResult = policy.evaluateBeforeRun(task, prepare = true)
         if (policyResult is PolicyValidationResult.NeedsAuthorization) {
             // Phase 3.6 Section 2.5: Persist run result FIRST, then send notification and update notificationStatus!
             val doneAt = calc.nowEpochMs()

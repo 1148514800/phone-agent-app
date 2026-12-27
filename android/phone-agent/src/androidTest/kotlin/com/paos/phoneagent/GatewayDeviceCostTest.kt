@@ -43,8 +43,10 @@ class GatewayDeviceCostTest {
                 put("round", index + 1)
                 put("version", BuildConfig.VERSION_NAME)
                 try {
-                    val apps = gateway.rescanApps()
+                    val inventory = gateway.discoverApps()
                     put("catalogMs", SystemClock.elapsedRealtime() - started)
+                    put("boundAtCatalog", inventory.count { it.status == AppConnectionStatus.CONNECTED })
+                    val apps = gateway.ensureApps(setOf(target))
                     put("targetMs", SystemClock.elapsedRealtime() - started)
                     val live = apps.filter { it.status == AppConnectionStatus.CONNECTED }
                     put("connected", live.size)
@@ -64,7 +66,7 @@ class GatewayDeviceCostTest {
                         }
                     }
                     put("singleMs", SystemClock.elapsedRealtime() - started)
-                    val all = gateway.apps.value
+                    val all = gateway.ensureAllApps()
                     put("all", all.count { it.status == AppConnectionStatus.CONNECTED })
                     put("totalMs", SystemClock.elapsedRealtime() - started)
                     put("cpuMs", Process.getElapsedCpuTime() - startCpu)

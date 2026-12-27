@@ -23,6 +23,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import com.paos.gateway.AppConnectionStatus
 import com.paos.gateway.AndroidDeviceIdentityStore
 import com.paos.gateway.AndroidPackageEndpointDiscovery
 import com.paos.gateway.GatewayAgentToolExecutor
@@ -73,6 +77,38 @@ class PhoneAgentApplication : Application() {
     private var resumedActivityRef: WeakReference<Activity>? = null
     @Volatile
     private var startedActivityRef: WeakReference<Activity>? = null
+    private var idleRelease: Job? = null
+
+    // One debounce per background transition. No polling and no long-lived binder service.
+    @Synchronized internal fun releaseBackgroundApps() {
+        idleRelease?.cancel()
+        idleRelease = appLifecycleScope.launch {
+            delay(15_000L)
+            if (startedActivityRef?.get() != null || phoneNetworkServer.isRunning.value) return@launch
+            gateway.connectingAppIds.first { it.isEmpty() }
+            runCoordinator.activeRun.first { it == null }
+            if (startedActivityRef?.get() != null || phoneNetworkServer.isRunning.value) return@launch
+            // A handoff can reconnect via its pinned scope. Do not keep its service alive indefinitely.
+            gateway.releaseIdleConnections()
+        }
+    }
+
+    private var serverDiscovery: Job? = null
+    internal fun prepareNetworkApps() {
+        serverDiscovery?.cancel()
+        serverDiscovery = appLifecycleScope.launch {
+            if (phoneNetworkServer.isRunning.value) {
+                runCatching { gateway.ensureAllApps() }
+            }
+        }
+    }
+
+    internal fun stopNetworkSession() {
+        serverDiscovery?.cancel()
+        phoneNetworkServer.stop()
+        releaseBackgroundApps()
+    }
+
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     override fun onCreate() {
@@ -80,6 +116,7 @@ class PhoneAgentApplication : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) {
+                idleRelease?.cancel()
                 startedActivityRef = WeakReference(activity)
             }
             override fun onActivityResumed(activity: Activity) {
@@ -99,6 +136,7 @@ class PhoneAgentApplication : Application() {
             override fun onActivityStopped(activity: Activity) {
                 if (startedActivityRef?.get() === activity) {
                     startedActivityRef = null
+                    releaseBackgroundApps()
                 }
             }
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
@@ -303,7 +341,7 @@ class PhoneAgentApplication : Application() {
 
     suspend fun reconcileAuthorityOnStartup() = permissionCoordinator.startup()
 
-    private suspend fun discoveredApps() = gateway.apps.value.ifEmpty { gateway.rescanApps() }
+    private suspend fun discoveredApps() = gateway.ensureAllApps().filter { it.status == AppConnectionStatus.CONNECTED }
 
     suspend fun changeExecutionAuthorityLevel(targetLevel: ExecutionAuthorityLevel): Result<ExecutionAuthorityLevel> {
         val apps = if (targetLevel == ExecutionAuthorityLevel.FULL_AUTONOMOUS) {
@@ -347,7 +385,9 @@ class PhoneAgentApplication : Application() {
      * Single shared AgentSessionController (holds ONLY [secureToolExecutor], never PhoneGateway/PermissionStore).
      * Its [AgentRuntime] instance is shared with [proactiveTaskEngine] — never creating a second Agent Loop!
      */
+    @Volatile private var sessionInitialized = false
     val sessionController: AgentSessionController by lazy {
+        sessionInitialized = true
         AgentSessionController(
             secureToolExecutor = secureToolExecutor,
             interactionCoordinator = interactionCoordinator,
@@ -366,7 +406,9 @@ class PhoneAgentApplication : Application() {
             },
             modelRoutingPolicy = modelRoutingPolicy,
             authorityLevelProvider = ::effectiveAuthority,
-            autoGrantLocalPermissionsForAutonomous = { grantAllLocalPermissionsForAutonomousMode() },
+            autoGrantLocalPermissionsForAutonomous = {
+                permissionCoordinator.autoGrant(gateway.apps.value.filter { it.status == AppConnectionStatus.CONNECTED })
+            },
             autonomousGrantLedger = autonomousGrantLedger,
             permissionCoordinator = permissionCoordinator
         )

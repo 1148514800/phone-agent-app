@@ -37,12 +37,17 @@ class ScheduledTaskPolicy(
     /**
      * Discovers currently eligible local Binder READ_ONLY tools for task creation / authorization UI.
      */
-    suspend fun listEligibleLocalReadOnlyTools(): List<AgentCallableTool> =
-        secureToolExecutor.listAuthorizedTools().filter { tool ->
-            tool.sideEffect == SideEffect.READ_ONLY && tool.trustRef.isLocalBinderTransport
-        }
+    suspend fun listEligibleLocalReadOnlyTools(): List<AgentCallableTool> = localTools(null)
 
-    suspend fun evaluateBeforeRun(task: ScheduledTask): PolicyValidationResult {
+    private suspend fun localTools(ids: Set<String>?, reconnect: Boolean = true): List<AgentCallableTool> {
+        val executor = secureToolExecutor.liveToolExecutor
+        if (reconnect) executor.prepareLocalApps(ids)
+        val tools = if (executor is com.paos.agent.core.LocalBinderToolSource)
+            executor.listAuthorizedLocalBinderTools() else executor.listAuthorizedTools()
+        return tools.filter { it.sideEffect == SideEffect.READ_ONLY && it.trustRef.isLocalBinderTransport }
+    }
+
+    suspend fun evaluateBeforeRun(task: ScheduledTask, prepare: Boolean = false): PolicyValidationResult {
         val auth = task.authConfig
         if (!auth.hasValidAuthorizationForRevision(task.revision)) {
             return PolicyValidationResult.NeedsAuthorization(
@@ -82,7 +87,10 @@ class ScheduledTaskPolicy(
             }
         }
 
-        val liveTools = secureToolExecutor.listAuthorizedTools()
+        val ids = auth.allowedTools.mapTo(linkedSetOf()) { it.appId }
+        val current = localTools(ids, reconnect = false)
+        val missing = ids - current.map { it.trustRef.appId }.toSet()
+        val liveTools = if (!prepare || missing.isEmpty()) current else localTools(missing)
         val liveByBinding = liveTools.associateBy { tool ->
             "${tool.trustRef.grantScopeKey}|${tool.aapToolName}|${tool.toolDefinitionHash()}"
         }

@@ -1,6 +1,8 @@
 package com.paos.gateway
 
 import com.paos.protocol.AapClient
+import com.paos.protocol.AapTransport
+import com.paos.transport.binder.BinderAapTransport
 import com.paos.protocol.AapConstants
 import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapResponseEnvelope
@@ -9,6 +11,9 @@ import com.paos.protocol.CallerContext
 import com.paos.protocol.ToolDescriptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonPrimitive
+
+internal fun DiscoveredEndpoint.connectedTransport(): AapTransport =
+    (transport as? BinderAapTransport)?.connectedTransport() ?: transport
 
 /** Reuse only the same signed component of the same installation. No grant is cached here. */
 internal fun DiscoveredEndpoint.sameInstallation(other: DiscoveredEndpoint): Boolean =
@@ -88,7 +93,8 @@ internal suspend fun DiscoveredEndpoint.verifyMetadata(caller: CallerContext, ti
     if (AapConstants.PROTOCOL_VERSION !in description.supportedProtocolVersions) {
         return snapshot(AppConnectionStatus.INCOMPATIBLE_PROTOCOL, "Incompatible protocol", description)
     }
-    val list = readMetadata(timeoutMs) { client.listTools(caller, expectedAppId = description.appId, timeoutMs = it) }
+    val connected = AapClient(connectedTransport())
+    val list = readMetadata(timeoutMs) { connected.listTools(caller, expectedAppId = description.appId, timeoutMs = it) }
     if (list.isError) return failure(list, "tools/list", description)
     val tools = client.decodeToolsList(list).tools
     return snapshot(AppConnectionStatus.CONNECTED, "Verified (${tools.size} tools)", description, tools)

@@ -138,6 +138,9 @@ fun AppsCenterTab(
     callHistory: List<CallHistoryEntry>,
     modelState: ModelConfigState,
     onRescan: () -> Unit,
+    connecting: Set<String> = emptySet(),
+    scanFailed: Boolean = false,
+    onConnect: (String) -> Unit = {},
     onOpenAppDetail: (appId: String) -> Unit
 ) {
     val context = LocalContext.current
@@ -155,6 +158,9 @@ fun AppsCenterTab(
     ) {
         item { Spacer(Modifier.height(4.dp)) }
 
+        if (scanFailed) item {
+            Text(stringResource(R.string.app_inventory_error), color = paosDangerContentColor())
+        }
         // Summary Header Card
         item {
             val connectedCount = connected.size
@@ -238,7 +244,11 @@ fun AppsCenterTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .paosPress()
-                            .clickable { expanded = !expanded }
+                            .clickable {
+                                expanded = !expanded
+                                if (expanded && app.status in setOf(AppConnectionStatus.DISCONNECTED, AppConnectionStatus.UNAVAILABLE) &&
+                                    app.appId !in connecting) onConnect(app.appId)
+                            }
                             .padding(horizontal = 16.dp, vertical = 14.dp)
                             .testTag("header_app_${app.appId}"),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -261,7 +271,9 @@ fun AppsCenterTab(
                                     )
                                 }
                                 Text(
-                                    text = if (simpleMode) {
+                                    text = if (app.status != AppConnectionStatus.CONNECTED) {
+                                        app.packageName
+                                    } else if (simpleMode) {
                                         stringResource(
                                             R.string.apps_simple_card_summary,
                                             stringResource(authSummaryRes),
@@ -293,7 +305,12 @@ fun AppsCenterTab(
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    LocalizedStatusFormatter.appStatusLabel(app.status),
+                                    when {
+                                        app.appId in connecting -> stringResource(R.string.app_connecting_short)
+                                        app.status == AppConnectionStatus.DISCONNECTED && app.tools.isEmpty() -> stringResource(R.string.app_discovered)
+                                        app.status == AppConnectionStatus.DISCONNECTED -> stringResource(R.string.app_last_known)
+                                        else -> LocalizedStatusFormatter.appStatusLabel(app.status)
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = statusColor
@@ -319,6 +336,7 @@ fun AppsCenterTab(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
+                                    enabled = app.status == AppConnectionStatus.CONNECTED,
                                     onClick = { onOpenAppDetail(app.appId) },
                                     modifier = Modifier.weight(1f).testTag("btn_app_detail_${app.appId}")
                                 ) {
@@ -342,7 +360,11 @@ fun AppsCenterTab(
                                 }
                             }
 
-                            if (app.status == AppConnectionStatus.IDENTITY_CONFLICT) {
+                            if (app.status == AppConnectionStatus.UNAVAILABLE || app.status == AppConnectionStatus.DISCONNECTED) {
+                                TextButton(enabled = app.appId !in connecting, onClick = { onConnect(app.appId) }) {
+                                    Text(stringResource(if (app.appId in connecting) R.string.app_connect_progress else R.string.app_connect_btn))
+                                }
+                            } else if (app.status == AppConnectionStatus.IDENTITY_CONFLICT) {
                                 Spacer(Modifier.height(8.dp))
                                 Text(
                                     text = stringResource(R.string.apps_blocked_prefix, app.statusDetail),
@@ -413,7 +435,7 @@ fun AppsCenterTab(
                                         }
                                         Switch(
                                             checked = checked,
-                                            enabled = permissions.canGrant,
+                                            enabled = permissions.canGrant && app.status == AppConnectionStatus.CONNECTED,
                                             onCheckedChange = { enabled ->
                                                 permissions.actions.change(enabled) { userSetLocalAppPermission(app.identity, perm, enabled) }
                                             },
@@ -497,7 +519,7 @@ private fun AppCloudControls(app: DiscoveredApp, providerFp: String?, grants: Se
                 )
                 Switch(
                     checked = permissions.cloudAllowed(grants, scopeKey, providerFp, scope),
-                    enabled = permissions.canGrant,
+                    enabled = permissions.canGrant && app.status == AppConnectionStatus.CONNECTED,
                     onCheckedChange = { enabled ->
                         permissions.actions.change(enabled) { userSetCloudEgress(scopeKey, providerFp, scope, enabled) }
                     },
@@ -684,7 +706,7 @@ fun AppDetailScreen(
                                 )
                                 Switch(
                                     checked = checked,
-                                    enabled = permissions.canGrant,
+                                    enabled = permissions.canGrant && app.status == AppConnectionStatus.CONNECTED,
                                     onCheckedChange = { enabled ->
                                         permissions.actions.change(enabled) { userSetLocalAppPermission(app.identity, perm, enabled) }
                                     }
