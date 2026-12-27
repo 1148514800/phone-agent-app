@@ -2,6 +2,8 @@ package com.paos.phoneagent
 
 import android.app.AlarmManager
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
@@ -183,6 +185,15 @@ class AlarmRecoveryFixture {
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
             .bufferedReader().use { it.readText().trim() }
 
+    private fun alarmPlayers() = checkNotNull(context.getSystemService(AudioManager::class.java))
+        .activePlaybackConfigurations.count { it.audioAttributes.usage == AudioAttributes.USAGE_ALARM }
+
+    private fun controlsVisible(): Boolean {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return false
+        return root.packageName == "com.paos.alarm" &&
+            root.search { it.text?.toString() in setOf("Dismiss this alarm", "关闭本次") } != null
+    }
+
     private fun requireTestEmulator() {
         check(args.getString("reclaimAvd") == "PAOS_Alarm_Test_34")
         check(shell("getprop ro.kernel.qemu") == "1" && shell("am get-current-user") == "0")
@@ -190,7 +201,7 @@ class AlarmRecoveryFixture {
         // The host verifies the AVD directory and name. Reject contradictions on images exposing the property.
         check(avd.isBlank() || avd == args.getString("reclaimAvd"))
         check(context.getSystemService(AlarmManager::class.java)?.nextAlarmClock == null)
-        check(ringService() == null) { "An alarm is already active" }
+        check(ringService() == null && alarmPlayers() == 0) { "An alarm is already active" }
     }
 
     private fun ringService(): String? {
@@ -286,12 +297,24 @@ class AlarmRecoveryFixture {
             put("foregroundObservedMs", System.currentTimeMillis())
         }
         report(delivered)
+        // Promotion is deliberately earlier than playback. Do not launch the activity
+        // or bind the agent service while measuring independent cold-start playback.
+        withTimeout(120_000L) { while (alarmPlayers() == 0) delay(500L) }
+        check(alarmPlayers() == 1 && alarmPid() == deliveryPid) { "Ambiguous audio or restarted process" }
+        val played = buildJsonObject {
+            delivered.forEach { (key, value) -> put(key, value) }
+            put("activePlayerObservedMs", System.currentTimeMillis())
+        }
+        report(played)
         shell("input keyevent KEYCODE_WAKEUP")
-        shell("am start --user 0 -n com.paos.alarm/.ui.MainActivity")
+        if (!controlsVisible()) shell("am start --user 0 -n com.paos.alarm/.ui.MainActivity")
+        withTimeout(150_000L) { while (!controlsVisible()) delay(750L) }
+        check(alarmPid() == deliveryPid)
         connect("observe")
         val observed = observeAndDismiss(soleId = plan.value("alarmId"))
         check(observed.value("playbackStarted") == "true") { "No confirmed playback start" }
-        return JsonObject(delivered + observed)
+        withTimeout(60_000L) { while (alarmPlayers() != 0 || ringService() != null) delay(750L) }
+        return JsonObject(played + observed)
     }
 
     private suspend fun connect(phase: String) {

@@ -215,6 +215,9 @@ def main():
             report.update(device.fixture(report, "reclaim"))
             require(report["isForeground"] and report["processGone"] and report["registeredAfterExit"]
                     and report["oldPid"] != report["deliveryPid"], "System delivery not established")
+            require(report.get("activePlayerObservedMs") and
+                    report["scheduledMs"] <= report["activePlayerObservedMs"] <= report["dismissRequestedMs"],
+                    "No independently observed alarm audio")
             verify_snapshot(device, report)
         else:
             report.update(device.fixture(report, "prepare"))
