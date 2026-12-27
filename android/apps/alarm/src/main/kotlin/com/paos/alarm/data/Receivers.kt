@@ -20,6 +20,12 @@ private fun BroadcastReceiver.submit(context: Context, work: suspend (AlarmAppli
     CoroutineScope(Dispatchers.IO).launch {
         try {
             work(app)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // An unavailable store must not crash another alarm already playing in
+            // this process. The next lifecycle reconciliation retries durable intents.
+            android.util.Log.w("PaosAlarm", "System alarm operation could not be completed")
         } finally {
             runCatching { if (wake?.isHeld == true) wake.release() }
             result.finish()
@@ -48,7 +54,7 @@ class RestoreReceiver : BroadcastReceiver() {
             Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_USER_UNLOCKED, Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED,
             AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED ->
-                submit(context) { it.engine.reconcile() }
+                submit(context) { it.engine.restoreSystemPlans() }
         }
     }
 }

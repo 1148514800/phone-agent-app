@@ -35,12 +35,16 @@ internal class AndroidSchedule(private val context: Context) : Scheduler {
     override val boot get() = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
 
     override fun blocked(): String? {
-        val access = AlarmAccess.read(context)
-        return when {
-            !access.exact -> "EXACT_DENIED"
-            !access.notifications -> "NOTIFICATIONS_DISABLED"
-            !access.channelEnabled -> "CHANNEL_BLOCKED"
-            else -> null
+        // Scheduling does not need audio, DND, full-screen or battery service IPC.
+        if (!AlarmAccess.exact(context)) return "EXACT_DENIED"
+        return try {
+            val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+            if (notifications?.areNotificationsEnabled() != true) return "NOTIFICATIONS_DISABLED"
+            val channel = notifications.getNotificationChannel(com.paos.alarm.ring.RingNotifications.CHANNEL)
+            if (channel == null || channel.importance == android.app.NotificationManager.IMPORTANCE_NONE)
+                "CHANNEL_BLOCKED" else null
+        } catch (_: RuntimeException) {
+            "NOTIFICATIONS_DISABLED"
         }
     }
 

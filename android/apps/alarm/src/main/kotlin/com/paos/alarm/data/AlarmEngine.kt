@@ -24,16 +24,18 @@ class AlarmEngine internal constructor(
     private val dirty = mutableSetOf<String>()
 
     internal suspend fun <T> serialized(
-        finishing: Boolean = false, block: Session.() -> T
+        allowBootMirror: Boolean = false, block: Session.() -> T
     ): T = withContext(Dispatchers.IO) {
         lock.withLock {
             try {
                 val db = if (scheduler.unlocked) try {
-                    database()
+                    // Room opens lazily. Fail before entering the mutation, never retry a
+                    // partially committed operation against an older copy of its inputs.
+                    database().also { db ->
+                        if (allowBootMirror && !db.isOpen) db.openHelper.writableDatabase
+                    }
                 } catch (failure: Exception) {
-                    // A failed credential-store open during first unlock cannot leave the
-                    // user unable to dismiss a Direct Boot alarm. Keep snooze live on error.
-                    if (!finishing) throw failure
+                    if (!allowBootMirror || failure is kotlinx.coroutines.CancellationException) throw failure
                     checked = false
                     return@withLock Session(null, storeUnavailable = true).block()
                 } else null
@@ -121,7 +123,16 @@ class AlarmEngine internal constructor(
                 row.snoozeElapsed != null -> "SNOOZED"
                 else -> "SCHEDULED"
             }
-            val confirmed = row.copy(state = status, issue = issue ?: warning ?: row.issue)
+            // Android may revoke notification access between validation and registration.
+            // Keep an accepted alarm armed, but never publish a clean success in that race.
+            val observed = if (issue == null && !inSync) scheduler.blocked() else null
+            if (observed == "EXACT_DENIED") {
+                cancel(row)
+                dirty.add(row.id)
+                return row.copy(state = if (row.active != null) "RINGING" else "ERROR", issue = observed)
+                    .also { persist(it) }
+            }
+            val confirmed = row.copy(state = status, issue = issue ?: observed ?: warning ?: row.issue)
             if (!unchanged || previous != confirmed) persist(confirmed)
             return confirmed
         }
@@ -237,7 +248,11 @@ class AlarmEngine internal constructor(
 
     suspend fun reconcile() = serialized { reconcile(true) }
 
-    internal suspend fun fire(id: String, revision: Long, token: String, receivedAt: Long = scheduler.clock.millis()): Boolean = serialized {
+    // Receivers can operate on the same minimal validated records as Direct Boot.
+    // UI and AAP callers must still see credential storage failures.
+    internal suspend fun restoreSystemPlans() = serialized(allowBootMirror = true) { reconcile(true) }
+
+    internal suspend fun fire(id: String, revision: Long, token: String, receivedAt: Long = scheduler.clock.millis()): Boolean = serialized(allowBootMirror = true) {
         val stored = current(id) ?: return@serialized false
         if (revision != stored.revision) return@serialized false
         val resolved = forDelivery(stored, token)
@@ -265,7 +280,7 @@ class AlarmEngine internal constructor(
         true
     }
 
-    suspend fun finish(token: String, action: String): Boolean = serialized(finishing = true) {
+    suspend fun finish(token: String, action: String): Boolean = serialized(allowBootMirror = true) {
         val event = queue.value.find { it.token == token } ?: return@serialized false
         if (action !in listOf("DISMISS", "SNOOZE", "TIMEOUT", "FAILED")) return@serialized false
         if (action == "SNOOZE") {
@@ -298,7 +313,7 @@ class AlarmEngine internal constructor(
         true
     }
 
-    suspend fun reportAudio(token: String, state: String, issue: String? = null, at: Long = scheduler.clock.millis()) = serialized {
+    suspend fun reportAudio(token: String, state: String, issue: String? = null, at: Long = scheduler.clock.millis()) = serialized(allowBootMirror = true) {
         val event = queue.value.firstOrNull()?.takeIf { it.token == token } ?: return@serialized
         queue.value = listOf(event.copy(audioState = state, audioIssue = issue)) + queue.value.drop(1)
         if (state !in listOf("PLAYING", "FALLBACK_PLAYING", "VIBRATION_ONLY")) return@serialized

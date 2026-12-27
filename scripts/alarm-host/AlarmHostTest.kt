@@ -255,6 +255,50 @@ class AlarmHostTest {
         assertEquals("COMPLETED",repo.get(row.id)?.state)
     }
 
+    @Test fun coldDeliveryDuringCredentialOutageUsesOnlyTheVerifiedMirror() = runBlocking {
+        val row = repo.create(rule.copy(days = 0))
+        val cold = AlarmEngine(app, sim) { error("locked credential store") }
+        sim.registrations.clear()
+        cold.restoreSystemPlans()
+        assertEquals(row.nextAt, sim.registrations[row.identity()])
+        sim.advance(row)
+        assertFalse(cold.fire(row.id, 2, row.event!!))
+        assertFalse(cold.fire(row.id, 1, "wrong"))
+        assertTrue(cold.fire(row.id, 1, row.event))
+        assertFalse(cold.fire(row.id, 1, row.event))
+        assertNull(cold.ringing.value.single().label)
+        assertNull(cold.ringing.value.single().ringtone)
+        cold.markStarted(row.event)
+        assertFalse(cold.finish(row.event, "SNOOZE"))
+        assertTrue(cold.finish(row.event, "DISMISS"))
+        repo.reconcile()
+        val merged = checkNotNull(repo.get(row.id))
+        assertEquals("COMPLETED", merged.state)
+        assertFalse(merged.spec.enabled)
+        assertEquals(row.spec, merged.spec.copy(enabled = true))
+        assertEquals(row.nextAt, merged.startedAt)
+    }
+
+    @Test fun permissionChangesDuringRegistrationAreInTheReceipt() = runBlocking {
+        sim.revoke = "CHANNEL_BLOCKED"
+        val accepted = repo.create(rule)
+        assertTrue(accepted.registered)
+        assertEquals("CHANNEL_BLOCKED", accepted.issue)
+        assertEquals(accepted.nextAt, sim.registrations[accepted.identity()])
+        sim.revoke = null
+        sim.deny = null
+        repo.reconcile()
+        assertNull(repo.get(accepted.id)?.issue)
+        sim.revoke = "EXACT_DENIED"
+        val denied = repo.create(rule.copy(hour = 8))
+        assertEquals("ERROR", denied.state)
+        assertFalse(denied.registered)
+        assertNull(sim.registrations[denied.identity()])
+        sim.revoke = null
+        sim.deny = null
+        assertTrue(repo.get(denied.id)!!.registered)
+    }
+
     @Test fun stalePlayerAfterProcessDeathCannotSwallowTomorrow() = runBlocking {
         val row = repo.create(rule)
         sim.advance(row)
