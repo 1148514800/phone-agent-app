@@ -130,6 +130,7 @@ class AlarmDeliveryTest {
             assertTrue(SystemClock.elapsedRealtime() >= elapsedDeadline)
             assertEquals(snoozed.event, active.active)
             assertEquals("RINGING", active.state)
+            println("PAOS_SNOOZE_RECEIVED planned=$expected received=${active.receivedAt} playback=${active.startedAt}")
             val snoozeNotification = checkNotNull(notification())
             assertNotEquals(previous, snoozeNotification.actions[0].actionIntent)
             snoozeNotification.actions[0].actionIntent.send()

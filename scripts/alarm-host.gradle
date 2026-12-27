@@ -5,6 +5,7 @@ allprojects { p ->
             p.android.testOptions.unitTests.includeAndroidResources = true
             p.android.sourceSets.test.java.srcDir(p.rootProject.file("scripts/alarm-host"))
             p.android.sourceSets.test.java.srcDir(p.file('src/androidTest/kotlin/com/paos/alarm/ui'))
+            p.android.sourceSets.test.java.srcDir(p.file('src/androidTest/kotlin/com/paos/alarm/ring'))
             p.android.sourceSets.test.resources.srcDir(p.rootProject.file('scripts/alarm-host/resources'))
             p.dependencies.add('testImplementation', 'androidx.compose.ui:ui-test-junit4:1.7.5')
             p.dependencies.add('testImplementation', 'androidx.test.ext:junit:1.2.1')

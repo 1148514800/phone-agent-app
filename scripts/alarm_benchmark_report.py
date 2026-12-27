@@ -99,7 +99,19 @@ def mark(value):
     return "是" if value else "否"
 
 
-def summarise(rows):
+def read_preflight(path):
+    if path is None:
+        return "PENDING，未提供预检记录"
+    data = path.read_bytes()
+    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    lines = data.decode(encoding, errors="replace").splitlines()
+    expected = [f"HOST_SCRIPT {n} OK" + (" (handoff boundary only)" if n in (16, 17) else "") for n in range(1, 25)]
+    if [line for line in lines if line.startswith("HOST_SCRIPT ")] != expected:
+        raise ValueError("host preflight incomplete or contains duplicate records")
+    return "24/24 脚本断言通过，含 2 个模拟视觉交接暂停点。存储、注册和跨 APP 边界均为测试替身"
+
+
+def summarise(rows, preflight):
     completed = [r for r in rows if r["status"] != "WAITING_HANDOFF"]
     success_path = [r for r in completed if r["expected"] == "SCHEDULED" and r["scenario"] != 21]
     elapsed = [r["elapsedMs"] for r in rows if r["calls"]]
@@ -114,6 +126,7 @@ def summarise(rows):
         "",
         "| 测试层 | 状态与边界 |",
         "|---|---|",
+        f"| 主机 JVM 预检 | {preflight} |",
         f"| 模拟器，确定性脚本 | 采集 {len(rows)}/24 项，完成断言 {len(completed)} 项，等待视觉交接 {len(rows)-len(completed)} 项 |",
         "| 真实本地模型 | BLOCKED，未提供可核验的设备端模型运行记录 |",
         "| 真实云模型 | BLOCKED，未提供可核验的已授权云模型运行记录 |",
@@ -144,9 +157,9 @@ def summarise(rows):
     ]
 
 
-def render(records):
+def render(records, preflight=None):
     rows = [records[key] for key in sorted(records)]
-    lines = summarise(rows) + [
+    lines = summarise(rows, read_preflight(preflight)) + [
         "",
         "## 按场景记录",
         "",
@@ -162,7 +175,20 @@ def render(records):
                      f"{mark(row['registered'])} | {row['calls']} | {row['elapsedMs']} |")
     lines += [
         "",
-        "## 复现",
+        "## 复现主机脚本预检",
+        "",
+        "先按照项目说明配置 JDK 17 和 GRADLE_USER_HOME，构建 Alarm 与 Phone Agent 的当前 debug 版本。"
+        "脚本从本机 Gradle 缓存运行 Kotlin 编译器，复用 AlarmToolsFactoryTest 的内存存储与设备套件的相同用例。"
+        "保留真实 AgentRuntime、SecureToolExecutor、闹钟 AAP 分发及时间计算，模拟审批、设备注册、其他应用与记忆数据。"
+        "它能发现脚本或结果判定回归，无法验证 Android 签名、Binder、Room、权限、系统投递或实际模型性能。"
+        "主机输出格式独立，无法作为模拟器记录导入。",
+        "",
+        "```sh",
+        "python scripts/alarm_benchmark_preflight.py > host.log",
+        "python scripts/alarm_benchmark_report.py --preflight host.log --output docs/ALARM_AGENT_BENCHMARK.md",
+        "```",
+        "",
+        "## 复现模拟器评测",
         "",
         "在专用、空闹钟数据库的 Android 模拟器安装同签名七个 APP 和 Phone Agent 的 androidTest APK。"
         "首次使用通知及精确闹钟权限可用的模拟器，再使用通知已禁用的独立测试环境。"
@@ -174,7 +200,7 @@ def render(records):
         "suite=com.paos.phoneagent.AlarmCollaborationBenchmarkTest",
         "adb -s emulator-5554 shell am instrument -w -e class $suite -e paosAlarmBenchmark true -e alarmExpected SCHEDULED $runner > normal.log",
         "adb -s emulator-5556 shell am instrument -w -e class $suite -e paosAlarmBenchmark true -e alarmExpected NOTIFICATIONS_DISABLED $runner > denied.log",
-        "python scripts/alarm_benchmark_report.py normal.log denied.log --output docs/ALARM_AGENT_BENCHMARK.md --check",
+        "python scripts/alarm_benchmark_report.py normal.log denied.log --preflight host.log --output docs/ALARM_AGENT_BENCHMARK.md --check",
         "```",
         "",
         "可通过 `-e alarmScenarios 1,4,14` 限定编号。禁止在同一报告输入多个相同编号的记录。"
@@ -194,6 +220,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="*", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--preflight", type=Path, help="separate JVM preflight output, never counted as Android")
     parser.add_argument("--check", action="store_true", help="require 24 records and no failed assertions")
     args = parser.parse_args()
     records = {}
@@ -203,7 +230,7 @@ def main():
             if number in records:
                 parser.error(f"duplicate scenario {number}")
             records[number] = row
-    content = render(records)
+    content = render(records, args.preflight)
     if args.output:
         args.output.write_text(content, encoding="utf-8")
     else:

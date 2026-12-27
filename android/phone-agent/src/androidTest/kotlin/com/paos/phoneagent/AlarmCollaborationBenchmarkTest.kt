@@ -52,7 +52,11 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
     override suspend fun call(tool: String, input: JsonObject): JsonObject {
         val key = if (tool.substringAfter('.') in setOf("create", "delete", "cancel_task"))
             UUID.randomUUID().toString() else null
-        val reply = gateway.callTool("paos." + tool.substringBefore('.'), tool, input, key).envelope
+        // Only fixture setup, independent observations and cleanup may use extra time
+        // on a software CPU. AgentRuntime and SecureToolExecutor deadlines stay unchanged.
+        val timeout = args.getString("alarmFixtureTimeoutMs")?.toLongOrNull()?.coerceIn(5_000, 120_000)
+            ?: com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS
+        val reply = gateway.callTool("paos." + tool.substringBefore('.'), tool, input, key, timeoutMs = timeout).envelope
         check(reply.isSuccess) { "$tool:${reply.error?.data?.errorType}" }
         return checkNotNull(reply.result).getValue("output").jsonObject
     }
@@ -93,7 +97,13 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
         require(cases.isNotEmpty() && cases.all { it in 1..24 })
         val failures = mutableListOf<String>()
         try {
-            gateway.rescanApps(timeoutMs = 120_000)
+            val discovered = gateway.rescanApps(timeoutMs = 120_000)
+            val suite = setOf("paos.calendar", "paos.alarm", "paos.todo", "paos.notes", "paos.camera", "paos.gallery")
+            val connected = discovered.filter { it.appId in suite && it.status == AppConnectionStatus.CONNECTED }
+                .map { it.appId }.sorted()
+            InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+                putString("stream", "\nPAOS_CONNECTED ${connected.joinToString()}\n")
+            })
             grant("alarm", "read", "delete")
             check(call("alarm.list").items().isEmpty()) { "An empty test alarm database is required" }
             check(manager.nextAlarmClock == null) { "A dedicated emulator without other alarm clocks is required" }
