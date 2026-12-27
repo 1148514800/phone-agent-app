@@ -81,7 +81,7 @@ class AlarmDeliveryTest {
             for (event in queue) {
                 await("exclusive output and notification for the current head") {
                     val current = notification()
-                    current != null && current.actions.size == 2 &&
+                    current?.actions?.size == 2 &&
                         current.actions[0].actionIntent != previous &&
                         app.engine.ringing.value.firstOrNull()?.token == event.token &&
                         repo.get(event.alarmId)?.startedAt != null && activePlayers() == 1
@@ -123,7 +123,7 @@ class AlarmDeliveryTest {
             if (until > 1_000) delay(until - 1_000)
             await("real five minute snooze delivery", 100_000L) {
                 app.engine.ringing.value.singleOrNull()?.token == snoozed.event &&
-                    repo.get(once.id)?.startedAt != null && activePlayers() == 1 && notification() != null
+                    repo.get(once.id)?.startedAt != null && activePlayers() == 1 && notification()?.actions?.size == 2
             }
             val active = checkNotNull(repo.get(once.id))
             assertTrue(SystemClock.elapsedRealtime() >= elapsedDeadline)
