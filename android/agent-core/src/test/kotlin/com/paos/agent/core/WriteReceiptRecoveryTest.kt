@@ -390,4 +390,27 @@ class WriteReceiptRecoveryTest {
         assertEquals(TraceResult.CANCELLED, trace.snapshot().first().result)
         assertFalse(trace.snapshot().toString().contains("private-fixture"))
     }
+
+    @Test fun replyDeliveredDuringTimeoutStillNeedsAValidWriteReceipt() = runBlocking {
+        // A non-cancellable adapter may finish during timeout cancellation.
+        response = { receipt ->
+            try { delay(2_000); receipt } catch (_: CancellationException) { receipt }
+        }
+        val result = secure.execute(request.copy(timeoutMs = 80))
+        assertTrue(result.isSuccess)
+        assertEquals(1, calls.size)
+        assertEquals(AutonomousOperationState.CONFIRMED_SUCCESS, row().state)
+        assertFalse(secure.hasUnresolvedWrite())
+    }
+
+    @Test fun replyWithoutEvidenceDuringTimeoutRemainsUnknown() = runBlocking {
+        response = { receipt ->
+            try { delay(2_000); receipt } catch (_: CancellationException) { receipt.copy(output = null) }
+        }
+        val result = secure.execute(request.copy(timeoutMs = 80))
+        assertTrue(result.outcomeUncertain)
+        assertEquals(1, db.size)
+        assertEquals(AutonomousOperationState.OUTCOME_UNKNOWN, row().state)
+        assertEquals(calls.single().idempotencyKey, journal.load()?.idempotencyKey)
+    }
 }

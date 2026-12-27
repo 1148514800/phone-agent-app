@@ -257,10 +257,13 @@ class PhoneGateway(
         val client = AapClient(route.transport)
         val extra = if (verifyToolDefinition) verificationBudgetMs.coerceIn(0L, AapConstants.DEFAULT_TIMEOUT_MS) else 0L
         fun remaining() = timeoutMs - elapsedMs(startedNs) + extra
+        // Keep the requested business window intact when a separate reserve exists.
+        // Direct clients without a reserve still share one end-to-end deadline.
+        fun verificationRemaining() = (if (extra > 0) extra else timeoutMs) - elapsedMs(startedNs)
         // A provider may change its security declarations without dying. Never rely solely
         // on a candidate catalog or an approval made against an older tools/list.
         if (verifyToolDefinition) {
-            val budget = minOf(timeoutMs, remaining())
+            val budget = minOf(timeoutMs, verificationRemaining())
             val reply = withTimeoutOrNull(budget) {
                 route.endpoint.readMetadata(budget) {
                     if (!catalog.isCurrent(route)) return@readMetadata AapResponseEnvelope.error(
@@ -269,7 +272,8 @@ class PhoneGateway(
                     traceStage(TraceStage.MANIFEST) { client.confirmTools(metadataCaller, appId, route.app.tools, it, route.template) }
                 }
             }
-            if (reply == null || !reply.isSuccess) {
+            if (reply == null) return reject(AapErrorType.EXECUTION_TIMEOUT, "Manifest deadline reached before dispatch")
+            if (!reply.isSuccess) {
                 catalog.invalidate(route, "Tool definitions changed or unavailable")
                 return reject(AapErrorType.APP_UNAVAILABLE, "Could not confirm the approved tool definition")
             }
@@ -277,7 +281,8 @@ class PhoneGateway(
 
         onBeforeToolCallDispatchForTests?.invoke(appId, toolName)
         val installed = try {
-            withTimeoutOrNull(remaining()) { route.endpoint.installMatches() } == true
+            withTimeoutOrNull(verificationRemaining()) { route.endpoint.installMatches() }
+                ?: return reject(AapErrorType.EXECUTION_TIMEOUT, "Installation deadline reached before dispatch")
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {

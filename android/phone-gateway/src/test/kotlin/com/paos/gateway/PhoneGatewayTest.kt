@@ -1065,4 +1065,26 @@ class PhoneGatewayTest {
         assertEquals(2, trace.snapshot().count { it.stage == TraceStage.HISTORY && it.result == TraceResult.ERROR })
         gateway.shutdown()
     }
+
+    @Test fun expiredVerificationReserveNeverDispatchesOrBorrowsTheBusinessWindow() = runTest {
+        val target = peer()
+        val gateway = TestCatalog(target).gateway
+        val app = gateway.ensureAllApps().single()
+        gateway.permissionStore.grant(app.identity, "notes.write")
+        val delegate = checkNotNull(target.delegate)
+        target.delegate = object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                if (requestJson.contains("tools/list")) kotlinx.coroutines.delay(800)
+                return delegate.sendRaw(requestJson, caller, timeoutMs)
+            }
+        }
+        val response = gateway.callTool(
+            app.appId, "notes.create", buildJsonObject { put("title", "t"); put("content", "c") },
+            idempotencyKey = "stable-001", timeoutMs = 5_000, verifyToolDefinition = true, verificationBudgetMs = 500
+        ).envelope
+        assertEquals("EXECUTION_TIMEOUT", response.error?.data?.errorType)
+        assertEquals(JsonPrimitive(false), response.error?.data?.details?.get("dispatched"))
+        assertEquals(0, target.calls)
+        gateway.shutdown()
+    }
 }

@@ -54,11 +54,16 @@ internal suspend fun AgentToolExecutor.invokeBound(
             else "The app did not return a valid read result.",
         durationMs = (System.nanoTime() - start) / 1_000_000L
     )
+    // withTimeout can win the completion race *after* the adapter returned.
+    // Only a write reply delivered to this invocation can still enter receipt validation.
+    var delivered: AgentToolCallResult? = null
     val result = try {
-        withTimeout(request.timeoutMs + request.verificationBudgetMs) { executeTool(request) }
+        withTimeout(request.timeoutMs + request.verificationBudgetMs) {
+            executeTool(request).also { if (write && it.isSuccess) delivered = it }
+        }
     } catch (_: TimeoutCancellationException) {
         currentCoroutineContext().ensureActive() // propagate outer cancellation
-        return missing("EXECUTION_TIMEOUT")
+        delivered ?: return missing("EXECUTION_TIMEOUT")
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (_: Exception) {
