@@ -40,9 +40,9 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
     )
     override val adapter = GatewayAgentToolExecutor(gateway)
     private val args = InstrumentationRegistry.getArguments()
-    private fun identity(name: String) = gateway.apps.value.single {
+    private fun identity(name: String) = gateway.apps.value.singleOrNull {
         it.appId == "paos.$name" && it.status == AppConnectionStatus.CONNECTED
-    }.identity
+    }?.identity ?: throw ProbeFailure("APP_NOT_CONNECTED:$name")
 
     override fun grant(name: String, vararg permissions: String) {
         permissions.forEach { gateway.permissionStore.grant(identity(name), "$name.$it") }
@@ -57,7 +57,10 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
         val timeout = args.getString("alarmFixtureTimeoutMs")?.toLongOrNull()?.coerceIn(5_000, 120_000)
             ?: com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS
         val reply = gateway.callTool("paos." + tool.substringBefore('.'), tool, input, key, timeoutMs = timeout).envelope
-        check(reply.isSuccess) { "$tool:${reply.error?.data?.errorType}" }
+        if (!reply.isSuccess) {
+            val type = reply.error?.data?.errorType?.takeIf { Regex("[A-Z_]{1,64}").matches(it) }
+            throw ProbeFailure("$tool:${type ?: "UNKNOWN"}")
+        }
         return checkNotNull(reply.result).getValue("output").jsonObject
     }
 
@@ -112,7 +115,11 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
                 val error = runCatching { scenario.run() }.exceptionOrNull()
                 val cleanup = runCatching { scenario.cleanup() }.exceptionOrNull()
                 val failure = error ?: cleanup
-                val evidence = JsonObject(scenario.evidence(failure) + ("device" to JsonPrimitive("emulator")))
+                val evidence = buildJsonObject {
+                    scenario.evidence(failure).forEach { (key, value) -> put(key, value) }
+                    put("device", "emulator")
+                    if (cleanup != null) put("cleanupFailure", (cleanup as? ProbeFailure)?.code ?: cleanup.javaClass.simpleName)
+                }
                 InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
                     putString("stream", "\nPAOS_ALARM_BENCH $evidence\n")
                 })

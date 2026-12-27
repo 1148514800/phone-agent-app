@@ -127,7 +127,7 @@ def summarise(rows, preflight):
         "| 测试层 | 状态与边界 |",
         "|---|---|",
         f"| 主机 JVM 预检 | {preflight} |",
-        f"| 模拟器，确定性脚本 | 采集 {len(rows)}/24 项，完成断言 {len(completed)} 项，等待视觉交接 {len(rows)-len(completed)} 项 |",
+        f"| 模拟器，确定性脚本 | 采集 {len(rows)}/24 项，通过 {sum(r['status']=='PASS' for r in completed)} 项，失败 {sum(r['status']=='FAIL' for r in completed)} 项，等待视觉交接 {len(rows)-len(completed)} 项 |",
         "| 真实本地模型 | BLOCKED，未提供可核验的设备端模型运行记录 |",
         "| 真实云模型 | BLOCKED，未提供可核验的已授权云模型运行记录 |",
         "| Xiaomi 15 Pro | PENDING，未对物理手机执行此套件 |",
@@ -141,7 +141,7 @@ def summarise(rows, preflight):
         "| 指标 | 模拟器与脚本模型 |",
         "|---|---|",
         f"| 正常目标达成，排除故障和未完成视觉任务 | {ratio(r['status']=='PASS' for r in success_path)} |",
-        f"| 已完成场景断言通过率，含预期拒绝 | {ratio(r['status']=='PASS' for r in completed)} |",
+        f"| 已尝试场景通过率，含预期拒绝，排除交接暂停 | {ratio(r['status']=='PASS' for r in completed)} |",
         f"| 闹钟保存参数准确率 | {ratio(r['accurate'] for r in rows)} |",
         f"| 系统注册核验率，正常权限 | {ratio(r['registered'] for r in rows if r['expected']=='SCHEDULED')} |",
         f"| 系统注册核验率，故意拒绝权限 | {ratio(r['registered'] for r in rows if r['expected'] in DENIED)} |",
@@ -173,6 +173,27 @@ def render(records, preflight=None):
             continue
         lines.append(f"| {i} | {label} | {row['status']} | {row['expected']} | {mark(row['accurate'])} | "
                      f"{mark(row['registered'])} | {row['calls']} | {row['elapsedMs']} |")
+    diagnostics = [r for r in rows if r["status"] == "FAIL"]
+    if diagnostics:
+        lines += [
+            "",
+            "## 失败断言",
+            "",
+            "异常行号来自对应测试包的栈帧。内联函数行号可能超出源码行数。空白表示没有采集到记录，不能据此推断是否写入或是否超时。",
+            "",
+            "| 编号 | 仪器测试异常与行号 | 助手终态 | 工具、状态、耗时 ms |",
+            "|---:|---|---|---|",
+        ]
+        for row in diagnostics:
+            trace = " → ".join(
+                f"{entry['tool']} {entry['status']} ({entry['durationMs']})"
+                for entry in row.get("trace", [])
+            )
+            fault = row.get("probe") or row.get("exception", "—")
+            if row.get("cleanupFailure"):
+                fault += f" / 清理失败 {row['cleanupFailure']}"
+            lines.append(f"| {row['scenario']} | {fault} @ {row.get('line', '—')} | "
+                         f"{row.get('finalState') or '—'} | {trace or '—'} |")
     lines += [
         "",
         "## 复现主机脚本预检",
@@ -192,7 +213,7 @@ def render(records, preflight=None):
         "",
         "在专用、空闹钟数据库的 Android 模拟器安装同签名七个 APP 和 Phone Agent 的 androidTest APK。"
         "首次使用通知及精确闹钟权限可用的模拟器，再使用通知已禁用的独立测试环境。"
-        "测试不修改系统权限。仪器测试只创建带随机标识的合成记录，并在结束时清理。"
+        "测试不修改系统权限。仪器测试只创建带随机标识的合成记录，结束时尝试清理。若清理失败，停止后续用例并检查残留。"
         "两条命令中的序列号应替换为实际模拟器序列号。",
         "",
         "```sh",
@@ -204,6 +225,7 @@ def render(records, preflight=None):
         "```",
         "",
         "可通过 `-e alarmScenarios 1,4,14` 限定编号。禁止在同一报告输入多个相同编号的记录。"
+        "软件模拟较慢时可加 `-e alarmFixtureTimeoutMs 120000`，只调整准备、独立观测和清理调用的上限。等候业务回执的正式时限保持不变。"
         "第 16、17 项在真实视觉任务交接后停止，实际选图、拍摄、一次性授权、分析、版本变化、恢复和闹钟创建待验。"
         "第 22 项模拟的是写入后回执丢失，真实进程崩溃后的恢复仍待单独验证。"
         "第 24 项模拟拒绝工具结果外发，不进行网络传输。",

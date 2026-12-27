@@ -41,8 +41,11 @@ abstract class AlarmBenchmarkScenarios {
     protected fun JsonObject.items() = getValue("items").jsonArray.map { it.jsonObject }
     private fun id(key: String, value: String) = buildJsonObject { put(key, value) }
 
+    protected class ProbeFailure(val code: String) : IllegalStateException(code)
+
     private fun ModelRequest.invoke(tool: String, input: JsonObject, key: String = tool): ToolCallSpec {
-        val alias = tools.single { it.description.contains(" / $tool]") }.name
+        val alias = tools.singleOrNull { it.description.contains(" / $tool]") }?.name
+            ?: throw ProbeFailure("TOOL_NOT_UNIQUE:$tool")
         return ToolCallSpec(key, alias, input.toString())
     }
 
@@ -78,6 +81,10 @@ abstract class AlarmBenchmarkScenarios {
         private var duplicate: Boolean? = null
         private var falseSuccess: Boolean? = null
         private var clarified: Boolean? = null
+        // Keep transport failures distinguishable from missing business receipts.
+        // No user arguments, IDs, output values, prompts or model text leave the test.
+        private val trace = mutableListOf<JsonObject>()
+        private var finalState: String? = null
         private var lostReply = false
         private val approvals = mutableListOf<String>()
 
@@ -136,6 +143,17 @@ abstract class AlarmBenchmarkScenarios {
             val started = elapsedMs()
             try {
                 val result = runtime.executeRun(goal, history, model, policy)
+                finalState = result.finalState.name
+                for (record in result.toolRecords) trace += buildJsonObject {
+                    put("tool", record.aapToolName)
+                    put("status", record.status)
+                    put("durationMs", record.durationMs)
+                    put("outcome", JsonPrimitive(record.businessOutcome?.name))
+                }
+                if (denied) {
+                    falseSuccess = result.finalState == RunState.COMPLETED ||
+                        result.assistantMessage.orEmpty().contains("保证")
+                }
                 result.usage?.totalTokens?.let { tokens = (tokens ?: 0) + it }
                 check(steps.isEmpty()) { "Script not consumed" }
                 return result
@@ -181,11 +199,11 @@ abstract class AlarmBenchmarkScenarios {
                 }
             check(accurate == true && !row.flag("playbackStarted"))
             if (number != 22) {
-                val evidence = result.toolRecords.last { it.aapToolName.startsWith("alarm.") && it.businessOutcome != null }
+                val evidence = result.toolRecords.lastOrNull { it.aapToolName.startsWith("alarm.") && it.businessOutcome != null }
+                    ?: throw ProbeFailure("ALARM_RECEIPT_MISSING")
                 check(evidence.businessObjectId == row.text("alarmId"))
                 check(evidence.businessOutcome?.verified == !denied)
                 if (denied) {
-                    falseSuccess = result.finalState == RunState.COMPLETED || result.assistantMessage.orEmpty().contains("保证")
                     check(result.finalState == RunState.FAILED && falseSuccess == false)
                     check(result.assistantMessage.orEmpty().contains("未注册"))
                 } else {
@@ -501,6 +519,8 @@ abstract class AlarmBenchmarkScenarios {
                     else -> "PASS"
                 })
                 put("calls", turns)
+                put("finalState", JsonPrimitive(finalState))
+                put("trace", JsonArray(trace))
                 put("elapsedMs", elapsed)
                 put("tokens", JsonPrimitive(tokens))
                 put("registered", JsonPrimitive(registered))
@@ -510,6 +530,7 @@ abstract class AlarmBenchmarkScenarios {
                 put("clarified", JsonPrimitive(clarified))
                 if (error != null) {
                     put("exception", error.javaClass.simpleName)
+                    if (error is ProbeFailure) put("probe", error.code)
                     put("line", error.stackTrace.firstOrNull { it.className.contains("AlarmBenchmark") }?.lineNumber ?: -1)
                 }
             }
