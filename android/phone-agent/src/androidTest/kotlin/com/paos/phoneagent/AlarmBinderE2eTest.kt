@@ -140,7 +140,7 @@ class AlarmBinderE2eTest {
             discover()
             val app = app("alarm")
             assertEquals("com.paos.alarm", app.packageName)
-            assertEquals("0.1.1", app.appVersion)
+            assertEquals("0.1.2", app.appVersion)
             assertEquals(listOf("0.1"), app.supportedProtocolVersions)
             assertEquals(setOf("alarm.create", "alarm.update", "alarm.set_enabled", "alarm.delete",
                 "alarm.get", "alarm.list", "alarm.next"), app.tools.map { it.name }.toSet())
