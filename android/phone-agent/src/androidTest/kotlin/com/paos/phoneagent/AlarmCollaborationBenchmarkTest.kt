@@ -100,13 +100,23 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
         require(cases.isNotEmpty() && cases.all { it in 1..24 })
         val failures = mutableListOf<String>()
         try {
-            val discovered = gateway.rescanApps(timeoutMs = 120_000)
             val suite = setOf("paos.calendar", "paos.alarm", "paos.todo", "paos.notes", "paos.camera", "paos.gallery")
-            val connected = discovered.filter { it.appId in suite && it.status == AppConnectionStatus.CONNECTED }
-                .map { it.appId }.sorted()
-            InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
-                putString("stream", "\nPAOS_CONNECTED ${connected.joinToString()}\n")
-            })
+            // Optional repeat of the same read-only discovery before creating any fixture.
+            // Keep each attempt independent. Never combine routes or repeat a business write.
+            val attempts = args.getString("alarmDiscoveryAttempts")?.toIntOrNull()?.coerceIn(1, 2) ?: 1
+            for (attempt in 1..attempts) {
+                val discovered = gateway.rescanApps(timeoutMs = 120_000)
+                val connected = discovered.filter { it.appId in suite && it.status == AppConnectionStatus.CONNECTED }
+                    .map { it.appId }.sorted()
+                val missing = suite.minus(connected.toSet()).sorted().joinToString { id ->
+                    val peer = discovered.firstOrNull { it.packageName == "com.$id" }
+                    "$id=${peer?.status?.name ?: "NOT_DISCOVERED"}"
+                }
+                InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+                    putString("stream", "\nPAOS_CONNECTED ${connected.joinToString()}\nPAOS_SCAN $attempt $missing\n")
+                })
+                if (missing.isEmpty()) break
+            }
             grant("alarm", "read", "delete")
             check(call("alarm.list").items().isEmpty()) { "An empty test alarm database is required" }
             check(manager.nextAlarmClock == null) { "A dedicated emulator without other alarm clocks is required" }
