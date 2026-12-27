@@ -49,6 +49,7 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
     )
     override val adapter = GatewayAgentToolExecutor(gateway)
     private val args = InstrumentationRegistry.getArguments()
+    private var originals = emptyMap<String, com.paos.gateway.DiscoveredApp>()
     private fun identity(name: String) = gateway.apps.value.singleOrNull {
         it.appId == "paos.$name" && it.status == AppConnectionStatus.CONNECTED
     }?.identity ?: throw ProbeFailure("APP_NOT_CONNECTED:$name")
@@ -65,7 +66,16 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
         // on a software CPU. AgentRuntime and SecureToolExecutor deadlines stay unchanged.
         val timeout = args.getString("alarmFixtureTimeoutMs")?.toLongOrNull()?.coerceIn(5_000, 120_000)
             ?: com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS
-        val reply = gateway.callTool("paos." + tool.substringBefore('.'), tool, input, key, timeoutMs = timeout).envelope
+        val id = "paos." + tool.substringBefore('.')
+        val original = originals[id] ?: throw ProbeFailure("NO_INITIAL_IDENTITY:$id")
+        // Fixture observation and cleanup must still work after a failed runtime call.
+        // Reconnect before this independent request, never replay a failed write.
+        if (gateway.apps.value.none { it == original }) {
+            emit("PAOS_FIXTURE_RECHECK $id")
+            val current = gateway.ensureApps(setOf(id), timeout).singleOrNull { it == original }
+            if (current == null || original.instanceGeneration.isNullOrBlank()) throw ProbeFailure("FIXTURE_DRIFT:$id")
+        }
+        val reply = gateway.callTool(id, tool, input, key, timeoutMs = timeout, expectedApp = original).envelope
         if (!reply.isSuccess) {
             val type = reply.error?.data?.errorType?.takeIf { Regex("[A-Z_]{1,64}").matches(it) }
             throw ProbeFailure("$tool:${type ?: "UNKNOWN"}")
@@ -141,6 +151,7 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
                 emit("PAOS_ALARM_DISCOVERY $scan")
                 if (missing.isEmpty()) break
             }
+            originals = gateway.apps.value.filter { it.status == AppConnectionStatus.CONNECTED }.associateBy { it.appId }
             grant("alarm", "read", "delete")
             check(call("alarm.list").items().isEmpty()) { "An empty test alarm database is required" }
             check(manager.nextAlarmClock == null) { "A dedicated emulator without other alarm clocks is required" }

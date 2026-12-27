@@ -873,6 +873,28 @@ class PhoneGatewayTest {
     }
 
     @Test
+    fun aSeparateReadAfterAnUnavailableReplyCanReverifyWithoutResendingTheOriginalCall() = runTest {
+        val target = peer()
+        target.delegate = ColdTransport(
+            InMemoryAapTransport(sampleDispatcher("paos.future", "G1", readOnly = true)),
+            mutableMapOf("tools/call" to AapErrorType.APP_UNAVAILABLE)
+        )
+        val gateway = TestCatalog(target).gateway
+        val app = gateway.ensureAllApps().single()
+        gateway.permissionStore.grant(app.identity, "notes.read")
+        suspend fun read() = gateway.callTool(app.appId, "notes.get", buildJsonObject {
+            put("title", "t"); put("content", "c")
+        }).envelope
+        assertTrue(read().isError)
+        assertEquals(1, target.calls)
+        assertEquals(AppConnectionStatus.UNAVAILABLE, gateway.apps.value.single().status)
+        assertTrue(read().isSuccess)
+        assertEquals(2, target.describes)
+        assertEquals(2, target.calls)
+        gateway.shutdown()
+    }
+
+    @Test
     fun readRebindsBeforeDispatchOnlyForLiveGrantAndUnchangedDescriptor() = runTest {
         val target = peer()
         fun generation(id: String) = InMemoryAapTransport(sampleDispatcher("paos.future", id, readOnly = true))

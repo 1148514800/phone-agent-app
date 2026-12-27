@@ -93,6 +93,28 @@ class GatewayDeviceCostTest {
 /** An old, fully validated client must not silently jump to the next live Binder. */
 @RunWith(AndroidJUnit4::class)
 class BinderGenerationTest {
+    @Test fun checkIsolatedFixtureBeforeNewRun(): Unit = runBlocking {
+        assumeTrue(Build.HARDWARE == "ranchu" &&
+            InstrumentationRegistry.getArguments().getString("paosGatewayCost") == "isolated")
+        val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
+        val gateway = PhoneGateway(AndroidPackageEndpointDiscovery(app, BuildConfig.PAOS_CERT_SHA256),
+            InMemoryPermissionStore(), InMemoryCallHistoryStore(), gatewayCallerId = "android:pkg=${app.packageName}")
+        try {
+            val alarm = gateway.ensureApps(setOf("paos.alarm"), 60_000).single {
+                it.appId == "paos.alarm" && it.status == AppConnectionStatus.CONNECTED
+            }
+            gateway.permissionStore.grant(alarm.identity, "alarm.read")
+            val reply = gateway.callTool(alarm.appId, "alarm.list", buildJsonObject {}, timeoutMs = 60_000)
+            val output = reply.envelope.result?.get("output") as? kotlinx.serialization.json.JsonObject
+            check(reply.envelope.isSuccess && output != null)
+            check(output["items"] == kotlinx.serialization.json.JsonArray(emptyList()) &&
+                output["hasMore"] == kotlinx.serialization.json.JsonPrimitive(false)) { "Fixture not empty" }
+            check(app.getSystemService(android.app.AlarmManager::class.java)?.nextAlarmClock == null)
+        } finally {
+            gateway.shutdown()
+        }
+    }
+
     @Test fun oldClientCannotUseNewConnection(): Unit = runBlocking {
         assumeTrue(Build.HARDWARE == "ranchu" &&
             InstrumentationRegistry.getArguments().getString("paosGatewayCost") == "isolated")

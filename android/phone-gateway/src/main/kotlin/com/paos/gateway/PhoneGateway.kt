@@ -131,7 +131,7 @@ class PhoneGateway(
     ): DiscoveredApp? {
         val prior = catalog.candidate(appId) ?: return null
         if (requiredScope != null && requiredScope != prior.identity.grantScopeKey) return null
-        if (prior.status != AppConnectionStatus.DISCONNECTED) return prior
+        if (prior.status != AppConnectionStatus.DISCONNECTED && prior.status != AppConnectionStatus.UNAVAILABLE) return prior
         val read = prior.tools.singleOrNull { it.name == toolName && it.sideEffect == SideEffect.READ_ONLY }
             ?: return prior
         if (!effectiveGrantsFor(prior.identity).containsAll(read.requiredPermissions)) return prior

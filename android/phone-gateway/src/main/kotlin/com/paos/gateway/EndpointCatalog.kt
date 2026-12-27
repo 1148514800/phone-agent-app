@@ -279,7 +279,8 @@ internal class EndpointCatalog(
 
     suspend fun candidate(appId: String): DiscoveredApp? = registry.withLock {
         currentRoute(appId)?.app ?: published.value.singleOrNull {
-            it.appId == appId && it.status == AppConnectionStatus.DISCONNECTED
+            it.appId == appId && (it.status == AppConnectionStatus.DISCONNECTED ||
+                (it.status == AppConnectionStatus.UNAVAILABLE && it.tools.isNotEmpty()))
         }
     }
 
