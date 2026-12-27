@@ -15,6 +15,33 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class BoundedIpcExecutorTest {
+    @Test fun timeoutBeforeSubmissionIsDistinctFromDroppedReply() = runBlocking {
+        val worker = BoundedIpcExecutor(maxConcurrentCalls = 1)
+        val started = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        try {
+            val submitted = java.util.concurrent.atomic.AtomicInteger(0)
+            val first = async(Dispatchers.Default) {
+                runCatching {
+                    worker.executeWithTimeout(180, onSubmitted = { submitted.incrementAndGet() }) {
+                        started.countDown()
+                        finish.await(3, TimeUnit.SECONDS)
+                    }
+                }.exceptionOrNull()
+            }
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            val second = runCatching {
+                worker.executeWithTimeout(50, onSubmitted = { submitted.incrementAndGet() }) { error("must not run") }
+            }.exceptionOrNull()
+            assertTrue(second is TimeoutCancellationException)
+            assertTrue(first.await() is TimeoutCancellationException)
+            assertEquals(1, submitted.get())
+        } finally {
+            finish.countDown()
+            worker.shutdown()
+        }
+    }
+
 
     @Test
     fun blockingCallTimesOutPromptlyWithoutWaitingForThreadSleep() = runBlocking {

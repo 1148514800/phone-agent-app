@@ -77,7 +77,9 @@ data class AgentToolCallRequest(
      * Propagated end-to-end into the target APP's AapDispatcher so cross-instance writes/replays
      * are rejected BEFORE business execution even if APP data clears mid-flight.
      */
-    val expectedAppInstanceGeneration: String? = null
+    val expectedAppInstanceGeneration: String? = null,
+    /** Security-relevant snapshot verified before approval. Recheck at the final local route. */
+    val expectedToolDefinitionHash: String? = null
 )
 
 enum class WriteOperationState {
@@ -140,6 +142,12 @@ enum class IdempotencyRecordPresence {
  * alter app trust bindings, or bypass user confirmation.
  */
 interface AgentToolExecutor {
+    /** Connection hints only. null requests broad lookup, empty requests none. Never conveys a grant. */
+    suspend fun prepareLocalApps(appIds: Set<String>?) = Unit
+
+    /** Opt in only when this executor supports run-scoped, lazy local discovery. */
+    val supportsTargetedDiscovery: Boolean get() = false
+
     /** Returns ONLY currently connected, conflict-free, and user-authorized tools. */
     suspend fun listAuthorizedTools(): List<AgentCallableTool>
 

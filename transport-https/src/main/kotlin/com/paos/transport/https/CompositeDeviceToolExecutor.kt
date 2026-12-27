@@ -57,6 +57,10 @@ class CompositeDeviceToolExecutor(
     private val totalDiscoveryBudgetMs: Long = DeviceProtocol.DEFAULT_TOTAL_DISCOVERY_BUDGET_MS
 ) : AgentToolExecutor, LocalBinderToolSource {
 
+    override val supportsTargetedDiscovery: Boolean get() = localExecutor.supportsTargetedDiscovery
+
+    override suspend fun prepareLocalApps(appIds: Set<String>?) = localExecutor.prepareLocalApps(appIds)
+
     private val _remoteSnapshots = MutableStateFlow<Map<String, DiscoveredRemoteDeviceSnapshot>>(emptyMap())
     val remoteSnapshots: StateFlow<Map<String, DiscoveredRemoteDeviceSnapshot>> = _remoteSnapshots.asStateFlow()
 

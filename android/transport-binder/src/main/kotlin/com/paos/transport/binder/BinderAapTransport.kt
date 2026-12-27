@@ -16,6 +16,8 @@ import com.paos.protocol.CallerContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,8 +55,6 @@ class BinderAapTransport(
         val binder: IAapService
     )
 
-    private class IpcTimeoutException(message: String) : Exception(message)
-
     private val appContext = context.applicationContext
     private val bindMutex = Mutex()
     private val stateLock = Any()
@@ -67,12 +67,16 @@ class BinderAapTransport(
     private val _connectionState = MutableStateFlow(BinderConnectionState.DISCONNECTED)
     val connectionState: StateFlow<BinderConnectionState> = _connectionState.asStateFlow()
 
+    /** Local hint only. Dispatch still verifies the live package, generation and caller. */
+    fun isConnected(): Boolean = synchronized(stateLock) { service?.asBinder()?.isBinderAlive == true }
+
     override suspend fun sendRaw(
         requestJson: String,
         caller: CallerContext,
         timeoutMs: Long
     ): String = withContext(Dispatchers.IO) {
-        val requestId = AapCodec.parseRequest(requestJson).getOrNull()?.id ?: JsonNull
+        val parsed = AapCodec.parseRequest(requestJson).getOrNull()
+        val requestId = parsed?.id ?: JsonNull
         val deadlineNs = System.nanoTime() + (timeoutMs.coerceAtLeast(1L) * 1_000_000L)
 
         // Always verify target app identity before binding/calling
@@ -99,16 +103,9 @@ class BinderAapTransport(
             is IdentityVerificationResult.Verified -> Unit
         }
 
-        try {
-            executeWithSingleRebind(requestJson, caller, requestId, deadlineNs, timeoutMs)
-        } catch (_: TimeoutCancellationException) {
-            timeoutResponse(requestId, timeoutMs)
-        } catch (_: IpcTimeoutException) {
-            timeoutResponse(requestId, timeoutMs)
-        } catch (e: CancellationException) {
-            // Propagate caller coroutine cancellation accurately (never convert into success/error JSON)
-            throw e
-        }
+        // No business RPC is repeated at the transport layer. A higher layer must
+        // recheck grants and credentials before any retry, including a read.
+        executeWithSingleRebind(requestJson, caller, requestId, deadlineNs, timeoutMs)
     }
 
     private fun timeoutResponse(requestId: JsonElement, timeoutMs: Long, dispatched: Boolean = true): String =
@@ -139,8 +136,6 @@ class BinderAapTransport(
         totalTimeoutMs: Long
     ): String {
         val permissionsArray = caller.grantedPermissions.sorted().toTypedArray()
-        val parsedReq = AapCodec.parseRequest(requestJson).getOrNull()
-        val hasIdempotencyKey = parsedReq?.params?.containsKey("idempotencyKey") == true
 
         for (attempt in 0..1) {
             val remainingForBind = remainingMs(deadlineNs)
@@ -148,6 +143,9 @@ class BinderAapTransport(
 
             val handle = try {
                 ensureBound(remainingForBind)
+            } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                return timeoutResponse(requestId, totalTimeoutMs, dispatched = false)
             } catch (e: SecurityException) {
                 disconnect()
                 return AapCodec.encodeResponse(
@@ -197,9 +195,9 @@ class BinderAapTransport(
             val remainingForIpc = remainingMs(deadlineNs)
             if (remainingForIpc <= 0L) return timeoutResponse(requestId, totalTimeoutMs, dispatched = false)
 
+            var submitted = false
             try {
-                // Request enters Binder IPC here (dispatched = true)
-                val rawResponse = ipcExecutor.executeWithTimeout(remainingForIpc) {
+                val rawResponse = ipcExecutor.executeWithTimeout(remainingForIpc, onSubmitted = { submitted = true }) {
                     handle.binder.execute(requestJson, permissionsArray)
                 }
                 return rawResponse ?: AapCodec.encodeResponse(
@@ -217,22 +215,18 @@ class BinderAapTransport(
             } catch (_: DeadObjectException) {
                 // Target process died DURING Binder IPC!
                 invalidateGeneration(handle.generation)
-                // For write calls (with idempotencyKey), remote may have committed right before dying:
-                // DO NOT silently auto-re-execute; conservatively report OUTCOME_UNKNOWN!
-                if (hasIdempotencyKey || attempt == 1) {
-                    return AapCodec.encodeResponse(
-                        AapResponseEnvelope.error(
-                            id = requestId,
-                            errorType = AapErrorType.APP_UNAVAILABLE,
-                            message = "Target service process terminated after Binder dispatch (DeadObjectException); remote outcome is unknown.",
-                            details = buildJsonObject {
-                                put("dispatched", true)
-                                put("outcomeUnknown", true)
-                                put("reason", "deadObjectAfterDispatch")
-                            }
-                        )
+                return AapCodec.encodeResponse(
+                    AapResponseEnvelope.error(
+                        id = requestId,
+                        errorType = AapErrorType.APP_UNAVAILABLE,
+                        message = "Target service process terminated after Binder dispatch (DeadObjectException); remote outcome is unknown.",
+                        details = buildJsonObject {
+                            put("dispatched", true)
+                            put("outcomeUnknown", true)
+                            put("reason", "deadObjectAfterDispatch")
+                        }
                     )
-                }
+                )
             } catch (e: SecurityException) {
                 invalidateGeneration(handle.generation)
                 return AapCodec.encodeResponse(
@@ -260,8 +254,9 @@ class BinderAapTransport(
                         }
                     )
                 )
-            } catch (e: TimeoutCancellationException) {
-                throw e
+            } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                return timeoutResponse(requestId, totalTimeoutMs, dispatched = submitted)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -309,11 +304,10 @@ class BinderAapTransport(
                 }
 
                 val targetStopped = isTargetPackageStopped()
-                val firstAttemptBudget = if (targetStopped) {
-                    remainingBindBudgetMs.coerceAtMost(500L)
-                } else {
-                    remainingBindBudgetMs.coerceAtMost(2_500L)
-                }
+                // A running package may simply be cold. Do not unbind a legitimate pending
+                // service after 2.5s and launch a second activity for an unrelated reason.
+                val firstAttemptBudget = if (targetStopped) remainingBindBudgetMs.coerceAtMost(500L)
+                    else remainingBindBudgetMs
 
                 val firstHandle = attemptSingleBind(firstAttemptBudget, rethrowTimeout = false)
                 if (firstHandle != null) return@withLock firstHandle
@@ -322,10 +316,10 @@ class BinderAapTransport(
                 // Attempt a one-shot transparent wake Activity in the verified PAOS target package, then rebind!
                 val elapsedAfterFirstMs = (System.nanoTime() - bindStartNs) / 1_000_000L
                 val remainingForWakeAndRetryMs = timeoutMs - elapsedAfterFirstMs
-                if (remainingForWakeAndRetryMs >= 600L && tryWakeTargetPackage()) {
+                if (remainingForWakeAndRetryMs >= 600L && (targetStopped || isTargetPackageStopped()) && tryWakeTargetPackage()) {
                     delay(350L)
                     val elapsedAfterWakeMs = (System.nanoTime() - bindStartNs) / 1_000_000L
-                    val retryBudget = (timeoutMs - elapsedAfterWakeMs).coerceAtLeast(1L).coerceAtMost(2_500L)
+                    val retryBudget = (timeoutMs - elapsedAfterWakeMs).coerceAtLeast(1L)
                     val retriedHandle = attemptSingleBind(retryBudget, rethrowTimeout = true)
                     if (retriedHandle != null) return@withLock retriedHandle
                 }
@@ -395,32 +389,16 @@ class BinderAapTransport(
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                synchronized(stateLock) {
-                    if (boundGen == currentGeneration) {
-                        service = null
-                        _connectionState.value = BinderConnectionState.DISCONNECTED
-                    }
-                }
+                // Never reuse a reconnect callback as the old instance's identity.
+                invalidateGeneration(boundGen)
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                synchronized(stateLock) {
-                    if (boundGen == currentGeneration) {
-                        service = null
-                        _connectionState.value = BinderConnectionState.UNAVAILABLE
-                        if (!deferred.isCompleted) deferred.complete(null)
-                    }
-                }
+                invalidateGeneration(boundGen)
             }
 
             override fun onNullBinding(name: ComponentName?) {
-                synchronized(stateLock) {
-                    if (boundGen == currentGeneration) {
-                        service = null
-                        _connectionState.value = BinderConnectionState.UNAVAILABLE
-                        if (!deferred.isCompleted) deferred.complete(null)
-                    }
-                }
+                invalidateGeneration(boundGen)
             }
         }
 

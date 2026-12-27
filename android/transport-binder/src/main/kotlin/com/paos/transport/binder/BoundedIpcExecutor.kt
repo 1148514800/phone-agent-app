@@ -33,7 +33,10 @@ class BoundedIpcExecutor(
         }
     }
 
-    suspend fun <T> executeWithTimeout(timeoutMs: Long, block: () -> T): T {
+    suspend fun <T> executeWithTimeout(timeoutMs: Long, block: () -> T): T =
+        executeWithTimeout(timeoutMs, {}, block)
+
+    internal suspend fun <T> executeWithTimeout(timeoutMs: Long, onSubmitted: () -> Unit, block: () -> T): T {
         require(timeoutMs > 0L) { "timeoutMs must be > 0" }
         val startNs = System.nanoTime()
         var acquired = false
@@ -82,6 +85,7 @@ class BoundedIpcExecutor(
             throw e
         }
 
+        onSubmitted()
         // Wait up to remainingMs; if caller is cancelled, CancellationException propagates untouched.
         // Note: if timed out or cancelled after submission, the remote blocking call may finish in
         // the background and release its permit via finally; its deferred is discarded by this caller.
