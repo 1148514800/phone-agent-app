@@ -1,0 +1,98 @@
+{
+  "environment": "Deterministic JVM fixtures, offline Gradle 8.9, 2 workers. No real device or inference.",
+  "baseline": {
+    "commit": "9b17a9b7b40941520cecf93f2e674c3c6c9c9821",
+    "fixture": "DynamicDemandTest-0.6.0.kt.txt",
+    "tests": [
+      {
+        "name": "connectedButUnrelatedExtensionsAreNotInAlarmTurn",
+        "error": "java.lang.AssertionError: expected:<[paos.alarm]> but was:<[paos.alarm, sample.courier, sample.library]>"
+      },
+      {
+        "name": "dynamicOnlyTaskTargetsOnePeerInsteadOfAll",
+        "error": "java.lang.AssertionError: expected:<[sample.courier]> but was:<[paos.alarm, paos.notes, sample.courier, sample.library]>"
+      },
+      {
+        "name": "mixedTaskCanReachAnExtensionWithoutNamingItsApp",
+        "error": "java.lang.AssertionError: expected:<[sample.courier, paos.notes]> but was:<[paos.notes]>"
+      }
+    ]
+  },
+  "candidate": {
+    "scope": "Standalone demand changes on the same baseline, with the TaskTrace helper. Not the final release suite.",
+    "tests": [
+      {
+        "name": "connectedButUnrelatedExtensionsAreNotInAlarmTurn",
+        "passed": true
+      },
+      {
+        "name": "broadFirstDiscoveryNarrowsTheOfferedToolsAndSkipsRedundantProbes",
+        "passed": true
+      },
+      {
+        "name": "dynamicOnlyTaskTargetsOnePeerInsteadOfAll",
+        "passed": true
+      },
+      {
+        "name": "localHintsDoNotHideOrAuthorizePairedDeviceCapabilities",
+        "passed": true
+      },
+      {
+        "name": "chatInlineAlarmAndRecentFollowupsDoNotOpenOtherApps",
+        "passed": true
+      },
+      {
+        "name": "mixedTaskCanReachAnExtensionWithoutNamingItsApp",
+        "passed": true
+      },
+      {
+        "name": "dynamicDescriptionsDistinguishPersonalQuestionsFromGeneralText",
+        "passed": true
+      },
+      {
+        "name": "missingIndexCanBeExpandedOnlyBeforeFirstToolOrModel",
+        "passed": true
+      },
+      {
+        "name": "correctionCannotOutrunRevocationAndCancellation",
+        "passed": true
+      },
+      {
+        "name": "explicitAlarmIgnoresUnindexedPeersAndUnrelatedToolDefinitionsAtScale",
+        "passed": true
+      },
+      {
+        "name": "firstSnapshotMayBeWrongAndCanBeCorrectedBeforeFastDispatch",
+        "passed": true
+      },
+      {
+        "name": "hintsAreBoundedAndDoNotAuthorizeOrSurviveARevocation",
+        "passed": true
+      },
+      {
+        "name": "uncertainWritesAndExplicitBindingsCannotTriggerCorrection",
+        "passed": true
+      }
+    ],
+    "isolatedRegression": {
+      "android/agent-core": {
+        "tests": 236,
+        "failures": 0,
+        "skipped": 0,
+        "errors": 0
+      },
+      "android/phone-gateway": {
+        "tests": 34,
+        "failures": 0,
+        "skipped": 0,
+        "errors": 0
+      },
+      "transport-https": {
+        "tests": 20,
+        "failures": 0,
+        "skipped": 0,
+        "errors": 0
+      }
+    }
+  }
+}

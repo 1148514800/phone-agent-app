@@ -61,6 +61,13 @@ class CompositeDeviceToolExecutor(
 
     override suspend fun prepareLocalApps(appIds: Set<String>?) = localExecutor.prepareLocalApps(appIds)
 
+    override val pinsLocalGeneration: Boolean get() = localExecutor.pinsLocalGeneration
+
+    override suspend fun findAuthorizedLocalTool(ref: AgentAppTrustRef, name: String) =
+        localExecutor.findAuthorizedLocalTool(ref, name)
+
+    override fun localCapabilityHints() = localExecutor.localCapabilityHints()
+
     private val _remoteSnapshots = MutableStateFlow<Map<String, DiscoveredRemoteDeviceSnapshot>>(emptyMap())
     val remoteSnapshots: StateFlow<Map<String, DiscoveredRemoteDeviceSnapshot>> = _remoteSnapshots.asStateFlow()
 

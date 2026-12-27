@@ -234,7 +234,14 @@ class TaskRouter {
             if (name.split('.', '_', '-').any { it !in GENERIC_VERB_TOKENS && matches(it, 3) }) return true
             if (CJK_CHUNK_REGEX.findAll(tool.description).any { it.value !in CJK_STOP_WORDS && it.value in goal }) return true
         }
-        return false
+        if (knownAppId(group.appId)) return false
+        val terms = mutableSetOf<String>()
+        addTerms(group.appName, terms)
+        for (tool in group.tools) {
+            if (terms.size >= 64) break
+            addTerms(tool.description, terms)
+        }
+        return terms.any { termMatches(it, goal) }
     }
 
     private fun countDistinctActionClauses(text: String): Int =
@@ -243,6 +250,34 @@ class TaskRouter {
     companion object {
         private val words = Regex("[a-z0-9_-]+")
         internal fun knownAppId(id: String) = id.startsWith("paos.") && id.removePrefix("paos.") in DYNAMIC_BILINGUAL_STEMS
+
+        internal fun compoundGoal(lower: String): Boolean = SOURCE_DEPENDENCY.containsMatchIn(lower)
+
+        private val SOURCE_DEPENDENCY = Regex("""根据|结合|按照|参考|写入|写到|保存到|记到|并|然后|同时|\b(?:and|based on|using|according to|into|from)\b""")
+        private val metadataTerms = Regex("""[a-z][a-z0-9]{2,31}|[\u4e00-\u9fff]{2,}""")
+        private val genericMetadata = setOf("this", "that", "all", "your", "with", "show", "using", "from",
+            "only", "new", "can", "current", "available", "latest", "today", "我的", "时间", "相关", "最近")
+
+        /** Only words from declared metadata. No input, result, schema, identity or grant. */
+        internal fun addTerms(value: String, into: MutableSet<String>) {
+            if (into.size >= 64) return
+            for (m in metadataTerms.findAll(value.take(128).lowercase())) {
+                val word = m.value
+                if (word.first() in 'a'..'z') {
+                    if (word !in STOP_TOKENS && word !in GENERIC_VERB_TOKENS && word !in genericMetadata) {
+                        into.add(if (word.length >= 5 && !word.endsWith("ss")) word.removeSuffix("s") else word)
+                    }
+                } else for (i in 1 until word.length) {
+                    val pair = word.substring(i - 1, i + 1)
+                    if (pair !in CJK_STOP_WORDS && pair !in genericMetadata) into.add(pair)
+                    if (into.size >= 64) return
+                }
+                if (into.size >= 64) return
+            }
+        }
+
+        internal fun termMatches(token: String, lower: String) = token in lower &&
+            (token.first() !in 'a'..'z' || words.findAll(lower).any { it.value == token || it.value == token + "s" })
 
         /** Hints are advisory. Task routing still matches the actual authorized catalog. */
         internal fun namespaceHints(lower: String): Set<String> {

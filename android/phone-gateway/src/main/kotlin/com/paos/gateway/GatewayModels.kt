@@ -1,5 +1,6 @@
 package com.paos.gateway
 
+import com.paos.agent.core.LocalCapabilityHint
 import com.paos.protocol.AapResponseEnvelope
 import com.paos.protocol.AapTransport
 import com.paos.protocol.ToolDescriptor
@@ -77,6 +78,13 @@ data class DiscoveredApp(
 ) {
     val allRequiredPermissions: List<String>
         get() = tools.flatMap { it.requiredPermissions }.distinct().sorted()
+
+    // Derived from this installation snapshot only. Never retain a connection or an authorization.
+    internal val discoveryHint = when (status) {
+        AppConnectionStatus.CONNECTED, AppConnectionStatus.DISCONNECTED, AppConnectionStatus.UNAVAILABLE ->
+            LocalCapabilityHint.from(appId, appName, tools, status == AppConnectionStatus.CONNECTED)
+        else -> null
+    }
 }
 
 /**

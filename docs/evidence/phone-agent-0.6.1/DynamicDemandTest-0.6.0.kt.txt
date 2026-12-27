@@ -1,0 +1,71 @@
+package com.paos.agent.core
+
+import com.paos.protocol.DataClassification
+import com.paos.protocol.SideEffect
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DynamicDemandTest {
+    private val alarm = "paos.alarm"
+    private val notes = "paos.notes"
+    private val courier = "sample.courier"
+    private val library = "sample.library"
+    private val policy = AgentRunExecutionPolicy.INTERACTIVE_DEFAULT
+    private val schema = buildJsonObject { put("type", "object") }
+    private fun read(app: String, tool: String, description: String) = AgentCallableTool(
+        AgentAppTrustRef("local", "android-binder", "subject-$app", app, app.substringAfter('.')),
+        tool, description, schema, schema, listOf("$app.read"), SideEffect.READ_ONLY, false, DataClassification.PUBLIC
+    )
+    private val tools = listOf(
+        read(alarm, "alarm.next", "Next alarm"),
+        read(notes, "notes.list", "Show notes"),
+        read(courier, "shipping.lookup", "Track parcels, 查询运单"),
+        read(library, "books.list", "借阅记录")
+    )
+
+    private inner class Source : AgentToolExecutor {
+        override val supportsTargetedDiscovery = true
+        val requests = mutableListOf<Set<String>?>()
+        val ready = mutableSetOf<String>()
+        val revoked = mutableSetOf<String>()
+        val calls = mutableListOf<String>()
+        override suspend fun prepareLocalApps(appIds: Set<String>?) {
+            requests += appIds
+            ready.addAll(appIds ?: tools.map { it.trustRef.appId })
+        }
+
+        override suspend fun listAuthorizedTools() = tools.filter { it.trustRef.appId in ready && it.trustRef.appId !in revoked }
+        override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+            assertTrue(listAuthorizedTools().any { it.trustRef == request.trustRef && it.aapToolName == request.aapToolName })
+            calls += request.aapToolName
+            return AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("count", 1) })
+        }
+    }
+
+    private suspend fun offered(src: Source, goal: String): Set<String> {
+        val scoped = CapabilityDemand.prepare(src, policy, goal)
+        return CapabilityDemand.authorized(src, scoped).mapTo(mutableSetOf()) { it.trustRef.appId }
+    }
+
+    @Test fun connectedButUnrelatedExtensionsAreNotInAlarmTurn() = runBlocking {
+        val src = Source()
+        src.ready.addAll(listOf(courier, library))
+        assertEquals(setOf(alarm), offered(src, "What is my next alarm?"))
+        assertEquals(listOf(setOf(alarm)), src.requests)
+    }
+
+    @Test fun mixedTaskCanReachAnExtensionWithoutNamingItsApp() = runBlocking {
+        val src = Source()
+        assertEquals(setOf(courier, notes), offered(src, "查询运单并查看笔记"))
+    }
+
+    @Test fun dynamicOnlyTaskTargetsOnePeerInsteadOfAll() = runBlocking {
+        val src = Source()
+        assertEquals(setOf(courier), offered(src, "Track my parcels"))
+        assertEquals(listOf(setOf(courier)), src.requests)
+    }
+}
