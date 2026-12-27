@@ -25,12 +25,17 @@ class AlarmRecoveryEvidenceTest {
         try {
             val row = checkNotNull(db.alarms().get(id))
             check(row.spec.label == "recovery-$nonce" && row.revision == 1L)
-            check(row.state == "COMPLETED" && row.active == null && row.nextAt == null && !row.spec.enabled)
+            // Inspection after a real, unattended timeout is a separate, explicit probe.
+            // Never let a missed occurrence satisfy the standard dismissal test.
+            val expected = if (args.getString("inspectMissed") == "true") "MISSED" else "COMPLETED"
+            check(row.state == expected && row.active == null && row.nextAt == null && !row.spec.enabled)
+            if (expected == "MISSED") check(row.lastOutcome == "MISSED")
             val report = buildJsonObject {
                 put("triggerMs", checkNotNull(row.triggerAt))
                 put("receivedMs", checkNotNull(row.receivedAt))
                 put("playerStartedMs", row.startedAt)
-                put("completed", true)
+                put("state", row.state)
+                put("completed", row.state == "COMPLETED")
             }
             instrumentation.sendStatus(2, Bundle().apply { putString("paosRecovery", report.toString()) })
         } finally {
