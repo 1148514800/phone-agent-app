@@ -756,6 +756,63 @@ class Phase391ReliabilityAndSecurityClosureTest {
         assertEquals(0, provider.calls.get())
     }
 
+    @Test
+    fun `R13b conflicting committed generations cannot overwrite each other or swallow cancellation`() = runBlocking {
+        val scope = notesTrust.grantScopeKey
+        val receipt = TaskEvidenceRef(
+            "s1", "c1", notesTrust.appId, notesTrust.appName, "notes.create", SideEffect.WRITE, "SUCCESS",
+            writeCommitted = true, appInstanceGeneration = "A", targetGrantScopeKey = scope
+        )
+        val operation = AutonomousOperationRecord(
+            taskId = "task", logicalOperationId = "op1", stepId = "s1", operationSequence = 1,
+            targetGrantScopeKey = scope, targetAppId = notesTrust.appId, targetAppName = notesTrust.appName,
+            appInstanceGeneration = "A", aapToolName = "notes.create", sideEffect = SideEffect.WRITE,
+            canonicalArgsHash = "hash", idempotencyKey = "key", state = AutonomousOperationState.CONFIRMED_SUCCESS
+        )
+        val cp = AutonomousTaskCheckpoint(
+            taskId = "task", conversationId = "c", logicalRunId = "r", userGoal = "Create note",
+            path = TaskExecutionPath.SLOW, status = GoalVerificationStatus.INTERRUPTED,
+            plan = TaskPlan(planId = "p", goal = "Create note", steps = listOf(PlanStep("s1", "Create note"))),
+            evidenceRefs = listOf(receipt), checkpointSchemaVersion = AutonomousTaskCheckpoint.CURRENT_SCHEMA_VERSION,
+            budgetUsage = BudgetUsageSnapshot(20, 1, 30, 1, 50, 0, 3, 100L, 300_000L)
+        )
+        var probes = 0
+        val provider = ScriptedProvider { _, _ -> error("No model needed") }
+        val ctx = RecoveryValidationContext(
+            liveCatalog = CapabilityCatalog.build(defaultTools(), AgentRunExecutionPolicy.INTERACTIVE_DEFAULT, provider.capabilities),
+            queryAppInstanceGeneration = { probes++; "A" }, persistedLedgerRecords = listOf(operation)
+        )
+        suspend fun conflict(checkpoint: AutonomousTaskCheckpoint, context: RecoveryValidationContext = ctx) {
+            val result = CheckpointRecoveryValidator.validate(checkpoint, context) as CheckpointRecoveryValidation.Blocked
+            assertEquals("APP_INSTANCE_GENERATION_CONFLICT", result.reasonCode)
+            assertEquals(GoalVerificationStatus.WAITING_USER, result.verificationStatus)
+        }
+        val other = operation.copy(logicalOperationId = "op2", operationSequence = 2, appInstanceGeneration = "B")
+        conflict(cp, ctx.copy(persistedLedgerRecords = listOf(other)))
+        conflict(cp.copy(evidenceRefs = emptyList()), ctx.copy(persistedLedgerRecords = listOf(other, operation)))
+        conflict(cp.copy(evidenceRefs = listOf(receipt.copy(appInstanceGeneration = "B"), receipt)),
+            ctx.copy(persistedLedgerRecords = emptyList()))
+        conflict(cp.copy(observedAppInstanceGenerations = mapOf(scope to "B")))
+        val ambiguous = cp.copy(
+            observedAppInstanceGenerations = mapOf(scope to "A", "peer|https-mtls|cert|paos.notes" to "A"),
+            evidenceRefs = listOf(receipt.copy(targetGrantScopeKey = null))
+        )
+        val missing = CheckpointRecoveryValidator.validate(ambiguous, ctx) as CheckpointRecoveryValidation.Blocked
+        assertEquals("APP_TRUST_SCOPE_MISSING", missing.reasonCode)
+        assertEquals(0, probes)
+        assertTrue(CheckpointRecoveryValidator.validate(cp, ctx) is CheckpointRecoveryValidation.Allowed)
+        assertEquals(1, probes)
+
+        val cancelled = CancellationException("Stop this recovery")
+        val failure = runCatching {
+            CheckpointRecoveryValidator.validate(cp, ctx.copy(queryAppInstanceGeneration = { throw cancelled }))
+        }.exceptionOrNull()
+        assertTrue(failure === cancelled)
+        val unavailable = CheckpointRecoveryValidator.validate(cp,
+            ctx.copy(queryAppInstanceGeneration = { error("Offline") })) as CheckpointRecoveryValidation.Blocked
+        assertEquals("APP_INSTANCE_GENERATION_UNAVAILABLE", unavailable.reasonCode)
+    }
+
     // ---------- R14: Logical-Task-Level Monotonic Sequence & Distinct Idempotency Keys ----------
 
     @Test

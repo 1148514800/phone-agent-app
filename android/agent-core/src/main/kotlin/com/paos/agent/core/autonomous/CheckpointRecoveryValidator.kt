@@ -2,6 +2,7 @@ package com.paos.agent.core.autonomous
 
 import com.paos.agent.core.AgentAppTrustRef
 import com.paos.agent.core.ModelRoutingMode
+import kotlinx.coroutines.CancellationException
 
 /**
  * Live security & authorization context required to validate an explicit checkpoint resume
@@ -245,24 +246,35 @@ object CheckpointRecoveryValidator {
         val liveToolsByScope = ctx.liveCatalog.registry.registeredTools.groupBy { it.tool.trustRef.grantScopeKey }
         val committedScopeToGen = linkedMapOf<String, String?>()
 
-        for (rec in ctx.persistedLedgerRecords.filter { it.state == AutonomousOperationState.CONFIRMED_SUCCESS }) {
-            val existing = committedScopeToGen[rec.targetGrantScopeKey]
-            committedScopeToGen[rec.targetGrantScopeKey] = rec.appInstanceGeneration
-                ?: existing
-                ?: checkpoint.observedAppInstanceGenerations[rec.targetGrantScopeKey]
+        // A matching live probe cannot resolve contradictory evidence. Never let the
+        // last receipt overwrite a different generation from the same trust scope.
+        fun recordGeneration(scope: String, generation: String?): CheckpointRecoveryValidation.Blocked? {
+            val prior = committedScopeToGen[scope] ?: checkpoint.observedAppInstanceGenerations[scope]
+            if (prior != null && generation != null && prior != generation) {
+                return CheckpointRecoveryValidation.Blocked(
+                    reasonCode = "APP_INSTANCE_GENERATION_CONFLICT",
+                    message = "Saved operations refer to different app instances. Check the original writes before resuming.",
+                    verificationStatus = GoalVerificationStatus.WAITING_USER
+                )
+            }
+            committedScopeToGen[scope] = prior ?: generation
+            return null
         }
-        for (ev in checkpoint.evidenceRefs.filter { it.writeCommitted }) {
+
+        for (rec in ctx.persistedLedgerRecords) {
+            if (rec.state != AutonomousOperationState.CONFIRMED_SUCCESS) continue
+            recordGeneration(rec.targetGrantScopeKey, rec.appInstanceGeneration)?.let { return it }
+        }
+        for (ev in checkpoint.evidenceRefs) {
+            if (!ev.writeCommitted) continue
             val scopeKey = ev.targetGrantScopeKey
-                ?: checkpoint.observedAppInstanceGenerations.keys.firstOrNull { it.endsWith("|${ev.appId}") }
+                ?: checkpoint.observedAppInstanceGenerations.keys.singleOrNull { it.endsWith("|${ev.appId}") }
                 ?: return CheckpointRecoveryValidation.Blocked(
                     reasonCode = "APP_TRUST_SCOPE_MISSING",
                     message = "Committed write in app '${ev.appName}' lacks full trusted scope binding; refusing unsafe resume.",
                     verificationStatus = GoalVerificationStatus.WAITING_USER
                 )
-            val existing = committedScopeToGen[scopeKey]
-            committedScopeToGen[scopeKey] = ev.appInstanceGeneration
-                ?: existing
-                ?: checkpoint.observedAppInstanceGenerations[scopeKey]
+            recordGeneration(scopeKey, ev.appInstanceGeneration)?.let { return it }
         }
 
         for ((scopeKey, recordedGen) in committedScopeToGen) {
@@ -279,7 +291,13 @@ object CheckpointRecoveryValidator {
                     message = "Target app for committed write ($scopeKey) is no longer connected, trusted, or authorized. Re-verify before resuming.",
                     verificationStatus = GoalVerificationStatus.WAITING_USER
                 )
-            val liveGen = runCatching { ctx.queryAppInstanceGeneration(matchingTool.trustRef) }.getOrNull()
+            val liveGen = try {
+                ctx.queryAppInstanceGeneration(matchingTool.trustRef)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                null
+            }
             if (liveGen.isNullOrBlank()) {
                 return CheckpointRecoveryValidation.Blocked(
                     reasonCode = "APP_INSTANCE_GENERATION_UNAVAILABLE",
