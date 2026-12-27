@@ -1,0 +1,16 @@
+// Capture the resolved classpath once, so measurements run in fresh JVMs without Gradle work.
+allprojects { project ->
+    if (project.path == ':android:phone-gateway') {
+        project.tasks.withType(Test).configureEach { test ->
+            if (test.name == 'testDebugUnitTest') {
+                def destination = System.getenv("PAOS_TEST_ARGFILE")
+                if (destination) {
+                    test.doFirst {
+                        def path = test.classpath.asPath.replace('\\', '/')
+                        new File(destination).setText('-cp\n"' + path + '"\n', 'UTF-8')
+                    }
+                }
+            }
+        }
+    }
+}
