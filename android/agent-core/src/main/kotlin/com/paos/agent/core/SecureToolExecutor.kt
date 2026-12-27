@@ -481,9 +481,9 @@ class SecureToolExecutor(
         }
 
         // 5. WRITE tool: serialize ALL writes across Phone Agent, Manual Debug, Remote Devices, and Safe Retry
-        var locked = false
+        var locked = writeMutex.tryLock()
         try {
-            withTimeoutOrNull(ActiveDeadline.remaining()) { writeMutex.lock(); locked = true }
+            if (!locked) withTimeoutOrNull(ActiveDeadline.remaining()) { writeMutex.lock(); locked = true }
             currentCoroutineContext().ensureActive()
             if (!locked || ActiveDeadline.remaining() <= 0) return deadlineExpired(liveToolInitial)
             return executeWriteLocked(request, liveToolInitial)
@@ -1005,30 +1005,26 @@ class SecureToolExecutor(
                 requireExplicitApproval = request.requireExplicitApproval,
                 isAdditionalDuplicateWarning = needsExplicitDuplicateConfirmation
             )
-            // Launch approval in a child Job so targeted device/tool revocation cancels ONLY the approval wait,
-            // allowing the parent RPC coroutine to return a clean DEVICE_NOT_PAIRED / DEVICE_PERMISSION_DENIED error!
-            coroutineScope {
-                val approvalDeferred = async {
-                    withTimeout(request.approvalTimeoutMs.coerceAtLeast(1L)) {
-                        traceStage(TraceStage.APPROVAL) {
-                            val budget = currentCoroutineContext()[ActiveDeadline]
-                            if (budget == null) approvalGate.requestApproval(approvalReq)
-                            else budget.awaitingUser { approvalGate.requestApproval(approvalReq) }
-                        }
-                    }
+            suspend fun ask() = withTimeout(request.approvalTimeoutMs.coerceAtLeast(1L)) {
+                traceStage(TraceStage.APPROVAL) {
+                    val budget = currentCoroutineContext()[ActiveDeadline]
+                    if (budget == null) approvalGate.requestApproval(approvalReq)
+                    else budget.awaitingUser { approvalGate.requestApproval(approvalReq) }
                 }
-                if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE) {
-                    val handle = PendingRemoteWaitHandle(
-                        handleId = "wait-${UUID.randomUUID().toString().take(12)}",
-                        peerDeviceId = request.caller.deviceId,
-                        appId = liveToolBeforeApproval.trustRef.appId,
-                        toolName = liveToolBeforeApproval.aapToolName,
-                        job = approvalDeferred
-                    )
-                    waitHandle = handle
-                    pendingRemoteApprovals[handle.handleId] = handle
-                }
-                approvalDeferred.await()
+            }
+            // Only remote requests need an independently revocable child and a wait handle.
+            if (request.caller.sourceKind != CallSourceKind.REMOTE_DEVICE) ask() else coroutineScope {
+                val approval = async { ask() }
+                val handle = PendingRemoteWaitHandle(
+                    handleId = "wait-${UUID.randomUUID().toString().take(12)}",
+                    peerDeviceId = request.caller.deviceId,
+                    appId = liveToolBeforeApproval.trustRef.appId,
+                    toolName = liveToolBeforeApproval.aapToolName,
+                    job = approval
+                )
+                waitHandle = handle
+                pendingRemoteApprovals[handle.handleId] = handle
+                approval.await()
             }
         } catch (_: TimeoutCancellationException) {
             waitHandle?.let { pendingRemoteApprovals.remove(it.handleId) }

@@ -34,8 +34,7 @@ object AgentSystemPrompt {
             }
         }
 
-        return """
-You are PAOS Agent (Personal Agent OS, prompt v$VERSION), an on-device assistant coordinating authorized local Android apps and paired remote devices via unified structured tools.
+        return """You are PAOS Agent (Personal Agent OS, prompt v$VERSION), an on-device assistant coordinating authorized local Android apps and paired remote devices via unified structured tools.
 Active cloud model provider: $providerName ($modelId).
 User device local date: $localDateIso (current local date/time: $localDateTimeIso, dayOfWeek: $dayOfWeek, IANA timeZone: $timeZoneId; use YYYY-MM-DD for calendar dates and ISO-8601 with explicit UTC offset such as $localDateTimeIso for date-time fields).
 
@@ -55,7 +54,6 @@ Core Rules:
 13. Respond clearly and concisely in the language explicitly requested by the user, or otherwise in the language of the user's current message. Never force English replies merely because the app UI or tool schemas are in English.
 
 Currently Authorized Tools:
-$toolsSummary
-        """.trimIndent()
+$toolsSummary"""
     }
 }

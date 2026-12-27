@@ -33,9 +33,7 @@ class GatewayAgentToolExecutor(
     override val pinsLocalGeneration = true
 
     override suspend fun findAuthorizedLocalTool(ref: AgentAppTrustRef, name: String): AgentCallableTool? {
-        val app = gateway.currentApps().singleOrNull {
-            it.status == AppConnectionStatus.CONNECTED && it.identity.grantScopeKey == ref.grantScopeKey
-        } ?: return null
+        val app = gateway.connectedApp(ref.appId, ref.grantScopeKey) ?: return null
         val tool = app.tools.singleOrNull { it.name == name } ?: return null
         return if (gateway.effectiveGrantsFor(app.identity).containsAll(tool.requiredPermissions))
             app.toCallable(tool) else null
@@ -170,11 +168,7 @@ class GatewayAgentToolExecutor(
     }
 
     override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String? {
-        val liveApp = gateway.currentApps().firstOrNull {
-            it.status == AppConnectionStatus.CONNECTED &&
-                it.appId == trustRef.appId &&
-                it.identity.grantScopeKey == trustRef.grantScopeKey
-        } ?: return null
+        val liveApp = gateway.connectedApp(trustRef.appId, trustRef.grantScopeKey) ?: return null
         // Phase 3.8.1 P1-01: STRICT live query only — NEVER fall back to cached liveApp.instanceGeneration!
         return gateway.queryLiveAppInstanceGeneration(liveApp.appId, expectedApp = liveApp)
     }

@@ -72,6 +72,10 @@ class PhoneGateway(
 
     internal suspend fun currentApps(): List<DiscoveredApp> = catalog.current()
 
+    internal suspend fun connectedApp(appId: String, scope: String) = catalog.candidate(appId)?.takeIf {
+        it.status == AppConnectionStatus.CONNECTED && it.identity.grantScopeKey == scope
+    }
+
     suspend fun releaseIdleConnections(exceptAppIds: Set<String> = emptySet()) = catalog.releaseIdle(exceptAppIds)
 
     suspend fun shutdown() = catalog.shutdown()

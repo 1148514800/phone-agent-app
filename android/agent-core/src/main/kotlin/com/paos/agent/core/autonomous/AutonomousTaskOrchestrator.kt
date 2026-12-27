@@ -1191,6 +1191,10 @@ class AutonomousTaskOrchestrator(
             // === PHASE A: Generate & Validate Initial Plan (unless resuming an existing plan) ===
             var catalogPolicy = executionPolicy
             var liveCatalog = discoverLiveCatalog(catalogPolicy, modelProvider, budget)
+            // Reuse only the interpretation of this fixed user request. Authorizations,
+            // live catalogs and plan quantities are still evaluated for every step.
+            var quotaCatalog: CapabilityCatalog? = null
+            var quotaRequirements: List<GoalRequirement> = emptyList()
             var executionOrder: List<String>
 
             if (currentPlan == null) {
@@ -1835,11 +1839,11 @@ class AutonomousTaskOrchestrator(
                 )
 
                 val stepAttemptStartSeq = opSeqCounter.get() + 1
-                val stepOpQuotas = GoalRequirementExtractor.buildOperationQuotas(
-                    userGoal = userGoal,
-                    catalog = liveCatalog,
-                    planIntent = currentPlan?.intent
-                )
+                if (quotaCatalog?.registry?.registeredTools != liveCatalog.registry.registeredTools) {
+                    quotaRequirements = GoalRequirementExtractor.extract(userGoal, catalog = liveCatalog)
+                    quotaCatalog = liveCatalog
+                }
+                val stepOpQuotas = GoalRequirementExtractor.quotasFor(quotaRequirements, currentPlan?.intent)
                 val requestedWriteQuota = if (stepOpQuotas.isEmpty()) 1 else (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
                 val stepPolicy = catalogPolicy.copy(
                     verificationGoal = userGoal,

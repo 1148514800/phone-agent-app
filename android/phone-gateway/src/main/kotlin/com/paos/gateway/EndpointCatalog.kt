@@ -81,19 +81,20 @@ internal class EndpointCatalog(
         val permits = if (ids == null) full else targeted
         val queueBudget = ((selected.size + width - 1) / width + 1) * budget * 2
         if (selected.isEmpty()) return apps.value
-        try {
-            coroutineScope {
-                for ((slot, attempt) in selected) launch {
-                    withTimeoutOrNull(queueBudget) {
-                        if (ids == null) {
-                            // A queued background scan must not lock a slot needed by a foreground task.
-                            permits.withPermit { slot.probe.withLock { probe(slot, attempt, budget) } }
-                        } else {
-                            // Multiple waiters for the same target occupy at most one targeted permit.
-                            slot.probe.withLock { permits.withPermit { probe(slot, attempt, budget) } }
-                        }
-                    }
+        suspend fun connect(entry: Pair<Slot, Int>) {
+            val (slot, attempt) = entry
+            withTimeoutOrNull(queueBudget) {
+                if (ids == null) {
+                    // A queued scan must not lock a slot needed by a foreground task.
+                    permits.withPermit { slot.probe.withLock { probe(slot, attempt, budget) } }
+                } else {
+                    slot.probe.withLock { permits.withPermit { probe(slot, attempt, budget) } }
                 }
+            }
+        }
+        try {
+            if (selected.size == 1) connect(selected.single()) else coroutineScope {
+                for (entry in selected) launch { connect(entry) }
             }
         } finally {
             // One conflict resolution and sort per batch, including on cancellation.
@@ -313,7 +314,12 @@ internal class EndpointCatalog(
         try {
             return block(route)
         } finally {
-            if (route != null) withContext(NonCancellable) { registry.withLock { route.users-- } }
+            if (route != null) {
+                // Avoid a coroutine context switch for an uncontended lease release.
+                if (registry.tryLock()) {
+                    try { route.users-- } finally { registry.unlock() }
+                } else withContext(NonCancellable) { registry.withLock { route.users-- } }
+            }
         }
     }
 

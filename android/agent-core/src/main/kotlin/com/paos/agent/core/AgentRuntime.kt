@@ -658,7 +658,7 @@ class AgentRuntime(
                 activeSources = executionPolicy.priorVisionSources,
                 taskId = currentTaskId
             )
-            val systemPrompt = buildString {
+            val systemPrompt = buildString(baseSystemPrompt.length + 512 + extraDirective.length + memBlock.length) {
                 append(baseSystemPrompt)
                 if (verifyBeforeDisplay && authorizedTools.any { it.aapToolName.startsWith("alarm.") }) {
                     appendLine()
