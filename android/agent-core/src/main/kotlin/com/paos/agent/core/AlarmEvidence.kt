@@ -21,7 +21,7 @@ class AlarmEvidence internal constructor(private val clock: Clock = Clock.system
     internal fun invalidateCalendar() = calendar.clear()
     internal fun calendarProgress(goal: String): CalendarProgress? {
         val text = goal.lowercase()
-        if (!calendarSource.containsMatchIn(text) || !CalendarRequest.requestsEach(text) ||
+        if (!CalendarRequest.mentionsCalendar(text) || !CalendarRequest.requestsEach(text) ||
             (!BusinessOutcomes.isAlarmRequest(goal) && "叫我" !in text) || adviceOnly(goal) ||
             !batchWrite.containsMatchIn(text)
         ) return null
@@ -111,7 +111,7 @@ class AlarmEvidence internal constructor(private val clock: Clock = Clock.system
         val todoSource = todo.containsMatchIn(text) && derived.containsMatchIn(text) &&
             !addingTodo.containsMatchIn(text)
         val visualSource = visual.containsMatchIn(text)
-        val eventSource = calendarSource.containsMatchIn(text) &&
+        val eventSource = CalendarRequest.mentionsCalendar(text) &&
             (derived.containsMatchIn(text) || eventRelation.containsMatchIn(text) || CalendarRequest.requestsEach(text)) &&
             (!(notesSource || visualSource || todoSource) || explicitCalendar.containsMatchIn(text))
         if (visualSource && !authorizedVision) return "Read the write-authorized visual result first."
@@ -145,7 +145,6 @@ class AlarmEvidence internal constructor(private val clock: Clock = Clock.system
         private val eventRelation = Regex("""提前|之前|开始前|出发前|前.{1,6}(?:分钟|小时)|eventid|calendar event|如果|若|第一个|第一场|分别|每个|每场|首场|首个|\b(?:before|first|if|each)\b""")
         private val explicitCalendar = Regex("""日程(?!图片|照片|截图)|日历(?!图片|照片|截图)|eventid|\bcalendar\b(?!\s+(?:photo|image|picture))""")
         private val addingTodo = Regex("""(?:添加|新建|创建|加一条).{0,12}待办|\b(?:add|create).{0,24}(?:to-?do|task)\b""")
-        private val calendarSource = Regex("""日程|日历|会议|例会|晨会|周会|早会|航班|飞机|\b(?:calendar|event|flight|meeting)s?\b""")
         private val derived = Regex("""根据|按照|从|结合|最早|指定|给.{0,24}(?:设置|设个)|\b(?:from|based on|according to|using|earliest)\b""")
         private val notes = Regex("""笔记|便签|\bnotes?\b""")
         private val todo = Regex("""待办|\b(?:to-?do|task)s?\b""")

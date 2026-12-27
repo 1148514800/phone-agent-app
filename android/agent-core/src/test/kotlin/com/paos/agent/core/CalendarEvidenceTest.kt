@@ -86,6 +86,35 @@ class CalendarEvidenceTest {
         assertNotNull(gate("明天标题为「产品」的会议提前一小时叫我"))
     }
 
+    @Test fun meetingSynonymsCannotSkipCalendarEvidence() {
+        val requests = listOf(
+            "明天开会提前一小时叫我", "明天评审会提前一小时叫我", "明天讨论会提前一小时叫我",
+            "Wake me one hour before my first stand-up tomorrow.",
+            "Wake me one hour before my first conference tomorrow."
+        )
+        requests.forEach { assertNotNull(it, gate(it)) }
+        proof.record("calendar.list", range(), page(event()))
+        assertNull(gate(requests.first()))
+        requests.drop(1).forEach { assertNotNull(it, gate(it)) }
+    }
+
+    @Test fun filterMeetingSubtypeBeforeRankingOrTestingACondition() {
+        val review = event("a", "产品评审会")
+        val later = "2027-02-28T11:00:00+08:00"
+        val weekly = event("b", "产品周会", later)
+        proof.record("calendar.list", range(), page(review, weekly))
+        assertNull(gate("明天第一个会议提前一小时叫我"))
+        assertNotNull(gate("明天第一个周会提前一小时叫我"))
+        assertNull(gate("明天第一个产品周会提前一小时叫我", alarm(10)))
+        assertNotNull(gate("明天第一个客户周会提前一小时叫我", alarm(10)))
+        assertTrue(proof.noCalendarMatch("如果明天有早会，七点叫我。"))
+        assertNotNull(gate("明天第一个周会或评审会提前一小时叫我"))
+        proof.record("calendar.list", range(), page(review, event("b", "Sales Standup", later)))
+        val en = "Wake me one hour before my first stand-up tomorrow."
+        assertNotNull(gate(en))
+        assertNull(gate(en, alarm(10)))
+    }
+
     @Test fun pageHoleDuplicateChangedCountAndMixedFiltersReject() {
         fun first() = proof.record("calendar.list", range(), page(event(), total = 2, next = 1))
         val second = page(event("b", start = "2027-02-28T10:30:00+08:00"), total = 2)

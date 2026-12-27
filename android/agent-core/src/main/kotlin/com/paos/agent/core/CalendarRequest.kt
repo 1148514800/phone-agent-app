@@ -11,6 +11,7 @@ internal data class CalendarRequest(
     private val hours: IntRange,
     private val eventTime: LocalTime?,
     private val kind: String?,
+    private val meetingSubtype: String?,
     private val title: String?,
     private val exactTitle: Boolean,
     val earliest: Boolean,
@@ -38,6 +39,7 @@ internal data class CalendarRequest(
         if (eventTime != null && eventTime != local.toLocalTime().withSecond(0).withNano(0)) return false
         val normalized = label.trim().lowercase()
         if (title != null && (if (exactTitle) normalized != title else title !in normalized)) return false
+        if (meetingSubtype != null && meetingSubtype !in subtypes(normalized)) return false
         // Calendar v0.1.4 has no category column. Require a positive title cue
         // for typed requests rather than accepting every overlapping event.
         return when (kind) {
@@ -51,17 +53,28 @@ internal data class CalendarRequest(
         private val id = Regex("""(?:event\s*id|calendar event(?=\s+[a-f0-9]{8}-)|日程编号|日程id)\s*[:=：]?\s*([a-z0-9][a-z0-9_-]{0,63})(?![a-z0-9_-])""")
         private val zones = Regex("""[a-z_]+(?:/[a-z0-9_+\-]+){1,2}|(?:utc|gmt)(?:[+-]\d{1,2}(?::\d{2})?)?|北京时间|纽约时间|东京时间|伦敦时间|洛杉矶时间""")
         private val dates = Regex("""\d{4}-\d\d-\d\d|\d{4}年\d{1,2}月\d{1,2}日|后天|明天|明早|明晚|今天|今早|今晚|day after tomorrow|tomorrow|today""")
-        private val meetings = Regex("""会议|开会|早会|例会|周会|晨会|评审会|讨论会|\b(?:meetings?|stand-?up|conference)\b""")
+        private const val ZH_SUBTYPES = "早会|例会|周会|晨会|评审会|讨论会"
+        private const val EN_SUBTYPES = "stand-?ups?|conferences?"
+        private const val ZH_MEETINGS = "会议|开会|$ZH_SUBTYPES"
+        private const val EN_EVENTS = "meetings?|$EN_SUBTYPES|flights?|events?"
+        private val meetings = Regex("""$ZH_MEETINGS|\b(?:meetings?|$EN_SUBTYPES)\b""")
+        private val subtype = Regex("""$ZH_SUBTYPES|\b(?:$EN_SUBTYPES)\b""")
         private val flights = Regex("""航班|飞机|\bflights?\b""")
+        private val calendar = Regex("""日程|日历|eventid|\b(?:calendar|event)s?\b""")
+        fun mentionsCalendar(text: String) = calendar.containsMatchIn(text) ||
+            meetings.containsMatchIn(text) || flights.containsMatchIn(text)
+
+        private fun subtypes(text: String) = subtype.findAll(text)
+            .map { it.value.replace("-", "").removeSuffix("s") }.distinct()
         private val first = Regex("""第一个|第一场|首个|首场|最早|\b(?:first|earliest)\b""")
         private val multiple = Regex("""各自|各场|每个|每场|分别|逐个|所有|\b(?:each|every|all(?![ -]day))\b""")
         private val condition = Regex("""如果|若|只要|\bif\b""")
         private val unsupported = Regex("""没有|无会议|不包含|除外|排除|除了|不限于|第[二三四五六七八九十\d]|最后一|地点|主持人|参会人|组织者|时区不明|\b(?:unless|without|except|excluding|second|last|organizer|attendee|location|no meetings?|not)\b""")
         private val quote = Regex("[“「《\"]([^”」》\"]{1,200})[”」》\"]")
-        private val typeWord = Regex("""会议|例会|周会|早会|晨会|航班|日程|飞机""")
+        private val typeWord = Regex("""$ZH_MEETINGS|航班|日程|飞机""")
         private val modifiers = Regex("""第一[个场]|首[个场]|最早|所有|每[场个]|各[场个]|上午|中午|下午|早上|凌晨|晚上|日程中|日历中|的|有|各|从|在|第1[个场]""")
-        private val enQualifier = Regex("""\b(?:the|my|a|an|first|earliest|every|each|any|before|for|have|is|are|tomorrow|today)\s+([\w\- ]{1,100}?)\s+(?:meetings?|flights?|events?)\b""")
-        private val enSubject = Regex("""\b(?:meeting|flight|event)s?\s+(?:about|with|called|named|titled)\s+([\w -]{1,100}?)(?=\s+(?:tomorrow|today|at|on|in|before|and)\b|[.,!?]|$)""")
+        private val enQualifier = Regex("""\b(?:the|my|a|an|first|earliest|every|each|any|before|for|have|is|are|tomorrow|today)\s+([\w\- ]{1,100}?)\s+(?:$EN_EVENTS)\b""")
+        private val enSubject = Regex("""\b(?:$EN_EVENTS)\s+(?:about|with|called|named|titled)\s+([\w -]{1,100}?)(?=\s+(?:tomorrow|today|at|on|in|before|and)\b|[.,!?]|$)""")
         private val enModifier = Regex("""\b(?:the|my|a|an|first|earliest|morning|afternoon|evening|all|every|each|any|tomorrow|today|calendar|is|are)\b""")
         private val leadWord = Regex("""提前|开始前|出发前|\bbefore\b""")
         private val clockWord = Regex("""\d[:：]\d|[零一二三四五六七八九十两\d]点|\d\s*[ap]m\b""")
@@ -142,6 +155,9 @@ internal data class CalendarRequest(
                 flights.containsMatchIn(source) -> "flight"
                 else -> null
             }
+            // Keep explicit subtypes separate from free-text qualifiers and quoted titles.
+            val requestedTypes = subtypes(source).take(2).toList()
+            if (requestedTypes.size > 1 || kind == "meeting" && flights.containsMatchIn(source)) return null
             val hours = when {
                 Regex("""上午|早上|明早|今早|\bmorning\b""").containsMatchIn(source) -> 0..11
                 Regex("""下午|\bafternoon\b""").containsMatchIn(source) -> 12..17
@@ -163,7 +179,7 @@ internal data class CalendarRequest(
                 typeWord.find(subject)?.let { clockWord.containsMatchIn(subject.take(it.range.first)) } == true
             ) return null
             val title = literal ?: if (selected.isEmpty()) qualifier(source) else null
-            return CalendarRequest(selected.singleOrNull(), day, zone, hours, eventTime, kind, title,
+            return CalendarRequest(selected.singleOrNull(), day, zone, hours, eventTime, kind, requestedTypes.singleOrNull(), title,
                 "标题为" in plain || "标题是" in plain || "titled" in plain,
                 first.containsMatchIn(source), multiple.containsMatchIn(source),
                 conditional, lead, requestedTime)
