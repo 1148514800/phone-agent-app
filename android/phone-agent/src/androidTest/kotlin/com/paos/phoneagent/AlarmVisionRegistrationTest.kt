@@ -194,9 +194,12 @@ class AlarmVisionRegistrationTest {
 
         private suspend fun observe(tool: String, args: JsonObject = JsonObject(emptyMap())): JsonObject {
             val key = if (tool == "alarm.delete") UUID.randomUUID().toString() else null
-            val reply = gateway.callTool(alarm.appId, tool, args, key,
+            // Only independent observations and fixture cleanup. Production writes retain normal deadlines.
+            val limit = InstrumentationRegistry.getArguments().getString("alarmFixtureTimeoutMs")
+                ?.toLongOrNull()?.coerceIn(5_000, 120_000) ?: com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS
+            val reply = gateway.callTool(alarm.appId, tool, args, key, timeoutMs = limit,
                 expectedAppInstanceGeneration = alarm.instanceGeneration, expectedApp = alarm).envelope
-            check(reply.isSuccess) { "Independent $tool observation failed" }
+            check(reply.isSuccess) { "Independent $tool observation failed: ${reply.error?.data?.errorType}" }
             return checkNotNull(reply.result).getValue("output").jsonObject
         }
 

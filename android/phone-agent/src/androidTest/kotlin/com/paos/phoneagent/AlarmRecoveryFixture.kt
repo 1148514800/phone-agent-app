@@ -123,21 +123,31 @@ class AlarmRecoveryFixture {
         return null
     }
 
-    /** The public UI, never a private service or fabricated action. Locked / other alarms fail closed. */
-    private fun dismissVisibleFixture(): Boolean {
+    /** Only a public button. A private title requires the separately verified, single-record test AVD. */
+    private fun dismissVisibleFixture(verifiedSoleFixture: Boolean): Boolean {
         val root = InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow ?: return false
-        if (root.packageName != "com.paos.alarm" || root.search { it.text?.toString() == label } == null) return false
+        if (root.packageName != "com.paos.alarm") return false
+        val hasLabel = root.search { it.text?.toString() == label } != null
+        if (!hasLabel && !(verifiedSoleFixture &&
+                root.search { it.text?.toString() in setOf("Ringing", "闹钟响铃") } != null)) return false
         var action = root.search { it.text?.toString() in setOf("Dismiss this alarm", "关闭本次") } ?: return false
         while (!action.isClickable) action = action.parent ?: return false
         return action.isEnabled && action.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
-    private suspend fun observeAndDismiss(): JsonObject {
+    private suspend fun observeAndDismiss(soleId: String? = null): JsonObject {
         val row = checkNotNull(findFixture())
         check(row.value("state") == "RINGING") { "Expected RINGING, got ${row.value("state")}" }
         val started = row.value("playbackStarted") == "true"
-        val tapped = withTimeout(30_000) {
-            while (!dismissVisibleFixture()) delay(350L)
+        val sole = if (soleId != null && started) {
+            val all = call("alarm.list", buildJsonObject {})
+            val entry = all.getValue("items").jsonArray.single().jsonObject
+            check(all.value("totalCount") == "1" && entry.value("alarmId") == soleId &&
+                entry.value("state") == "RINGING" && entry.value("revision") == "1" && entry.value("label") == label)
+            true
+        } else false
+        val tapped = withTimeout(if (sole) 90_000L else 30_000L) {
+            while (!dismissVisibleFixture(sole)) delay(350L)
             System.currentTimeMillis()
         }
         val observed = withTimeout(45_000) {
@@ -220,8 +230,10 @@ class AlarmRecoveryFixture {
             check(clock.triggerTime == due && clock.showIntent?.creatorPackage == "com.paos.alarm")
         }
         gateway.shutdown()
-        shell("input keyevent KEYCODE_HOME")
-        withTimeout(30_000) { while (!background()) delay(500) }
+        // On a dozing emulator a HOME key event can be consumed by the lock screen.
+        // Start the normal system launcher and still require an independent resumed-task observation.
+        shell("am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME")
+        withTimeout(60_000) { while (!background()) delay(500) }
         val old = checkNotNull(alarmPid()) { "Missing original Alarm process" }
         checkRegistered()
         withTimeout(45_000) {
@@ -246,7 +258,7 @@ class AlarmRecoveryFixture {
         }
         report(reclaimed)
         check(due - gone >= 10_000) { "Insufficient pre-delivery interval" }
-        delay((due - System.currentTimeMillis() - 15_000).coerceAtLeast(0))
+        delay((due - System.currentTimeMillis() - 35_000).coerceAtLeast(0))
         check(processGone(old)) { "Alarm restarted before delivery" }
         checkRegistered()
         val before = System.currentTimeMillis()
@@ -277,7 +289,7 @@ class AlarmRecoveryFixture {
         shell("input keyevent KEYCODE_WAKEUP")
         shell("am start --user 0 -n com.paos.alarm/.ui.MainActivity")
         connect("observe")
-        val observed = observeAndDismiss()
+        val observed = observeAndDismiss(soleId = plan.value("alarmId"))
         check(observed.value("playbackStarted") == "true") { "No confirmed playback start" }
         return JsonObject(delivered + observed)
     }
