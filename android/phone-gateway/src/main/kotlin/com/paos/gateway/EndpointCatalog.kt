@@ -1,7 +1,11 @@
 package com.paos.gateway
 
+import com.paos.protocol.AapClient
 import com.paos.protocol.AapConstants
 import com.paos.protocol.CallerContext
+import com.paos.protocol.TaskTrace
+import com.paos.protocol.TraceStage
+import com.paos.protocol.traceStage
 import com.paos.transport.binder.BinderConnectionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +26,9 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal class BoundRoute(val endpoint: DiscoveredEndpoint, val app: DiscoveredApp) {
+internal class BoundRoute(
+    val endpoint: DiscoveredEndpoint, val app: DiscoveredApp, val template: AapClient.ListTemplate? = null
+) {
     val transport = endpoint.connectedTransport()
     var users = 0
     var observer: Job? = null
@@ -101,11 +107,12 @@ internal class EndpointCatalog(
             // Share only an authenticated scan completed while this caller was waiting.
             // No TTL cache: a later request always sees a new installation snapshot.
             if (!force && lastInventory != null && lastInventory !== observed) {
+                TaskTrace.current()?.record(TraceStage.INVENTORY_HIT, 0)
                 return@withLock registry.withLock { selectCandidates(ids) }
             }
             lastInventory = null
             val result = try {
-                withTimeoutOrNull(budget) { discovery.discover() }
+                withTimeoutOrNull(budget) { traceStage(TraceStage.INVENTORY) { discovery.discover() } }
                     ?: throw IllegalStateException("Application inventory timed out")
             } catch (failure: Throwable) {
                 if (force || failure !is CancellationException) {
@@ -137,10 +144,23 @@ internal class EndpointCatalog(
         removeDeadRoutes()
         publish()
         if (ids != null && ids.isEmpty()) return emptyList()
-        return slots.values.filter { slot ->
-            // Older AAP peers need one live identity probe to detect competing claims.
-            slot.route == null && (ids == null || slot.claimedId == null || slot.claimedId in ids)
-        }.map { it to it.attempts }
+        val trace = TaskTrace.current()
+        val requested = mutableListOf<Pair<Slot, Int>>()
+        val unknown = mutableListOf<Pair<Slot, Int>>()
+        for (slot in slots.values) {
+            val id = slot.claimedId
+            if (ids != null && id != null && id !in ids) continue
+            if (slot.route == null) {
+                // Probe explicit targets first. Older peers still need an identity probe
+                // and must participate in the same conflict resolution before returning.
+                val queue = if (ids != null && id == null) unknown else requested
+                queue += slot to slot.attempts
+            } else if (id != null && routes[id] === slot.route) {
+                trace?.record(TraceStage.CONNECTION_HIT, 0)
+            }
+        }
+        requested.addAll(unknown)
+        return requested
     }
 
     private suspend fun probe(slot: Slot, expectedAttempt: Int, budget: Long) {
@@ -148,12 +168,14 @@ internal class EndpointCatalog(
         registry.withLock {
             if (slots[endpoint.endpointKey] !== slot || slot.route != null || slot.attempts != expectedAttempt) return
             slot.operation = currentCoroutineContext().job
+            TaskTrace.current()?.record(TraceStage.CONNECTION_MISS, 0)
             pending.add(slot)
             publishProgress()
         }
+        var template: AapClient.ListTemplate? = null
         var verified: DiscoveredApp? = null
         try {
-            verified = withTimeoutOrNull(2 * budget) { endpoint.verifyMetadata(caller, budget) }
+            verified = withTimeoutOrNull(2 * budget) { endpoint.verifyMetadata(caller, budget) { template = it } }
                 ?: endpoint.snapshot(AppConnectionStatus.UNAVAILABLE, "Metadata timed out")
         } catch (cancel: CancellationException) {
             throw cancel
@@ -179,7 +201,7 @@ internal class EndpointCatalog(
                         } else app
                         if (slot.info.supportedProtocolVersions.isNotEmpty()) slot.claimedId = slot.info.appId
                         if (slot.info.status == AppConnectionStatus.CONNECTED) {
-                            val route = BoundRoute(endpoint, app)
+                            val route = BoundRoute(endpoint, app, template)
                             slot.route = route
                             watchDeath(route)
                         } else {

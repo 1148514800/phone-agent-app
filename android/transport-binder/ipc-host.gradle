@@ -1,0 +1,21 @@
+// Optional host-side Android PackageManager counters. No dependency in production or normal tests.
+allprojects { p ->
+    if (p.path == ':android:transport-binder') {
+        p.tasks.withType(Test).configureEach {
+            inputs.property('idleProbe', System.getenv('PAOS_IPC_IDLE') ?: '')
+            testLogging.showStandardStreams = true
+        }
+    }
+    if (p.path == ':android:phone-gateway') {
+        p.plugins.withId('com.android.library') {
+            p.android.sourceSets.test.java.srcDir(p.file('src/ipcHostTest/kotlin'))
+            p.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.14.1')
+            p.tasks.withType(Test).configureEach {
+                if (System.getenv('PAOS_ROBOLECTRIC_HOME')) {
+                    systemProperty 'user.home', System.getenv('PAOS_ROBOLECTRIC_HOME')
+                }
+                testLogging.showStandardStreams = true
+            }
+        }
+    }
+}

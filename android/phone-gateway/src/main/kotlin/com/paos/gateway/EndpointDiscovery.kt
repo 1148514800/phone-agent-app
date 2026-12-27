@@ -52,12 +52,6 @@ class AndroidPackageEndpointDiscovery(
             }
         }.mapNotNull { it.serviceInfo }
 
-    private fun installedVersion(pkg: String): Long? = try {
-        pm.getPackageInfo(pkg, 0).lastUpdateTime
-    } catch (_: PackageManager.NameNotFoundException) {
-        null
-    }
-
     override suspend fun discover(): DiscoveryResult = withContext(Dispatchers.IO) {
         val trusted = mutableListOf<DiscoveredEndpoint>()
         val rejected = mutableListOf<RejectedEndpoint>()
@@ -86,7 +80,7 @@ class AndroidPackageEndpointDiscovery(
             }
             val transport = BinderAapTransport(
                 context = appContext, componentName = component, pinnedCertSha256 = pinnedCertSha256,
-                wakePackageStarter = wakePackageStarter
+                expectedInstallation = check, wakePackageStarter = wakePackageStarter
             )
             trusted.add(
                 DiscoveredEndpoint(
@@ -99,12 +93,12 @@ class AndroidPackageEndpointDiscovery(
                             current.installVersion == version
                     },
                     // New services of this principal cannot bypass duplicate-appId checks.
-                    // Other packages cannot supersede this pinned owner.
+                    // The transport checks the install version with UID and certificate in the
+                    // live signed PackageInfo after this lookup, just before dispatch.
                     installMatches = {
                         withContext(Dispatchers.IO) {
-                            installedVersion(pkg) == version &&
-                                components(pkg).filter { it.applicationInfo.uid == identity.uid }
-                                    .map { it.name }.toSet() == services
+                            components(pkg).filter { it.applicationInfo.uid == identity.uid }
+                                .map { it.name }.toSet() == services
                         }
                     },
                     isConnected = transport::isConnected,

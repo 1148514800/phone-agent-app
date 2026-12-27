@@ -13,6 +13,9 @@ import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapResponseEnvelope
 import com.paos.protocol.AapTransport
 import com.paos.protocol.CallerContext
+import com.paos.protocol.TaskTrace
+import com.paos.protocol.TraceResult
+import com.paos.protocol.TraceStage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +30,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -47,6 +49,7 @@ class BinderAapTransport(
     private val componentName: ComponentName,
     private val pinnedCertSha256: String? = null,
     private val ipcExecutor: BoundedIpcExecutor = BoundedIpcExecutor.shared,
+    private val expectedInstallation: IdentityVerificationResult.Verified? = null,
     private val wakePackageStarter: ((Intent) -> Boolean)? = null
 ) : AapTransport {
 
@@ -83,228 +86,132 @@ class BinderAapTransport(
         sendChecked(requestJson, caller, timeoutMs, null)
 
     private suspend fun sendChecked(
-        requestJson: String,
-        caller: CallerContext,
-        timeoutMs: Long,
-        requiredGeneration: Long?
-    ): String = withContext(Dispatchers.IO) {
-        val parsed = AapCodec.parseRequest(requestJson).getOrNull()
-        val requestId = parsed?.id ?: JsonNull
-        val deadlineNs = System.nanoTime() + (timeoutMs.coerceAtLeast(1L) * 1_000_000L)
+        requestJson: String, caller: CallerContext, timeoutMs: Long, requiredGeneration: Long?
+    ): String {
+        val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(1L) * 1_000_000L
+        return withContext(Dispatchers.IO) {
+            val trace = TaskTrace.current()
+            var generation = requiredGeneration ?: synchronized(stateLock) { currentGeneration }
+            var submitted = false
+            // A successful Binder response includes the original id. Only parse it on local failures.
+            fun failure(
+                type: AapErrorType, message: String, reason: String? = null
+            ) = AapCodec.encodeResponse(AapResponseEnvelope.error(
+                id = AapCodec.parseRequest(requestJson).getOrNull()?.id ?: JsonNull,
+                errorType = type, message = message,
+                details = buildJsonObject {
+                    put("dispatched", submitted)
+                    put("outcomeUnknown", submitted)
+                    if (reason != null) put("reason", reason)
+                    if (type == AapErrorType.EXECUTION_TIMEOUT) {
+                        put("timeoutMs", timeoutMs)
+                        put("remoteCancelled", false)
+                    }
+                }
+            ))
+            fun timeout() = failure(AapErrorType.EXECUTION_TIMEOUT, if (submitted)
+                "Binder IPC timed out. Remote execution may continue. Recover with the original idempotency key."
+                else "Binder deadline reached before dispatch.")
 
-        // Always verify target app identity before binding/calling
-        val stopped = when (val identityCheck = PackageIdentityVerifier.verifyTargetApp(
-            context = appContext,
-            targetPackageName = componentName.packageName,
-            pinnedCertSha256 = pinnedCertSha256
-        )) {
-            is IdentityVerificationResult.Rejected -> {
-                disconnect()
-                _connectionState.value = BinderConnectionState.UNAVAILABLE
-                return@withContext AapCodec.encodeResponse(
-                    AapResponseEnvelope.error(
-                        id = requestId,
-                        errorType = AapErrorType.APP_UNAVAILABLE,
-                        message = "Target app unavailable or failed identity verification: ${identityCheck.reason}",
-                        details = buildJsonObject {
-                            put("dispatched", false)
-                            put("outcomeUnknown", false)
+            try {
+                val handle = if (requiredGeneration != null) {
+                    synchronized(stateLock) {
+                        if (currentGeneration == requiredGeneration) service?.let { BoundHandle(currentGeneration, it) }
+                        else null
+                    }
+                } else {
+                    // Unpinned discovery verifies the package before Android binds it.
+                    bindVerified(deadline, trace)
+                } ?: return@withContext if (remainingMs(deadline) <= 0) timeout()
+                    else failure(AapErrorType.APP_UNAVAILABLE, "Target Binder is unavailable")
+                generation = handle.generation
+                val permissions = caller.grantedPermissions.sorted().toTypedArray()
+                val budget = remainingMs(deadline)
+                if (budget <= 0) return@withContext timeout()
+                ipcExecutor.executeWithTimeout(
+                    budget,
+                    targetPackage = componentName.packageName,
+                    beforeDispatch = {
+                        // Pinned routes already have a Binder. Recheck the installation after the
+                        // queue wait, and never rebind or replay an RPC through a retired route.
+                        if (requiredGeneration != null) verifyPackage(trace)
+                    },
+                    onSubmitted = {
+                        synchronized(stateLock) {
+                            if (currentGeneration != generation || service !== handle.binder ||
+                                !handle.binder.asBinder().isBinderAlive) throw Unavailable()
+                            submitted = true
                         }
-                    )
-                )
+                    }
+                ) {
+                    val start = if (trace != null) System.nanoTime() else 0L
+                    var response: String? = null
+                    try {
+                        response = handle.binder.execute(requestJson, permissions)
+                        response
+                    } finally {
+                        trace?.record(TraceStage.IPC, System.nanoTime() - start,
+                            when {
+                                response == null -> TraceResult.ERROR
+                                System.nanoTime() >= deadline -> TraceResult.STALE
+                                else -> TraceResult.OK
+                            },
+                            requestJson.toByteArray().size, response?.toByteArray()?.size ?: 0)
+                    }
+                } ?: failure(AapErrorType.EXECUTION_FAILED, "Binder returned no response", "nullBinderResponse")
+            } catch (_: Unavailable) {
+                invalidateGeneration(generation)
+                failure(AapErrorType.APP_UNAVAILABLE, "Binder or package identity changed before dispatch")
+            } catch (e: RemoteException) {
+                invalidateGeneration(generation)
+                failure(AapErrorType.APP_UNAVAILABLE, "Binder remote failure",
+                    if (e is DeadObjectException) "deadObjectAfterDispatch" else "remoteExceptionAfterDispatch")
+            } catch (_: SecurityException) {
+                invalidateGeneration(generation)
+                failure(AapErrorType.PERMISSION_DENIED, "Android denied Binder access")
+            } catch (_: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                timeout()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                failure(if (submitted) AapErrorType.EXECUTION_FAILED else AapErrorType.APP_UNAVAILABLE,
+                    "Binder transport error", "unexpectedTransportException")
             }
-            is IdentityVerificationResult.Verified -> identityCheck.stopped
         }
-
-        // No business RPC is repeated at the transport layer. A higher layer must
-        // recheck grants and credentials before any retry, including a read.
-        executeWithSingleRebind(requestJson, caller, requestId, deadlineNs, timeoutMs, requiredGeneration, stopped)
     }
 
-    private fun timeoutResponse(requestId: JsonElement, timeoutMs: Long, dispatched: Boolean = true): String =
-        AapCodec.encodeResponse(
-            AapResponseEnvelope.error(
-                id = requestId,
-                errorType = AapErrorType.EXECUTION_TIMEOUT,
-                message = if (dispatched) {
-                    "Binder IPC timed out after ${timeoutMs}ms. Remote execution is NOT cancelled; retry write calls only with the original idempotencyKey."
-                } else {
-                    "Binder bind timed out after ${timeoutMs}ms before dispatching request."
-                },
-                details = buildJsonObject {
-                    put("timeoutMs", timeoutMs)
-                    put("dispatched", dispatched)
-                    put("outcomeUnknown", dispatched)
-                    put("remoteCancelled", false)
-                },
-                retryable = true
-            )
-        )
+    private class Unavailable : Exception()
 
-    private suspend fun executeWithSingleRebind(
-        requestJson: String,
-        caller: CallerContext,
-        requestId: JsonElement,
-        deadlineNs: Long,
-        totalTimeoutMs: Long,
-        requiredGeneration: Long?,
-        stopped: Boolean
-    ): String {
-        val permissionsArray = caller.grantedPermissions.sorted().toTypedArray()
-
-        for (attempt in 0..1) {
-            val remainingForBind = remainingMs(deadlineNs)
-            if (remainingForBind <= 0L) return timeoutResponse(requestId, totalTimeoutMs, dispatched = false)
-
-            val handle = try {
-                if (requiredGeneration == null) ensureBound(remainingForBind, stopped)
-                else synchronized(stateLock) {
-                    if (currentGeneration == requiredGeneration) service?.let { BoundHandle(currentGeneration, it) }
-                    else null
-                }
-            } catch (_: TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                return timeoutResponse(requestId, totalTimeoutMs, dispatched = false)
-            } catch (e: SecurityException) {
-                disconnect()
-                return AapCodec.encodeResponse(
-                    AapResponseEnvelope.error(
-                        id = requestId,
-                        errorType = AapErrorType.PERMISSION_DENIED,
-                        message = "Binder bind rejected by Android security policy: ${e.message ?: "permission denied"}",
-                        details = buildJsonObject {
-                            put("dispatched", false)
-                            put("outcomeUnknown", false)
-                        }
-                    )
-                )
+    private fun verifyPackage(trace: TaskTrace?): IdentityVerificationResult.Verified {
+        val start = if (trace != null) System.nanoTime() else 0L
+        var result = TraceResult.ERROR
+        try {
+            val current = PackageIdentityVerifier.verifyTargetApp(appContext, componentName.packageName, pinnedCertSha256)
+            val expected = expectedInstallation
+            if (current !is IdentityVerificationResult.Verified ||
+                expected != null && (current.identity != expected.identity || expected.installVersion == null ||
+                    current.installVersion != expected.installVersion)) {
+                result = TraceResult.REJECTED
+                throw Unavailable()
             }
-
-            if (handle == null) {
-                return AapCodec.encodeResponse(
-                    AapResponseEnvelope.error(
-                        id = requestId,
-                        errorType = AapErrorType.APP_UNAVAILABLE,
-                        message = "Unable to bind to ${componentName.flattenToShortString()}",
-                        details = buildJsonObject {
-                            put("dispatched", false)
-                            put("outcomeUnknown", false)
-                        }
-                    )
-                )
-            }
-
-            // Pre-dispatch liveness check: if cached binder already died BEFORE sending, rebind once safely!
-            if (!handle.binder.asBinder().isBinderAlive) {
-                invalidateGeneration(handle.generation)
-                if (requiredGeneration == null && attempt == 0) continue
-                return AapCodec.encodeResponse(
-                    AapResponseEnvelope.error(
-                        id = requestId,
-                        errorType = AapErrorType.APP_UNAVAILABLE,
-                        message = "Target binder was not alive prior to dispatch",
-                        details = buildJsonObject {
-                            put("dispatched", false)
-                            put("outcomeUnknown", false)
-                        }
-                    )
-                )
-            }
-
-            val remainingForIpc = remainingMs(deadlineNs)
-            if (remainingForIpc <= 0L) return timeoutResponse(requestId, totalTimeoutMs, dispatched = false)
-
-            var submitted = false
-            try {
-                val rawResponse = ipcExecutor.executeWithTimeout(remainingForIpc, onSubmitted = { submitted = true }) {
-                    handle.binder.execute(requestJson, permissionsArray)
-                }
-                return rawResponse ?: AapCodec.encodeResponse(
-                    AapResponseEnvelope.error(
-                        id = requestId,
-                        errorType = AapErrorType.EXECUTION_FAILED,
-                        message = "Remote Binder service returned null response",
-                        details = buildJsonObject {
-                            put("dispatched", true)
-                            put("outcomeUnknown", true)
-                            put("reason", "nullBinderResponse")
-                        }
-                    )
-                )
-            } catch (_: DeadObjectException) {
-                // Target process died DURING Binder IPC!
-                invalidateGeneration(handle.generation)
-                return AapCodec.encodeResponse(
-                    AapResponseEnvelope.error(
-                        id = requestId,
-                        errorType = AapErrorType.APP_UNAVAILABLE,
-                        message = "Target service process terminated after Binder dispatch (DeadObjectException); remote outcome is unknown.",
-                        details = buildJsonObject {
-                            put("dispatched", true)
-                            put("outcomeUnknown", true)
-                            put("reason", "deadObjectAfterDispatch")
-                        }
-                    )
-                )
-            } catch (e: SecurityException) {
-                invalidateGeneration(handle.generation)
-                return AapCodec.encodeResponse(
-                    AapResponseEnvelope.error(
-                        id = requestId,
-                        errorType = AapErrorType.PERMISSION_DENIED,
-                        message = "Binder security check rejected call: ${e.message ?: "permission denied"}",
-                        details = buildJsonObject {
-                            put("dispatched", true)
-                            put("outcomeUnknown", false)
-                        }
-                    )
-                )
-            } catch (e: RemoteException) {
-                invalidateGeneration(handle.generation)
-                return AapCodec.encodeResponse(
-                    AapResponseEnvelope.error(
-                        id = requestId,
-                        errorType = AapErrorType.APP_UNAVAILABLE,
-                        message = "Binder remote failure after dispatch: ${e.message ?: "remote exception"}",
-                        details = buildJsonObject {
-                            put("dispatched", true)
-                            put("outcomeUnknown", true)
-                            put("reason", "remoteExceptionAfterDispatch")
-                        }
-                    )
-                )
-            } catch (_: TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                return timeoutResponse(requestId, totalTimeoutMs, dispatched = submitted)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                return AapCodec.encodeResponse(
-                    AapResponseEnvelope.error(
-                        id = requestId,
-                        errorType = AapErrorType.EXECUTION_FAILED,
-                        message = "Unexpected Binder transport error (${totalTimeoutMs}ms budget): ${e.message ?: "unknown"}",
-                        details = buildJsonObject {
-                            put("dispatched", true)
-                            put("outcomeUnknown", true)
-                            put("reason", "unexpectedTransportException")
-                        }
-                    )
-                )
-            }
+            result = TraceResult.OK
+            return current
+        } finally {
+            trace?.record(TraceStage.PACKAGE_VERIFY, System.nanoTime() - start, result)
         }
+    }
 
-        return AapCodec.encodeResponse(
-            AapResponseEnvelope.error(
-                id = requestId,
-                errorType = AapErrorType.APP_UNAVAILABLE,
-                message = "Target app unavailable",
-                details = buildJsonObject {
-                    put("dispatched", false)
-                    put("outcomeUnknown", false)
-                }
-            )
-        )
+    private suspend fun bindVerified(deadline: Long, trace: TaskTrace?): BoundHandle? {
+        repeat(2) {
+            val stopped = verifyPackage(trace).stopped
+            val budget = remainingMs(deadline)
+            if (budget <= 0) return null
+            val handle = ensureBound(budget, stopped) ?: return null
+            if (handle.binder.asBinder().isBinderAlive) return handle
+            invalidateGeneration(handle.generation) // Safe pre-dispatch recovery only.
+        }
+        return null
     }
 
     private suspend fun ensureBound(timeoutMs: Long, targetStopped: Boolean): BoundHandle? {
@@ -373,6 +280,27 @@ class BinderAapTransport(
     }
 
     private suspend fun attemptSingleBind(bindBudgetMs: Long, rethrowTimeout: Boolean): BoundHandle? {
+        val trace = TaskTrace.current()
+        val start = if (trace != null) System.nanoTime() else 0L
+        var result = TraceResult.ERROR
+        try {
+            val handle = bindOnce(bindBudgetMs)
+            result = if (handle == null) TraceResult.UNAVAILABLE else TraceResult.OK
+            return handle
+        } catch (e: TimeoutCancellationException) {
+            result = TraceResult.TIMEOUT
+            currentCoroutineContext().ensureActive()
+            if (rethrowTimeout) throw e
+            return null
+        } catch (cancel: CancellationException) {
+            result = TraceResult.CANCELLED
+            throw cancel
+        } finally {
+            trace?.record(TraceStage.BIND, System.nanoTime() - start, result)
+        }
+    }
+
+    private suspend fun bindOnce(bindBudgetMs: Long): BoundHandle? {
         val myGen: Long
         val deferred = CompletableDeferred<IAapService?>()
         val staleConnToUnbind: ServiceConnection?
@@ -457,10 +385,6 @@ class BinderAapTransport(
 
         val iface = try {
             withTimeout(bindBudgetMs.coerceAtLeast(1L)) { deferred.await() }
-        } catch (e: TimeoutCancellationException) {
-            invalidateGeneration(myGen)
-            if (rethrowTimeout) throw e
-            null
         } catch (e: CancellationException) {
             invalidateGeneration(myGen)
             throw e
@@ -479,33 +403,21 @@ class BinderAapTransport(
      * Thread-safe disconnect; advances generation so any late ServiceConnection callback
      * from an in-flight bind self-unbinds and cannot corrupt future connections.
      */
-    fun disconnect() {
-        val connToUnbind: ServiceConnection?
-        synchronized(stateLock) {
-            currentGeneration += 1
-            connToUnbind = activeConnection
-            activeConnection = null
-            service = null
-            pendingConnect?.complete(null)
-            pendingConnect = null
-            _connectionState.value = BinderConnectionState.DISCONNECTED
-        }
-        if (connToUnbind != null) {
-            runCatching { appContext.unbindService(connToUnbind) }
-        }
-    }
+    fun disconnect() = retire(null, BinderConnectionState.DISCONNECTED)
 
-    private fun invalidateGeneration(gen: Long) {
+    private fun invalidateGeneration(gen: Long) = retire(gen, BinderConnectionState.UNAVAILABLE)
+
+    private fun retire(gen: Long?, state: BinderConnectionState) {
         val connToUnbind: ServiceConnection?
         synchronized(stateLock) {
-            if (gen != currentGeneration) return
+            if (gen != null && gen != currentGeneration) return
             currentGeneration += 1
             connToUnbind = activeConnection
             activeConnection = null
             service = null
             pendingConnect?.complete(null)
             pendingConnect = null
-            _connectionState.value = BinderConnectionState.UNAVAILABLE
+            _connectionState.value = state
         }
         if (connToUnbind != null) {
             runCatching { appContext.unbindService(connToUnbind) }
