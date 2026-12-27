@@ -1,8 +1,12 @@
 package com.paos.phoneagent
 
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.paos.agent.core.PersistedRemoteOpRecord
 import com.paos.agent.core.ToolExecutionRecord
+import com.paos.gateway.SharedPrefsRemoteOperationLedger
 import com.paos.agent.core.autonomous.AutonomousOperationRecord
 import com.paos.agent.core.autonomous.AutonomousOperationState
 import com.paos.agent.core.autonomous.LedgerReadResult
@@ -32,6 +36,35 @@ class SessionHistoryRegressionTest {
     })
 
     @After fun close() = db.close()
+
+    @Test fun remoteLedgerRemovesOnlyRejectedOperationAndPreservesCorruptStorage() {
+        val fixtureName = "receipt-fixture-${java.util.UUID.randomUUID()}"
+        try {
+            val fixture = app.getSharedPreferences(fixtureName, Context.MODE_PRIVATE)
+            val isolated = object : ContextWrapper(app) {
+                override fun getApplicationContext(): Context = this
+                override fun getSharedPreferences(name: String, mode: Int) = fixture
+            }
+            val remote = SharedPrefsRemoteOperationLedger(isolated)
+            val first = PersistedRemoteOpRecord(
+                "peer", "device", "cert", "scope", "books.create", "key", "args", "tool", true, "APPROVED_IN_FLIGHT"
+            )
+            val other = first.copy(targetGrantScopeKey = "other")
+            assertTrue(remote.save(first))
+            assertTrue(remote.save(other))
+            remote.remove("peer", "scope", "books.create", "key")
+            assertNull(remote.find("peer", "scope", "books.create", "key"))
+            assertEquals(other, remote.find("peer", "other", "books.create", "key"))
+            val key = fixture.all.keys.single()
+            assertTrue(fixture.edit().putString(key, "{").commit())
+            assertTrue(runCatching { remote.find("peer", "other", "books.create", "key") }.isFailure)
+            assertFalse(remote.save(first))
+            remote.revokeForDevice("device")
+            assertEquals("{", fixture.getString(key, null))
+        } finally {
+            app.deleteSharedPreferences(fixtureName)
+        }
+    }
 
     @Test fun pendingOperationSurvivesReopeningTheLedgerAndConflictingPreparation() = runBlocking {
         val op = AutonomousOperationRecord(

@@ -241,6 +241,49 @@ class WriteReceiptRecoveryTest {
         assertTrue(db.isEmpty())
     }
 
+    private val peerRequest = request.copy(
+        autonomousContext = null, clientOperationId = "original-device-op",
+        caller = TrustedCallerPrincipal.remoteDevice("paired", "Fixture", "ab".repeat(32))
+    )
+
+    @Test fun remoteConfirmationFailureKeepsJournalUntilOriginalKeyConfirmed() = runBlocking {
+        val rows = InMemoryRemoteOperationLedger()
+        var confirmationAvailable = false
+        val flaky = object : RemoteOperationLedger by rows {
+            override fun save(record: PersistedRemoteOpRecord) =
+                (confirmationAvailable || record.state != "CONFIRMED_SUCCESS") && rows.save(record)
+        }
+        val server = SecureToolExecutor(transport, gate, journal, remoteOperationLedger = flaky)
+        val first = server.execute(peerRequest)
+        assertEquals("OPERATION_EVIDENCE_PERSIST_FAILED", first.blockedStatus)
+        assertNotNull(journal.load())
+        confirmationAvailable = true
+        assertEquals(ToolExecutionStatus.REPLAYED, server.execute(peerRequest).toolResult.status)
+        assertNull(journal.load())
+        assertEquals(1, db.size)
+        assertEquals(1, calls.map { it.idempotencyKey }.distinct().size)
+    }
+
+    @Test fun lateReplyCannotRecreateRevokedRemoteRecord() = runBlocking {
+        val rows = InMemoryRemoteOperationLedger()
+        val server = SecureToolExecutor(transport, gate, journal, remoteOperationLedger = rows)
+        response = { server.cancelPendingRequestsForDevice(peerRequest.caller.deviceId); it }
+        val op = checkNotNull(server.execute(peerRequest).pendingWriteRetry)
+        assertNull(rows.find(op.callerNamespace, trust.grantScopeKey, op.aapToolName, op.idempotencyKey))
+        assertEquals("MANUAL_VERIFICATION_REQUIRED", server.retryUnresolvedWrite(op).errorType)
+        assertTrue(server.hasUnresolvedWrite())
+        assertEquals(1, calls.size)
+    }
+
+    @Test fun dismissingUnknownRemoteWriteDoesNotAuthorizeAutomaticReplay() = runBlocking {
+        response = { AgentToolCallResult(ToolExecutionStatus.OUTCOME_UNKNOWN) }
+        val op = checkNotNull(secure.execute(peerRequest).pendingWriteRetry)
+        assertTrue(secure.dismissUnresolvedWrite(op.operationId))
+        val result = secure.execute(peerRequest)
+        assertEquals("MANUAL_VERIFICATION_REQUIRED", result.blockedStatus)
+        assertEquals(1, calls.size)
+    }
+
     @Test fun authenticatedRemoteReceiptWithheldByEgressIsACommitWithoutOutput() = runBlocking {
         live = definition.copy(trustRef = trust.copy(deviceId = "peer", transportKind = "https-mtls"))
         response = { it.copy(output = null, remoteEgressDenied = true) }

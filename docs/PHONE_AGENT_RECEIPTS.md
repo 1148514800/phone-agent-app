@@ -25,6 +25,8 @@
 4. 重新验证原来源及视觉版本，在探测和来源复核之后再次检查目标授权。凡授权撤销、定义漂移、来源改变或状态不可读，均不重发。重试只能使用原键。即使重试本身被拒绝，原写入事实仍可能未知。
 5. 进程重启只留下待核对摘要时，不重建审批或自动重试。需先到目标 APP 核对实际对象。摘要不含原始参数值、回执正文或可恢复的授权凭证。保留原账本和用户数据，不自动补偿。跨 APP 没有原子事务保证。
 
+远端写入确认也必须先落账再清理摘要。设备取消配对后到达的迟到回执不能重建其原授权记录。仅有远端 APPROVED_IN_FLIGHT 记录、缺少原进程的待核对操作时，禁止凭该记录自动重发。Android 端跨设备账本只删除明确拒绝的对应操作，读取失败时拒绝写入并保留原始记录。
+
 本版保留原配对授权指纹，远端操作账本改用包含权限集合的完整定义摘要。旧远端操作的历史摘要可能无法匹配，重放会返回 `TOOL_DEFINITION_CHANGED`，需要手动核对。无需变更配对、重装业务 APP 或清除记录。
 
 ## 验证的职责
@@ -35,4 +37,4 @@
 
 ## 测试边界
 
-`WriteReceiptRecoveryTest` 使用合成 APP 和内存数据库替身，覆盖先提交后断连、回执异常、超时、取消、双击、撤权、原键恢复与重启拦截。`ReceiptBindingTest` 检查镜像去重、对象和时间一致性、版本验证、冲突回执与未知 APP。`SessionHistoryRegressionTest.pendingOperationSurvivesReopeningTheLedgerAndConflictingPreparation` 使用 Android 内存 Room，重建账本访问器并检查原记录。该测试没有重启操作系统进程。实际执行结果与设备覆盖范围见 [版本报告](PHONE_AGENT_0_6_0_REPORT.md)。
+`WriteReceiptRecoveryTest` 使用合成 APP 和内存数据库替身，覆盖先提交后断连、回执异常、超时、取消、双击、撤权、原键恢复与重启拦截。`ReceiptBindingTest` 检查镜像去重、对象和时间一致性、版本验证、冲突回执与未知 APP。`SessionHistoryRegressionTest.pendingOperationSurvivesReopeningTheLedgerAndConflictingPreparation` 使用 Android 内存 Room，重建账本访问器并检查原记录。该测试没有重启操作系统进程。同类中的 remoteLedgerRemovesOnlyRejectedOperationAndPreservesCorruptStorage 使用隔离的 SharedPreferences 文件，核对拒绝操作移除和损坏记录保留。实际执行结果与设备覆盖范围见 [版本报告](PHONE_AGENT_0_6_0_REPORT.md)。

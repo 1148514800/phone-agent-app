@@ -306,7 +306,7 @@ class SecureToolExecutor(
      * Never cancels local agent/debug calls or other devices' calls!
      */
     fun cancelPendingRequestsForDevice(peerDeviceId: String, reasonCode: String = "DEVICE_NOT_PAIRED") {
-        remoteOperationLedger.revokeForDevice(peerDeviceId)
+        synchronized(remoteOperationLedger) { remoteOperationLedger.revokeForDevice(peerDeviceId) }
         pendingRemoteApprovals.values.forEach { handle ->
             if (handle.peerDeviceId == peerDeviceId && !handle.dispatched.get()) {
                 handle.cancelReasonCode = reasonCode
@@ -620,7 +620,7 @@ class SecureToolExecutor(
                         safeErrorMessage = "The app replied but confirmation could not be saved. The pending write is retained."
                     )
                 }
-                clearUnresolvedIfOwnedBy(retry.operationId)
+                finalizeReceipt(retry, liveTool)?.let { return@withLock it.toolResult }
             } else if (result.isOutcomeUncertain) {
                 retainUnknown(retry)
             }
@@ -650,6 +650,7 @@ class SecureToolExecutor(
     }
 
     private suspend fun canReplay(retry: PendingWriteRetry): Boolean {
+        if (retry.approvedCaller?.sourceKind == CallSourceKind.REMOTE_DEVICE && remoteRecord(retry) == null) return false
         val presence = boundedProbe {
             toolExecutor.checkIdempotencyRecordPresence(retry.trustRef, retry.aapToolName, retry.idempotencyKey)
         }
@@ -917,13 +918,19 @@ class SecureToolExecutor(
 
         // Check persistent RemoteOperationLedger for previously approved/confirmed remote operation replay!
         if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && !request.clientOperationId.isNullOrBlank()) {
-            val ledgerRecord = remoteOperationLedger.find(
-                callerNamespace = request.caller.callerNamespace,
-                targetGrantScopeKey = liveToolBeforeApproval.trustRef.grantScopeKey,
-                aapToolName = liveToolBeforeApproval.aapToolName,
-                idempotencyKey = serverIdempotencyKey
-            )
+            val ledgerRecord = try {
+                remoteOperationLedger.find(request.caller.callerNamespace, liveToolBeforeApproval.trustRef.grantScopeKey,
+                    liveToolBeforeApproval.aapToolName, serverIdempotencyKey)
+            } catch (_: Exception) {
+                return blockedOutcome("OPERATION_LEDGER_UNAVAILABLE", ToolExecutionStatus.FAILED, "OPERATION_LEDGER_UNAVAILABLE",
+                    "Could not check the original remote operation. No request was sent.")
+            }
             if (ledgerRecord != null) {
+                if (ledgerRecord.state != "CONFIRMED_SUCCESS") return blockedOutcome(
+                    "MANUAL_VERIFICATION_REQUIRED", ToolExecutionStatus.OUTCOME_UNKNOWN, "MANUAL_VERIFICATION_REQUIRED",
+                    "No confirmed receipt for this remote operation. Check the target app.",
+                    idempotencyKey = serverIdempotencyKey, outcomeUncertain = true
+                )
                 return handleRemoteLedgerReplayLocked(
                     request = request,
                     liveTool = liveToolBeforeApproval,
@@ -1341,15 +1348,7 @@ class SecureToolExecutor(
             existingOp.approvedToolHash
         )
         if (result.isSuccess) {
-            clearUnresolvedIfOwnedBy(existingOp.operationId)
-            recordRemoteOpInLedger(
-                caller = request.caller,
-                liveTool = liveTool,
-                idempotencyKey = existingOp.idempotencyKey,
-                canonicalArgsHash = existingOp.canonicalArgsHash,
-                state = "CONFIRMED_SUCCESS",
-                appInstanceGeneration = liveInstanceGen ?: existingOp.appInstanceGeneration
-            )
+            finalizeReceipt(existingOp, liveTool)?.let { return it }
             return SecureToolExecutionOutcome(
                 toolResult = sanitizeToolResult(result),
                 effectiveTool = liveTool,
@@ -1510,12 +1509,11 @@ class SecureToolExecutor(
         // Persist privacy-safe APPROVED_IN_FLIGHT remote ledger entry BEFORE dispatch (default-deny if save fails!)
         // On a ledger replay, preserve the existing CONFIRMED_SUCCESS entry rather than downgrading it to APPROVED_IN_FLIGHT.
         if (!isLedgerReplay && request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
-            val savedLedger = recordRemoteOpInLedger(
+            val savedLedger = prepareRemoteOperation(
                 caller = request.caller,
                 liveTool = liveTool,
                 idempotencyKey = serverIdempotencyKey,
                 canonicalArgsHash = canonicalArgsHash,
-                state = "APPROVED_IN_FLIGHT",
                 appInstanceGeneration = liveInstanceGen
             )
             if (!savedLedger) {
@@ -1581,17 +1579,7 @@ class SecureToolExecutor(
                     }
                     autoCtx.onAfterLedgerConfirmedBeforeJournalClear?.invoke(confirmedRecord)
                 }
-                clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
-                if (request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
-                    recordRemoteOpInLedger(
-                        caller = request.caller,
-                        liveTool = liveTool,
-                        idempotencyKey = serverIdempotencyKey,
-                        canonicalArgsHash = canonicalArgsHash,
-                        state = "CONFIRMED_SUCCESS",
-                        appInstanceGeneration = liveInstanceGen
-                    )
-                }
+                finalizeReceipt(preRecordedWrite, liveTool)?.let { return it }
                 SecureToolExecutionOutcome(
                     toolResult = sanitizeToolResult(execResult),
                     effectiveTool = liveTool,
@@ -1678,13 +1666,43 @@ class SecureToolExecutor(
         )
     }
 
-    private fun recordRemoteOpInLedger(
+    private fun remoteRecord(op: PendingWriteRetry): PersistedRemoteOpRecord? = runCatching {
+        remoteOperationLedger.find(op.callerNamespace, op.trustRef.grantScopeKey, op.aapToolName, op.idempotencyKey)
+            ?.takeIf {
+                it.idempotencyRequired && it.idempotencyKey == op.idempotencyKey && it.callerNamespace == op.callerNamespace &&
+                    it.peerCertSha256 == op.approvedCaller?.certSha256?.lowercase() && it.peerDeviceId == op.approvedCaller?.deviceId &&
+                    it.targetGrantScopeKey == op.trustRef.grantScopeKey && it.aapToolName == op.aapToolName &&
+                    it.toolDefinitionHash == op.approvedToolHash && it.canonicalArgsHash == op.canonicalArgsHash &&
+                    it.appInstanceGeneration == op.appInstanceGeneration &&
+                    (it.state == "APPROVED_IN_FLIGHT" || it.state == "CONFIRMED_SUCCESS")
+            }
+    }.getOrNull()
+
+    /** A late reply must never recreate a revoked peer's record or clear a failed confirmation. */
+    private fun finalizeReceipt(op: PendingWriteRetry, tool: AgentCallableTool): SecureToolExecutionOutcome? {
+        if (op.approvedCaller?.sourceKind == CallSourceKind.REMOTE_DEVICE && op.idempotencyRequired) {
+            val confirmed = synchronized(remoteOperationLedger) {
+                val row = remoteRecord(op) ?: return@synchronized false
+                row.state == "CONFIRMED_SUCCESS" || runCatching {
+                    remoteOperationLedger.save(row.copy(state = "CONFIRMED_SUCCESS", timestampIso = Instant.now().toString()))
+                }.getOrDefault(false)
+            }
+            if (!confirmed) return blockedOutcome(
+                "OPERATION_EVIDENCE_PERSIST_FAILED", ToolExecutionStatus.OUTCOME_UNKNOWN, "OPERATION_EVIDENCE_PERSIST_FAILED",
+                "Remote write replied but confirmation is unavailable. Check the app before retrying.",
+                tool, op.idempotencyKey, pendingWriteRetry = retainUnknown(op), outcomeUncertain = true
+            )
+        }
+        clearUnresolvedIfOwnedBy(op.operationId)
+        return null
+    }
+
+    private fun prepareRemoteOperation(
         caller: TrustedCallerPrincipal,
         liveTool: AgentCallableTool,
         idempotencyKey: String,
         canonicalArgsHash: String,
-        state: String,
-        appInstanceGeneration: String? = null
+        appInstanceGeneration: String?
     ): Boolean {
         val rec = PersistedRemoteOpRecord(
             callerNamespace = caller.callerNamespace,
@@ -1696,10 +1714,10 @@ class SecureToolExecutor(
             canonicalArgsHash = canonicalArgsHash,
             toolDefinitionHash = liveTool.toolDefinitionHash(),
             idempotencyRequired = liveTool.idempotencyRequired,
-            state = state,
+            state = "APPROVED_IN_FLIGHT",
             appInstanceGeneration = appInstanceGeneration
         )
-        return remoteOperationLedger.save(rec)
+        return runCatching { remoteOperationLedger.save(rec) }.getOrDefault(false)
     }
 
     /** Reopen only a missing local route, not the peer network or unrelated apps.
