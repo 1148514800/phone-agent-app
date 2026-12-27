@@ -87,12 +87,12 @@ class AlarmBinderE2eTest {
         it.appId == "paos.$name" && it.status == AppConnectionStatus.CONNECTED
     } ?: error("Missing $name. Discovered " + gateway.apps.value.map { Triple(it.appId, it.status, it.statusDetail) })
 
+    // The optional emulator override only affects metadata preparation.
+    private fun coldStartMs() = InstrumentationRegistry.getArguments().getString("alarmColdStartMs")
+        ?.toLongOrNull()?.coerceIn(5_000, 120_000) ?: com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS
+
     private suspend fun discover() {
-        // Only the optional, software-emulated cold start gets a longer bind budget.
-        // Calls, approvals and the production gateway use their normal deadlines.
-        val args = InstrumentationRegistry.getArguments()
-        val coldStart = args.getString("alarmColdStartMs")?.toLongOrNull()?.coerceIn(5_000, 120_000)
-        if (coldStart != null) gateway.rescanApps(timeoutMs = coldStart) else gateway.rescanApps()
+        gateway.rescanApps(timeoutMs = coldStartMs())
     }
 
     private fun grant(name: String, vararg permissions: String) {
@@ -162,6 +162,11 @@ class AlarmBinderE2eTest {
             assertEquals(app.instanceGeneration, generation)
             val stale = gateway.callTool(app.appId, "alarm.create", args, tag, expectedAppInstanceGeneration = "stale")
             assertEquals("APP_INSTANCE_CHANGED", stale.envelope.error?.data?.errorType)
+            // A rejected generation retires the whole route. The next independent
+            // approval must see a new handshake, never the previous callable tools.
+            assertTrue(adapter.listAuthorizedTools().none { it.trustRef.appId == app.appId })
+            val recheck = gateway.ensureApps(setOf(app.appId), timeoutMs = coldStartMs())
+            assertEquals(app, recheck.single { it.appId == app.appId && it.status == AppConnectionStatus.CONNECTED })
 
             decide = { it.reject() }
             assertEquals("USER_REJECTED", approved("alarm.create", args).blockedStatus)
