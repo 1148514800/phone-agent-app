@@ -24,7 +24,7 @@ class GatewayAgentToolExecutor(
 ) : AgentToolExecutor {
 
     override suspend fun listAuthorizedTools(): List<AgentCallableTool> {
-        val connectedApps = gateway.apps.value.filter { it.status == AppConnectionStatus.CONNECTED }
+        val connectedApps = gateway.currentApps().filter { it.status == AppConnectionStatus.CONNECTED }
         val result = mutableListOf<AgentCallableTool>()
         for (app in connectedApps) {
             val granted = gateway.effectiveGrantsFor(app.identity)
@@ -42,7 +42,8 @@ class GatewayAgentToolExecutor(
                             requiredPermissions = tool.requiredPermissions,
                             sideEffect = tool.sideEffect,
                             idempotencyRequired = tool.idempotency.required,
-                            outputDataClassification = tool.outputDataClassification
+                            outputDataClassification = tool.outputDataClassification,
+                            appInstanceGeneration = app.instanceGeneration
                         )
                     )
                 }
@@ -53,7 +54,7 @@ class GatewayAgentToolExecutor(
 
     override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
         // 1. Re-verify app is CONNECTED and matches exact trusted identity (default-deny on drift/conflict)
-        val liveApp = gateway.apps.value.firstOrNull {
+        val liveApp = gateway.currentApps().firstOrNull {
             it.status == AppConnectionStatus.CONNECTED &&
                 it.appId == request.trustRef.appId &&
                 it.identity.grantScopeKey == request.trustRef.grantScopeKey
@@ -92,7 +93,8 @@ class GatewayAgentToolExecutor(
             arguments = request.arguments,
             idempotencyKey = request.idempotencyKey,
             timeoutMs = request.timeoutMs,
-            expectedAppInstanceGeneration = request.expectedAppInstanceGeneration
+            expectedAppInstanceGeneration = request.expectedAppInstanceGeneration,
+            expectedApp = liveApp
         )
 
         val env = callRes.envelope
@@ -165,13 +167,13 @@ class GatewayAgentToolExecutor(
     }
 
     override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String? {
-        val liveApp = gateway.apps.value.firstOrNull {
+        val liveApp = gateway.currentApps().firstOrNull {
             it.status == AppConnectionStatus.CONNECTED &&
                 it.appId == trustRef.appId &&
                 it.identity.grantScopeKey == trustRef.grantScopeKey
         } ?: return null
         // Phase 3.8.1 P1-01: STRICT live query only — NEVER fall back to cached liveApp.instanceGeneration!
-        return gateway.queryLiveAppInstanceGeneration(liveApp.appId)
+        return gateway.queryLiveAppInstanceGeneration(liveApp.appId, expectedApp = liveApp)
     }
 
     private fun DiscoveredApp.toTrustRef(): AgentAppTrustRef = AgentAppTrustRef(

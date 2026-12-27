@@ -1,5 +1,7 @@
 package com.paos.agent.core.autonomous
 
+import com.paos.agent.core.AlarmEvidence
+import com.paos.agent.core.CalendarRequest
 import com.paos.agent.core.ToolExecutionRecord
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -35,7 +37,7 @@ enum class BusinessOutcome(val verified: Boolean, private val zh: String, privat
 internal object BusinessOutcomes {
     private val writes = setOf("alarm.create", "alarm.update", "alarm.set_enabled", "alarm.delete")
     fun required(app: String, name: String) = app == "paos.alarm" && name in writes
-    private val alarm = Regex("""闹钟|闹铃|叫我起床|(?:点|分|半|早|后|[0-9])\s*叫我|叫醒我|\balarm(?:s)?\b|\bwake me(?: up)?\b""", RegexOption.IGNORE_CASE)
+    private val alarm = Regex("""闹钟|闹铃|叫我起床|(?:点|分|半|早|后|小时|分钟|[0-9])\s*叫我|叫醒我|\balarm(?:s)?\b|\bwake me(?: up)?\b""", RegexOption.IGNORE_CASE)
     private val set = Regex("""设置|设个|设一个|定个|叫我|叫醒我|\b(?:set|wake me)\b""")
     private val toggle = Regex("""关闭|停用|禁用|启用|开启|打开|\b(?:enable|disable|turn (?:on|off))\b""")
     private val qualified = Regex("""如果|若|建议|是否|要不要|不用|不要|\b(?:if|unless|should|recommend|advice|don't)\b""")
@@ -44,12 +46,12 @@ internal object BusinessOutcomes {
         (!qualified.containsMatchIn(text) || conditionalAlarm(text))
     fun isExplicitToggle(text: String) = isAlarmRequest(text) && toggle.containsMatchIn(text) && !qualified.containsMatchIn(text)
 
-    private val ifEvent = Regex("""(?:如果|若).{0,28}(?<!没)(?<!不)有.{0,8}(?:会议|日程)|\bif\b.{0,36}\b(?:meeting|event)s?\b""")
+    private val ifEvent = Regex("""(?:如果|若).{0,28}(?<!没)(?<!不)有.{0,128}(?:会议|例会|日程|航班)|\bif\b.{0,36}\b(?:meeting|event)s?\b""")
     private val additionalOrNegative = Regex("""待办|笔记|没有|无日程|不要|不创建|建议|\b(?:no|not|don't|nothing|todo|note|advice|instead)\b""")
     fun conditionalAlarm(goal: String): Boolean {
         if (!isAlarmRequest(goal)) return false
         val text = goal.lowercase()
-        return ("明天" in text || "tomorrow" in text) && ifEvent.containsMatchIn(text) &&
+        return ifEvent.containsMatchIn(text) &&
             set.containsMatchIn(text) && !additionalOrNegative.containsMatchIn(text)
     }
 
@@ -63,15 +65,25 @@ internal object BusinessOutcomes {
                     it.cloudEgressBlocked || it.status != "SUCCESS"
             }) return null
         val query = evidence.lastOrNull { it.appId == "paos.calendar" && it.aapToolName == "calendar.list" } ?: return null
-        if (!query.cloudEgressApproved || query.localVerifiedFields["emptyCalendar"] != "true") return null
+        val empty = query.localVerifiedFields["emptyCalendar"] == "true"
+        if (!query.cloudEgressApproved || !empty && query.localVerifiedFields["calendarNoMatch"] != "true") return null
         val start = runCatching { OffsetDateTime.parse(query.localVerifiedFields["rangeStart"]).toInstant() }.getOrNull() ?: return null
         val end = runCatching { OffsetDateTime.parse(query.localVerifiedFields["rangeEnd"]).toInstant() }.getOrNull() ?: return null
+        val request = CalendarRequest.parse(goal, clock) ?: return null
+        if (!request.conditional || request.eventId != null || !request.covers(start, end)) return null
         val tomorrow = LocalDate.now(clock).plusDays(1)
-        if (start > tomorrow.atStartOfDay(clock.zone).toInstant() ||
-            end < tomorrow.plusDays(1).atStartOfDay(clock.zone).toInstant()) return null
+        val wholeDay = request.zone == clock.zone && request.day == tomorrow &&
+            start == tomorrow.atStartOfDay(clock.zone).toInstant() &&
+            end == tomorrow.plusDays(1).atStartOfDay(clock.zone).toInstant()
+        val zh = goal.any { it in '一'..'龥' }
         return GoalVerificationReport(
             status = GoalVerificationStatus.COMPLETED,
-            summary = if ("明天" in goal) "明天没有日程，未创建闹钟。" else "No events tomorrow. No alarm was created.",
+            summary = when {
+                empty && wholeDay && zh -> "明天没有日程，未创建闹钟。"
+                empty && wholeDay -> "No events tomorrow. No alarm was created."
+                zh -> "指定范围内没有匹配的日程，未创建闹钟。"
+                else -> "No matching event in the requested range. No alarm was created."
+            },
             verifiedEvidenceCount = evidence.size
         )
     }
@@ -160,6 +172,30 @@ internal object BusinessOutcomes {
     }
 
     /** Keep unrelated, already committed work visible when another app rejects the request. */
+    // Count source associations only in this execution. The ledger independently
+    // decides whether saved objects have trustworthy registration receipts.
+    fun missingAssociations(goal: String, sources: AlarmEvidence): String? {
+        val progress = sources.calendarProgress(goal)?.takeUnless { it.complete } ?: return null
+        val zh = goal.any { it in '一'..'龥' }
+        val total = progress.matched
+        return when {
+            total == null || total <= 0 -> if (zh) "无法核实所有匹配日程，请确认日程范围。"
+                else "Could not verify every matching event. Please confirm the calendar range."
+            zh -> "共匹配 ${total} 场日程，仅核实 ${progress.committed} 场已保存闹钟。请检查其余日程。"
+            else -> "Verified saved alarms for ${progress.committed} of $total events. Check the remaining events."
+        }
+    }
+
+    fun requireAssociations(goal: String, sources: AlarmEvidence, report: GoalVerificationReport): GoalVerificationReport {
+        if (report.status != GoalVerificationStatus.COMPLETED) return report
+        val message = missingAssociations(goal, sources) ?: return report
+        val committed = (sources.calendarProgress(goal)?.committed ?: 0) > 0
+        return report.copy(
+            status = if (committed) GoalVerificationStatus.PARTIALLY_COMPLETED else GoalVerificationStatus.UNVERIFIED,
+            summary = message, unverifiedReasonCode = "ALARM_INCOMPLETE_SOURCE_SET"
+        )
+    }
+
     fun explainIncomplete(
         goal: String, evidence: List<TaskEvidenceRef>, report: GoalVerificationReport
     ): GoalVerificationReport {

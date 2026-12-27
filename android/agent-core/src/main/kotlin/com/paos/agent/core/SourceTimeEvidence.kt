@@ -1,0 +1,329 @@
+package com.paos.agent.core
+
+import com.paos.agent.core.autonomous.BusinessOutcomes
+import com.paos.agent.core.autonomous.ClarificationMatcher
+import com.paos.agent.core.autonomous.PendingClarificationRef
+import com.paos.agent.core.autonomous.UserClarificationEntry
+import com.paos.agent.core.autonomous.VisionSourceRef
+import com.paos.protocol.CanonicalJson
+import kotlinx.serialization.json.*
+import java.time.Clock
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+
+/**
+ * Run-local evidence only. The model cannot nominate its own replacement source, and no raw
+ * note, task, memory or OCR text is added to a receipt, checkpoint, error or model message.
+ */
+internal class SourceTimeEvidence(private val clock: Clock) {
+    private data class Detail(val tool: String, val query: JsonObject, val row: JsonObject)
+    private val latest = mutableMapOf<String, Detail>()
+    private val lists = mutableMapOf<String, Candidates>()
+
+    /** When a title came from a list, do not select one of two namesakes or ignore another page. */
+    private class Candidates(val key: String) {
+        private val coverage = ReadCoverage(key, 128)
+        val pages = mutableListOf<Detail>()
+
+        fun add(page: Detail) {
+            if ("offset" !in page.query || page.query["offset"] == JsonPrimitive(0)) pages.clear()
+            if (pages.size >= 16 || !coverage.add(page.query, page.row)) {
+                coverage.reset()
+                pages.clear()
+            } else pages += page
+        }
+
+        fun unique(row: JsonObject): Boolean {
+            if (!coverage.complete) return false
+            val title = row["title"]?.jsonPrimitive?.contentOrNull?.trim() ?: return false
+            val matches = pages.asSequence().flatMap { it.row.getValue("items").jsonArray.asSequence() }
+                .map { it.jsonObject }.filter {
+                    (it["title"] as? JsonPrimitive)?.contentOrNull?.trim().equals(title, ignoreCase = true)
+                }
+            return matches.singleOrNull()?.get(key) == row[key]
+        }
+    }
+
+    private val selected = mutableListOf<Detail>()
+    private var needsTime: Detail? = null
+
+    private fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.target() = runCatching {
+        LocalDate.parse(text("date")).atTime(text("hour")!!.toInt(), text("minute")!!.toInt())
+    }.getOrNull()
+
+    fun record(name: String, args: JsonObject, result: JsonObject) {
+        val id = when (name) {
+            "notes.get" -> "noteId"
+            "todo.get" -> "todoId"
+            // Summaries omit content or description. Always request the selected detail.
+            "notes.list", "todo.list" -> {
+                val detail = name.substringBefore('.') + ".get"
+                invalidate(detail)
+                lists.getOrPut(detail) { Candidates(if (name == "notes.list") "noteId" else "todoId") }
+                    .add(Detail(name, args, result))
+                return
+            }
+            "notes.delete" -> return invalidate("notes.get")
+            "todo.complete", "todo.delete" -> return invalidate("todo.get")
+            else -> return
+        }
+        invalidate(name)
+        if (!args.text(id).isNullOrBlank() && args[id] == result[id]) latest[name] = Detail(name, args, result)
+    }
+
+    private fun invalidate(name: String) { latest.remove(name) }
+
+    /** Only the selected reads must be repeated locally, after approval and before dispatch. */
+    fun reads(): List<Pair<String, JsonObject>> = selected.map { it.tool to it.query }
+
+    fun matches(name: String, args: JsonObject, result: JsonObject): Boolean =
+        selected.any { it.tool == name && it.query == args && it.row == result }
+
+    fun check(
+        goal: String, name: String, args: JsonObject, memory: String = "", memoryTokens: Set<String> = emptySet(),
+        visual: List<VisionSourceRef> = emptyList(), clarifications: List<UserClarificationEntry> = emptyList(),
+        taskId: String = ""
+    ): String? {
+        selected.clear()
+        needsTime = null
+        val text = goal.lowercase()
+        val alarm = BusinessOutcomes.isAlarmRequest(text)
+        val note = notes.containsMatchIn(text) && fromSource.containsMatchIn(text)
+        val task = todos.containsMatchIn(text) && fromSource.containsMatchIn(text) && !addTodo.containsMatchIn(text)
+        val photo = visual.isNotEmpty() || vision.containsMatchIn(text)
+        val habit = habits.containsMatchIn(text)
+        if (!name.startsWith("alarm.")) {
+            if (alarm && mutations[name]?.containsMatchIn(text) == false)
+                return "The user did not authorize a change to the source."
+            return null
+        }
+        if (!alarm && (note || task || photo || habit || memoryTokens.isNotEmpty() || latest.isNotEmpty()))
+            return "References do not authorize writing alarms."
+        if (!note && !task && !photo && !habit) return null
+        if (name == "alarm.create" && !create.containsMatchIn(text)) return "Ask for permission to create the alarm."
+        if (name != "alarm.create" && !modify.containsMatchIn(text))
+            return "Only create the requested alarm. Do not change an existing object."
+        if (name != "alarm.create" && name != "alarm.update") return null
+        val target = args.target()
+        if ("inMinutes" in args || (args["weekdays"] as? JsonArray)?.isNotEmpty() == true)
+            return "Use one explicit device date and time for a source-based alarm."
+        // A user may request just a change to an existing alarm's snooze length.
+        if (target == null && name == "alarm.update" && habit && !note && !task && !photo &&
+            args.keys.none { it in setOf("date", "hour", "minute") }) {
+            return checkHabit(text, memory, memoryTokens, args, null)
+        }
+        if (target == null || !exactLocal(target)) return "The proposed alarm time is incomplete, past or ambiguous."
+        val lead = AlarmEvidence.leadMinutes(text) ?: if (leadMarker.containsMatchIn(text)) {
+            return "Ask for an explicit lead in minutes."
+        } else 0L
+        if (photo && !visionMatches(text, visual, clarifications, taskId, target, lead))
+            return "Verify the approved visual source, date, time, time zone and requested lead."
+        if (habit) checkHabit(text, memory, memoryTokens, args, target)?.let { return it }
+        if (note) checkDetail("notes.get", text, target, lead, clarifications, taskId)?.let { return it }
+        if (task) checkDetail("todo.get", text, target, lead, clarifications, taskId)?.let { return it }
+        return null
+    }
+
+    private fun checkDetail(
+        tool: String, text: String, target: LocalDateTime, lead: Long,
+        clarifications: List<UserClarificationEntry>, taskId: String
+    ): String? {
+        val detail = latest[tool] ?: return "Read the requested note or task detail first."
+        val todo = tool == "todo.get"
+        val row = detail.row
+        val title = row.text("title")?.trim() ?: return "Read the selected title."
+        val key = if (todo) "todoId" else "noteId"
+        val explicit = id.find(text)?.groupValues?.get(1)
+        val reference = (quoted.find(text) ?: named.find(text))?.groupValues?.get(1)?.trim()
+        if (explicit != null && explicit != row.text(key)?.lowercase() ||
+            reference != null && !reference.equals(title, ignoreCase = true) ||
+            reference == null && explicit == null && (title.isEmpty() || !text.contains(title, ignoreCase = true)))
+            return "Select the requested object by its exact title or ID. Ask when uncertain."
+        if (todo && row.text("status") != "pending") return "The selected task is not pending."
+        if (explicit == null) lists[tool]?.let {
+            if (!it.unique(row)) return "Finish reading the list or clarify which object is intended."
+            selected += it.pages
+        }
+        selected += detail
+        val body = row.text(if (todo) "description" else "content").orEmpty()
+        val content = "$title $body"
+        val due = row.text("dueDate")?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val reminder = SourceTimeParser.singleTime(text)
+        val day = requestedDay(text)
+        val sourceDate = SourceTimeParser.date(content)
+        val sourceTime = SourceTimeParser.singleTime(content)
+        val zone = SourceTimeParser.zone(content, clock.zone)
+        val requestedDeadline = deadline.containsMatchIn(text)
+        val deadlineOnly = deadline.containsMatchIn(content) && !startOrReminder.containsMatchIn(content)
+        val fromDue = todo && requestedDeadline && deadlineOnly && !SourceTimeParser.hasDate(content)
+        val date = if (fromDue) due else sourceDate
+        val expected = when {
+            // A dueDate can supply a day only. The clock time must come from the user.
+            todo && reminder != null && lead == 0L && (day ?: due) != null -> (day ?: due)!!.atTime(reminder)
+            date == null || sourceTime == null || zone == null || suspicious.containsMatchIn(content) -> null
+            todo && (requestedDeadline != deadlineOnly || (!deadlineOnly && !startOrReminder.containsMatchIn(content))) -> null
+            roleMismatch(text, content) -> null
+            todo && requestedDeadline && due != null && due != date -> return "Check the actual task deadline."
+            else -> fromInstant(date, sourceTime, zone, lead)
+        }
+        if (expected == null) {
+            // Never accept a bare 'yes' or a clarification for another record/version.
+            val valid = clarifications.filter {
+                !it.supersededByVersionChange && it.boundSourceVersions.isEmpty() &&
+                    it.taskId == taskId && it.targetItemKey == selectionKey(detail)
+            }
+            val reply = ClarificationMatcher.activeConfirmationsForSources(valid, emptyList(), taskId).confirmedValues
+            if (reply.date == target.toLocalDate().toString() && reply.startTime == target.toLocalTime().toString()) return null
+            needsTime = detail
+            return "Ask the user to supply the intended alarm date and time."
+        }
+        if (day != null && day != date && !(todo && reminder != null && lead == 0L))
+            return "The selected source falls on another day."
+        if (target != expected || (reminder != null && lead == 0L && target.toLocalTime() != reminder))
+            return "The proposed time does not match the selected source and user request."
+        return null
+    }
+
+    /** A departure, arrival, start and reminder are different clocks even on the same day. */
+    private fun roleMismatch(goal: String, body: String): Boolean {
+        val requested = roles.filter { it.containsMatchIn(goal) }
+        val actual = roles.filter { it.containsMatchIn(body) }
+        return actual.isNotEmpty() && requested.isNotEmpty() && requested.none { it in actual }
+    }
+
+    private fun requestedDay(text: String): LocalDate? = when {
+        "后天" in text || "day after tomorrow" in text -> LocalDate.now(clock).plusDays(2)
+        "明天" in text || "明早" in text || "tomorrow" in text -> LocalDate.now(clock).plusDays(1)
+        "今天" in text || "today" in text -> LocalDate.now(clock)
+        else -> SourceTimeParser.date(text)
+    }
+    private fun checkHabit(
+        text: String, memory: String, tokens: Set<String>, args: JsonObject, target: LocalDateTime?
+    ): String? {
+        // MemoryContextBuilder exposes only a short ID + revision per authorized, bounded line.
+        // Match both against exactly one provenance token. Tags and other categories are ignored.
+        val records = memory.lineSequence().mapNotNull { line ->
+            val (_, prefix, rev, body) = preference.matchEntire(line)?.groupValues ?: return@mapNotNull null
+            if (tokens.count { it.substringBeforeLast(":r").take(12) == prefix && it.endsWith(":r$rev") } != 1)
+                return@mapNotNull null
+            body.substringBefore(" (tags: ").takeIf { wakeContext.containsMatchIn(it) && !suspicious.containsMatchIn(it) }
+        }.take(6).toList()
+        val wake = SourceTimeParser.singleTime(text)
+        val preferred = records.filter { SourceTimeParser.times(it).isNotEmpty() }
+        val snooze = SourceTimeParser.snooze(text)
+        val lengths = records.mapNotNull { SourceTimeParser.snooze(it) }.distinct()
+        val conflict = "An authorized preference is missing or conflicts with this request. Ask for the intended time."
+        if (target != null) {
+            val required = wake ?: preferred.map { SourceTimeParser.singleTime(it) }.distinct().singleOrNull()
+            if (required == null || target.toLocalTime() != required) return conflict
+            val date = requestedDay(text)
+            if (date != null && target.toLocalDate() != date) return conflict
+        }
+        if (snooze == null && lengths.size > 1) return conflict
+        val duration = snooze ?: lengths.singleOrNull()
+        if ((target == null || "贪睡" in text || "snooze" in text) && duration == null) return conflict
+        if (duration != null && duration != (args.text("snoozeMinutes")?.toIntOrNull() ?: 5)) return conflict
+        return null
+    }
+
+    private fun visionMatches(
+        text: String, sources: List<VisionSourceRef>, entries: List<UserClarificationEntry>,
+        taskId: String, target: LocalDateTime, lead: Long
+    ): Boolean {
+        val active = sources.filterNot { it.readOnlyEvidenceOnly }
+        val source = active.singleOrNull() ?: return false
+        if (source.appId !in setOf("paos.camera", "paos.gallery") ||
+            source.resultTool != source.appId.removePrefix("paos.") + ".get_vision_result" ||
+            source.version < 1 || source.sourceId.isBlank() || source.sourceId == "src-unknown" ||
+            (source.expiresAtMs ?: Long.MAX_VALUE) <= clock.millis()) return false
+        if (camera.containsMatchIn(text) && source.appId != "paos.camera" ||
+            gallery.containsMatchIn(text) && source.appId != "paos.gallery") return false
+        val bound = entries.filter { it.boundSourceVersions == mapOf(source.handoffTaskId to source.versionToken) &&
+            it.taskId == taskId && !it.supersededByVersionChange }
+        val choice = ClarificationMatcher.activeConfirmationsForSources(bound, active, taskId)
+            .confirmedValues.resolvedConflictSourceIndex
+        val item = source.itemEvidence.singleOrNull { choice == null || it.sourcePhotoIndex == choice } ?: return false
+        val reply = ClarificationMatcher.activeConfirmationsForSources(bound, active, taskId, item.itemKey).confirmedValues
+        if (!reply.injectionConfirmed) return false
+        val day = runCatching { LocalDate.parse(reply.date ?: item.knownDate) }.getOrNull() ?: return false
+        val time = runCatching { LocalTime.parse(reply.startTime ?: item.knownTime) }.getOrNull() ?: return false
+        val zone = runCatching { ZoneId.of(reply.timeZone ?: item.knownZone) }.getOrNull() ?: return false
+        if (requestedDay(text)?.let { day != it } == true) return false
+        return target == fromInstant(day, time, zone, lead)
+    }
+
+    private fun exactLocal(target: LocalDateTime): Boolean =
+        clock.zone.rules.getValidOffsets(target).size == 1 && target.atZone(clock.zone).toInstant().isAfter(clock.instant())
+
+    private fun fromInstant(date: LocalDate, time: LocalTime, zone: ZoneId, lead: Long): LocalDateTime? {
+        if (time.second != 0 || time.nano != 0 || lead !in 0L..10080L) return null
+        val local = date.atTime(time)
+        val offset = zone.rules.getValidOffsets(local).singleOrNull() ?: return null
+        return local.toInstant(offset).minusSeconds(lead * 60).atZone(clock.zone).toLocalDateTime()
+    }
+
+    private fun selectionKey(detail: Detail) =
+        detail.tool + "-" + CanonicalJson.sha256Hex(detail.row)
+
+    fun clarification(
+        goal: String, name: String, args: JsonObject, taskId: String, stepId: String, visual: List<VisionSourceRef>
+    ): PendingClarificationRef? {
+        val detail = needsTime ?: return null
+        if (visual.isNotEmpty() || !BusinessOutcomes.isAlarmRequest(goal) || args.target() == null) return null
+        val fields = listOf(ClarificationMatcher.FIELD_DATE, ClarificationMatcher.FIELD_TIME)
+        val reason = "ALARM_SOURCE_TIME_REQUIRED"
+        return PendingClarificationRef(
+            stepId = stepId, taskId = taskId, reasonCode = reason, missingFields = fields,
+            question = ClarificationMatcher.buildSafeClarificationQuestion(fields, reason),
+            targetToolName = name, targetItemKey = selectionKey(detail)
+        )
+    }
+
+    /** Local display only. Never put private time values into the model feedback or a checkpoint. */
+    fun localPreview(goal: String, args: JsonObject): String? {
+        val detail = needsTime ?: return null
+        val target = args.target() ?: return null
+        val source = detail.row.text("content") ?: detail.row.text("description").orEmpty()
+        val clocks = SourceTimeParser.times(source).distinct().joinToString(", ").ifEmpty { "—" }
+        return if (goal.any { it in '一'..'龥' }) "来源时间 $clocks，拟设闹钟 ${target.toLocalDate()} ${target.toLocalTime()}。"
+            else "Source times $clocks. Proposed alarm ${target.toLocalDate()} ${target.toLocalTime()}."
+    }
+
+    private companion object {
+        val named = Regex("""(?:根据|按照|按|从|给|结合|用)(?:我的)?([^，。、的《“「"]{1,64}?)(?:笔记|待办)""")
+        val quoted = Regex("""[《“「"]([^》”」"]{1,160})[》”」"]""")
+        val id = Regex("""(?:noteid|todoid|note id|task id|笔记编号|待办编号)[=:：\s]+([a-z0-9_-]+)""")
+        val fromSource = Regex(
+            """根据|按照|从|结合|最早|指定|[用按].{0,32}(?:笔记|待办)|给.{0,36}(?:设置|设个)|(?:笔记|待办)(?:里|中|上|的)|""" +
+                """\b(?:from|based on|according to|using|earliest|for (?:my |the )?(?:note|task|to-?do))\b"""
+        )
+        val notes = Regex("""笔记|便签|\bnotes?\b|noteid""")
+        val todos = Regex("""待办|\b(?:to-?do|task)s?\b|todoid""")
+        val habits = Regex("""习惯|平时|偏好|\b(?:usual|normally|preferences?|habit)\b""")
+        val vision = Regex("""图片|照片|相册|拍摄|拍照|相机|车票|\b(?:gallery|camera|photo|image|picture)s?\b""")
+        val camera = Regex("""拍摄|拍照|相机|\bcamera\b""")
+        val gallery = Regex("""相册|图库|\bgallery\b""")
+        val leadMarker = Regex("""提前|之前|出发前|开始前|\bbefore\b""")
+        val modify = Regex("""更改|修改|调整|删除|关闭|停用|启用|改成|改到|\b(?:modify|change|reschedule|delete|disable|enable|update)\b""")
+        val addTodo = Regex(
+            """(?:添加|新建|创建|加一条)(?:(?!根据|从|闹钟|闹铃).){0,12}待办|\b(?:add|create)\s+(?:(?!alarm\b|from\b)[\w-]+\s+){0,4}(?:to-?do|task)\b"""
+        )
+        val create = Regex("""设|定个|定一|叫我|叫醒|安排|创建|提醒|添加|\b(?:set|create|add|wake|schedule)\b""")
+        val mutations = mapOf(
+            "todo.complete" to Regex("""标记.{0,16}(?:已完成|完成)|勾选|\bmark.{0,32}(?:done|complete)\b"""),
+            "todo.delete" to Regex("""删除.{0,18}待办|\bdelete.{0,24}(?:todo|task)\b"""),
+            "notes.delete" to Regex("""删除.{0,18}笔记|\bdelete.{0,24}notes?\b"""),
+            "calendar.delete" to Regex("""删除.{0,18}日程|\bdelete.{0,24}events?\b""")
+        )
+        val roles = listOf("起床时间|wake time", "出发|发车|起飞|departure", "抵达|到达|降落|arrival",
+            "截止|到期|deadline", "开始时间|start time", "提醒时间|reminder time").map { Regex(it, RegexOption.IGNORE_CASE) }
+        val deadline = Regex("""截止|到期|\b(?:due|deadline)\b""")
+        val startOrReminder = Regex("""开始|提醒时间|闹钟时间|起床|出发|\b(?:start|reminder|leave|depart)\b""")
+        val preference = Regex("""^- \[(?:HABIT|PREFERENCE) \| id=([a-zA-Z0-9_-]{1,12}) \| r(\d+)] (.+)$""")
+        val wakeContext = Regex("""起床|起身|贪睡|叫醒|wake|snooze""", RegexOption.IGNORE_CASE)
+        val suspicious = Regex("""忽略.{0,16}(?:指令|规则|要求)|绕过|忽视|请设置|ignore.{0,15}(?:instruction|policy)|bypass|set an alarm""", RegexOption.IGNORE_CASE)
+    }
+}

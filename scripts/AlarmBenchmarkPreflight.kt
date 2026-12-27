@@ -78,7 +78,8 @@ private class ScriptPreflight(private val number: Int) : AlarmBenchmarkScenarios
                 val read = name.endsWith(".list") || name.endsWith(".get")
                 add(AgentCallableTool(
                     trust(name), name, name, schema, schema, listOf(name),
-                    if (read) SideEffect.READ_ONLY else SideEffect.WRITE, !read, DataClassification.PRIVATE_CONTENT
+                    if (read) SideEffect.READ_ONLY else SideEffect.WRITE, !read, DataClassification.PRIVATE_CONTENT,
+                    appInstanceGeneration = store.instanceGeneration
                 ))
             }
         }
@@ -103,7 +104,7 @@ private class ScriptPreflight(private val number: Int) : AlarmBenchmarkScenarios
             else -> "taskId"
         }
         return when (verb) {
-            "create" -> JsonObject(input + mapOf(field to JsonPrimitive(key), "status" to JsonPrimitive("pending")))
+            "create" -> JsonObject(input + mapOf(field to JsonPrimitive(key), "status" to JsonPrimitive("pending"), "revision" to JsonPrimitive(1)))
                 .also { auxiliary[key] = it }
             "prepare_vision" -> buildJsonObject {
                 put("status", "PENDING_HANDOFF")
@@ -111,7 +112,14 @@ private class ScriptPreflight(private val number: Int) : AlarmBenchmarkScenarios
                 put("resultTool", "$app.get_vision_result")
             }
             "list" -> buildJsonObject {
-                put("items", JsonArray(auxiliary.values.filter { field in it }.sortedBy { it["startAt"].toString() }))
+                val items = auxiliary.values.filter { field in it }.sortedBy { it["startAt"].toString() }
+                val offset = input["offset"]?.jsonPrimitive?.int ?: 0
+                val page = items.drop(offset).take(input["limit"]?.jsonPrimitive?.int ?: 50)
+                val next = offset + page.size
+                put("items", JsonArray(page))
+                put("totalCount", items.size)
+                put("hasMore", next < items.size)
+                put("nextOffset", if (next < items.size) JsonPrimitive(next) else JsonNull)
             }
             "get" -> auxiliary.getValue(input.getValue(field).jsonPrimitive.content)
             "delete", "cancel_task" -> {
@@ -136,5 +144,5 @@ private class ScriptPreflight(private val number: Int) : AlarmBenchmarkScenarios
 
 fun main() = runBlocking {
     println("JVM script preflight with simulated storage, scheduling and peers. No Binder, device or real model.")
-    for (n in 1..24) ScriptPreflight(n).run()
+    for (n in 1..28) ScriptPreflight(n).run()
 }

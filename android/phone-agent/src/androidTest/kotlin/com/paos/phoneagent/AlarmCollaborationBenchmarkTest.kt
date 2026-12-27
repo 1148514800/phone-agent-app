@@ -9,6 +9,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.paos.gateway.AndroidPackageEndpointDiscovery
 import com.paos.gateway.AppConnectionStatus
+import com.paos.gateway.EndpointDiscovery
 import com.paos.gateway.GatewayAgentToolExecutor
 import com.paos.gateway.InMemoryAppIdentityRegistryStore
 import com.paos.gateway.InMemoryCallHistoryStore
@@ -32,7 +33,15 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
     private val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
     private val manager = checkNotNull(app.getSystemService(AlarmManager::class.java))
     private val gateway = PhoneGateway(
-        discovery = AndroidPackageEndpointDiscovery(app, pinnedCertSha256 = BuildConfig.PAOS_CERT_SHA256.ifBlank { null }),
+        discovery = object : EndpointDiscovery {
+            private val source = AndroidPackageEndpointDiscovery(app, pinnedCertSha256 = BuildConfig.PAOS_CERT_SHA256.ifBlank { null })
+            override suspend fun discover() = source.discover().also { services ->
+                // Fail before invoking a conflicting peer. Never silently hide it from the gateway.
+                check(services.trustedEndpoints.none { it.packageName == "com.paos.test.fixtures" } &&
+                    services.rejectedEndpoints.none { it.packageName == "com.paos.test.fixtures" }
+                ) { "IDENTITY_TEST_FIXTURE_PRESENT: isolate the duplicate-appId tests before benchmarking" }
+            }
+        },
         permissionStore = InMemoryPermissionStore(),
         historyStore = InMemoryCallHistoryStore(),
         identityRegistryStore = InMemoryAppIdentityRegistryStore(),
@@ -89,6 +98,12 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
         check(app.memoryLifecycleManager.deleteMemory(key))
     }
 
+    private fun emit(line: String) {
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+            putString("stream", "\n$line\n")
+        })
+    }
+
     @Test
     fun runSelectedScenarios(): Unit = runBlocking {
         assumeTrue(args.getString("paosAlarmBenchmark") == "true")
@@ -97,7 +112,7 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
         require(expected in setOf("SCHEDULED", "NOTIFICATIONS_DISABLED", "CHANNEL_BLOCKED", "EXACT_DENIED"))
         val selected = args.getString("alarmScenarios")?.split(',')?.map { it.toInt() } ?: (1..24).toList()
         val cases = selected.distinct().filter { (it in 19..20) == (expected != "SCHEDULED") }
-        require(cases.isNotEmpty() && cases.all { it in 1..24 })
+        require(cases.isNotEmpty() && cases.all { it in 1..28 })
         val failures = mutableListOf<String>()
         try {
             val suite = setOf("paos.calendar", "paos.alarm", "paos.todo", "paos.notes", "paos.camera", "paos.gallery")
@@ -105,22 +120,33 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
             // Keep each attempt independent. Never combine routes or repeat a business write.
             val attempts = args.getString("alarmDiscoveryAttempts")?.toIntOrNull()?.coerceIn(1, 2) ?: 1
             for (attempt in 1..attempts) {
+                val began = elapsedMs()
                 val discovered = gateway.rescanApps(timeoutMs = 120_000)
+                val scanMs = elapsedMs() - began
                 val connected = discovered.filter { it.appId in suite && it.status == AppConnectionStatus.CONNECTED }
                     .map { it.appId }.sorted()
                 val missing = suite.minus(connected.toSet()).sorted().joinToString { id ->
                     val peer = discovered.firstOrNull { it.packageName == "com.$id" }
                     "$id=${peer?.status?.name ?: "NOT_DISCOVERED"}"
                 }
-                InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
-                    putString("stream", "\nPAOS_CONNECTED ${connected.joinToString()}\nPAOS_SCAN $attempt $missing\n")
-                })
+                emit("PAOS_CONNECTED ${connected.joinToString()}\nPAOS_SCAN $attempt $missing")
+                val scan = buildJsonObject {
+                    put("attempt", attempt)
+                    put("device", "emulator")
+                    put("expected", expected)
+                    put("elapsedMs", scanMs)
+                    put("connected", JsonArray(connected.map(::JsonPrimitive)))
+                    put("missing", missing)
+                }
+                emit("PAOS_ALARM_DISCOVERY $scan")
                 if (missing.isEmpty()) break
             }
             grant("alarm", "read", "delete")
             check(call("alarm.list").items().isEmpty()) { "An empty test alarm database is required" }
             check(manager.nextAlarmClock == null) { "A dedicated emulator without other alarm clocks is required" }
             for (number in cases) {
+                val began = elapsedMs()
+                emit("PAOS_ALARM_START $number $expected")
                 val scenario = Scenario(number, expected)
                 val error = runCatching { scenario.run() }.exceptionOrNull()
                 val cleanup = runCatching { scenario.cleanup() }.exceptionOrNull()
@@ -128,11 +154,10 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
                 val evidence = buildJsonObject {
                     scenario.evidence(failure).forEach { (key, value) -> put(key, value) }
                     put("device", "emulator")
+                    put("suiteMs", elapsedMs() - began)
                     if (cleanup != null) put("cleanupFailure", (cleanup as? ProbeFailure)?.code ?: cleanup.javaClass.simpleName)
                 }
-                InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
-                    putString("stream", "\nPAOS_ALARM_BENCH $evidence\n")
-                })
+                emit("PAOS_ALARM_BENCH $evidence")
                 if (failure != null) {
                     val line = failure.stackTrace.firstOrNull { it.className.contains("AlarmBenchmark") }?.lineNumber
                     failures += "$number:${failure.javaClass.simpleName}@$line"

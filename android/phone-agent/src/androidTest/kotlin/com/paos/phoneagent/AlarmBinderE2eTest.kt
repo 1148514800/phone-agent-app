@@ -282,7 +282,7 @@ class AlarmBinderE2eTest {
             val runtime = AgentRuntime(secure, InMemoryCloudEgressStore())
             val start = tomorrow.atTime(8, 0).atZone(ZoneId.systemDefault())
             val event = buildJsonObject {
-                put("title", tag)
+                put("title", "$tag 会议")
                 put("startAt", start.toOffsetDateTime().toString())
                 put("endAt", start.plusMinutes(30).toOffsetDateTime().toString())
                 put("timeZone", start.zone.id)
@@ -290,10 +290,10 @@ class AlarmBinderE2eTest {
             }
             eventId = call("calendar.create", event, tag).output().text("eventId")
             val range = buildJsonObject {
-                put("rangeStart", start.toOffsetDateTime().toString())
-                put("rangeEnd", start.plusMinutes(30).toOffsetDateTime().toString())
+                put("rangeStart", tomorrow.atStartOfDay(start.zone).toOffsetDateTime().toString())
+                put("rangeEnd", tomorrow.plusDays(1).atStartOfDay(start.zone).toOffsetDateTime().toString())
             }
-            val prompt = "查明早 $tag 的会议，提前一小时叫醒我，再加一条晨跑待办。"
+            val prompt = "查明天标题为「$tag 会议」的会议，提前一小时叫醒我，再加一条晨跑待办。"
             val first = runtime.executeRun(prompt, emptyList(), LocalScript(
                 { req -> ModelResult.Success("", listOf(
                     req.invoke("meetings", "calendar.list", range),

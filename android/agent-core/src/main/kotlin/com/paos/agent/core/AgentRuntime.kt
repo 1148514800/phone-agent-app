@@ -133,7 +133,8 @@ data class PendingWriteRetry(
     val callerNamespace: String = "local:agent",
     val appInstanceGeneration: String? = null,
     /** Gallery 0.5.1 Section 2.1: Live fail-closed guard re-verified on Safe Retry before re-dispatching! */
-    val preDispatchGuard: (suspend () -> String?)? = null
+    val preDispatchGuard: (suspend () -> String?)? = null,
+    val verifySources: (suspend () -> Boolean)? = null
 ) {
     fun verifiedOutcome(result: AgentToolCallResult): BusinessOutcome? = if (result.isSuccess) {
         BusinessOutcomes.assess(trustRef.appId, aapToolName, arguments, result.output)
@@ -1028,11 +1029,12 @@ class AgentRuntime(
                             val receiptAnswer = noAction?.summary ?: BusinessOutcomes.runtimeSummary(verificationGoal, toolRecords)
                             val missing = emitOuterEvents && verifyBeforeDisplay && receiptAnswer == null &&
                                 GoalRequirementExtractor.extract(verificationGoal).any { it.expectedAppIdHint == "paos.alarm" }
+                            val incomplete = if (emitOuterEvents) BusinessOutcomes.missingAssociations(verificationGoal, alarmEvidence) else null
                             val localAnswer = if (missing) BusinessOutcomes.missing(verificationGoal,
                                 authorizedTools.none { BusinessOutcomes.required(it.trustRef.appId, it.aapToolName) } ||
                                     toolRecords.any { it.status == "USER_REJECTED" || it.status == "DENIED_PERMISSION" }
-                            ) else receiptAnswer
-                            val unverified = toolRecords.any { it.businessOutcome?.verified == false }
+                            ) else listOfNotNull(receiptAnswer, incomplete).takeIf { it.isNotEmpty() }?.joinToString(" ")
+                            val unverified = incomplete != null || toolRecords.any { it.businessOutcome?.verified == false }
                             val failed = emitOuterEvents && (unverified || missing)
                             val terminal = if (failed) RunState.FAILED else RunState.COMPLETED
                             if (emitOuterEvents) {
@@ -1321,13 +1323,26 @@ class AgentRuntime(
                                             ?: b.requestedIdenticalWriteQuota
                                     } ?: 1
                                 )
-                                val dependencyError = if (tool.trustRef.appId == "paos.alarm")
+                                val sourceTimes = alarmEvidence.sourceTimes
+                                val sourceError = if (safetyGuard == WriteGuardOutcome.Allowed)
+                                    sourceTimes.check(
+                                        verificationGoal, tool.aapToolName, parsedArgs, memBlock,
+                                        executionPolicy.memoryProvenanceTokens, activeSourcesForWrite,
+                                        executionPolicy.userClarifications, currentTaskId
+                                    ) else null
+                                val dependencyError = sourceError ?: if (tool.trustRef.appId == "paos.alarm")
                                     alarmEvidence.check(verificationGoal, tool.aapToolName, parsedArgs,
                                         initialActiveClarifications.activeEntries.any { it.boundSourceVersions.isEmpty() },
                                         authorizedVision = activeSourcesForWrite.any { !it.readOnlyEvidenceOnly },
                                         hasMemory = memBlock.isNotEmpty() && executionPolicy.memoryProvenanceTokens.isNotEmpty())
                                 else null
-                                val writeGuard = if (safetyGuard == WriteGuardOutcome.Allowed && dependencyError != null)
+                                val clarifySource = if (sourceError == null) null else sourceTimes.clarification(
+                                    verificationGoal, tool.aapToolName, parsedArgs, currentTaskId,
+                                    executionPolicy.autonomousStepBinding?.stepId ?: "fast", activeSourcesForWrite
+                                )
+                                val writeGuard = if (clarifySource != null)
+                                    WriteGuardOutcome.PauseForClarification(clarifySource)
+                                else if (safetyGuard == WriteGuardOutcome.Allowed && dependencyError != null)
                                     WriteGuardOutcome.ParameterMismatch(dependencyError, listOf(ClarificationMatcher.FIELD_DETAILS))
                                 else if (safetyGuard == WriteGuardOutcome.Allowed &&
                                     BusinessOutcomes.mismatch(verificationGoal, tool.trustRef.appId, tool.aapToolName, parsedArgs)
@@ -1449,7 +1464,10 @@ class AgentRuntime(
                                         runId = runId,
                                         state = RunState.WAITING_APPROVAL,
                                         hasUncertainWrite = hasUncertainWrite,
-                                        statusMessage = clarificationPause.question
+                                        statusMessage = listOfNotNull(
+                                            clarifySource?.let { sourceTimes.localPreview(verificationGoal, parsedArgs) },
+                                            clarificationPause.question
+                                        ).joinToString(" ")
                                     )
                                     return AgentRunResult(
                                         runId = runId,
@@ -1580,6 +1598,15 @@ class AgentRuntime(
                                     requireExplicitApproval = untrustedResult || liveSourcesForPreDispatch.isNotEmpty() ||
                                         executionPolicy.forceExplicitApprovalForWrites || isAlbumMutation,
                                     preDispatchGuard = liveVisionPreDispatchGuard,
+                                    verifySources = if (isWriteOp && tool.trustRef.appId == "paos.alarm") {
+                                        alarmEvidence.sourceChecks.pin(
+                                            alarmEvidence.calendarReads() + alarmEvidence.sourceTimes.reads(),
+                                            secureExecutor, runId, effectiveToolTimeout,
+                                            executionPolicy.livePolicyRecheck ?: if (memBlock.isNotEmpty()) {
+                                                { "MEMORY_POLICY_UNAVAILABLE" }
+                                            } else null
+                                        )
+                                    } else null,
                                     onStateChanged = { phase, msg ->
                                         when (phase) {
                                             SecureExecutionPhase.WAITING_APPROVAL -> {
@@ -1634,6 +1661,9 @@ class AgentRuntime(
                                 pendingWriteRetry = outcome.pendingWriteRetry
                             }
 
+                            if (outcome.blockedStatus != null && !isWriteOp) {
+                                alarmEvidence.rejectRead(tool, parsedArgs)
+                            }
                             // Handle pre-execution blocks (policy, schema, approval rejected/expired, unresolved write, etc.)
                             if (outcome.blockedStatus != null) {
                                 emitEvent { ts, seq ->
@@ -1867,6 +1897,11 @@ class AgentRuntime(
                                     )
                                 }
                             }
+                            // Committed local receipts count even if the model cannot receive them.
+                            val source = execResult.output?.takeIf {
+                                execResult.isSuccess && (!cloudEgressBlocked || businessOutcome != null)
+                            }
+                            val calendarProof = alarmEvidence.observeSource(tool, parsedArgs, source, verificationGoal)
                             toolRecords.add(
                                 ToolExecutionRecord(
                                     toolCallId = toolCall.id,
@@ -1896,18 +1931,13 @@ class AgentRuntime(
                                     usedOneTimeEgress = toolEgressDecision.allowed && !cloudEgressBlocked && toolEgressDecision.usedOneTime,
                                     verifiedBusinessFields = extractLocalVerifiedBusinessFields(
                                         parsedArgs, execResult.output, businessOutcome,
-                                        calendarQuery = tool.trustRef.isLocalBinderTransport &&
-                                            tool.trustRef.appId == "paos.calendar" && tool.aapToolName == "calendar.list"
+                                        calendarQuery = calendarProof,
                                     )
                                 )
                             )
 
                             val payload = execResult.output
                             if (execResult.isSuccess && payload != null) {
-                                if (!cloudEgressBlocked && tool.trustRef.isLocalBinderTransport &&
-                                    tool.trustRef.appId == "paos." + tool.aapToolName.substringBefore('.')) {
-                                    alarmEvidence.record(tool.aapToolName, parsedArgs, payload)
-                                }
                                 val pending = payload["status"] == JsonPrimitive("PENDING_HANDOFF") && "resultTool" in payload
                                 if (pending && isWriteOp) {
                                     val handoffTaskId = payload["taskId"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -2332,6 +2362,12 @@ class AgentRuntime(
         }
         harvest(args)
         harvest(output)
+        if (calendarQuery) {
+            result["calendarNoMatch"] = "true"
+            for (key in listOf("rangeStart", "rangeEnd")) {
+                (args[key] as? JsonPrimitive)?.contentOrNull?.let { result[key] = it.take(64) }
+            }
+        }
         if (calendarQuery && output != null && output["items"] == JsonArray(emptyList()) &&
             output["totalCount"] == JsonPrimitive(0) &&
             output["hasMore"] == JsonPrimitive(false) && ("offset" !in args || args["offset"] == JsonPrimitive(0)) &&
@@ -2678,6 +2714,12 @@ class AgentRuntime(
             }
         }
 
+        if (tool.trustRef.appId == "paos.alarm" && splitClock && merged.activeEntries.none {
+                it.confirmedValues.injectionConfirmed && it.boundSourceVersions == liveVersions
+            }) {
+            return pause("ALARM_TIME_CONFIRMATION_REQUIRED", listOf(ClarificationMatcher.FIELD_USER_CONFIRMATION))
+        }
+
         // 3. Enforce parameter consistency between final business write args and user-confirmed values
         //    (including concrete photo index & explicit conflict values — Gallery 0.5.1 Section 2.4)!
         if (merged.activeEntries.isNotEmpty()) {
@@ -2761,6 +2803,16 @@ class AgentRuntime(
             }
             if (liveSourceId != src.sourceId || liveVersion != src.version) {
                 return "Visual source changed to a newer version ($liveSourceId#v$liveVersion) while awaiting approval (VISION_SOURCE_VERSION_CHANGED); write was NOT executed."
+            }
+            if (payload["taskId"]?.let { it != JsonPrimitive(src.handoffTaskId) } == true)
+                return "Visual source task changed before dispatch."
+            if (src.itemEvidence.isNotEmpty() || src.subSourceVersions.isNotEmpty()) {
+                val current = ClarificationMatcher.extractVisionSourceRef(
+                    payload, src.handoffTaskId, src.appId, src.targetGrantScopeKey, src.resultTool, src.stepId
+                )
+                if (current.subSourceVersions != src.subSourceVersions || current.itemEvidence != src.itemEvidence ||
+                    current.needsConfirmation != src.needsConfirmation || current.missingFieldCodes != src.missingFieldCodes)
+                    return "Visual source details changed before dispatch (VISION_SOURCE_VERSION_CHANGED)."
             }
             val liveExpires = payload["expiresAtMs"]?.jsonPrimitive?.longOrNull
             if (liveExpires != null && System.currentTimeMillis() >= liveExpires) {

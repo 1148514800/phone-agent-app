@@ -35,8 +35,8 @@ android {
         applicationId = "com.paos.phoneagent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.5.4"
+        versionCode = 27
+        versionName = "0.5.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PAOS_CERT_SHA256", "\"$pinnedCertSha256\"")

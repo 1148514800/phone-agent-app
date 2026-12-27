@@ -43,7 +43,9 @@ data class AgentCallableTool(
     val requiredPermissions: List<String>,
     val sideEffect: SideEffect,
     val idempotencyRequired: Boolean,
-    val outputDataClassification: DataClassification? = null
+    val outputDataClassification: DataClassification? = null,
+    /** Discovery snapshot used only as a compare-and-read constraint at the provider. */
+    val appInstanceGeneration: String? = null
 ) {
     /**
      * Canonical SHA-256 hash of this tool's security-relevant definition (sideEffect, permissions,

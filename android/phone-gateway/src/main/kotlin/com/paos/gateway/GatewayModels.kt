@@ -45,6 +45,8 @@ data class DiscoveredEndpoint(
     val deviceId: String = TrustedAppIdentity.LOCAL_DEVICE_ID,
     val transportKind: String = TrustedAppIdentity.TRANSPORT_ANDROID_BINDER,
     val principalId: String = "pkg=$packageName;cert=$certSha256",
+    /** A second metadata probe needs a fresh match against the original package, UID and signer. */
+    val stillTrustedForDiscovery: () -> Boolean = { false },
     val disconnect: () -> Unit = {}
 )
 

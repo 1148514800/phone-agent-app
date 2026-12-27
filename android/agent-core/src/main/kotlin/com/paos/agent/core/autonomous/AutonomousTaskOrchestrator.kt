@@ -120,6 +120,7 @@ class AutonomousTaskOrchestrator(
                 executionPolicy.extraSystemDirective?.takeIf { it.isNotBlank() },
                 recentObjectsDirective.takeIf { it.isNotBlank() }
             ).joinToString("\n\n").ifBlank { null }
+            val fastSources = com.paos.agent.core.AlarmEvidence()
             val fastResult = runtime.executeRun(
                 userMessage = userGoal,
                 priorMessages = priorMessages,
@@ -127,6 +128,7 @@ class AutonomousTaskOrchestrator(
                 executionPolicy = budget.constrain(executionPolicy.copy(
                     runIdOverride = logicalRunId,
                     emitOuterLifecycleEvents = false,
+                    alarmEvidence = fastSources,
                     extraSystemDirective = combinedFastDirective,
                     autonomousStepBinding = AutonomousStepExecutionBinding(
                         taskId = taskId,
@@ -449,6 +451,7 @@ class AutonomousTaskOrchestrator(
                 hasAuthorizedWriteTools = hasWriteTools,
                 catalog = initialCatalog
             ).let { BusinessOutcomes.explainIncomplete(userGoal, evidence, it) }
+                .let { BusinessOutcomes.requireAssociations(userGoal, fastSources, it) }
             val honestFastResult = verifiedReply(userGoal, fastResult, verification)
             emitTerminalRunEvent(logicalRunId, honestFastResult)
             return AutonomousExecutionResult(
@@ -1228,6 +1231,7 @@ class AutonomousTaskOrchestrator(
                                 runIdOverride = logicalRunId,
                                 emitOuterLifecycleEvents = false,
                                 preExistingEgressGrants = accumulatedEgressGrants.toSet(),
+                                alarmEvidence = alarmEvidence,
                                 // PlanningEngine already charged this result's tokens and call.
                                 initialPrefetchedModelResult = planOutcome.firstTurnResult.copy(usage = null),
                                 autonomousStepBinding = AutonomousStepExecutionBinding(
@@ -1264,6 +1268,7 @@ class AutonomousTaskOrchestrator(
                         )
                         val verification = goalVerifier.verifyFastPath(userGoal, mergedRun, combinedEvidence, hasWriteTools)
                             .let { BusinessOutcomes.explainIncomplete(userGoal, combinedEvidence, it) }
+                            .let { BusinessOutcomes.requireAssociations(userGoal, alarmEvidence, it) }
                         val honestDegraded = verifiedReply(userGoal, mergedRun, verification)
                         emitTerminalRunEvent(logicalRunId, honestDegraded)
                         return AutonomousExecutionResult(
@@ -1323,6 +1328,7 @@ class AutonomousTaskOrchestrator(
                                 it.sideEffect == SideEffect.WRITE || it.sideEffect == SideEffect.DESTRUCTIVE
                             }
                             val fastVer = goalVerifier.verifyFastPath(userGoal, candidateRun, allEvidenceRefs, hasWriteTools)
+                                .let { BusinessOutcomes.requireAssociations(userGoal, alarmEvidence, it) }
                             if (fastVer.status == GoalVerificationStatus.COMPLETED) {
                                 val finalized = verifiedReply(userGoal, candidateRun, fastVer)
                                 emitTerminalRunEvent(logicalRunId, finalized)
@@ -2397,7 +2403,7 @@ class AutonomousTaskOrchestrator(
                 isOneTimeEgressStillValid = isOneTimeEgressStillValid
             ).let {
                 if (activePendingClarification != null) it else BusinessOutcomes.explainIncomplete(userGoal, allEvidenceRefs, it)
-            }
+            }.let { BusinessOutcomes.requireAssociations(userGoal, alarmEvidence, it) }
 
             runtime.publishEvent { ts, seq ->
                 AgentRunEvent.GoalVerified(

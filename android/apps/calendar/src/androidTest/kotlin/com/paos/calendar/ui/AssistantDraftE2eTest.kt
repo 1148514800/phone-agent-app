@@ -37,7 +37,9 @@ class AssistantDraftE2eTest {
                 ))
             }
             try {
-                withTimeout(20_000L) {
+                // Opt in only for emulators without hardware virtualization. No Binder or tool deadline changes.
+                val slow = InstrumentationRegistry.getArguments().getString("slowEmulator") == "true"
+                withTimeout(if (slow) 90_000L else 20_000L) {
                     while (!editableHasEvent(ui.rootInActiveWindow, id)) delay(200)
                 }
                 delay(500)

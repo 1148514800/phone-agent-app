@@ -9,13 +9,13 @@ import com.paos.protocol.AppDescribeResult
 import com.paos.protocol.CallerContext
 import com.paos.protocol.JsonSchemaValidator
 import com.paos.protocol.ToolsListResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -51,11 +51,7 @@ class PhoneGateway(
     private val gatewayCallerId: String = "paos.phone-gateway",
     private val permissionAllowed: (TrustedAppIdentity, String) -> Boolean = { _, _ -> true }
 ) {
-    private data class BoundRoute(
-        val endpoint: DiscoveredEndpoint,
-        val identity: TrustedAppIdentity,
-        val toolsList: ToolsListResult
-    )
+    private data class BoundRoute(val endpoint: DiscoveredEndpoint, val app: DiscoveredApp)
 
     private data class VerifiedCandidate(
         val endpoint: DiscoveredEndpoint,
@@ -88,10 +84,53 @@ class PhoneGateway(
 
     suspend fun rescanApps(timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS): List<DiscoveredApp> =
         registryMutex.withLock {
-            allEndpoints.forEach { runCatching { it.disconnect() } }
-            allEndpoints.clear()
-            routesByAppId.clear()
+            disconnectAll()
+            try {
+                scan(timeoutMs)
+            } catch (failure: Throwable) {
+                // Never advertise a detached or partially rebuilt catalog after cancellation.
+                clearCatalog()
+                throw failure
+            }
+        }
 
+    /** Execution waits for a complete scan. The UI can keep the prior snapshot until publication. */
+    internal suspend fun currentApps(): List<DiscoveredApp> = registryMutex.withLock { _apps.value }
+
+    // Read-only metadata only. A stalled bind may finish warming the process while other
+    // peers are probed. One retry shares the original budget, without any tools/call replay.
+    private suspend fun DiscoveredEndpoint.readMetadata(
+        timeoutMs: Long,
+        request: suspend (Long) -> AapResponseEnvelope
+    ): AapResponseEnvelope {
+        val start = System.nanoTime()
+        val first = request(timeoutMs)
+        val error = first.error?.data ?: return first
+        val details = error.details
+        val transient = when (error.errorType) {
+            AapErrorType.APP_UNAVAILABLE.name ->
+                details?.get("dispatched") == JsonPrimitive(false) ||
+                    details?.get("reason") == JsonPrimitive("deadObjectAfterDispatch") ||
+                    details?.get("reason") == JsonPrimitive("remoteExceptionAfterDispatch")
+            // Both calls are side-effect free. The adapter may be unable to tell
+            // whether a timeout occurred during bind or after the metadata RPC.
+            AapErrorType.EXECUTION_TIMEOUT.name -> true
+            else -> false
+        }
+        if (!transient || timeoutMs - elapsedMs(start) < 500L) return first
+        val trusted = try {
+            stillTrustedForDiscovery()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            false
+        }
+        val remaining = timeoutMs - elapsedMs(start)
+        return if (trusted && remaining >= 500L) request(remaining) else first
+    }
+
+    private suspend fun scan(timeoutMs: Long): List<DiscoveredApp> =
+        coroutineScope {
             val discoveryResult = discovery.discover()
             _rejectedEndpoints.value = discoveryResult.rejectedEndpoints
             allEndpoints.addAll(discoveryResult.trustedEndpoints)
@@ -102,12 +141,14 @@ class PhoneGateway(
             // Overlap independent cold binds. Keep conflict resolution in discovery order,
             // and leave wake activities serialized by the foreground host.
             val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = emptySet())
-            val descriptions = discoveryResult.trustedEndpoints.chunked(4).flatMap { group ->
+            val parallelism = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+            val descriptions = discoveryResult.trustedEndpoints.chunked(parallelism).flatMap { group ->
                 coroutineScope {
                     group.map { endpoint ->
                         async {
                             val client = AapClient(endpoint.transport)
-                            Triple(endpoint, client, client.describe(caller, timeoutMs = timeoutMs))
+                            val reply = endpoint.readMetadata(timeoutMs) { client.describe(caller, timeoutMs = it) }
+                            Triple(endpoint, client, reply)
                         }
                     }.awaitAll()
                 }
@@ -130,7 +171,7 @@ class PhoneGateway(
                             serviceName = endpoint.serviceName,
                             supportedProtocolVersions = emptyList(),
                             status = status,
-                            statusDetail = "${err?.data?.errorType ?: "ERROR"}: ${err?.message ?: "describe failed"}",
+                            statusDetail = "app/describe failed: ${err?.data?.errorType ?: "ERROR"}",
                             tools = emptyList(),
                             identity = TrustedAppIdentity(
                                 deviceId = endpoint.deviceId,
@@ -194,14 +235,12 @@ class PhoneGateway(
                 }
 
                 // Strictly enforce tools/list appId == app/describe appId
-                val toolsEnv = client.listTools(
-                    caller = caller,
-                    expectedAppId = describe.appId,
-                    timeoutMs = timeoutMs
-                )
+                val toolsEnv = endpoint.readMetadata(timeoutMs) {
+                    client.listTools(caller, expectedAppId = describe.appId, timeoutMs = it)
+                }
                 if (toolsEnv.isError) {
                     val err = toolsEnv.error
-                    val isManifestViolation = err?.data?.details?.get("reason")?.jsonPrimitive?.content == "protocolResponseViolation"
+                    val isManifestViolation = err?.data?.details?.get("reason") == JsonPrimitive("protocolResponseViolation")
                     discoveredApps.add(
                         DiscoveredApp(
                             appId = describe.appId,
@@ -211,7 +250,7 @@ class PhoneGateway(
                             serviceName = endpoint.serviceName,
                             supportedProtocolVersions = describe.supportedProtocolVersions,
                             status = if (isManifestViolation) AppConnectionStatus.INVALID_MANIFEST else AppConnectionStatus.UNAVAILABLE,
-                            statusDetail = "tools/list rejected: ${err?.data?.errorType}: ${err?.message}",
+                            statusDetail = "tools/list failed: ${err?.data?.errorType ?: "ERROR"}",
                             tools = emptyList(),
                             identity = candidateIdentity
                         )
@@ -254,7 +293,6 @@ class PhoneGateway(
 
                     for (cand in candidates) {
                         if (cand == ownerWinner) {
-                            routesByAppId[appId] = BoundRoute(cand.endpoint, cand.identity, cand.toolsList)
                             discoveredApps.add(
                                 DiscoveredApp(
                                     appId = cand.describe.appId,
@@ -270,6 +308,7 @@ class PhoneGateway(
                                     instanceGeneration = cand.describe.instanceGeneration
                                 )
                             )
+                            routesByAppId[appId] = BoundRoute(cand.endpoint, discoveredApps.last())
                         } else {
                             runCatching { cand.endpoint.disconnect() }
                             val reason = if (cand.endpoint.principalId != pinnedPrincipal) {
@@ -296,7 +335,6 @@ class PhoneGateway(
                 } else if (candidates.size == 1) {
                     val only = candidates.first()
                     identityRegistryStore.pinOwner(deviceId, appId, only.endpoint.principalId)
-                    routesByAppId[appId] = BoundRoute(only.endpoint, only.identity, only.toolsList)
                     discoveredApps.add(
                         DiscoveredApp(
                             appId = only.describe.appId,
@@ -312,6 +350,7 @@ class PhoneGateway(
                             instanceGeneration = only.describe.instanceGeneration
                         )
                     )
+                    routesByAppId[appId] = BoundRoute(only.endpoint, discoveredApps.last())
                 } else {
                     // Multiple unpinned candidates simultaneously claim the same appId -> quarantine ALL
                     for (cand in candidates) {
@@ -350,16 +389,17 @@ class PhoneGateway(
      */
     suspend fun queryLiveAppInstanceGeneration(
         appId: String,
-        timeoutMs: Long = 2_000L
+        timeoutMs: Long = 2_000L,
+        expectedApp: DiscoveredApp? = null
     ): String? {
         val route = registryMutex.withLock { routesByAppId[appId] } ?: return null
+        if (expectedApp != null && expectedApp != route.app) return null
         val client = AapClient(route.endpoint.transport)
         val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = emptySet())
-        val env = runCatching { client.describe(caller, timeoutMs = timeoutMs) }.getOrNull()
-            ?: return null
+        val env = client.describe(caller, timeoutMs = timeoutMs)
         if (!env.isSuccess) return null
         val desc = runCatching { client.decodeDescribe(env) }.getOrNull() ?: return null
-        if (desc.appId != appId) return null
+        if (desc.appId != appId || registryMutex.withLock { routesByAppId[appId] !== route }) return null
         return desc.instanceGeneration?.takeIf { it.isNotBlank() }
     }
 
@@ -379,7 +419,8 @@ class PhoneGateway(
         idempotencyKey: String? = null,
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
         timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
-        expectedAppInstanceGeneration: String? = null
+        expectedAppInstanceGeneration: String? = null,
+        expectedApp: DiscoveredApp? = null
     ): GatewayCallResult {
         val startedNs = System.nanoTime()
         fun reject(type: AapErrorType, message: String, details: JsonObject? = null): GatewayCallResult {
@@ -408,10 +449,16 @@ class PhoneGateway(
             return reject(AapErrorType.APP_UNAVAILABLE, msg)
         }
 
+        // StateFlow may retain a structurally equal object after a rescan. Compare the
+        // whole description (including identity, tool schemas and generation), not its address.
+        if (expectedApp != null && expectedApp != route.app) {
+            return reject(AapErrorType.APP_UNAVAILABLE, "The app catalog changed before dispatch")
+        }
+
         if (protocolVersion != AapConstants.PROTOCOL_VERSION) {
             return reject(AapErrorType.UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocolVersion '$protocolVersion'")
         }
-        val knownTool = route.toolsList.tools.firstOrNull { it.name == toolName }
+        val knownTool = route.app.tools.firstOrNull { it.name == toolName }
             ?: return reject(AapErrorType.TOOL_NOT_FOUND, "Tool '$toolName' is not registered by '$appId'")
 
         fun checkPermissions(granted: Set<String>): GatewayCallResult? {
@@ -424,7 +471,7 @@ class PhoneGateway(
             )
         }
 
-        checkPermissions(effectiveGrantsFor(route.identity))?.let { return it }
+        checkPermissions(effectiveGrantsFor(route.app.identity))?.let { return it }
         val first = JsonSchemaValidator.validate(knownTool.inputSchema, arguments).firstOrNull()
         if (first != null) {
             return reject(
@@ -436,8 +483,11 @@ class PhoneGateway(
 
         onBeforeToolCallDispatchForTests?.invoke(appId, toolName)
 
+        if (registryMutex.withLock { routesByAppId[appId] !== route }) {
+            return reject(AapErrorType.APP_UNAVAILABLE, "The app route changed before dispatch")
+        }
         // A grant may have been revoked during validation. Never forward vetoed grants to the provider.
-        val granted = effectiveGrantsFor(route.identity)
+        val granted = effectiveGrantsFor(route.app.identity)
         checkPermissions(granted)?.let { return it }
         val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = granted)
         val client = AapClient(route.endpoint.transport)
@@ -480,26 +530,34 @@ class PhoneGateway(
         val dur = elapsedMs(startedNs)
 
         if (envelope.error?.data?.errorType == AapErrorType.APP_UNAVAILABLE.name) {
-            markAppUnavailable(route.identity, envelope.error?.message ?: "App unavailable")
+            markAppUnavailable(route)
         }
 
         recordHistory(appId, toolName, arguments, envelope, dur)
         return GatewayCallResult(envelope, rawResponse, dur)
     }
 
-    suspend fun shutdown() = registryMutex.withLock {
+    suspend fun shutdown() = registryMutex.withLock { clearCatalog() }
+
+    private fun clearCatalog() {
+        disconnectAll()
+        _apps.value = emptyList()
+        _rejectedEndpoints.value = emptyList()
+    }
+
+    private fun disconnectAll() {
         allEndpoints.forEach { runCatching { it.disconnect() } }
         allEndpoints.clear()
         routesByAppId.clear()
     }
 
-    private fun markAppUnavailable(identity: TrustedAppIdentity, reason: String) {
-        _apps.update { current ->
-            current.map { app ->
-                if (app.identity == identity) {
-                    app.copy(status = AppConnectionStatus.UNAVAILABLE, statusDetail = reason)
-                } else app
-            }
+    private suspend fun markAppUnavailable(route: BoundRoute) = registryMutex.withLock {
+        // A delayed failure from a retired binding must not disable its replacement.
+        if (routesByAppId[route.app.appId] !== route) return@withLock
+        _apps.value = _apps.value.map { app ->
+            if (app == route.app) {
+                app.copy(status = AppConnectionStatus.UNAVAILABLE, statusDetail = "tools/call failed: APP_UNAVAILABLE")
+            } else app
         }
     }
 

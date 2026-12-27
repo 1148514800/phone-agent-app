@@ -907,7 +907,7 @@ adb -s "$SERIAL" install -r "$GALLERY_TEST_APK"
 run_instrument 21 com.paos.gallery.GalleryAppInstrumentedTest
 run_instrument 3 com.paos.phoneagent.GalleryHandoffE2eTest
 run_instrument 1 com.paos.test.fixtures.SameSignedCallerSecurityTest#sameSignedNonGatewayAppIsRejectedByGalleryAgentService
-echo "=== Alarm 0.1.1 offline UI, real delivery and trusted Binder calls ==="
+echo "=== Alarm 0.1.2 offline UI, real delivery and trusted Binder calls ==="
 "$SCRIPT_DIR/emulator.sh" verify-serial "$SERIAL"
 adb -s "$SERIAL" install -r "$ALARM_APK"
 adb -s "$SERIAL" install -r "$ALARM_TEST_APK"

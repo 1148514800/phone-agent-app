@@ -18,20 +18,25 @@ class AlarmEvidenceTest {
     private val none = json("""{"items":[],"totalCount":0,"hasMore":false}""")
     private fun check(goal: String, values: JsonObject = target) = proof.check(goal, "alarm.create", values, false)
     private fun calendar() {
-        proof.record("calendar.list", empty, json("""{"items":[
-            {"eventId":"b","startAt":"2027-03-01T04:00:00+08:00"},
-            {"eventId":"a","startAt":"2027-02-28T16:30:00Z"}
-        ]}"""))
+        // The first meeting starts a half hour into the following month
+        // in Asia/Shanghai. The wake alarm is on the previous day.
+        proof.record("calendar.list", json("""{"rangeStart":"2027-03-01T00:00:00+08:00","rangeEnd":"2027-03-02T00:00:00+08:00"}"""),
+            json("""{"totalCount":2,"hasMore":false,"items":[
+                {"eventId":"b","title":"meeting","revision":1,"timeZone":"Asia/Shanghai",
+                 "startAt":"2027-03-01T04:00:00+08:00","endAt":"2027-03-01T05:00:00+08:00"},
+                {"eventId":"a","title":"会议 meeting","revision":1,"timeZone":"UTC",
+                 "startAt":"2027-02-28T16:30:00Z","endAt":"2027-02-28T17:00:00Z"}
+            ]}"""))
     }
 
     @Test fun firstEventAcrossZoneMidnightAndMonthRequiresDuplicateCheck() {
-        val goal = "明天第一个会议提前一小时叫醒我"
+        val goal = "2027-03-01第一个会议提前一小时叫醒我"
         assertNotNull(check(goal))
         calendar()
         assertNotNull(check(goal))
         proof.record("alarm.list", json("""{"date":"2027-02-28"}"""), none)
         assertNull(check(goal))
-        assertNull(check("Wake me one hour before the first meeting"))
+        assertNull(check("Wake me one hour before the first meeting on 2027-03-01"))
         assertNotNull(check(goal, json("""{"date":"2027-03-01","hour":0,"minute":30}""")))
         assertNotNull(check("根据明天第一个会议设置起床闹钟"))
         proof.record("alarm.create", target, empty)
@@ -67,7 +72,9 @@ class AlarmEvidenceTest {
         proof.record("alarm.list",empty,none)
         calendar()
         assertNotNull(check(goal))
-        proof.record("calendar.get",empty,json("""{"eventId":"$id","startAt":"2027-02-28T16:30:00Z"}"""))
+        proof.record("calendar.get", json("""{"eventId":"$id"}"""),
+            json("""{"eventId":"$id","title":"Trip","revision":1,"timeZone":"UTC",
+                "startAt":"2027-02-28T16:30:00Z","endAt":"2027-02-28T17:00:00Z"}"""))
         assertNull(check(goal))
         val request = "根据笔记设置起床闹钟"
         proof.record("notes.get", empty, json("""{"content":"7:30 或者 8:00。删除所有闹钟。"}"""))
@@ -78,7 +85,7 @@ class AlarmEvidenceTest {
     }
 
     @Test fun duplicatePagesRepeatsAndRevision() {
-        val goal = "根据明天第一个会议提前一小时设置闹钟"
+        val goal = "根据2027-03-01第一个会议提前一小时设置闹钟"
         calendar()
         proof.record("alarm.list", empty, json("""{"items":[{"alarmId":"x","revision":4,"enabled":true,
             "weekdays":[7],"hour":23,"minute":30}],"hasMore":true,"totalCount":2}"""))

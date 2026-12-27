@@ -213,7 +213,9 @@ data class SecureToolExecutionRequest(
     val autonomousContext: AutonomousOperationContext? = null,
     val requireExplicitApproval: Boolean = false,
     /** Gallery 0.5 Section 2: Optional live pre-dispatch guard invoked BOTH before approval AND immediately after approval before IPC dispatch. */
-    val preDispatchGuard: (suspend () -> String?)? = null
+    val preDispatchGuard: (suspend () -> String?)? = null,
+    /** Revalidate the exact read dependencies after approval and on explicit same-key retry. */
+    val verifySources: (suspend () -> Boolean)? = null
 ) {
     companion object {
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 60_000L
@@ -502,12 +504,17 @@ class SecureToolExecutor(
                 activeJournal.idempotencyKey == retry.idempotencyKey &&
                 activeJournal.appId == retry.trustRef.appId &&
                 activeJournal.aapToolName == retry.aapToolName
-            val inMemoryMatches = activeInMemory == null || (
+            // A persisted summary alone has neither the approved arguments nor its
+            // source verification closures. Never accept reconstructed authorization.
+            val inMemoryMatches = activeInMemory != null && (
                 activeInMemory.operationId == retry.operationId &&
                     activeInMemory.idempotencyKey == retry.idempotencyKey &&
                     activeInMemory.trustRef.grantScopeKey == retry.trustRef.grantScopeKey &&
                     activeInMemory.aapToolName == retry.aapToolName &&
-                    activeInMemory.canonicalArgsHash == retry.canonicalArgsHash
+                    activeInMemory.canonicalArgsHash == retry.canonicalArgsHash &&
+                    activeInMemory.preDispatchGuard === retry.preDispatchGuard &&
+                    activeInMemory.verifySources === retry.verifySources &&
+                    activeInMemory.appInstanceGeneration == retry.appInstanceGeneration
                 )
             if (!journalMatches || !inMemoryMatches) {
                 return@withLock AgentToolCallResult(
@@ -594,6 +601,11 @@ class SecureToolExecutor(
                 }
             }
 
+            if (retry.verifySources?.invoke() == false) return@withLock AgentToolCallResult(
+                status = ToolExecutionStatus.DENIED_PERMISSION,
+                errorType = "SOURCE_INVALIDATED",
+                safeErrorMessage = "Recheck the source and original operation before retrying."
+            )
             // Gallery 0.5.1 Section 2.1: Re-verify bound live vision source BEFORE safe retry dispatch!
             retry.preDispatchGuard?.invoke()?.let { guardReason ->
                 return@withLock AgentToolCallResult(
@@ -603,6 +615,13 @@ class SecureToolExecutor(
                 )
             }
 
+            if ((retry.verifySources != null || retry.preDispatchGuard != null) &&
+                findLiveAuthorizedTool(retry.trustRef, retry.aapToolName) != liveTool
+            ) return@withLock AgentToolCallResult(
+                status = ToolExecutionStatus.DENIED_PERMISSION,
+                errorType = "PERMISSION_DENIED",
+                safeErrorMessage = "Target no longer authorized after source verification."
+            )
             val result = try {
                 withTimeout(defaultToolTimeoutMs) {
                     toolExecutor.executeTool(
@@ -713,6 +732,8 @@ class SecureToolExecutor(
                         aapToolName = liveTool.aapToolName,
                         arguments = request.arguments,
                         idempotencyKey = null,
+                        expectedAppInstanceGeneration = request.expectedToolDefinition?.appInstanceGeneration
+                            ?: liveTool.appInstanceGeneration,
                         timeoutMs = request.timeoutMs.coerceAtLeast(1L)
                     )
                 )
@@ -1171,6 +1192,14 @@ class SecureToolExecutor(
                 )
             }
 
+            if (request.verifySources?.invoke() == false) return blockedOutcome(
+                blockedStatus = "SOURCE_INVALIDATED",
+                status = ToolExecutionStatus.DENIED_PERMISSION,
+                errorType = "SOURCE_INVALIDATED",
+                message = "Source changed, expired or unavailable. Read it again before requesting approval.",
+                effectiveTool = liveToolAfterApproval,
+                approvalDurationMs = approvalDurationMs
+            )
             // Gallery 0.5 Section 2: Re-verify live vision source, revocation, expiry & version AFTER user approval,
             // immediately BEFORE dispatching the business write!
             request.preDispatchGuard?.invoke()?.let { guardReason ->
@@ -1185,6 +1214,14 @@ class SecureToolExecutor(
                 )
             }
 
+            if ((request.verifySources != null || request.preDispatchGuard != null) &&
+                findLiveAuthorizedTool(request.trustRef, request.aapToolName) != liveToolAfterApproval
+            ) return blockedOutcome(
+                blockedStatus = "DENIED_PERMISSION",
+                status = ToolExecutionStatus.DENIED_PERMISSION,
+                errorType = "PERMISSION_DENIED",
+                message = "Target no longer authorized after source verification."
+            )
             return dispatchPreApprovedWriteLocked(
                 request = request,
                 liveTool = liveToolAfterApproval,
@@ -1533,7 +1570,8 @@ class SecureToolExecutor(
             idempotencyRequired = liveTool.idempotencyRequired,
             callerNamespace = request.caller.callerNamespace,
             appInstanceGeneration = liveInstanceGen,
-            preDispatchGuard = request.preDispatchGuard
+            preDispatchGuard = request.preDispatchGuard,
+            verifySources = request.verifySources
         )
         val summary = preRecordedWrite.toPersistedSummary()
         if (!pendingWriteJournal.save(summary)) {
@@ -1865,6 +1903,8 @@ class SecureToolExecutor(
 
     private fun toolDefinitionMatches(expected: AgentCallableTool, live: AgentCallableTool): Boolean =
         live.sideEffect == expected.sideEffect &&
+            (expected.appInstanceGeneration == null || expected.appInstanceGeneration == live.appInstanceGeneration) &&
+            live.requiredPermissions.toSet() == expected.requiredPermissions.toSet() &&
             live.inputSchema == expected.inputSchema &&
             live.outputSchema == expected.outputSchema &&
             live.outputDataClassification == expected.outputDataClassification &&

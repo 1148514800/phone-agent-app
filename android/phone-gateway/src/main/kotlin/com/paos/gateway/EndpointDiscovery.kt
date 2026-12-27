@@ -70,6 +70,10 @@ class AndroidPackageEndpointDiscovery(
                             verifiedUid = check.identity.uid,
                             certSha256 = check.identity.certSha256,
                             transport = transport,
+                            stillTrustedForDiscovery = {
+                                val current = PackageIdentityVerifier.verifyTargetApp(appContext, pkg, pinnedCertSha256)
+                                current is IdentityVerificationResult.Verified && current.identity == check.identity
+                            },
                             disconnect = { transport.disconnect() }
                         )
                     )

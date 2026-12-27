@@ -11,6 +11,7 @@ import com.paos.agent.core.TrustedCallerPrincipal
 import com.paos.protocol.AapCodec
 import com.paos.protocol.AapDispatcher
 import com.paos.protocol.AapErrorType
+import com.paos.protocol.AapResponseEnvelope
 import com.paos.protocol.AapToolHandler
 import com.paos.protocol.AapTransport
 import com.paos.protocol.AppDescribeResult
@@ -21,6 +22,9 @@ import com.paos.protocol.SideEffect
 import com.paos.protocol.ToolDescriptor
 import com.paos.protocol.ToolExecutionContext
 import com.paos.protocol.ToolExecutionOutcome
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -112,6 +116,155 @@ class PhoneGatewayTest {
             appInfo = AppDescribeResult(appId = appId, appName = "App $appId", appVersion = "0.1.0"),
             handlers = listOf(writeTool)
         )
+    }
+
+    private class ColdTransport(
+        private val target: AapTransport,
+        private val errors: MutableMap<String, AapErrorType>
+    ) : AapTransport {
+        val attempts = mutableMapOf<String, MutableList<Long>>()
+
+        override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+            val request = AapCodec.parseRequest(requestJson).getOrThrow()
+            attempts.getOrPut(request.method) { mutableListOf() } += timeoutMs
+            val failure = errors.remove(request.method) ?: return target.sendRaw(requestJson, caller, timeoutMs)
+            return AapCodec.encodeResponse(AapResponseEnvelope.error(
+                id = request.id, errorType = failure, message = "Transient provider failure",
+                details = buildJsonObject { put("dispatched", false) }
+            ))
+        }
+    }
+
+    @Test
+    fun recoveryRechecksTrustAndSharesTheBudgetOnlyForReadOnlyDiscovery() = runTest {
+        val transport = ColdTransport(InMemoryAapTransport(sampleDispatcher()), mutableMapOf(
+            "app/describe" to AapErrorType.APP_UNAVAILABLE,
+            "tools/list" to AapErrorType.EXECUTION_TIMEOUT,
+            "tools/call" to AapErrorType.APP_UNAVAILABLE
+        ))
+        var checks = 0
+        val endpoint = endpointFor("com.paos.notes", "certA", transport).copy(stillTrustedForDiscovery = {
+            checks++
+            true
+        })
+        val gateway = PhoneGateway(discoveryOf(endpoint), InMemoryPermissionStore(), InMemoryCallHistoryStore())
+        val app = gateway.rescanApps().single()
+        assertEquals(AppConnectionStatus.CONNECTED, app.status)
+        assertEquals(2, checks)
+        for (method in listOf("app/describe", "tools/list")) {
+            val budgets = transport.attempts.getValue(method)
+            assertEquals(2, budgets.size)
+            assertTrue(budgets[1] in 1..budgets[0])
+        }
+        gateway.permissionStore.grant(app.identity, "notes.write")
+        gateway.callTool(app.appId, "notes.create", buildJsonObject {
+            put("title", "test"); put("content", "test")
+        }, idempotencyKey = "no-automatic-repeat")
+        assertEquals(1, transport.attempts.getValue("tools/call").size)
+        assertEquals(2, checks)
+        assertEquals(AppConnectionStatus.UNAVAILABLE, gateway.apps.value.single().status)
+    }
+
+    @Test
+    fun noSecondProbeOnDeniedIdentitySecurityFailureOrExhaustedBudget() = runTest {
+        for ((error, timeout, trusted) in listOf(
+            Triple(AapErrorType.APP_UNAVAILABLE, 5000L, false),
+            Triple(AapErrorType.PERMISSION_DENIED, 5000L, true),
+            Triple(AapErrorType.EXECUTION_TIMEOUT, 1L, true)
+        )) {
+            val transport = ColdTransport(InMemoryAapTransport(sampleDispatcher()), mutableMapOf("app/describe" to error))
+            val endpoint = endpointFor("com.paos.notes", "certA", transport).copy(stillTrustedForDiscovery = { trusted })
+            val gateway = PhoneGateway(discoveryOf(endpoint), InMemoryPermissionStore(), InMemoryCallHistoryStore())
+            assertEquals(AppConnectionStatus.UNAVAILABLE, gateway.rescanApps(timeout).single().status)
+            assertEquals(listOf(timeout), transport.attempts["app/describe"])
+            assertFalse(transport.attempts.containsKey("tools/list"))
+        }
+    }
+
+    @Test
+    fun cancelledScanAndShutdownClearCachedTools() = runTest {
+        var fail = false
+        val endpoint = endpointFor("com.paos.notes", "certA", InMemoryAapTransport(sampleDispatcher()))
+        val gateway = PhoneGateway(object : EndpointDiscovery {
+            override suspend fun discover(): DiscoveryResult {
+                if (fail) throw CancellationException("Cancelled")
+                return DiscoveryResult(listOf(endpoint), emptyList())
+            }
+        }, InMemoryPermissionStore(), InMemoryCallHistoryStore())
+        val adapter = GatewayAgentToolExecutor(gateway)
+        gateway.permissionStore.grant(gateway.rescanApps().single().identity, "notes.write")
+        assertEquals(1, adapter.listAuthorizedTools().size)
+        fail = true
+        assertTrue(runCatching { gateway.rescanApps() }.exceptionOrNull() is CancellationException)
+        assertTrue(gateway.apps.value.isEmpty())
+        assertTrue(adapter.listAuthorizedTools().isEmpty())
+        fail = false
+        gateway.rescanApps()
+        gateway.shutdown()
+        assertTrue(adapter.listAuthorizedTools().isEmpty())
+    }
+
+    @Test
+    fun changedRouteBeforeDispatchDoesNotReachEitherProvider() = runTest {
+        var writes = 0
+        val endpoint = endpointFor("com.paos.notes", "certA", InMemoryAapTransport(sampleDispatcher { writes++ }))
+        val gateway = PhoneGateway(discoveryOf(endpoint), InMemoryPermissionStore(), InMemoryCallHistoryStore())
+        val original = gateway.rescanApps().single()
+        gateway.permissionStore.grant(original.identity, "notes.write")
+        val input = buildJsonObject { put("title", "test"); put("content", "test") }
+        gateway.onBeforeToolCallDispatchForTests = { _, _ -> gateway.rescanApps() }
+        val stale = gateway.callTool(original.appId, "notes.create", input, "test-route-1", expectedApp = original)
+        assertEquals(AapErrorType.APP_UNAVAILABLE.name, stale.envelope.error?.data?.errorType)
+        gateway.onBeforeToolCallDispatchForTests = null
+        val staleSnapshot = gateway.callTool(original.appId, "notes.create", input, "test-route-2",
+            expectedApp = original.copy(instanceGeneration = "retired"))
+        assertEquals(AapErrorType.APP_UNAVAILABLE.name, staleSnapshot.envelope.error?.data?.errorType)
+        assertEquals(0, writes)
+        // Unchanged scans are conflated by StateFlow. A freshly resolved adapter must still work.
+        gateway.rescanApps()
+        val adapter = GatewayAgentToolExecutor(gateway)
+        val tool = adapter.listAuthorizedTools().single()
+        val fresh = adapter.executeTool(AgentToolCallRequest(tool.trustRef, tool.aapToolName, input, "test-route-3"))
+        assertTrue(fresh.errorType, fresh.isSuccess)
+        assertEquals(1, writes)
+    }
+
+    @Test
+    fun delayedUnavailableDoesNotInvalidateReplacementRoute() = runTest {
+        val dispatched = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val transport = object : AapTransport {
+            val delegate = InMemoryAapTransport(sampleDispatcher())
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+                val request = AapCodec.parseRequest(requestJson).getOrThrow()
+                if (request.method != "tools/call") return delegate.sendRaw(requestJson, caller, timeoutMs)
+                dispatched.complete(Unit)
+                release.await()
+                return AapCodec.encodeResponse(AapResponseEnvelope.error(
+                    id = request.id, errorType = AapErrorType.APP_UNAVAILABLE,
+                    message = "Service disconnected", details = buildJsonObject {
+                        put("dispatched", true); put("outcomeUnknown", true)
+                    }
+                ))
+            }
+        }
+        val endpoint = endpointFor("com.paos.notes", "certA", transport)
+        val gateway = PhoneGateway(discoveryOf(endpoint), InMemoryPermissionStore(), InMemoryCallHistoryStore())
+        gateway.permissionStore.grant(gateway.rescanApps().single().identity, "notes.write")
+        val adapter = GatewayAgentToolExecutor(gateway)
+        val tool = adapter.listAuthorizedTools().single()
+        val pending = async {
+            adapter.executeTool(AgentToolCallRequest(
+                tool.trustRef, tool.aapToolName,
+                buildJsonObject { put("title", "test"); put("content", "test") },
+                idempotencyKey = "keep-original"
+            ))
+        }
+        dispatched.await()
+        gateway.rescanApps()
+        release.complete(Unit)
+        assertEquals(ToolExecutionStatus.OUTCOME_UNKNOWN, pending.await().status)
+        assertEquals(AppConnectionStatus.CONNECTED, gateway.apps.value.single().status)
     }
 
     @Test

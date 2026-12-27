@@ -2,8 +2,8 @@
 """Opt-in real-time AlarmManager recovery on the dedicated, unlocked PAOS Alarm emulator.
 
 Install the signed Phone Agent, Alarm and their Android test APKs first. Leave the emulator
-idle, with no other scheduled alarms. Run once per mode. Use an installed 0.1.0 for an
-upgrade test or 0.1.1 for a same-version replacement. Never downgrade or reset a device.
+idle, with no other scheduled alarms. Run once per mode. Use an installed 0.1.1 for an
+upgrade test or 0.1.2 for a same-version replacement. Never downgrade or reset a device.
 """
 import argparse
 import json
@@ -55,7 +55,7 @@ class Device:
     def version(self):
         package = self.run("shell", "dumpsys", "package", ALARM)
         match = re.search(r"\bversionName=(\S+)", package)
-        require(match and match[1] in ("0.1.0", "0.1.1"), "Unsupported or missing installed Alarm version")
+        require(match and match[1] in ("0.1.1", "0.1.2"), "Unsupported or missing installed Alarm version")
         return match[1]
 
     def ring_service(self):
@@ -74,17 +74,21 @@ class Device:
         }
         if report.get("alarmId"):
             args["alarmId"] = report["alarmId"]
-        command = ["shell", "am", "instrument", "-w"]
+        command = ["shell", "am", "instrument", "-w", "-r"]
         for key, value in args.items():
             command.extend(["-e", key, value])
         command.append(f"{pkg}.test/androidx.test.runner.AndroidJUnitRunner")
-        output = self.run(*command, timeout=360)
+        # A software-only cold boot may spend minutes starting the Android test runner.
+        # This is a host collection limit, never an app IPC deadline.
+        output = self.run(*command, timeout=540)
         marker = re.search(r"INSTRUMENTATION_STATUS: paosRecovery=(\{.*\})", output)
         if not marker or not re.search(r"OK \(1 tests?\)", output):
             detail = next((line[:180] for line in output.splitlines()
                            if "IllegalStateException:" in line or "TimeoutCancellationException:" in line), "")
             raise RuntimeError(f"{phase} fixture failed or skipped. {detail}")
-        return json.loads(marker[1])
+        evidence = json.loads(marker[1])
+        print(json.dumps({"stage": phase, **evidence}), flush=True)
+        return evidence
 
 
 def replace(device, options, report):
@@ -92,19 +96,31 @@ def replace(device, options, report):
     result = device.run("install", "-r", str(options.apk.resolve()), timeout=420)
     require("Success" in result, "Android rejected the replacement APK")
     report["versionAfter"] = device.version()
-    require(report["versionAfter"] == "0.1.1", "Unexpected version after replacement")
+    require(report["versionAfter"] == "0.1.2", "Unexpected version after replacement")
     report["upgrade"] = report["versionBefore"] != report["versionAfter"]
 
 
 def kill_background(device, report):
     device.verify()
+    device.run("shell", "input", "keyevent", "KEYCODE_HOME")
+    time.sleep(3)
     report["oldPid"] = device.pid()
     require(report["oldPid"], "No background Alarm process to reclaim")
+    def another_task_resumed():
+        tasks = device.run("shell", "dumpsys", "activity", "activities")
+        resumed = [line for line in tasks.splitlines() if "ResumedActivity" in line or "mResumed" in line]
+        return bool(resumed) and all(ALARM not in line for line in resumed)
+
+    report["backgroundVerified"] = another_task_resumed()
+    require(report["backgroundVerified"], "Unable to verify a different foreground task")
     for _ in range(10):
-        device.run("shell", "am", "kill", ALARM)
+        device.run("shell", "am", "kill", "--user", "0", ALARM)
         time.sleep(1)
         if not device.pid():
             report["processGone"] = True
+            report["goneObservedMs"] = device.now_ms()
+            require(report["goneObservedMs"] < report["scheduledMs"], "Process exited too late")
+            print(f"Verified background PID {report['oldPid']} has exited", file=sys.stderr, flush=True)
             return
     raise RuntimeError("Android kept Alarm alive. No force-stop fallback.")
 
@@ -112,8 +128,8 @@ def kill_background(device, report):
 def validate_apk(options):
     result = subprocess.run([options.aapt, "dump", "badging", str(options.apk.resolve(strict=True))],
                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=True)
-    require(re.search(r"^package: name='com\.paos\.alarm' versionCode='2' versionName='0\.1\.1'", result.stdout, re.M),
-            "Expected only PAOS Alarm 0.1.1 (2)")
+    require(re.search(r"^package: name='com\.paos\.alarm' versionCode='3' versionName='0\.1\.2'", result.stdout, re.M),
+            "Expected only PAOS Alarm 0.1.2 (3)")
 
 
 def verify_delivery(device, report):
@@ -123,10 +139,12 @@ def verify_delivery(device, report):
     require(remaining >= 10_000, "Too little lead after action. Increase --minutes")
     # Do not bind, launch, or instrument Alarm until a real system delivery is observed.
     # Calling alarm.get sooner could silently repair the schedule we are trying to test.
-    time.sleep(max(0, remaining / 1000 - 6))
+    time.sleep(max(0, remaining / 1000 - 35))
     device.verify()
-    if report["mode"] == "kill" and device.now_ms() < due - 1000:
-        require(not device.pid(), "Process restarted before the alarm")
+    if report["mode"] == "kill":
+        absent = not device.pid()
+        report["preDeliveryCheckMs"] = device.now_ms()
+        require(absent and report["preDeliveryCheckMs"] < due, "Unable to confirm absence before delivery")
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline and device.now_ms() < due + 90_000:
         if device.ring_service():
@@ -139,6 +157,8 @@ def verify_delivery(device, report):
         require(report["deliveryPid"] and report["deliveryPid"] != report["oldPid"], "No new Alarm process")
     device.verify()
     # Show controls only now. The test taps Dismiss only when the unique synthetic label is visible.
+    print("RingService observed after system deadline", flush=True)
+    device.run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     device.run("shell", "am", "start", "-n", ALARM + "/.ui.MainActivity")
     report.update(device.fixture(report, "observe"))
     report.update(device.fixture(report, "snapshot"))
@@ -169,7 +189,7 @@ def main():
         "versionBefore": device.version()
     }
     if options.mode == "kill":
-        require(report["versionBefore"] == "0.1.1", "Kill test requires Alarm 0.1.1")
+        require(report["versionBefore"] == "0.1.2", "Kill test requires Alarm 0.1.2")
     print("Recovery run " + report["nonce"], file=sys.stderr, flush=True)
     try:
         report.update(device.fixture(report, "prepare"))
