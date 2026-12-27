@@ -93,8 +93,11 @@ internal class EndpointCatalog(
             }
         }
         try {
-            if (selected.size == 1) connect(selected.single()) else coroutineScope {
-                for (entry in selected) launch { connect(entry) }
+            // A retiring slot cancels its probe, never the task that requested it.
+            coroutineScope {
+                val start = if (selected.size == 1) kotlinx.coroutines.CoroutineStart.UNDISPATCHED
+                    else kotlinx.coroutines.CoroutineStart.DEFAULT
+                for (entry in selected) launch(start = start) { connect(entry) }
             }
         } finally {
             // One conflict resolution and sort per batch, including on cancellation.
