@@ -18,7 +18,7 @@ private typealias Turn = ModelRequest.() -> ModelResult
 /** Identical scripts and assertions for the opt-in Binder test and the isolated JVM preflight. */
 abstract class AlarmBenchmarkScenarios {
     protected abstract val adapter: AgentToolExecutor
-    protected abstract fun grant(name: String, vararg permissions: String)
+    protected abstract suspend fun grant(name: String, vararg permissions: String)
     protected abstract fun revokeAlarmWrite()
     protected abstract suspend fun call(tool: String, input: JsonObject = JsonObject(emptyMap())): JsonObject
     protected abstract suspend fun nextAlarmTime(): Long?

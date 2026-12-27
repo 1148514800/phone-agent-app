@@ -50,32 +50,33 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
     override val adapter = GatewayAgentToolExecutor(gateway)
     private val args = InstrumentationRegistry.getArguments()
     private var originals = emptyMap<String, com.paos.gateway.DiscoveredApp>()
-    private fun identity(name: String) = gateway.apps.value.singleOrNull {
-        it.appId == "paos.$name" && it.status == AppConnectionStatus.CONNECTED
-    }?.identity ?: throw ProbeFailure("APP_NOT_CONNECTED:$name")
+    private val fixtureTimeout = args.getString("alarmFixtureTimeoutMs")?.toLongOrNull()?.coerceIn(5_000, 120_000)
+        ?: com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS
 
-    override fun grant(name: String, vararg permissions: String) {
-        permissions.forEach { gateway.permissionStore.grant(identity(name), "$name.$it") }
+    // In-memory test grants need the same identity continuity as fixture reads. A previous
+    // scenario can invalidate a route. Only re-prepare the peer, never replay an operation.
+    private suspend fun fixturePeer(id: String): com.paos.gateway.DiscoveredApp {
+        val original = originals[id] ?: throw ProbeFailure("NO_INITIAL_IDENTITY:$id")
+        if (gateway.apps.value.none { it == original }) {
+            emit("PAOS_FIXTURE_RECHECK $id")
+            val current = gateway.ensureApps(setOf(id), fixtureTimeout).singleOrNull { it == original }
+            if (current == null || original.instanceGeneration.isNullOrBlank()) throw ProbeFailure("FIXTURE_DRIFT:$id")
+        }
+        return original
+    }
+
+    override suspend fun grant(name: String, vararg permissions: String) {
+        val identity = fixturePeer("paos.$name").identity
+        permissions.forEach { gateway.permissionStore.grant(identity, "$name.$it") }
     }
 
     /** Fixture and independent observation calls have no access to production permission grants. */
     override suspend fun call(tool: String, input: JsonObject): JsonObject {
         val key = if (tool.substringAfter('.') in setOf("create", "delete", "cancel_task"))
             UUID.randomUUID().toString() else null
-        // Only fixture setup, independent observations and cleanup may use extra time
-        // on a software CPU. AgentRuntime and SecureToolExecutor deadlines stay unchanged.
-        val timeout = args.getString("alarmFixtureTimeoutMs")?.toLongOrNull()?.coerceIn(5_000, 120_000)
-            ?: com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS
         val id = "paos." + tool.substringBefore('.')
-        val original = originals[id] ?: throw ProbeFailure("NO_INITIAL_IDENTITY:$id")
-        // Fixture observation and cleanup must still work after a failed runtime call.
-        // Reconnect before this independent request, never replay a failed write.
-        if (gateway.apps.value.none { it == original }) {
-            emit("PAOS_FIXTURE_RECHECK $id")
-            val current = gateway.ensureApps(setOf(id), timeout).singleOrNull { it == original }
-            if (current == null || original.instanceGeneration.isNullOrBlank()) throw ProbeFailure("FIXTURE_DRIFT:$id")
-        }
-        val reply = gateway.callTool(id, tool, input, key, timeoutMs = timeout, expectedApp = original).envelope
+        val original = fixturePeer(id)
+        val reply = gateway.callTool(id, tool, input, key, timeoutMs = fixtureTimeout, expectedApp = original).envelope
         if (!reply.isSuccess) {
             val type = reply.error?.data?.errorType?.takeIf { Regex("[A-Z_]{1,64}").matches(it) }
             throw ProbeFailure("$tool:${type ?: "UNKNOWN"}")
@@ -84,7 +85,7 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
     }
 
     override fun revokeAlarmWrite() {
-        gateway.permissionStore.revoke(identity("alarm"), "alarm.write")
+        gateway.permissionStore.revoke(originals.getValue("paos.alarm").identity, "alarm.write")
     }
 
     override suspend fun nextAlarmTime(): Long? {
@@ -155,6 +156,12 @@ class AlarmCollaborationBenchmarkTest : AlarmBenchmarkScenarios() {
             grant("alarm", "read", "delete")
             check(call("alarm.list").items().isEmpty()) { "An empty test alarm database is required" }
             check(manager.nextAlarmClock == null) { "A dedicated emulator without other alarm clocks is required" }
+            // Optional supplemental exercise. Normal benchmark rounds keep their connections.
+            if (args.getString("alarmReleaseBeforeGrant") == "true") {
+                gateway.releaseIdleConnections()
+                check(gateway.apps.value.none { it.status == AppConnectionStatus.CONNECTED })
+                emit("PAOS_FIXTURE_RELEASED")
+            }
             for (number in cases) {
                 val began = elapsedMs()
                 emit("PAOS_ALARM_START $number $expected")

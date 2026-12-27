@@ -25,7 +25,7 @@ private class ScriptPreflight(private val number: Int) : AlarmBenchmarkScenarios
     private val auxiliary = mutableMapOf<String, JsonObject>()
     private var revoked = false
 
-    override fun grant(name: String, vararg permissions: String) = Unit
+    override suspend fun grant(name: String, vararg permissions: String) = Unit
     override fun revokeAlarmWrite() { revoked = true }
     override suspend fun nextAlarmTime() = store.next()?.nextAt
     override fun elapsedMs() = System.nanoTime() / 1_000_000
