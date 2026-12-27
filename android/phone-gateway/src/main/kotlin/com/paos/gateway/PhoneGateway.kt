@@ -5,19 +5,11 @@ import com.paos.protocol.AapCodec
 import com.paos.protocol.AapConstants
 import com.paos.protocol.AapErrorType
 import com.paos.protocol.AapResponseEnvelope
-import com.paos.protocol.AppDescribeResult
 import com.paos.protocol.CallerContext
 import com.paos.protocol.JsonSchemaValidator
-import com.paos.protocol.ToolsListResult
+import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
@@ -52,24 +44,32 @@ class PhoneGateway(
     private val gatewayCallerId: String = "paos.phone-gateway",
     private val permissionAllowed: (TrustedAppIdentity, String) -> Boolean = { _, _ -> true }
 ) {
-    private data class BoundRoute(val endpoint: DiscoveredEndpoint, val app: DiscoveredApp)
+    private val metadataCaller = CallerContext(callerId = gatewayCallerId, grantedPermissions = emptySet())
+    private val catalog = EndpointCatalog(discovery, identityRegistryStore, metadataCaller)
+    val apps = catalog.apps
+    val connectingAppIds = catalog.connectingAppIds
+    val rejectedEndpoints = catalog.rejectedEndpoints
 
-    private data class VerifiedCandidate(
-        val endpoint: DiscoveredEndpoint,
-        val describe: AppDescribeResult,
-        val toolsList: ToolsListResult,
-        val identity: TrustedAppIdentity
-    )
+    /** Verify installed components and retire removed/replaced bindings without binding a service. */
+    suspend fun discoverApps(): List<DiscoveredApp> = ensureApps(emptySet())
 
-    private val registryMutex = Mutex()
-    private val routesByAppId = mutableMapOf<String, BoundRoute>()
-    private val allEndpoints = mutableListOf<DiscoveredEndpoint>()
+    suspend fun ensureApps(
+        appIds: Set<String>,
+        timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS
+    ): List<DiscoveredApp> = catalog.prepare(appIds, timeoutMs)
 
-    private val _apps = MutableStateFlow<List<DiscoveredApp>>(emptyList())
-    val apps: StateFlow<List<DiscoveredApp>> = _apps.asStateFlow()
+    suspend fun ensureAllApps(timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS): List<DiscoveredApp> =
+        catalog.prepare(null, timeoutMs)
 
-    private val _rejectedEndpoints = MutableStateFlow<List<RejectedEndpoint>>(emptyList())
-    val rejectedEndpoints: StateFlow<List<RejectedEndpoint>> = _rejectedEndpoints.asStateFlow()
+    /** Explicit user refresh, including revalidation of previously connected tool definitions. */
+    suspend fun rescanApps(timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS): List<DiscoveredApp> =
+        catalog.prepare(null, timeoutMs, force = true)
+
+    internal suspend fun currentApps(): List<DiscoveredApp> = catalog.current()
+
+    suspend fun releaseIdleConnections(exceptAppIds: Set<String> = emptySet()) = catalog.releaseIdle(exceptAppIds)
+
+    suspend fun shutdown() = catalog.shutdown()
 
     /** A policy veto can narrow a stored grant, never create one. Do not cache across calls or approvals. */
     fun effectiveGrantsFor(identity: TrustedAppIdentity): Set<String> {
@@ -82,303 +82,6 @@ class PhoneGateway(
             }
         }
     }
-
-    suspend fun rescanApps(timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS): List<DiscoveredApp> =
-        registryMutex.withLock {
-            disconnectAll()
-            try {
-                scan(timeoutMs)
-            } catch (failure: Throwable) {
-                // Never advertise a detached or partially rebuilt catalog after cancellation.
-                clearCatalog()
-                throw failure
-            }
-        }
-
-    /** Execution waits for a complete scan. The UI can keep the prior snapshot until publication. */
-    internal suspend fun currentApps(): List<DiscoveredApp> = registryMutex.withLock { _apps.value }
-
-    // Read-only metadata only. A stalled bind may finish warming the process while other
-    // peers are probed. One retry shares the original budget, without any tools/call replay.
-    private suspend fun DiscoveredEndpoint.readMetadata(
-        timeoutMs: Long,
-        firstLimitMs: Long = timeoutMs,
-        request: suspend (Long) -> AapResponseEnvelope
-    ): AapResponseEnvelope {
-        val start = System.nanoTime()
-        val first = request(minOf(firstLimitMs, timeoutMs))
-        val error = first.error?.data ?: return first
-        val details = error.details
-        val transient = when (error.errorType) {
-            AapErrorType.APP_UNAVAILABLE.name ->
-                details?.get("dispatched") == JsonPrimitive(false) ||
-                    details?.get("reason") == JsonPrimitive("deadObjectAfterDispatch") ||
-                    details?.get("reason") == JsonPrimitive("remoteExceptionAfterDispatch")
-            // Both calls are side-effect free. The adapter may be unable to tell
-            // whether a timeout occurred during bind or after the metadata RPC.
-            AapErrorType.EXECUTION_TIMEOUT.name -> true
-            else -> false
-        }
-        if (!transient || timeoutMs - elapsedMs(start) < 500L) return first
-        val trusted = try {
-            stillTrustedForDiscovery()
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            false
-        }
-        val remaining = timeoutMs - elapsedMs(start)
-        return if (trusted && remaining >= 500L) request(remaining) else first
-    }
-
-    private suspend fun scan(timeoutMs: Long): List<DiscoveredApp> =
-        coroutineScope {
-            val discoveryResult = discovery.discover()
-            _rejectedEndpoints.value = discoveryResult.rejectedEndpoints
-            allEndpoints.addAll(discoveryResult.trustedEndpoints)
-
-            val discoveredApps = mutableListOf<DiscoveredApp>()
-            val verifiedCandidates = mutableListOf<VerifiedCandidate>()
-
-            // Overlap independent cold binds. Keep conflict resolution in discovery order,
-            // and leave wake activities serialized by the foreground host.
-            val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = emptySet())
-            val parallelism = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
-            val descriptions = discoveryResult.trustedEndpoints.chunked(parallelism).flatMap { group ->
-                coroutineScope {
-                    group.map { endpoint ->
-                        async {
-                            val client = AapClient(endpoint.transport)
-                            val reply = endpoint.readMetadata(timeoutMs) { client.describe(caller, timeoutMs = it) }
-                            Triple(endpoint, client, reply)
-                        }
-                    }.awaitAll()
-                }
-            }
-            for ((endpoint, client, describeEnv) in descriptions) {
-                if (describeEnv.isError) {
-                    val err = describeEnv.error
-                    val status = if (err?.data?.errorType == AapErrorType.UNSUPPORTED_PROTOCOL_VERSION.name) {
-                        AppConnectionStatus.INCOMPATIBLE_PROTOCOL
-                    } else {
-                        AppConnectionStatus.UNAVAILABLE
-                    }
-                    val fallbackId = "unverified:${endpoint.packageName}"
-                    discoveredApps.add(
-                        DiscoveredApp(
-                            appId = fallbackId,
-                            appName = endpoint.packageName,
-                            appVersion = "unknown",
-                            packageName = endpoint.packageName,
-                            serviceName = endpoint.serviceName,
-                            supportedProtocolVersions = emptyList(),
-                            status = status,
-                            statusDetail = "app/describe failed: ${err?.data?.errorType ?: "ERROR"}",
-                            tools = emptyList(),
-                            identity = TrustedAppIdentity(
-                                deviceId = endpoint.deviceId,
-                                transportKind = endpoint.transportKind,
-                                principalId = endpoint.principalId,
-                                appId = fallbackId
-                            )
-                        )
-                    )
-                    continue
-                }
-
-                val describe = runCatching { client.decodeDescribe(describeEnv) }.getOrNull()
-                if (describe == null) {
-                    val fallbackId = "invalid:${endpoint.packageName}"
-                    discoveredApps.add(
-                        DiscoveredApp(
-                            appId = fallbackId,
-                            appName = endpoint.packageName,
-                            appVersion = "unknown",
-                            packageName = endpoint.packageName,
-                            serviceName = endpoint.serviceName,
-                            supportedProtocolVersions = emptyList(),
-                            status = AppConnectionStatus.INVALID_MANIFEST,
-                            statusDetail = "Malformed app/describe response",
-                            tools = emptyList(),
-                            identity = TrustedAppIdentity(
-                                deviceId = endpoint.deviceId,
-                                transportKind = endpoint.transportKind,
-                                principalId = endpoint.principalId,
-                                appId = fallbackId
-                            )
-                        )
-                    )
-                    continue
-                }
-
-                val candidateIdentity = TrustedAppIdentity(
-                    deviceId = endpoint.deviceId,
-                    transportKind = endpoint.transportKind,
-                    principalId = endpoint.principalId,
-                    appId = describe.appId
-                )
-
-                if (AapConstants.PROTOCOL_VERSION !in describe.supportedProtocolVersions) {
-                    discoveredApps.add(
-                        DiscoveredApp(
-                            appId = describe.appId,
-                            appName = describe.appName,
-                            appVersion = describe.appVersion,
-                            packageName = endpoint.packageName,
-                            serviceName = endpoint.serviceName,
-                            supportedProtocolVersions = describe.supportedProtocolVersions,
-                            status = AppConnectionStatus.INCOMPATIBLE_PROTOCOL,
-                            statusDetail = "Requires AAP ${AapConstants.PROTOCOL_VERSION}, app supports ${describe.supportedProtocolVersions}",
-                            tools = emptyList(),
-                            identity = candidateIdentity
-                        )
-                    )
-                    continue
-                }
-
-                // Strictly enforce tools/list appId == app/describe appId
-                val toolsEnv = endpoint.readMetadata(timeoutMs) {
-                    client.listTools(caller, expectedAppId = describe.appId, timeoutMs = it)
-                }
-                if (toolsEnv.isError) {
-                    val err = toolsEnv.error
-                    val isManifestViolation = err?.data?.details?.get("reason") == JsonPrimitive("protocolResponseViolation")
-                    discoveredApps.add(
-                        DiscoveredApp(
-                            appId = describe.appId,
-                            appName = describe.appName,
-                            appVersion = describe.appVersion,
-                            packageName = endpoint.packageName,
-                            serviceName = endpoint.serviceName,
-                            supportedProtocolVersions = describe.supportedProtocolVersions,
-                            status = if (isManifestViolation) AppConnectionStatus.INVALID_MANIFEST else AppConnectionStatus.UNAVAILABLE,
-                            statusDetail = "tools/list failed: ${err?.data?.errorType ?: "ERROR"}",
-                            tools = emptyList(),
-                            identity = candidateIdentity
-                        )
-                    )
-                    continue
-                }
-
-                val toolsList = runCatching { client.decodeToolsList(toolsEnv) }.getOrNull()
-                if (toolsList == null || toolsList.appId != describe.appId) {
-                    discoveredApps.add(
-                        DiscoveredApp(
-                            appId = describe.appId,
-                            appName = describe.appName,
-                            appVersion = describe.appVersion,
-                            packageName = endpoint.packageName,
-                            serviceName = endpoint.serviceName,
-                            supportedProtocolVersions = describe.supportedProtocolVersions,
-                            status = AppConnectionStatus.INVALID_MANIFEST,
-                            statusDetail = "tools/list appId mismatch or malformed manifest",
-                            tools = emptyList(),
-                            identity = candidateIdentity
-                        )
-                    )
-                    continue
-                }
-
-                verifiedCandidates.add(VerifiedCandidate(endpoint, describe, toolsList, candidateIdentity))
-            }
-
-            // Resolve appId ownership deterministically without silent overwrite
-            val groupedByAppId = verifiedCandidates.groupBy { it.identity.deviceId to it.describe.appId }
-            for ((deviceAndApp, candidates) in groupedByAppId) {
-                val (deviceId, appId) = deviceAndApp
-                val pinnedPrincipal = identityRegistryStore.ownerPrincipalOf(deviceId, appId)
-
-                if (pinnedPrincipal != null) {
-                    // Only the pinned principal owns this appId; all others are quarantined as IDENTITY_CONFLICT
-                    val matchingOwners = candidates.filter { it.endpoint.principalId == pinnedPrincipal }
-                    val ownerWinner = if (matchingOwners.size == 1) matchingOwners.first() else null
-
-                    for (cand in candidates) {
-                        if (cand == ownerWinner) {
-                            discoveredApps.add(
-                                DiscoveredApp(
-                                    appId = cand.describe.appId,
-                                    appName = cand.describe.appName,
-                                    appVersion = cand.describe.appVersion,
-                                    packageName = cand.endpoint.packageName,
-                                    serviceName = cand.endpoint.serviceName,
-                                    supportedProtocolVersions = cand.describe.supportedProtocolVersions,
-                                    status = AppConnectionStatus.CONNECTED,
-                                    statusDetail = "Verified & pinned (${cand.toolsList.tools.size} tools)",
-                                    tools = cand.toolsList.tools,
-                                    identity = cand.identity,
-                                    instanceGeneration = cand.describe.instanceGeneration
-                                )
-                            )
-                            routesByAppId[appId] = BoundRoute(cand.endpoint, discoveredApps.last())
-                        } else {
-                            runCatching { cand.endpoint.disconnect() }
-                            val reason = if (cand.endpoint.principalId != pinnedPrincipal) {
-                                "Conflict: appId '$appId' is pinned to another trusted app identity"
-                            } else {
-                                "Conflict: multiple services from same principal claimed '$appId'"
-                            }
-                            discoveredApps.add(
-                                DiscoveredApp(
-                                    appId = cand.describe.appId,
-                                    appName = cand.describe.appName,
-                                    appVersion = cand.describe.appVersion,
-                                    packageName = cand.endpoint.packageName,
-                                    serviceName = cand.endpoint.serviceName,
-                                    supportedProtocolVersions = cand.describe.supportedProtocolVersions,
-                                    status = AppConnectionStatus.IDENTITY_CONFLICT,
-                                    statusDetail = reason,
-                                    tools = emptyList(),
-                                    identity = cand.identity
-                                )
-                            )
-                        }
-                    }
-                } else if (candidates.size == 1) {
-                    val only = candidates.first()
-                    identityRegistryStore.pinOwner(deviceId, appId, only.endpoint.principalId)
-                    discoveredApps.add(
-                        DiscoveredApp(
-                            appId = only.describe.appId,
-                            appName = only.describe.appName,
-                            appVersion = only.describe.appVersion,
-                            packageName = only.endpoint.packageName,
-                            serviceName = only.endpoint.serviceName,
-                            supportedProtocolVersions = only.describe.supportedProtocolVersions,
-                            status = AppConnectionStatus.CONNECTED,
-                            statusDetail = "Verified & connected (${only.toolsList.tools.size} tools)",
-                            tools = only.toolsList.tools,
-                            identity = only.identity,
-                            instanceGeneration = only.describe.instanceGeneration
-                        )
-                    )
-                    routesByAppId[appId] = BoundRoute(only.endpoint, discoveredApps.last())
-                } else {
-                    // Multiple unpinned candidates simultaneously claim the same appId -> quarantine ALL
-                    for (cand in candidates) {
-                        runCatching { cand.endpoint.disconnect() }
-                        discoveredApps.add(
-                            DiscoveredApp(
-                                appId = cand.describe.appId,
-                                appName = cand.describe.appName,
-                                appVersion = cand.describe.appVersion,
-                                packageName = cand.endpoint.packageName,
-                                serviceName = cand.endpoint.serviceName,
-                                supportedProtocolVersions = cand.describe.supportedProtocolVersions,
-                                status = AppConnectionStatus.IDENTITY_CONFLICT,
-                                statusDetail = "Duplicate appId '$appId' claimed by ${candidates.size} services; routing blocked",
-                                tools = emptyList(),
-                                identity = cand.identity
-                            )
-                        )
-                    }
-                }
-            }
-
-            val sorted = discoveredApps.sortedWith(compareBy<DiscoveredApp> { it.appId }.thenBy { it.packageName })
-            _apps.value = sorted
-            sorted
-        }
 
     /** Test-only hook invoked immediately before crossing Binder/transport in [callTool] (for TOCTOU race tests). */
     @Volatile
@@ -393,23 +96,51 @@ class PhoneGateway(
         appId: String,
         timeoutMs: Long = 4_500L,
         expectedApp: DiscoveredApp? = null
-    ): String? {
-        val route = registryMutex.withLock { routesByAppId[appId] } ?: return null
-        if (expectedApp != null && expectedApp != route.app) return null
+    ): String? = catalog.withRoute(appId) { route ->
+        if (route == null || (expectedApp != null && expectedApp != route.app)) return@withRoute null
         val client = AapClient(route.endpoint.transport)
-        val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = emptySet())
-        // Keep the normal probe at two seconds. Only transient metadata failures can
-        // use the remaining budget, once, after rechecking the original peer identity.
         val env = route.endpoint.readMetadata(timeoutMs, firstLimitMs = 2_000L) {
-            if (registryMutex.withLock { routesByAppId[appId] !== route }) return@readMetadata AapResponseEnvelope.error(
+            if (!catalog.isCurrent(route)) return@readMetadata AapResponseEnvelope.error(
                 id = JsonNull, errorType = AapErrorType.APP_UNAVAILABLE, message = "Discovery changed"
             )
-            client.describe(caller, timeoutMs = it)
+            client.describe(metadataCaller, timeoutMs = it)
         }
-        if (!env.isSuccess) return null
-        val desc = runCatching { client.decodeDescribe(env) }.getOrNull() ?: return null
-        if (desc.appId != appId || registryMutex.withLock { routesByAppId[appId] !== route }) return null
-        return desc.instanceGeneration?.takeIf { it.isNotBlank() }
+        if (!env.isSuccess || !catalog.isCurrent(route)) return@withRoute null
+        val desc = client.decodeDescribe(env)
+        if (desc.appId != appId || desc.appVersion != route.app.appVersion ||
+            AapConstants.PROTOCOL_VERSION !in desc.supportedProtocolVersions) {
+            catalog.invalidate(route, "App identity or version changed")
+            return@withRoute null
+        }
+        if (desc.instanceGeneration != route.app.instanceGeneration) {
+            catalog.invalidate(route, "App data changed")
+        }
+        desc.instanceGeneration?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * A Binder may have died between planning and dispatch. Only an already authorized read
+     * may rebind here. The previous descriptor constrains a fresh handshake, never dispatches.
+     * A changed or missing manifest returns the original (non-callable) snapshot.
+     */
+    internal suspend fun resolveForCall(
+        appId: String,
+        toolName: String,
+        timeoutMs: Long,
+        requiredScope: String? = null
+    ): DiscoveredApp? {
+        val prior = catalog.candidate(appId) ?: return null
+        if (requiredScope != null && requiredScope != prior.identity.grantScopeKey) return null
+        if (prior.status != AppConnectionStatus.DISCONNECTED) return prior
+        val read = prior.tools.singleOrNull { it.name == toolName && it.sideEffect == SideEffect.READ_ONLY }
+            ?: return prior
+        if (!effectiveGrantsFor(prior.identity).containsAll(read.requiredPermissions)) return prior
+        val current = withTimeoutOrNull(timeoutMs) {
+            ensureApps(setOf(appId), timeoutMs).singleOrNull {
+                it.appId == appId && it.status == AppConnectionStatus.CONNECTED
+            }
+        } ?: return prior
+        return if (current == prior.copy(status = current.status, statusDetail = current.statusDetail)) current else prior
     }
 
     /**
@@ -429,25 +160,50 @@ class PhoneGateway(
         protocolVersion: String = AapConstants.PROTOCOL_VERSION,
         timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS,
         expectedAppInstanceGeneration: String? = null,
-        expectedApp: DiscoveredApp? = null
+        expectedApp: DiscoveredApp? = null,
+        verifyToolDefinition: Boolean = false
     ): GatewayCallResult {
-        val startedNs = System.nanoTime()
+        val started = System.nanoTime()
+        val expected = expectedApp ?: resolveForCall(appId, toolName, timeoutMs)
+        return catalog.withRoute(appId) { route ->
+            invokeOnRoute(
+                route, appId, toolName, arguments, idempotencyKey, protocolVersion, timeoutMs,
+                expectedAppInstanceGeneration, expected, verifyToolDefinition, started
+            )
+        }
+    }
+
+    private suspend fun invokeOnRoute(
+        route: BoundRoute?,
+        appId: String,
+        toolName: String,
+        arguments: JsonObject,
+        idempotencyKey: String?,
+        protocolVersion: String,
+        timeoutMs: Long,
+        expectedAppInstanceGeneration: String?,
+        expectedApp: DiscoveredApp?,
+        verifyToolDefinition: Boolean,
+        startedNs: Long
+    ): GatewayCallResult {
         fun reject(type: AapErrorType, message: String, details: JsonObject? = null): GatewayCallResult {
             val env = AapResponseEnvelope.error(
                 id = JsonPrimitive("gw-${UUID.randomUUID()}"),
                 errorType = type,
                 message = message,
-                details = details
+                details = buildJsonObject {
+                    details?.forEach { (key, value) -> put(key, value) }
+                    put("dispatched", false)
+                    put("outcomeUnknown", false)
+                }
             )
             val dur = elapsedMs(startedNs)
             recordHistory(appId, toolName, arguments, env, dur)
             return GatewayCallResult(env, AapCodec.encodeResponse(env), dur)
         }
 
-        // Resolve the trusted manifest and endpoint together, including when retrying an unavailable route.
-        val route = registryMutex.withLock { routesByAppId[appId] }
         if (route == null) {
-            val conflictExists = _apps.value.any {
+            val conflictExists = apps.value.any {
                 it.appId == appId && it.status == AppConnectionStatus.IDENTITY_CONFLICT
             }
             val msg = if (conflictExists) {
@@ -490,24 +246,52 @@ class PhoneGateway(
             )
         }
 
-        onBeforeToolCallDispatchForTests?.invoke(appId, toolName)
+        val client = AapClient(route.endpoint.transport)
+        fun remaining() = timeoutMs - elapsedMs(startedNs)
+        // A provider may change its security declarations without dying. Never rely solely
+        // on a candidate catalog or an approval made against an older tools/list.
+        if (verifyToolDefinition) {
+            val budget = remaining()
+            val reply = withTimeoutOrNull(budget) {
+                route.endpoint.readMetadata(budget) {
+                    if (!catalog.isCurrent(route)) return@readMetadata AapResponseEnvelope.error(
+                        id = JsonNull, errorType = AapErrorType.APP_UNAVAILABLE, message = "Discovery changed"
+                    )
+                    client.listTools(metadataCaller, expectedAppId = appId, timeoutMs = it)
+                }
+            }
+            if (reply == null || !reply.isSuccess || client.decodeToolsList(reply).tools != route.app.tools) {
+                catalog.invalidate(route, "Tool definitions changed or unavailable")
+                return reject(AapErrorType.APP_UNAVAILABLE, "Could not confirm the approved tool definition")
+            }
+        }
 
-        if (registryMutex.withLock { routesByAppId[appId] !== route }) {
+        onBeforeToolCallDispatchForTests?.invoke(appId, toolName)
+        val installed = try {
+            withTimeoutOrNull(remaining()) { route.endpoint.installMatches() } == true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            false
+        }
+        if (!installed || !catalog.isCurrent(route)) {
+            catalog.invalidate(route, "The app route changed before dispatch")
             return reject(AapErrorType.APP_UNAVAILABLE, "The app route changed before dispatch")
         }
         // A grant may have been revoked during validation. Never forward vetoed grants to the provider.
         val granted = effectiveGrantsFor(route.app.identity)
         checkPermissions(granted)?.let { return it }
         val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = granted)
-        val client = AapClient(route.endpoint.transport)
+        val businessBudget = remaining()
+        if (businessBudget <= 0) return reject(AapErrorType.EXECUTION_TIMEOUT, "Deadline reached before dispatch")
         val verified = client.callToolDetailed(
             caller = caller,
             toolName = toolName,
             arguments = arguments,
             idempotencyKey = idempotencyKey,
             protocolVersion = protocolVersion,
-            timeoutMs = timeoutMs,
-            expectedAppInstanceGeneration = expectedAppInstanceGeneration
+            timeoutMs = businessBudget,
+            expectedAppInstanceGeneration = expectedAppInstanceGeneration ?: route.app.instanceGeneration
         )
         var envelope = verified.envelope
         var rawResponse = verified.rawResponseJson
@@ -536,38 +320,25 @@ class PhoneGateway(
             }
         }
 
+        // A delayed read from a retired connection cannot become evidence for a new task.
+        // A matching validated write receipt, by contrast, still records a committed operation.
+        if (envelope.isSuccess && knownTool.sideEffect == SideEffect.READ_ONLY && !catalog.isCurrent(route)) {
+            envelope = AapResponseEnvelope.error(
+                id = envelope.id, errorType = AapErrorType.APP_UNAVAILABLE,
+                message = "Read arrived from a retired connection",
+                details = buildJsonObject { put("dispatched", true); put("outcomeUnknown", false) }
+            )
+            rawResponse = AapCodec.encodeResponse(envelope)
+        }
         val dur = elapsedMs(startedNs)
 
-        if (envelope.error?.data?.errorType == AapErrorType.APP_UNAVAILABLE.name) {
-            markAppUnavailable(route)
+        val errorType = envelope.error?.data?.errorType
+        if (errorType == AapErrorType.APP_UNAVAILABLE.name || errorType == AapErrorType.APP_INSTANCE_CHANGED.name) {
+            catalog.invalidate(route, "tools/call failed: $errorType")
         }
 
         recordHistory(appId, toolName, arguments, envelope, dur)
         return GatewayCallResult(envelope, rawResponse, dur)
-    }
-
-    suspend fun shutdown() = registryMutex.withLock { clearCatalog() }
-
-    private fun clearCatalog() {
-        disconnectAll()
-        _apps.value = emptyList()
-        _rejectedEndpoints.value = emptyList()
-    }
-
-    private fun disconnectAll() {
-        allEndpoints.forEach { runCatching { it.disconnect() } }
-        allEndpoints.clear()
-        routesByAppId.clear()
-    }
-
-    private suspend fun markAppUnavailable(route: BoundRoute) = registryMutex.withLock {
-        // A delayed failure from a retired binding must not disable its replacement.
-        if (routesByAppId[route.app.appId] !== route) return@withLock
-        _apps.value = _apps.value.map { app ->
-            if (app == route.app) {
-                app.copy(status = AppConnectionStatus.UNAVAILABLE, statusDetail = "tools/call failed: APP_UNAVAILABLE")
-            } else app
-        }
     }
 
     private fun recordHistory(

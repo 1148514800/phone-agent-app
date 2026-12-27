@@ -1,7 +1,5 @@
 package com.paos.gateway
 
-import com.paos.agent.core.AgentAppTrustRef
-import com.paos.agent.core.AgentCallableTool
 import com.paos.agent.core.SecureToolExecutor
 import com.paos.network.DeviceKeyMaterial
 import com.paos.network.DevicePermissionStore
@@ -102,28 +100,7 @@ class PhoneNetworkServer(
         return gateway.apps.value
             .filter { it.status == AppConnectionStatus.CONNECTED }
             .map { app ->
-                val trustRef = AgentAppTrustRef(
-                    deviceId = app.identity.deviceId,
-                    transportKind = app.identity.transportKind,
-                    principalId = app.identity.principalId,
-                    appId = app.appId,
-                    appName = app.appName,
-                    deviceName = if (app.identity.deviceId == "local-android") "Android" else app.identity.deviceId
-                )
-                val effective = gateway.effectiveGrantsFor(app.identity)
-                val tools = app.tools.filter { effective.containsAll(it.requiredPermissions) }.map { t ->
-                    AgentCallableTool(
-                        trustRef = trustRef,
-                        aapToolName = t.name,
-                        description = t.description,
-                        inputSchema = t.inputSchema,
-                        outputSchema = t.outputSchema,
-                        requiredPermissions = t.requiredPermissions,
-                        sideEffect = t.sideEffect,
-                        idempotencyRequired = t.idempotency.required,
-                        outputDataClassification = t.outputDataClassification
-                    )
-                }
+                val tools = app.authorizedTools(gateway.effectiveGrantsFor(app.identity))
                 LocalAppDescriptorSnapshot(
                     appId = app.appId,
                     appName = app.appName,

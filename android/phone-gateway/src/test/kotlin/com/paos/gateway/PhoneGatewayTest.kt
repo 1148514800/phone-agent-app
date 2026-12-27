@@ -80,11 +80,16 @@ class PhoneGatewayTest {
             )
         }
 
-    private fun sampleDispatcher(appId: String = "paos.notes", generation: String? = null, onWrite: () -> Unit = {}): AapDispatcher {
+    private fun sampleDispatcher(
+        appId: String = "paos.notes",
+        generation: String? = null,
+        readOnly: Boolean = false,
+        onWrite: () -> Unit = {}
+    ): AapDispatcher {
         val writeTool = object : AapToolHandler {
             override val descriptor = ToolDescriptor(
-                name = "notes.create",
-                description = "Create note",
+                name = if (readOnly) "notes.get" else "notes.create",
+                description = if (readOnly) "Read note" else "Create note",
                 inputSchema = buildJsonObject {
                     put("type", "object")
                     put("required", JsonArray(listOf(JsonPrimitive("title"), JsonPrimitive("content"))))
@@ -102,9 +107,9 @@ class PhoneGatewayTest {
                         put("noteId", buildJsonObject { put("type", "string") })
                     })
                 },
-                requiredPermissions = listOf("notes.write"),
-                sideEffect = SideEffect.WRITE,
-                idempotency = IdempotencySpec(required = true)
+                requiredPermissions = listOf(if (readOnly) "notes.read" else "notes.write"),
+                sideEffect = if (readOnly) SideEffect.READ_ONLY else SideEffect.WRITE,
+                idempotency = IdempotencySpec(required = !readOnly)
             )
 
             override suspend fun execute(context: ToolExecutionContext): ToolExecutionOutcome {
@@ -631,5 +636,288 @@ class PhoneGatewayTest {
         assertEquals(com.paos.agent.core.ToolExecutionStatus.OUTCOME_UNKNOWN, execRes.status)
         assertTrue(execRes.isOutcomeUncertain)
         assertEquals(AapErrorType.EXECUTION_FAILED.name, execRes.errorType)
+    }
+
+    /** AAP-only fixtures. No Android services or wall-clock sleeps. */
+    private class Peer(private val id: String, val key: String = id) : AapTransport {
+        var opens = 0
+        var describes = 0
+        var lists = 0
+        var calls = 0
+        var connected = false
+        var gate: CompletableDeferred<Unit>? = null
+        var writing: CompletableDeferred<Unit>? = null
+        var entered = CompletableDeferred<Unit>()
+        val dispatched = CompletableDeferred<Unit>()
+        var delegate: AapTransport? = null
+        var installed = 1L
+        var hint: String? = id
+        var principal: String = "pkg=$key;cert=certificate"
+
+        override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String {
+            if (!connected) {
+                connected = true
+                opens++
+            }
+            when (AapCodec.parseRequest(requestJson).getOrThrow().method) {
+                "app/describe" -> {
+                    describes++
+                    entered.complete(Unit)
+                    gate?.await()
+                }
+                "tools/list" -> lists++
+                "tools/call" -> {
+                    calls++
+                    dispatched.complete(Unit)
+                    writing?.await()
+                }
+            }
+            return checkNotNull(delegate).sendRaw(requestJson, caller, timeoutMs)
+        }
+
+        fun endpoint() = DiscoveredEndpoint(
+            "$key/.Service", key, "$key.Service", 10000, "certificate", this,
+            transportKind = TrustedAppIdentity.TRANSPORT_IN_MEMORY,
+            expectedAppId = hint, principalId = principal,
+            installVersion = installed,
+            isConnected = { connected },
+            disconnect = { connected = false }
+        )
+    }
+
+    private fun peer(id: String = "paos.future", key: String = id) = Peer(id, key).apply {
+        delegate = InMemoryAapTransport(sampleDispatcher(id, "generation-1"))
+    }
+
+    private class TestCatalog(vararg devices: Peer) : EndpointDiscovery {
+        var peers = devices.toList()
+        val gateway = PhoneGateway(this, InMemoryPermissionStore(), InMemoryCallHistoryStore())
+        override suspend fun discover() = DiscoveryResult(peers.map(Peer::endpoint), emptyList())
+    }
+
+    @Test
+    fun inventoryHasNoTransportIoAndBlockedBindDoesNotStallAnotherTask() = runTest {
+        val one = peer()
+        val slow = peer("paos.slow").apply { gate = CompletableDeferred() }
+        val unrelated = peer("paos.unrelated")
+        val gateway = TestCatalog(one, slow, unrelated).gateway
+        assertTrue(gateway.discoverApps().all { it.status == AppConnectionStatus.DISCONNECTED })
+        assertEquals(0, one.opens + slow.opens + unrelated.opens)
+        val first = async { gateway.ensureApps(setOf("paos.slow")) }
+        slow.entered.await()
+        val tasks = List(8) { async { gateway.ensureApps(setOf("paos.future")) } }
+        for (task in tasks) {
+            assertEquals(AppConnectionStatus.CONNECTED, task.await().single { it.appId == "paos.future" }.status)
+        }
+        assertFalse(first.isCompleted)
+        assertEquals(setOf("paos.slow"), gateway.connectingAppIds.value)
+        assertEquals(1, one.opens)
+        assertEquals(1, one.describes)
+        assertEquals(1, one.lists)
+        assertEquals(0, unrelated.opens)
+        first.cancel()
+        first.join()
+        assertFalse(slow.connected)
+        assertTrue(gateway.connectingAppIds.value.isEmpty())
+        assertTrue(one.connected)
+        gateway.shutdown()
+        assertFalse(one.connected)
+    }
+
+    @Test
+    fun backgroundReleaseHonorsActiveCallsAndDoesNotAuthorizeHistory() = runTest {
+        val one = peer().apply { writing = CompletableDeferred() }
+        val gateway = TestCatalog(one).gateway
+        val adapter = GatewayAgentToolExecutor(gateway)
+        adapter.prepareLocalApps(setOf("paos.future"))
+        val app = gateway.apps.value.single()
+        gateway.permissionStore.grant(app.identity, "notes.write")
+        val tool = adapter.listAuthorizedTools().single()
+        val call = async {
+            adapter.executeTool(AgentToolCallRequest(
+                tool.trustRef, tool.aapToolName, buildJsonObject { put("title", "t"); put("content", "c") },
+                idempotencyKey = "new-app-001", expectedAppInstanceGeneration = tool.appInstanceGeneration,
+                expectedToolDefinitionHash = tool.toolDefinitionHash()
+            ))
+        }
+        one.dispatched.await()
+        gateway.releaseIdleConnections()
+        assertTrue(one.connected)
+        one.writing!!.complete(Unit)
+        val result = call.await()
+        assertTrue(result.errorType, result.isSuccess)
+        gateway.releaseIdleConnections(exceptAppIds = setOf("paos.future"))
+        assertTrue(one.connected)
+        gateway.releaseIdleConnections()
+        assertFalse(one.connected)
+        assertEquals(AppConnectionStatus.DISCONNECTED, gateway.apps.value.single().status)
+        assertTrue(adapter.listAuthorizedTools().isEmpty())
+        adapter.prepareLocalApps(emptySet())
+        assertEquals(1, one.opens)
+        adapter.prepareLocalApps(null)
+        assertEquals(2, one.opens)
+        assertEquals(1, adapter.listAuthorizedTools().size)
+        assertEquals(1, one.calls)
+    }
+
+    @Test
+    fun changedInstallationDeathAndRemovalInvalidateRoutes() = runTest {
+        val one = peer()
+        val catalog = TestCatalog(one)
+        val gateway = catalog.gateway
+        val adapter = GatewayAgentToolExecutor(gateway)
+        val app = gateway.ensureAllApps().single()
+        gateway.permissionStore.grant(app.identity, "notes.write")
+        one.connected = false
+        assertTrue(adapter.listAuthorizedTools().isEmpty())
+        gateway.ensureApps(setOf(app.appId))
+        assertEquals(2, one.opens)
+        one.installed++
+        one.delegate = InMemoryAapTransport(sampleDispatcher(app.appId, "generation-2"))
+        val changed = gateway.discoverApps().single()
+        assertFalse(one.connected)
+        assertTrue(changed.tools.isEmpty())
+        assertTrue(adapter.listAuthorizedTools().isEmpty())
+        assertEquals("generation-2", gateway.ensureAllApps().single().instanceGeneration)
+        assertEquals(3, one.opens)
+        catalog.peers = emptyList()
+        assertTrue(gateway.discoverApps().isEmpty())
+        assertFalse(one.connected)
+        assertTrue(adapter.listAuthorizedTools().isEmpty())
+    }
+
+    @Test
+    fun targetedDiscoveryCannotBypassDuplicateClaimOrMetadataMismatch() = runTest {
+        val one = peer()
+        val competing = peer(key = "other.component").apply { hint = null }
+        val gateway = TestCatalog(one, competing).gateway
+        val apps = gateway.ensureApps(setOf("paos.future"))
+        assertEquals(2, apps.size)
+        assertTrue(apps.all { it.status == AppConnectionStatus.IDENTITY_CONFLICT && it.tools.isEmpty() })
+        assertFalse(one.connected || competing.connected)
+        assertTrue(gateway.callTool("paos.future", "notes.create", buildJsonObject {}).envelope.isError)
+        assertEquals(0, one.calls + competing.calls)
+        val wrong = peer().apply { hint = "different.app" }
+        val other = TestCatalog(wrong).gateway
+        assertEquals(AppConnectionStatus.INVALID_MANIFEST, other.ensureApps(setOf("different.app")).single().status)
+        assertTrue(GatewayAgentToolExecutor(other).listAuthorizedTools().isEmpty())
+    }
+
+    @Test
+    fun boundedWaitAndCancellationNeverPublishDetachedProbe() = runTest {
+        val slow = peer().apply { gate = CompletableDeferred() }
+        val gateway = TestCatalog(slow).gateway
+        assertEquals(AppConnectionStatus.UNAVAILABLE, gateway.ensureAllApps(timeoutMs = 50).single().status)
+        assertFalse(slow.connected)
+        slow.entered = CompletableDeferred()
+        val waiting = async { gateway.ensureAllApps() }
+        slow.entered.await()
+        gateway.shutdown()
+        slow.gate!!.complete(Unit)
+        waiting.await()
+        assertFalse(slow.connected)
+        assertTrue(gateway.apps.value.isEmpty())
+        assertTrue(gateway.connectingAppIds.value.isEmpty())
+    }
+
+    @Test
+    fun definitionDriftDuringApprovalBlocksBeforeDispatch() = runTest {
+        val one = peer()
+        val gateway = TestCatalog(one).gateway
+        val app = gateway.ensureAllApps().single()
+        gateway.permissionStore.grant(app.identity, "notes.write")
+        val adapter = GatewayAgentToolExecutor(gateway)
+        val tool = adapter.listAuthorizedTools().single()
+        val req = AgentToolCallRequest(
+            tool.trustRef, tool.aapToolName, buildJsonObject { put("title", "t"); put("content", "c") },
+            idempotencyKey = "stable-001", expectedAppInstanceGeneration = tool.appInstanceGeneration,
+            expectedToolDefinitionHash = tool.toolDefinitionHash()
+        )
+        assertFalse(adapter.executeTool(req.copy(expectedToolDefinitionHash = "wrong")).isSuccess)
+        val previous = checkNotNull(one.delegate)
+        one.delegate = object : AapTransport {
+            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String =
+                previous.sendRaw(requestJson, caller, timeoutMs).replace("notes.write", "notes.administrator")
+        }
+        assertFalse(adapter.executeTool(req).isSuccess)
+        assertEquals(0, one.calls)
+        assertTrue(adapter.listAuthorizedTools().isEmpty())
+    }
+
+    @Test
+    fun readRebindsBeforeDispatchOnlyForLiveGrantAndUnchangedDescriptor() = runTest {
+        val target = peer()
+        fun generation(id: String) = InMemoryAapTransport(sampleDispatcher("paos.future", id, readOnly = true))
+        target.delegate = generation("G1")
+        val catalog = TestCatalog(target)
+        val gateway = catalog.gateway
+        val original = gateway.ensureAllApps().single()
+        val args = buildJsonObject { put("title", "t"); put("content", "c") }
+        suspend fun read() = gateway.callTool(original.appId, "notes.get", args).envelope
+        gateway.permissionStore.grant(original.identity, "notes.read")
+        assertTrue(read().isSuccess)
+        target.connected = false
+        assertTrue(read().isSuccess)
+        assertEquals(2, target.opens)
+        assertEquals(2, target.describes)
+        assertEquals(2, target.calls)
+        target.connected = false
+        gateway.permissionStore.revokeAll(original.identity)
+        assertTrue(read().isError)
+        assertEquals(2, target.opens)
+        gateway.permissionStore.grant(original.identity, "notes.read")
+        target.delegate = generation("G2")
+        assertTrue(read().isError)
+        assertEquals(3, target.opens)
+        assertEquals(2, target.calls)
+    }
+
+    @Test
+    fun staleReadCannotAuthorizeEvidenceAndCompetingServiceBlocksPinnedPrincipal() = runTest {
+        val target = peer()
+        target.delegate = InMemoryAapTransport(sampleDispatcher("paos.future", "G1", readOnly = true))
+        val catalog = TestCatalog(target)
+        val gateway = catalog.gateway
+        val app = gateway.ensureAllApps().single()
+        gateway.permissionStore.grant(app.identity, "notes.read")
+        val args = buildJsonObject { put("title", "t"); put("content", "c") }
+        target.writing = CompletableDeferred()
+        val pending = async { gateway.callTool(app.appId, "notes.get", args) }
+        target.dispatched.await()
+        gateway.rescanApps()
+        target.writing!!.complete(Unit)
+        assertTrue(pending.await().envelope.isError)
+        assertEquals(AppConnectionStatus.CONNECTED, gateway.apps.value.single().status)
+        val sameOwner = peer(key = "other.service").apply { hint = null; principal = app.identity.principalId }
+        catalog.peers = listOf(target, sameOwner)
+        val result = gateway.ensureApps(setOf(app.appId))
+        assertTrue(result.all { it.status == AppConnectionStatus.IDENTITY_CONFLICT })
+        assertFalse(target.connected || sameOwner.connected)
+        assertEquals(1, target.calls)
+        assertEquals(0, sameOwner.calls)
+    }
+
+    @Test
+    fun duplicateComponentKeysAndDeadPreDispatchRouteAreRefused() = runTest {
+        val target = peer()
+        val catalog = TestCatalog(target, peer())
+        val gateway = catalog.gateway
+        assertTrue(gateway.ensureAllApps().isEmpty())
+        assertEquals(2, gateway.rejectedEndpoints.value.size)
+        assertEquals(0, target.opens)
+        catalog.peers = listOf(target)
+        val app = gateway.ensureAllApps().single()
+        gateway.permissionStore.grant(app.identity, "notes.write")
+        val adapter = GatewayAgentToolExecutor(gateway)
+        val tool = adapter.listAuthorizedTools().single()
+        gateway.onBeforeToolCallDispatchForTests = { _, _ -> target.connected = false }
+        val result = adapter.executeTool(AgentToolCallRequest(
+            tool.trustRef, tool.aapToolName, buildJsonObject { put("title", "t"); put("content", "c") },
+            idempotencyKey = "no-replay"
+        ))
+        assertEquals(ToolExecutionStatus.DENIED_UNAVAILABLE, result.status)
+        assertFalse(result.isOutcomeUncertain)
+        assertEquals(1, target.opens)
+        assertEquals(0, target.calls)
     }
 }

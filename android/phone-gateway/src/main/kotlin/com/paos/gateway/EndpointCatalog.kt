@@ -1,0 +1,309 @@
+package com.paos.gateway
+
+import com.paos.protocol.AapConstants
+import com.paos.protocol.CallerContext
+import com.paos.transport.binder.BinderConnectionState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal class BoundRoute(val endpoint: DiscoveredEndpoint, val app: DiscoveredApp) {
+    var users = 0
+    var observer: Job? = null
+}
+
+/**
+ * One slot per signed component. Inventory and publication are serialized, while Binder calls
+ * happen outside both locks. Only a completed, live, uniquely owned route can be leased.
+ */
+internal class EndpointCatalog(
+    private val discovery: EndpointDiscovery,
+    private val owners: AppIdentityRegistryStore,
+    private val caller: CallerContext
+) {
+    private class Slot(val endpoint: DiscoveredEndpoint) {
+        val probe = Mutex()
+        var attempts = 0
+        var operation: Job? = null
+        var claimedId = endpoint.expectedAppId
+        var info = endpoint.snapshot(AppConnectionStatus.DISCONNECTED, "Not connected")
+        var route: BoundRoute? = null
+    }
+
+    private val inventory = Mutex()
+    private val registry = Mutex()
+    private val pending = mutableSetOf<Slot>()
+    private val slots = linkedMapOf<String, Slot>()
+    private val routes = mutableMapOf<String, BoundRoute>()
+    private val published = MutableStateFlow<List<DiscoveredApp>>(emptyList())
+    private val rejected = MutableStateFlow<List<RejectedEndpoint>>(emptyList())
+    private val connecting = MutableStateFlow<Set<String>>(emptySet())
+    val apps = published.asStateFlow()
+    val rejectedEndpoints = rejected.asStateFlow()
+    val connectingAppIds = connecting.asStateFlow()
+
+    // Leave room for an explicit target even when an unrelated full refresh is queued.
+    private val fullWidth = Runtime.getRuntime().availableProcessors().coerceIn(1, 3)
+    private val full = Semaphore(fullWidth)
+    private val targeted = Semaphore(2)
+
+    suspend fun prepare(ids: Set<String>?, timeoutMs: Long, force: Boolean = false): List<DiscoveredApp> {
+        val budget = timeoutMs.coerceIn(1L, 60_000L)
+        val selected = refresh(force, ids)
+        val width = if (ids == null) fullWidth else 2
+        val permits = if (ids == null) full else targeted
+        val queueBudget = ((selected.size + width - 1) / width + 1) * budget * 2
+        if (selected.isEmpty()) return apps.value
+        try {
+            coroutineScope {
+                for ((slot, attempt) in selected) launch {
+                    withTimeoutOrNull(queueBudget) {
+                        if (ids == null) {
+                            // A queued background scan must not lock a slot needed by a foreground task.
+                            permits.withPermit { slot.probe.withLock { probe(slot, attempt, budget) } }
+                        } else {
+                            // Multiple waiters for the same target occupy at most one targeted permit.
+                            slot.probe.withLock { permits.withPermit { probe(slot, attempt, budget) } }
+                        }
+                    }
+                }
+            }
+        } finally {
+            // One conflict resolution and sort per batch, including on cancellation.
+            withContext(NonCancellable) { registry.withLock { publish() } }
+        }
+        return current()
+    }
+
+    private suspend fun refresh(force: Boolean, ids: Set<String>?): List<Pair<Slot, Int>> =
+        inventory.withLock {
+            val result = try {
+                withTimeoutOrNull(AapConstants.DEFAULT_TIMEOUT_MS) { discovery.discover() }
+                    ?: DiscoveryResult(emptyList(), emptyList())
+            } catch (failure: Throwable) {
+                if (force || failure !is CancellationException) {
+                    withContext(NonCancellable) { registry.withLock { clear() } }
+                }
+                throw failure
+            }
+            registry.withLock state@{
+                val groups = result.trustedEndpoints.groupBy { it.endpointKey }
+                val incoming = groups.filterValues { it.size == 1 }.mapValues { it.value.single() }
+                rejected.value = result.rejectedEndpoints + groups.values.filter { it.size > 1 }.flatten().map {
+                    RejectedEndpoint(it.packageName, it.serviceName, "Conflicting component identities")
+                }
+                val iter = slots.iterator()
+                while (iter.hasNext()) {
+                    val (key, slot) = iter.next()
+                    val next = incoming[key]
+                    if (force || next == null || !slot.endpoint.sameInstallation(next)) {
+                        retire(slot)
+                        iter.remove()
+                    }
+                }
+                incoming.forEach { (key, endpoint) -> slots.getOrPut(key) { Slot(endpoint) } }
+                removeDeadRoutes()
+                publish()
+                if (ids != null && ids.isEmpty()) return@state emptyList()
+                slots.values.filter { slot ->
+                    // Older AAP peers need one live identity probe to detect competing claims.
+                    slot.route == null && (ids == null || slot.claimedId == null || slot.claimedId in ids)
+                }.map { it to it.attempts }
+            }
+        }
+
+    private suspend fun probe(slot: Slot, expectedAttempt: Int, budget: Long) {
+        val endpoint = slot.endpoint
+        registry.withLock {
+            if (slots[endpoint.endpointKey] !== slot || slot.route != null || slot.attempts != expectedAttempt) return
+            slot.operation = currentCoroutineContext().job
+            pending.add(slot)
+            publishProgress()
+        }
+        var verified: DiscoveredApp? = null
+        try {
+            verified = withTimeoutOrNull(2 * budget) { endpoint.verifyMetadata(caller, budget) }
+                ?: endpoint.snapshot(AppConnectionStatus.UNAVAILABLE, "Metadata timed out")
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            verified = endpoint.snapshot(AppConnectionStatus.UNAVAILABLE, "Metadata unavailable")
+        } finally {
+            withContext(NonCancellable) {
+                registry.withLock {
+                    if (slots[endpoint.endpointKey] !== slot) return@withLock
+                    slot.operation = null
+                    pending.remove(slot)
+                    val app = verified
+                    if (app == null) {
+                        disconnect(slot)
+                    } else {
+                        slot.attempts++
+                        val known = slot.claimedId
+                        slot.info = if (known != null && app.supportedProtocolVersions.isNotEmpty() && known != app.appId) {
+                            slot.info.copy(status = AppConnectionStatus.INVALID_MANIFEST, statusDetail = "appId changed", tools = emptyList())
+                        } else app
+                        if (slot.info.supportedProtocolVersions.isNotEmpty()) slot.claimedId = slot.info.appId
+                        if (slot.info.status == AppConnectionStatus.CONNECTED) {
+                            val route = BoundRoute(endpoint, app)
+                            slot.route = route
+                            watchDeath(route)
+                        } else {
+                            disconnect(slot)
+                        }
+                    }
+                    publishProgress()
+                }
+            }
+        }
+    }
+
+    private fun retire(slot: Slot) {
+        slot.operation?.cancel()
+        pending.remove(slot)
+        disconnect(slot)
+    }
+
+    private fun watchDeath(route: BoundRoute) {
+        val state = route.endpoint.connectionState ?: return
+        route.observer = CoroutineScope(Dispatchers.Default).launch {
+            state.first { it != BinderConnectionState.CONNECTED }
+            registry.withLock {
+                val slot = slots[route.endpoint.endpointKey] ?: return@withLock
+                if (slot.route !== route) return@withLock
+                disconnect(slot)
+                publish()
+            }
+        }
+    }
+
+    private fun disconnect(slot: Slot) {
+        slot.route?.observer?.cancel()
+        slot.route = null
+        runCatching { slot.endpoint.disconnect() }
+        if (slot.info.status == AppConnectionStatus.CONNECTED) {
+            slot.info = slot.info.copy(status = AppConnectionStatus.DISCONNECTED, statusDetail = "Not connected")
+        }
+    }
+
+    private fun removeDeadRoutes(): Boolean {
+        var removed = false
+        for (slot in slots.values) {
+            if (slot.route != null && !slot.endpoint.isConnected()) {
+                disconnect(slot)
+                removed = true
+            }
+        }
+        return removed
+    }
+
+    private fun publishProgress() {
+        connecting.value = pending.mapTo(mutableSetOf()) { it.info.appId }
+    }
+
+    /** Resolve conflicts over the entire installation inventory, including disconnected slots. */
+    private fun publish() {
+        routes.clear()
+        val unclassified = slots.values.filter { it.claimedId == null && it.attempts == 0 }
+        val claims = slots.values.filter { it.claimedId != null }.groupBy { it.claimedId }
+        val next = slots.values.map { slot ->
+            val id = slot.claimedId ?: return@map slot.info
+            val group = claims.getValue(id)
+            val owner = owners.ownerPrincipalOf(slot.endpoint.deviceId, id)
+            val eligible = group.singleOrNull { owner == null || it.endpoint.principalId == owner }
+            if (eligible !== slot) {
+                if (slot.route != null) disconnect(slot)
+                return@map slot.info.copy(
+                    status = AppConnectionStatus.IDENTITY_CONFLICT,
+                    statusDetail = "Conflicting app identity", tools = emptyList()
+                )
+            }
+            val route = slot.route ?: return@map slot.info
+            if (unclassified.any { owner == null || it.endpoint.principalId == owner }) {
+                return@map slot.info.copy(status = AppConnectionStatus.DISCONNECTED, statusDetail = "Checking ownership")
+            }
+            if (owner == null) owners.pinOwner(slot.endpoint.deviceId, id, slot.endpoint.principalId)
+            routes[id] = route
+            route.app
+        }
+        published.value = next.sortedWith(compareBy<DiscoveredApp> { it.appId }.thenBy { it.packageName })
+        publishProgress()
+    }
+
+    suspend fun current(): List<DiscoveredApp> = registry.withLock {
+        if (removeDeadRoutes()) publish()
+        published.value
+    }
+
+    private fun currentRoute(appId: String): BoundRoute? {
+        val route = routes[appId] ?: return null
+        if (route.endpoint.isConnected()) return route
+        slots[route.endpoint.endpointKey]?.let(::disconnect)
+        publish()
+        return null
+    }
+
+    suspend fun candidate(appId: String): DiscoveredApp? = registry.withLock {
+        currentRoute(appId)?.app ?: published.value.singleOrNull {
+            it.appId == appId && it.status == AppConnectionStatus.DISCONNECTED
+        }
+    }
+
+    suspend fun <T> withRoute(appId: String, block: suspend (BoundRoute?) -> T): T {
+        val route = registry.withLock {
+            currentRoute(appId)?.also { it.users++ }
+        }
+        try {
+            return block(route)
+        } finally {
+            if (route != null) withContext(NonCancellable) { registry.withLock { route.users-- } }
+        }
+    }
+
+    suspend fun isCurrent(route: BoundRoute): Boolean = registry.withLock {
+        currentRoute(route.app.appId) === route &&
+            owners.ownerPrincipalOf(route.endpoint.deviceId, route.app.appId) == route.endpoint.principalId
+    }
+
+    suspend fun invalidate(route: BoundRoute, reason: String) = registry.withLock {
+        val slot = slots[route.endpoint.endpointKey] ?: return@withLock
+        if (slot.route !== route) return@withLock
+        disconnect(slot)
+        slot.info = slot.info.copy(status = AppConnectionStatus.UNAVAILABLE, statusDetail = reason, tools = emptyList())
+        publish()
+    }
+
+    suspend fun releaseIdle(exceptAppIds: Set<String>) = registry.withLock {
+        slots.values.forEach { slot ->
+            val route = slot.route ?: return@forEach
+            if (route.users == 0 && route.app.appId !in exceptAppIds) disconnect(slot)
+        }
+        publish()
+    }
+
+    suspend fun shutdown() = inventory.withLock { registry.withLock { clear() } }
+
+    private fun clear() {
+        slots.values.forEach(::retire)
+        slots.clear()
+        routes.clear()
+        published.value = emptyList()
+        rejected.value = emptyList()
+        connecting.value = emptySet()
+    }
+}

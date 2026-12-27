@@ -8,6 +8,8 @@ import com.paos.agent.core.AgentToolExecutor
 import com.paos.agent.core.ToolExecutionStatus
 import com.paos.protocol.AapErrorType
 import com.paos.protocol.SideEffect
+import com.paos.protocol.ToolDescriptor
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -23,41 +25,27 @@ class GatewayAgentToolExecutor(
     private val gateway: PhoneGateway
 ) : AgentToolExecutor {
 
-    override suspend fun listAuthorizedTools(): List<AgentCallableTool> {
-        val connectedApps = gateway.currentApps().filter { it.status == AppConnectionStatus.CONNECTED }
-        val result = mutableListOf<AgentCallableTool>()
-        for (app in connectedApps) {
-            val granted = gateway.effectiveGrantsFor(app.identity)
-            val trustRef = app.toTrustRef()
-            for (tool in app.tools) {
-                val hasAllPerms = tool.requiredPermissions.all { it in granted }
-                if (hasAllPerms) {
-                    result.add(
-                        AgentCallableTool(
-                            trustRef = trustRef,
-                            aapToolName = tool.name,
-                            description = tool.description,
-                            inputSchema = tool.inputSchema,
-                            outputSchema = tool.outputSchema,
-                            requiredPermissions = tool.requiredPermissions,
-                            sideEffect = tool.sideEffect,
-                            idempotencyRequired = tool.idempotency.required,
-                            outputDataClassification = tool.outputDataClassification,
-                            appInstanceGeneration = app.instanceGeneration
-                        )
-                    )
-                }
-            }
+    override val supportsTargetedDiscovery: Boolean get() = true
+
+    override suspend fun prepareLocalApps(appIds: Set<String>?) {
+        when {
+            appIds == null -> gateway.ensureAllApps()
+            appIds.isNotEmpty() -> gateway.ensureApps(appIds)
         }
-        return result
     }
+
+    override suspend fun listAuthorizedTools(): List<AgentCallableTool> =
+        gateway.currentApps().filter { it.status == AppConnectionStatus.CONNECTED }.flatMap { app ->
+            app.authorizedTools(gateway.effectiveGrantsFor(app.identity))
+        }
 
     override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
         // 1. Re-verify app is CONNECTED and matches exact trusted identity (default-deny on drift/conflict)
-        val liveApp = gateway.currentApps().firstOrNull {
-            it.status == AppConnectionStatus.CONNECTED &&
-                it.appId == request.trustRef.appId &&
-                it.identity.grantScopeKey == request.trustRef.grantScopeKey
+        val startedNs = System.nanoTime()
+        val liveApp = gateway.resolveForCall(
+            request.trustRef.appId, request.aapToolName, request.timeoutMs, request.trustRef.grantScopeKey
+        )?.takeIf {
+            it.status == AppConnectionStatus.CONNECTED
         } ?: return AgentToolCallResult(
             status = ToolExecutionStatus.DENIED_UNAVAILABLE,
             errorCode = AapErrorType.APP_UNAVAILABLE.code,
@@ -73,6 +61,15 @@ class GatewayAgentToolExecutor(
                 errorType = AapErrorType.TOOL_NOT_FOUND.name,
                 safeErrorMessage = "Tool '${request.aapToolName}' is not registered on '${liveApp.appId}'."
             )
+
+        if (request.expectedToolDefinitionHash != null &&
+            liveApp.toCallable(toolDescriptor).toolDefinitionHash() != request.expectedToolDefinitionHash
+        ) return AgentToolCallResult(
+            status = ToolExecutionStatus.DENIED_UNAVAILABLE,
+            errorCode = AapErrorType.APP_UNAVAILABLE.code,
+            errorType = AapErrorType.APP_UNAVAILABLE.name,
+            safeErrorMessage = "The authorized tool definition changed before dispatch."
+        )
 
         // 3. Re-verify live permissions right before crossing Binder (handles revocation after approval!)
         val liveGrants = gateway.effectiveGrantsFor(liveApp.identity)
@@ -92,9 +89,10 @@ class GatewayAgentToolExecutor(
             toolName = toolDescriptor.name,
             arguments = request.arguments,
             idempotencyKey = request.idempotencyKey,
-            timeoutMs = request.timeoutMs,
+            timeoutMs = request.timeoutMs - (System.nanoTime() - startedNs) / 1_000_000L,
             expectedAppInstanceGeneration = request.expectedAppInstanceGeneration,
-            expectedApp = liveApp
+            expectedApp = liveApp,
+            verifyToolDefinition = request.expectedToolDefinitionHash != null
         )
 
         val env = callRes.envelope
@@ -110,13 +108,13 @@ class GatewayAgentToolExecutor(
         } else {
             val err = env.error
             val errType = err?.data?.errorType?.let { AapErrorType.fromNameOrNull(it) }
-            val detailsOutcomeUnknown = err?.data?.details?.get("outcomeUnknown")?.jsonPrimitive?.booleanOrNull == true
-            val detailsDispatched = err?.data?.details?.get("dispatched")?.jsonPrimitive?.booleanOrNull == true
+            val detailsOutcomeUnknown = err?.data?.details?.get("outcomeUnknown") == JsonPrimitive(true)
+            val notDispatched = err?.data?.details?.get("dispatched") == JsonPrimitive(false)
             val isWriteOp = toolDescriptor.sideEffect != SideEffect.READ_ONLY
 
             val mappedStatus = when {
                 errType == AapErrorType.EXECUTION_TIMEOUT -> {
-                    if (isWriteOp && !detailsDispatched && err?.data?.details?.containsKey("dispatched") == true) {
+                    if (isWriteOp && notDispatched && !detailsOutcomeUnknown) {
                         ToolExecutionStatus.DENIED_UNAVAILABLE
                     } else {
                         ToolExecutionStatus.TIMEOUT_OUTCOME_UNKNOWN
@@ -125,7 +123,7 @@ class GatewayAgentToolExecutor(
                 // Post-dispatch failures on WRITE tools (including DeadObjectException / RemoteException
                 // / APP_UNAVAILABLE after dispatch, response parse failure, or outputSchema violation)
                 // MUST NEVER be treated as "definitely not executed"!
-                isWriteOp && (detailsOutcomeUnknown || (detailsDispatched && errType == AapErrorType.APP_UNAVAILABLE) || errType == AapErrorType.EXECUTION_FAILED) ->
+                isWriteOp && (detailsOutcomeUnknown || (!notDispatched && errType == AapErrorType.APP_UNAVAILABLE) || errType == AapErrorType.EXECUTION_FAILED) ->
                     ToolExecutionStatus.OUTCOME_UNKNOWN
                 errType == AapErrorType.APP_INSTANCE_CHANGED -> ToolExecutionStatus.FAILED
                 errType == AapErrorType.BUSINESS_REJECTED -> ToolExecutionStatus.BUSINESS_REJECTED
@@ -175,13 +173,28 @@ class GatewayAgentToolExecutor(
         // Phase 3.8.1 P1-01: STRICT live query only — NEVER fall back to cached liveApp.instanceGeneration!
         return gateway.queryLiveAppInstanceGeneration(liveApp.appId, expectedApp = liveApp)
     }
+}
 
-    private fun DiscoveredApp.toTrustRef(): AgentAppTrustRef = AgentAppTrustRef(
+/** Local and mTLS discovery use the same projection of each verified descriptor. */
+internal fun DiscoveredApp.authorizedTools(grants: Set<String>) =
+    tools.filter { grants.containsAll(it.requiredPermissions) }.map { toCallable(it) }
+
+private fun DiscoveredApp.toCallable(tool: ToolDescriptor) = AgentCallableTool(
+    trustRef = AgentAppTrustRef(
         deviceId = identity.deviceId,
         transportKind = identity.transportKind,
         principalId = identity.principalId,
         appId = appId,
         appName = appName,
         deviceName = if (identity.deviceId == "local-android") "Android" else identity.deviceId
-    )
-}
+    ),
+    aapToolName = tool.name,
+    description = tool.description,
+    inputSchema = tool.inputSchema,
+    outputSchema = tool.outputSchema,
+    requiredPermissions = tool.requiredPermissions,
+    sideEffect = tool.sideEffect,
+    idempotencyRequired = tool.idempotency.required,
+    outputDataClassification = tool.outputDataClassification,
+    appInstanceGeneration = instanceGeneration
+)

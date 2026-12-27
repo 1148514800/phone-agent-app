@@ -47,7 +47,13 @@ data class DiscoveredEndpoint(
     val principalId: String = "pkg=$packageName;cert=$certSha256",
     /** A second metadata probe needs a fresh match against the original package, UID and signer. */
     val stillTrustedForDiscovery: () -> Boolean = { false },
-    val disconnect: () -> Unit = {}
+    val disconnect: () -> Unit = {},
+    /** A trusted discovery constraint, never an executable identity without live AAP verification. */
+    val expectedAppId: String? = null,
+    val installVersion: Long = 0L,
+    val isConnected: () -> Boolean = { true },
+    val connectionState: kotlinx.coroutines.flow.StateFlow<com.paos.transport.binder.BinderConnectionState>? = null,
+    val installMatches: suspend () -> Boolean = { true }
 )
 
 data class RejectedEndpoint(
