@@ -1,0 +1,147 @@
+{
+  "source": "8321ef474dd09d29e3aa7f00687502b587d36fa1",
+  "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+  "previous": {
+    "PAOS-Alarm-0.1.0.apk": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+    "PAOS-Phone-Agent-0.5.3.apk": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+  },
+  "packages": [
+    {
+      "package": "com.paos.alarm",
+      "version": "0.1.1",
+      "code": 2,
+      "file": "PAOS-Alarm-0.1.1.apk",
+      "bytes": 18432002,
+      "sha256": "e273d9dbd6c48d4d57b5d4d8cec16325e7faca7c4794d6c0e8c104bd891e1ce1",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "permissions": [
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.USE_EXACT_ALARM",
+        "android.permission.USE_FULL_SCREEN_INTENT",
+        "android.permission.VIBRATE",
+        "android.permission.WAKE_LOCK",
+        "com.paos.alarm.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+      ],
+      "buildConfigMatches": true
+    },
+    {
+      "package": "com.paos.phoneagent",
+      "version": "0.5.4",
+      "code": 26,
+      "file": "PAOS-Phone-Agent-0.5.4.apk",
+      "bytes": 62023369,
+      "sha256": "acec0ee4dd3660b14440c0e91ed7c4fe5665b5b415e8412528ba7b81ed2825ff",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "permissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+        "android.permission.INTERNET",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.WAKE_LOCK",
+        "com.paos.permission.BIND_AGENT_APP",
+        "com.paos.phoneagent.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+      ],
+      "buildConfigMatches": true
+    },
+    {
+      "package": "com.paos.calendar",
+      "version": "0.1.4",
+      "code": 5,
+      "file": "PAOS-Calendar-0.1.4.apk",
+      "bytes": 18313488,
+      "sha256": "eaa1846d3f7756cee49e07d2a4e436ea10ed4baffbf1807f63c4be6807d2068e",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "permissions": [
+        "com.paos.calendar.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+      ],
+      "buildConfigMatches": true
+    },
+    {
+      "package": "com.paos.notes",
+      "version": "0.1.4",
+      "code": 5,
+      "file": "PAOS-Notes-0.1.4.apk",
+      "bytes": 18200640,
+      "sha256": "2004c3a52a409a991ff65f278433414f6a2b35c05185d9e8d0ecdba8a2a6fada",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "permissions": [
+        "com.paos.notes.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+      ],
+      "buildConfigMatches": true
+    },
+    {
+      "package": "com.paos.todo",
+      "version": "0.1.3",
+      "code": 4,
+      "file": "PAOS-Todo-0.1.3.apk",
+      "bytes": 18240373,
+      "sha256": "c2f2bfd56b0ea47971913f0002aac614e69cd110a49c3950d91cc6bd4b5b6c9c",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "permissions": [
+        "com.paos.todo.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+      ],
+      "buildConfigMatches": true
+    },
+    {
+      "package": "com.paos.camera",
+      "version": "0.8.1",
+      "code": 10,
+      "file": "PAOS-AI-Camera-0.8.1.apk",
+      "bytes": 19015163,
+      "sha256": "c9cbeb0b52b2028ef77e9092f084cac2a4567c80d999ef8841c615bb66f6dc1e",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.INTERNET",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "com.paos.camera.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+      ],
+      "buildConfigMatches": true
+    },
+    {
+      "package": "com.paos.gallery",
+      "version": "0.5.1",
+      "code": 6,
+      "file": "PAOS-AI-Gallery-0.5.1.apk",
+      "bytes": 76579808,
+      "sha256": "5d2d1bfbdad1403a4e6f8f883d633d3e4502678c73acd5d083aedda1284a55d2",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "com.paos.gallery.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+      ],
+      "buildConfigMatches": true
+    }
+  ]
+}

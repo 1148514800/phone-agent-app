@@ -1,0 +1,28 @@
+Success
+INSTRUMENTATION_STATUS: class=com.paos.alarm.ring.RingAudioFaultTest
+INSTRUMENTATION_STATUS: test=vibrationOnlySurvivesRejectedSnoozeAndRemainsDismissible
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.paos.alarm.ring.RingAudioFaultTest
+INSTRUMENTATION_STATUS: test=vibrationOnlySurvivesRejectedSnoozeAndRemainsDismissible
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=com.paos.alarm.ring.RingAudioFaultTest
+INSTRUMENTATION_STATUS: test=focusDeniedCannotBlockNextAlarmAndFailedBeepCannotClaimPlayback
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.paos.alarm.ring.RingAudioFaultTest
+INSTRUMENTATION_STATUS: test=focusDeniedCannotBlockNextAlarmAndFailedBeepCannotClaimPlayback
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=com.paos.alarm.ring.RingNotificationTest
+INSTRUMENTATION_STATUS: test=deniedFullScreenKeepsDirectControlsPrivateAndScopedToTheOccurrence
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.paos.alarm.ring.RingNotificationTest
+INSTRUMENTATION_STATUS: test=deniedFullScreenKeepsDirectControlsPrivateAndScopedToTheOccurrence
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: class=com.paos.alarm.ring.RingNotificationTest
+INSTRUMENTATION_STATUS: test=onlyLocalAlarmSourcesAreSelectableAndOfflineChoicesAreAlwaysPresent
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: class=com.paos.alarm.ring.RingNotificationTest
+INSTRUMENTATION_STATUS: test=onlyLocalAlarmSourcesAreSelectableAndOfflineChoicesAreAlwaysPresent
+INSTRUMENTATION_STATUS_CODE: 0
+Time: 30.851
+OK (4 tests)
+INSTRUMENTATION_CODE: -1

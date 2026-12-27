@@ -1,0 +1,8 @@
+PAOS_CONNECTED paos.alarm, paos.calendar, paos.camera, paos.gallery, paos.todo
+PAOS_ALARM_BENCH {"scenario":16,"model":"script","expected":"SCHEDULED","status":"WAITING_HANDOFF","calls":1,"finalState":"WAITING_HANDOFF","trace":[{"tool":"camera.prepare_vision","status":"SUCCESS","durationMs":3773,"outcome":null}],"elapsedMs":10162,"tokens":null,"registered":null,"accurate":null,"duplicate":null,"falseSuccess":null,"clarified":null,"device":"emulator"}
+PAOS_ALARM_BENCH {"scenario":23,"model":"script","expected":"SCHEDULED","status":"FAIL","calls":0,"finalState":null,"trace":[],"elapsedMs":0,"tokens":null,"registered":null,"accurate":null,"duplicate":null,"falseSuccess":null,"clarified":null,"exception":"ProbeFailure","probe":"APP_NOT_CONNECTED:notes","line":438,"device":"emulator"}
+PAOS_ALARM_BENCH {"scenario":14,"model":"script","expected":"SCHEDULED","status":"FAIL","calls":0,"finalState":null,"trace":[],"elapsedMs":0,"tokens":null,"registered":null,"accurate":null,"duplicate":null,"falseSuccess":null,"clarified":null,"exception":"ProbeFailure","probe":"APP_NOT_CONNECTED:notes","line":438,"device":"emulator"}
+INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: Failed scenarios: 23:ProbeFailure@438, 14:ProbeFailure@438
+Time: 121.479
+Tests run: 1,  Failures: 1
+INSTRUMENTATION_CODE: -1

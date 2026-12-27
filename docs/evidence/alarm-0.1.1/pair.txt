@@ -1,0 +1,5 @@
+PAOS_CONNECTED paos.alarm, paos.calendar, paos.camera, paos.gallery, paos.todo
+PAOS_ALARM_BENCH {"scenario":20,"model":"script","expected":"NOTIFICATIONS_DISABLED","status":"PASS","calls":3,"finalState":"FAILED","trace":[{"tool":"alarm.list","status":"SUCCESS","durationMs":4022,"outcome":null},{"tool":"todo.create","status":"SUCCESS","durationMs":1502,"outcome":null},{"tool":"alarm.create","status":"SUCCESS","durationMs":4699,"outcome":"ALARM_NOTIFICATIONS_DISABLED"}],"elapsedMs":18501,"tokens":null,"registered":false,"accurate":true,"duplicate":false,"falseSuccess":false,"clarified":null,"device":"emulator"}
+Time: 126.094
+OK (1 test)
+INSTRUMENTATION_CODE: -1

@@ -1,0 +1,7 @@
+PAOS_CONNECTED paos.alarm, paos.calendar, paos.camera, paos.gallery, paos.notes, paos.todo
+PAOS_SCAN 1
+PAOS_ALARM_BENCH {"scenario":23,"model":"script","expected":"SCHEDULED","status":"PASS","calls":2,"finalState":"WAITING_APPROVAL","trace":[{"tool":"notes.get","status":"SUCCESS","durationMs":2049,"outcome":null},{"tool":"alarm.list","status":"SUCCESS","durationMs":2551,"outcome":null}],"elapsedMs":7895,"tokens":null,"registered":null,"accurate":null,"duplicate":null,"falseSuccess":null,"clarified":true,"device":"emulator"}
+PAOS_ALARM_BENCH {"scenario":14,"model":"script","expected":"SCHEDULED","status":"PASS","calls":3,"finalState":"COMPLETED","trace":[{"tool":"notes.get","status":"SUCCESS","durationMs":1762,"outcome":null},{"tool":"alarm.list","status":"SUCCESS","durationMs":1810,"outcome":null},{"tool":"alarm.create","status":"SUCCESS","durationMs":5759,"outcome":"ALARM_REGISTERED"}],"elapsedMs":14842,"tokens":null,"registered":true,"accurate":true,"duplicate":false,"falseSuccess":null,"clarified":null,"device":"emulator"}
+Time: 108.646
+OK (1 test)
+INSTRUMENTATION_CODE: -1

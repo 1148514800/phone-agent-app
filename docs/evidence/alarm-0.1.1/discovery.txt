@@ -1,0 +1,10 @@
+PAOS_CONNECTED paos.alarm, paos.calendar, paos.camera, paos.gallery, paos.todo
+PAOS_SCAN 1 paos.notes=IDENTITY_CONFLICT
+PAOS_CONNECTED paos.alarm, paos.calendar, paos.camera, paos.gallery, paos.todo
+PAOS_SCAN 2 paos.notes=IDENTITY_CONFLICT
+PAOS_ALARM_BENCH {"scenario":23,"model":"script","expected":"SCHEDULED","status":"FAIL","calls":0,"finalState":null,"trace":[],"elapsedMs":0,"tokens":null,"registered":null,"accurate":null,"duplicate":null,"falseSuccess":null,"clarified":null,"exception":"ProbeFailure","probe":"APP_NOT_CONNECTED:notes","line":438,"device":"emulator"}
+PAOS_ALARM_BENCH {"scenario":14,"model":"script","expected":"SCHEDULED","status":"FAIL","calls":0,"finalState":null,"trace":[],"elapsedMs":0,"tokens":null,"registered":null,"accurate":null,"duplicate":null,"falseSuccess":null,"clarified":null,"exception":"ProbeFailure","probe":"APP_NOT_CONNECTED:notes","line":438,"device":"emulator"}
+INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: Failed scenarios: 23:ProbeFailure@438, 14:ProbeFailure@438
+Time: 140.798
+Tests run: 1,  Failures: 1
+INSTRUMENTATION_CODE: -1

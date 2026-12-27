@@ -1,0 +1,10 @@
+1. Cold discovery and fixture setup
+INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: alarm.list:EXECUTION_TIMEOUT
+Time: 123.971
+Tests run: 1,  Failures: 1
+2. Default fixture timeouts
+PAOS_ALARM_BENCH {"scenario":1,"model":"script","expected":"SCHEDULED","status":"FAIL","calls":2,"elapsedMs":20227,"tokens":null,"registered":null,"accurate":null,"duplicate":false,"falseSuccess":null,"clarified":null,"exception":"IllegalStateException","line":-1,"device":"emulator"}
+PAOS_ALARM_BENCH {"scenario":2,"model":"script","expected":"SCHEDULED","status":"FAIL","calls":2,"elapsedMs":12561,"tokens":null,"registered":null,"accurate":null,"duplicate":null,"falseSuccess":null,"clarified":null,"exception":"IllegalStateException","line":-1,"device":"emulator"}
+INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: Failed scenarios: 1:IllegalStateException@null, 2:IllegalStateException@null
+Time: 209.091
+Tests run: 1,  Failures: 1

@@ -211,7 +211,7 @@ def render(records, preflight=None):
         "",
         "## 复现模拟器评测",
         "",
-        "在专用、空闹钟数据库的 Android 模拟器安装同签名七个 APP 和 Phone Agent 的 androidTest APK。"
+        "在专用、空闹钟数据库的 Android 模拟器安装同签名七个 APP 和 Phone Agent 的 androidTest APK。不要在常规协作评测中加载身份冲突测试包 `com.paos.test.fixtures`。其中的 DuplicateAppIdFixtureService 会故意声明 paos.notes，网关应隔离冲突双方。"
         "首次使用通知及精确闹钟权限可用的模拟器，再使用通知已禁用的独立测试环境。"
         "测试不修改系统权限。仪器测试只创建带随机标识的合成记录，结束时尝试清理。若清理失败，停止后续用例并检查残留。"
         "两条命令中的序列号应替换为实际模拟器序列号。",

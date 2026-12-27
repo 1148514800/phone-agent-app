@@ -1,0 +1,7 @@
+PAOS_CONNECTED paos.alarm, paos.calendar, paos.camera, paos.gallery, paos.todo
+PAOS_ALARM_BENCH {"scenario":19,"model":"script","expected":"NOTIFICATIONS_DISABLED","status":"PASS","calls":2,"elapsedMs":9659,"tokens":null,"registered":false,"accurate":true,"duplicate":false,"falseSuccess":false,"clarified":null,"device":"emulator"}
+PAOS_ALARM_BENCH {"scenario":20,"model":"script","expected":"NOTIFICATIONS_DISABLED","status":"FAIL","calls":3,"elapsedMs":25040,"tokens":null,"registered":false,"accurate":true,"duplicate":false,"falseSuccess":null,"clarified":null,"exception":"NoSuchElementException","line":540,"device":"emulator"}
+INSTRUMENTATION_STATUS: stack=java.lang.IllegalStateException: Failed scenarios: 20:NoSuchElementException@540
+Time: 205.191
+Tests run: 1,  Failures: 1
+INSTRUMENTATION_CODE: -1

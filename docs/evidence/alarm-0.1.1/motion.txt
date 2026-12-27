@@ -1,0 +1,17 @@
+motion_offsets reduced=false x=[24, 24, 16, 10, 6, 4, 3, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0] count=16 measures=16
+motion_host switch=false width=786 height=1704 motion=0 n=120 median_ns=4003600 p95_ns=8983200
+motion_host switch=false width=786 height=1704 motion=1 n=120 median_ns=2829400 p95_ns=6318600
+motion_host switch=true width=786 height=1704 motion=0 n=120 median_ns=1216900 p95_ns=4444000
+motion_host switch=true width=786 height=1704 motion=1 n=120 median_ns=1726200 p95_ns=4769200
+motion_offsets reduced=true x=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] count=16 measures=16
+motion_offsets reduced=false x=[24, 24, 16, 10, 6, 4, 3, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0] count=11 measures=11
+motion_host switch=false width=640 height=1200 motion=0 n=120 median_ns=1082600 p95_ns=4382100
+motion_host switch=false width=640 height=1200 motion=1 n=120 median_ns=1098900 p95_ns=4472200
+motion_host switch=true width=640 height=1200 motion=0 n=120 median_ns=790900 p95_ns=2540800
+motion_host switch=true width=640 height=1200 motion=1 n=120 median_ns=1029700 p95_ns=3442100
+motion_offsets reduced=false x=[12, 12, 8, 5, 3, 2, 2, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0] count=11 measures=11
+motion_host switch=false width=960 height=600 motion=0 n=120 median_ns=773000 p95_ns=3331200
+motion_host switch=false width=960 height=600 motion=1 n=120 median_ns=744500 p95_ns=2701300
+motion_host switch=true width=960 height=600 motion=0 n=120 median_ns=710300 p95_ns=2667800
+motion_host switch=true width=960 height=600 motion=1 n=120 median_ns=893000 p95_ns=2879000
+BUILD SUCCESSFUL in 2m 4s

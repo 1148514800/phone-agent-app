@@ -1,0 +1,4 @@
+1798343573
+mWakefulness=Asleep
+ELAPSED_WAKEUP #2: Alarm{eee9d81 type 2 origWhen 1827900 whenElapsed 1827900 com.paos.alarm}
+RTC_WAKEUP #17: Alarm{ad9e1e3 type 0 origWhen 1798429740000 whenElapsed 87856000 com.paos.alarm}

@@ -1,0 +1,45 @@
+{
+  "android/apps/alarm": {
+    "severity": {
+      "Warning": 3
+    },
+    "issues": {
+      "ObsoleteSdkInt": 1,
+      "UnusedResources": 2
+    }
+  },
+  "android/apps/calendar": {
+    "severity": {
+      "Warning": 6
+    },
+    "issues": {
+      "UnusedAttribute": 1,
+      "DataExtractionRules": 1,
+      "ObsoleteSdkInt": 1,
+      "UnusedResources": 2,
+      "MonochromeLauncherIcon": 1
+    }
+  },
+  "android/phone-agent": {
+    "severity": {
+      "Warning": 84,
+      "Information": 1
+    },
+    "issues": {
+      "ApplySharedPref": 7,
+      "UnusedAttribute": 1,
+      "AppBundleLocaleChanges": 1,
+      "ModifierParameter": 3,
+      "PrivateResource": 4,
+      "PluralsCandidate": 21,
+      "StringFormatCount": 1,
+      "ExportedContentProvider": 1,
+      "DataExtractionRules": 1,
+      "ObsoleteSdkInt": 4,
+      "AutoboxingStateCreation": 1,
+      "UnusedResources": 38,
+      "TypographyEllipsis": 1,
+      "MonochromeLauncherIcon": 1
+    }
+  }
+}

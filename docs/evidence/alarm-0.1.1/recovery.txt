@@ -1,0 +1,16 @@
+Dedicated Android 14 emulator. Recovery probe, test IDs omitted.
+{"cleanupFailure": "cleanup fixture failed or skipped. ", "failure": "Android kept Alarm alive. No force-stop fallback.", "minutes": 2, "mode": "kill", "oldPid": "12246", "result": "FAIL", "scheduledMs": 1798347240000, "serial": "emulator-5576", "versionBefore": "0.1.1"}
+Read-only process and service check at device 04:55:31 UTC: PID 12246, com.paos.alarm/.ring.RingService.
+Observe fixture could not interact with the control within 30000 ms. Foreground ANR dialog for com.paos.camera observed.
+Separate idle timeout probe on the same fixture. RING_SERVICE samples use whole seconds, in milliseconds.
+RING_SERVICE 1798347694000 True
+RING_SERVICE 1798347831000 True
+RING_SERVICE 1798347846000 True
+RING_SERVICE 1798347860000 True
+RING_SERVICE 1798347875000 False
+INSTRUMENTATION_STATUS: paosRecovery={"triggerMs":1798347240000,"receivedMs":1798347240890,"playerStartedMs":1798347259586,"state":"MISSED","completed":false}
+Time: 6.402
+OK (1 test)
+INSTRUMENTATION_CODE: -1
+RuntimeError: cleanup fixture failed or skipped.
+{'clean': True}

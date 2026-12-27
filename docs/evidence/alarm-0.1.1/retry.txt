@@ -1,0 +1,5 @@
+PAOS_CONNECTED paos.calendar, paos.camera, paos.gallery, paos.todo
+INSTRUMENTATION_STATUS: stack=com.paos.phoneagent.AlarmBenchmarkScenarios$ProbeFailure: APP_NOT_CONNECTED:alarm
+Time: 87.02
+Tests run: 1,  Failures: 1
+INSTRUMENTATION_CODE: -1
