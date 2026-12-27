@@ -300,11 +300,16 @@ internal class EndpointCatalog(
             owners.ownerPrincipalOf(route.endpoint.deviceId, route.app.appId) == route.endpoint.principalId
     }
 
-    suspend fun invalidate(route: BoundRoute, reason: String) = registry.withLock {
+    suspend fun invalidate(route: BoundRoute, reason: String, transientLoss: Boolean = false) = registry.withLock {
         val slot = slots[route.endpoint.endpointKey] ?: return@withLock
         if (slot.route !== route) return@withLock
         disconnect(slot)
-        slot.info = slot.info.copy(status = AppConnectionStatus.UNAVAILABLE, statusDetail = reason, tools = emptyList())
+        // A transient call failure may leave a previous descriptor for comparison only.
+        // Manifest, installation or generation changes always discard the descriptor.
+        slot.info = slot.info.copy(
+            status = AppConnectionStatus.UNAVAILABLE, statusDetail = reason,
+            tools = if (transientLoss) route.app.tools else emptyList()
+        )
         publish()
     }
 

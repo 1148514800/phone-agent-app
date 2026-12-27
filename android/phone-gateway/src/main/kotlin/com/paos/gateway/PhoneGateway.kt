@@ -334,7 +334,8 @@ class PhoneGateway(
 
         val errorType = envelope.error?.data?.errorType
         if (errorType == AapErrorType.APP_UNAVAILABLE.name || errorType == AapErrorType.APP_INSTANCE_CHANGED.name) {
-            catalog.invalidate(route, "tools/call failed: $errorType")
+            catalog.invalidate(route, "tools/call failed: $errorType",
+                transientLoss = errorType == AapErrorType.APP_UNAVAILABLE.name)
         }
 
         recordHistory(appId, toolName, arguments, envelope, dur)
