@@ -134,7 +134,12 @@ data class PendingWriteRetry(
     val appInstanceGeneration: String? = null,
     /** Gallery 0.5.1 Section 2.1: Live fail-closed guard re-verified on Safe Retry before re-dispatching! */
     val preDispatchGuard: (suspend () -> String?)? = null,
-    val verifySources: (suspend () -> Boolean)? = null
+    val verifySources: (suspend () -> Boolean)? = null,
+    /** In-memory constraints only. A journal summary can block writes, never authorize replay. */
+    val approvedCaller: TrustedCallerPrincipal? = null,
+    val approvedToolHash: String? = null,
+    val taskId: String? = null,
+    val logicalOperationId: String? = null
 ) {
     fun verifiedOutcome(result: AgentToolCallResult): BusinessOutcome? = if (result.isSuccess) {
         BusinessOutcomes.assess(trustRef.appId, aapToolName, arguments, result.output)
