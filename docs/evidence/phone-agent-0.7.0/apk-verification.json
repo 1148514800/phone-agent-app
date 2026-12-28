@@ -1,0 +1,137 @@
+{
+  "productionCommit": "b636f1c13730b127b33f701d9d82001d4fe73436",
+  "phoneAgentVersion": "0.7.0",
+  "phoneAgentVersionCode": 31,
+  "aapVersion": "v0.1",
+  "buildToolsVersion": "35.0.0",
+  "apks": [
+    {
+      "module": "phone-agent",
+      "official": true,
+      "packageName": "com.paos.phoneagent",
+      "versionName": "0.7.0",
+      "versionCode": 31,
+      "apkPath": "android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk",
+      "sizeBytes": 62337861,
+      "apkSha256": "3e8c0bc592842dad6c56681cf6d649ef90f772b51f931f7264c9b407fc909c40",
+      "signerCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigMatchesSigner": true,
+      "schemes": [
+        "v2"
+      ]
+    },
+    {
+      "module": "notes",
+      "official": true,
+      "packageName": "com.paos.notes",
+      "versionName": "0.1.4",
+      "versionCode": 5,
+      "apkPath": "android/apps/notes/build/outputs/apk/debug/notes-debug.apk",
+      "sizeBytes": 18825176,
+      "apkSha256": "8ea7bc81c3f052bd90f2f9b5b23aae4420fa6eefe530835626ec73ed2be22c89",
+      "signerCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigMatchesSigner": true,
+      "schemes": [
+        "v2"
+      ]
+    },
+    {
+      "module": "todo",
+      "official": true,
+      "packageName": "com.paos.todo",
+      "versionName": "0.1.3",
+      "versionCode": 4,
+      "apkPath": "android/apps/todo/build/outputs/apk/debug/todo-debug.apk",
+      "sizeBytes": 18855585,
+      "apkSha256": "46d2c8c035feb4cbfe51e24a29169a6cc0f925cc2252ff97062c799337aa85ab",
+      "signerCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigMatchesSigner": true,
+      "schemes": [
+        "v2"
+      ]
+    },
+    {
+      "module": "calendar",
+      "official": true,
+      "packageName": "com.paos.calendar",
+      "versionName": "0.1.4",
+      "versionCode": 5,
+      "apkPath": "android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk",
+      "sizeBytes": 18373971,
+      "apkSha256": "5957676803232cb0b189e60539abaa09fc0d6079c0e7b441bcf5ffcb3694c838",
+      "signerCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigMatchesSigner": true,
+      "schemes": [
+        "v2"
+      ]
+    },
+    {
+      "module": "camera",
+      "official": true,
+      "packageName": "com.paos.camera",
+      "versionName": "0.8.1",
+      "versionCode": 10,
+      "apkPath": "android/apps/camera/build/outputs/apk/debug/camera-debug.apk",
+      "sizeBytes": 19271862,
+      "apkSha256": "e5d2051dda8d9664b930a9ab71b571d024a67b9166fa72ebe050f3cb6d4adac8",
+      "signerCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigMatchesSigner": true,
+      "schemes": [
+        "v2"
+      ]
+    },
+    {
+      "module": "gallery",
+      "official": true,
+      "packageName": "com.paos.gallery",
+      "versionName": "0.5.1",
+      "versionCode": 6,
+      "apkPath": "android/apps/gallery/build/outputs/apk/debug/gallery-debug.apk",
+      "sizeBytes": 77279896,
+      "apkSha256": "546f65b51fd064ffe9330732d95615642be2ee474c07eaf3c8a69816419d1230",
+      "signerCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigMatchesSigner": true,
+      "schemes": [
+        "v2"
+      ]
+    },
+    {
+      "module": "alarm",
+      "official": true,
+      "packageName": "com.paos.alarm",
+      "versionName": "0.1.2",
+      "versionCode": 3,
+      "apkPath": "android/apps/alarm/build/outputs/apk/debug/alarm-debug.apk",
+      "sizeBytes": 18492489,
+      "apkSha256": "507374f7b0a9980294281b4828b6a2e067354c9bff5b52ecb2e528f4d12d4834",
+      "signerCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigCertSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "buildConfigMatchesSigner": true,
+      "schemes": [
+        "v2"
+      ]
+    },
+    {
+      "module": "untrusted-caller",
+      "official": false,
+      "packageName": "com.paos.untrusted.caller",
+      "versionName": "0.1.0",
+      "versionCode": 1,
+      "apkPath": "android/apps/untrusted-caller/build/outputs/apk/debug/untrusted-caller-debug.apk",
+      "sizeBytes": 2455532,
+      "apkSha256": "d7d90fcafbfece0d8f71d38751df67ede6f15590ce6d81f6ab0e2ee1f6dd073e",
+      "signerCertSha256": "4986adae199befe3167869c423f7980d689b9a528d022c8352efcb9b9a665647",
+      "buildConfigCertSha256": null,
+      "buildConfigMatchesSigner": null,
+      "schemes": [
+        "v2"
+      ]
+    }
+  ]
+}
