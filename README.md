@@ -1,12 +1,12 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phone Agent v0.6.1 · versionCode 29 · AAP v0.1**
+**Phone Agent v0.6.2 · versionCode 30 · AAP v0.1**
 
 Phone Agent coordinates six independent Android apps. At startup it checks installed service identities. A greeting or a self-contained translation can run without binding a business app. Asking for the next alarm prepares Alarm. A request involving a meeting, an alarm and a to-do can prepare Calendar, Alarm and Todo together. Ambiguous requests, older components without an app ID constraint and explicit full refreshes may need broader discovery.
 
 A saved record, an external action and a verified user goal have separate outcomes. If a write loses its receipt, check the original operation in the owning app before trying again. Local app access and cloud sharing remain independent.
 
-Version 0.6.1 isolates stalled Binder endpoints and budgets discovery, verification and dispatch together. The [validation report](docs/PHONE_AGENT_0_6_1_REPORT.md) separates host experiments from pending device measurements. The [three-version comparison](docs/PHONE_AGENT_0_6_1_COMPARISON.md) uses synthetic endpoints and scripted models.
+Version 0.6.2 closes dispatch-boundary Binder revocation checks, undispatched cancellation/timeout receipt semantics, personal business query classification, and bounded single-shot Fast Path capability correction (see the [0.6.2 closure report](docs/PHONE_AGENT_0_6_2_REPORT.md), [Binder revocation report](docs/PHONE_AGENT_0_6_2_BINDER.md), [dynamic capability report](docs/PHONE_AGENT_0_6_2_DEMAND.md), and [regression report](docs/PHONE_AGENT_0_6_2_REGRESSION.md)). Version 0.6.1 isolated stalled Binder endpoints and budgeted discovery, verification and dispatch together ([0.6.1 report](docs/PHONE_AGENT_0_6_1_REPORT.md), [three-version comparison](docs/PHONE_AGENT_0_6_1_COMPARISON.md)).
 
 See the [0.6.0 baseline](docs/PHONE_AGENT_0_6_0_REPORT.md), [discovery and Binder lifecycle](docs/PHONE_AGENT_BINDER.md), [receipts and recovery](docs/PHONE_AGENT_RECEIPTS.md) and [synthetic scale and request measurements](docs/PHONE_AGENT_SCALE.md).
 
@@ -51,7 +51,7 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.6.1, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.6.2, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
