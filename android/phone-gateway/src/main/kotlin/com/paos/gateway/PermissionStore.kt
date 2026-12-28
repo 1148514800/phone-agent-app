@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Authoritative permission store owned by Phone Gateway.
@@ -17,6 +19,8 @@ interface PermissionStore {
     /** An unreadable snapshot must not be mistaken for an empty install during migration. */
     val loadFailed: Boolean get() = false
     val grants: StateFlow<Map<String, Set<String>>>
+    /** Monotonic counter incremented on revocation for [identity] (or specific [permission]) to block queued pre-revocation calls. */
+    fun revocationEpoch(identity: TrustedAppIdentity, permissions: Collection<String> = emptyList()): Long = 0L
     fun grantedFor(identity: TrustedAppIdentity): Set<String>
     fun isGranted(identity: TrustedAppIdentity, permission: String): Boolean
     fun grant(identity: TrustedAppIdentity, permission: String)
@@ -26,7 +30,15 @@ interface PermissionStore {
 
 class InMemoryPermissionStore : PermissionStore {
     private val _grants = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    private val revocationEpochs = ConcurrentHashMap<String, AtomicLong>()
     override val grants: StateFlow<Map<String, Set<String>>> = _grants.asStateFlow()
+
+    override fun revocationEpoch(identity: TrustedAppIdentity, permissions: Collection<String>): Long {
+        val scope = identity.grantScopeKey
+        var sum = revocationEpochs[scope]?.get() ?: 0L
+        for (p in permissions) sum += revocationEpochs["$scope#$p"]?.get() ?: 0L
+        return sum
+    }
 
     override fun grantedFor(identity: TrustedAppIdentity): Set<String> =
         _grants.value[identity.grantScopeKey].orEmpty()
@@ -34,6 +46,7 @@ class InMemoryPermissionStore : PermissionStore {
     override fun isGranted(identity: TrustedAppIdentity, permission: String): Boolean =
         permission in grantedFor(identity)
 
+    @Synchronized
     override fun grant(identity: TrustedAppIdentity, permission: String) {
         val key = identity.grantScopeKey
         val current = _grants.value.toMutableMap()
@@ -41,17 +54,22 @@ class InMemoryPermissionStore : PermissionStore {
         _grants.value = current
     }
 
+    @Synchronized
     override fun revoke(identity: TrustedAppIdentity, permission: String) {
         val key = identity.grantScopeKey
+        revocationEpochs.computeIfAbsent("$key#$permission") { AtomicLong(0L) }.incrementAndGet()
         val current = _grants.value.toMutableMap()
         val updated = current[key].orEmpty() - permission
         if (updated.isEmpty()) current.remove(key) else current[key] = updated
         _grants.value = current
     }
 
+    @Synchronized
     override fun revokeAll(identity: TrustedAppIdentity) {
+        val key = identity.grantScopeKey
+        revocationEpochs.computeIfAbsent(key) { AtomicLong(0L) }.incrementAndGet()
         val current = _grants.value.toMutableMap()
-        current.remove(identity.grantScopeKey)
+        current.remove(key)
         _grants.value = current
     }
 }
@@ -67,6 +85,7 @@ class SharedPrefsPermissionStore internal constructor(openPrefs: () -> SharedPre
     private val prefs: SharedPreferences?
     override val loadFailed: Boolean get() = prefs == null
     private val _grants: MutableStateFlow<Map<String, Set<String>>>
+    private val revocationEpochs = ConcurrentHashMap<String, AtomicLong>()
 
     init {
         val loaded = try {
@@ -81,6 +100,13 @@ class SharedPrefsPermissionStore internal constructor(openPrefs: () -> SharedPre
 
     override val grants: StateFlow<Map<String, Set<String>>> = _grants.asStateFlow()
 
+    override fun revocationEpoch(identity: TrustedAppIdentity, permissions: Collection<String>): Long {
+        val scope = identity.grantScopeKey
+        var sum = revocationEpochs[scope]?.get() ?: 0L
+        for (p in permissions) sum += revocationEpochs["$scope#$p"]?.get() ?: 0L
+        return sum
+    }
+
     override fun grantedFor(identity: TrustedAppIdentity): Set<String> =
         _grants.value[identity.grantScopeKey].orEmpty()
 
@@ -88,15 +114,21 @@ class SharedPrefsPermissionStore internal constructor(openPrefs: () -> SharedPre
         permission in grantedFor(identity)
 
     override fun grant(identity: TrustedAppIdentity, permission: String) =
-        update(identity) { it + permission }
+        update(identity, revokedPermission = null, revokedAll = false) { it + permission }
 
     override fun revoke(identity: TrustedAppIdentity, permission: String) =
-        update(identity) { it - permission }
+        update(identity, revokedPermission = permission, revokedAll = false) { it - permission }
 
-    override fun revokeAll(identity: TrustedAppIdentity) = update(identity) { emptySet() }
+    override fun revokeAll(identity: TrustedAppIdentity) =
+        update(identity, revokedPermission = null, revokedAll = true) { emptySet() }
 
     @Synchronized
-    private fun update(identity: TrustedAppIdentity, transform: (Set<String>) -> Set<String>) {
+    private fun update(
+        identity: TrustedAppIdentity,
+        revokedPermission: String?,
+        revokedAll: Boolean,
+        transform: (Set<String>) -> Set<String>
+    ) {
         val storage = checkNotNull(prefs) { "Cannot mutate unreadable permission store" }
         val scopeKey = identity.grantScopeKey
         val current = _grants.value
@@ -117,6 +149,11 @@ class SharedPrefsPermissionStore internal constructor(openPrefs: () -> SharedPre
             // later unrelated successful commit cannot flush the failed grant to disk.
             runCatching { persist(previous) }.exceptionOrNull()?.let { failure.addSuppressed(it) }
             throw failure
+        }
+        if (revokedAll) {
+            revocationEpochs.computeIfAbsent(scopeKey) { AtomicLong(0L) }.incrementAndGet()
+        } else if (revokedPermission != null) {
+            revocationEpochs.computeIfAbsent("$scopeKey#$revokedPermission") { AtomicLong(0L) }.incrementAndGet()
         }
         _grants.value = if (next.isEmpty()) current - scopeKey else current + (scopeKey to next)
     }

@@ -13,6 +13,8 @@ import com.paos.protocol.AapResponseEnvelope
 import com.paos.protocol.CallerContext
 import com.paos.protocol.JsonSchemaValidator
 import com.paos.protocol.SideEffect
+import com.paos.transport.binder.DispatchAuthorizationResult
+import com.paos.transport.binder.PinnedBinderTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -171,14 +173,17 @@ class PhoneGateway(
         expectedAppInstanceGeneration: String? = null,
         expectedApp: DiscoveredApp? = null,
         verifyToolDefinition: Boolean = false,
-        verificationBudgetMs: Long = 0L
+        verificationBudgetMs: Long = 0L,
+        callerAuthorizeAtDispatch: (() -> String?)? = null,
+        onConfirmedNotDispatched: (() -> Unit)? = null
     ): GatewayCallResult {
         val started = System.nanoTime()
         val expected = expectedApp ?: resolveForCall(appId, toolName, timeoutMs)
         return catalog.withRoute(appId) { route ->
             invokeOnRoute(
                 route, appId, toolName, arguments, idempotencyKey, protocolVersion, timeoutMs,
-                expectedAppInstanceGeneration, expected, verifyToolDefinition, started, verificationBudgetMs
+                expectedAppInstanceGeneration, expected, verifyToolDefinition, started,
+                verificationBudgetMs, callerAuthorizeAtDispatch, onConfirmedNotDispatched
             )
         }
     }
@@ -195,7 +200,9 @@ class PhoneGateway(
         expectedApp: DiscoveredApp?,
         verifyToolDefinition: Boolean,
         startedNs: Long,
-        verificationBudgetMs: Long
+        verificationBudgetMs: Long,
+        callerAuthorizeAtDispatch: (() -> String?)?,
+        onConfirmedNotDispatched: (() -> Unit)?
     ): GatewayCallResult {
         fun reject(type: AapErrorType, message: String, details: JsonObject? = null): GatewayCallResult {
             TaskTrace.current()?.record(TraceStage.DISPATCH, 0, TraceResult.NOT_SENT)
@@ -238,17 +245,67 @@ class PhoneGateway(
         val knownTool = route.app.tools.firstOrNull { it.name == toolName }
             ?: return reject(AapErrorType.TOOL_NOT_FOUND, "Tool '$toolName' is not registered by '$appId'")
 
-        fun checkPermissions(granted: Set<String>): GatewayCallResult? {
-            val missing = knownTool.requiredPermissions.filterNot { it in granted }
-            if (missing.isEmpty()) return null
-            return reject(
-                AapErrorType.PERMISSION_DENIED,
-                "Gateway denied call: missing permission(s) ${missing.joinToString()} for '$appId'",
-                buildJsonObject { put("missingPermissions", JsonArray(missing.map { JsonPrimitive(it) })) }
-            )
+        val initialRevocationEpoch = permissionStore.revocationEpoch(route.app.identity, knownTool.requiredPermissions)
+
+        fun authorizeAtDispatch(requestCaller: CallerContext): DispatchAuthorizationResult {
+            if (requestCaller.callerId != gatewayCallerId) {
+                return DispatchAuthorizationResult.Denied("Gateway denied call: caller identity mismatch")
+            }
+            val callerDenial = try {
+                callerAuthorizeAtDispatch?.invoke()
+            } catch (_: Exception) {
+                "POLICY_CHECK_FAILED"
+            }
+            if (callerDenial != null) {
+                return DispatchAuthorizationResult.Denied("Gateway denied call: $callerDenial")
+            }
+            if (route.retired || !route.endpoint.isConnected()) {
+                return DispatchAuthorizationResult.Unavailable("The app route changed before dispatch")
+            }
+            val owner = try {
+                identityRegistryStore.ownerPrincipalOf(route.endpoint.deviceId, route.app.appId)
+            } catch (_: Exception) {
+                return DispatchAuthorizationResult.Unavailable("Could not verify app identity ownership before dispatch")
+            }
+            if (owner != route.endpoint.principalId) {
+                return DispatchAuthorizationResult.Unavailable("App identity ownership changed before dispatch")
+            }
+            if (permissionStore.loadFailed) {
+                return DispatchAuthorizationResult.Denied("Gateway denied call: permission store unavailable")
+            }
+            val liveGranted = effectiveGrantsFor(route.app.identity)
+            val missing = knownTool.requiredPermissions.filterNot { it in liveGranted }
+            if (missing.isNotEmpty()) {
+                return DispatchAuthorizationResult.Denied(
+                    "Gateway denied call: missing permission(s) ${missing.joinToString()} for '$appId'",
+                    missing
+                )
+            }
+            // Read epoch AFTER grants so any revoke-then-regrant race while queued is rejected.
+            if (permissionStore.revocationEpoch(route.app.identity, knownTool.requiredPermissions) != initialRevocationEpoch) {
+                return DispatchAuthorizationResult.Denied(
+                    "Gateway denied call: authorization for '$appId' was revoked before dispatch"
+                )
+            }
+            return DispatchAuthorizationResult.Allowed(liveGranted)
         }
 
-        checkPermissions(effectiveGrantsFor(route.app.identity))?.let { return it }
+        fun checkAuthorization(requestCaller: CallerContext): Pair<Set<String>?, GatewayCallResult?> =
+            when (val auth = authorizeAtDispatch(requestCaller)) {
+                is DispatchAuthorizationResult.Allowed -> auth.grantedPermissions to null
+                is DispatchAuthorizationResult.Denied -> null to reject(
+                    AapErrorType.PERMISSION_DENIED,
+                    auth.message,
+                    if (auth.missingPermissions.isNotEmpty()) {
+                        buildJsonObject {
+                            put("missingPermissions", JsonArray(auth.missingPermissions.map { JsonPrimitive(it) }))
+                        }
+                    } else null
+                )
+                is DispatchAuthorizationResult.Unavailable -> null to reject(AapErrorType.APP_UNAVAILABLE, auth.message)
+            }
+
+        checkAuthorization(metadataCaller).second?.let { return it }
         val first = JsonSchemaValidator.validate(knownTool.inputSchema, arguments).firstOrNull()
         if (first != null) {
             return reject(
@@ -264,45 +321,55 @@ class PhoneGateway(
         // Keep the requested business window intact when a separate reserve exists.
         // Direct clients without a reserve still share one end-to-end deadline.
         fun verificationRemaining() = (if (extra > 0) extra else timeoutMs) - elapsedMs(startedNs)
-        // A provider may change its security declarations without dying. Never rely solely
-        // on a candidate catalog or an approval made against an older tools/list.
-        if (verifyToolDefinition) {
-            val budget = minOf(timeoutMs, verificationRemaining())
-            val reply = withTimeoutOrNull(budget) {
-                route.endpoint.readMetadata(budget) {
-                    if (!catalog.isCurrent(route)) return@readMetadata AapResponseEnvelope.error(
-                        id = JsonNull, errorType = AapErrorType.APP_UNAVAILABLE, message = "Discovery changed"
-                    )
-                    traceStage(TraceStage.MANIFEST) { client.confirmTools(metadataCaller, appId, route.app.tools, it, route.template) }
+        val (caller, businessBudget) = try {
+            // A provider may change its security declarations without dying. Never rely solely
+            // on a candidate catalog or an approval made against an older tools/list.
+            if (verifyToolDefinition) {
+                val budget = minOf(timeoutMs, verificationRemaining())
+                val reply = withTimeoutOrNull(budget) {
+                    route.endpoint.readMetadata(budget) {
+                        if (!catalog.isCurrent(route)) return@readMetadata AapResponseEnvelope.error(
+                            id = JsonNull, errorType = AapErrorType.APP_UNAVAILABLE, message = "Discovery changed"
+                        )
+                        traceStage(TraceStage.MANIFEST) { client.confirmTools(metadataCaller, appId, route.app.tools, it, route.template) }
+                    }
+                }
+                if (reply == null) return reject(AapErrorType.EXECUTION_TIMEOUT, "Manifest deadline reached before dispatch")
+                if (!reply.isSuccess) {
+                    catalog.invalidate(route, "Tool definitions changed or unavailable")
+                    return reject(AapErrorType.APP_UNAVAILABLE, "Could not confirm the approved tool definition")
                 }
             }
-            if (reply == null) return reject(AapErrorType.EXECUTION_TIMEOUT, "Manifest deadline reached before dispatch")
-            if (!reply.isSuccess) {
-                catalog.invalidate(route, "Tool definitions changed or unavailable")
-                return reject(AapErrorType.APP_UNAVAILABLE, "Could not confirm the approved tool definition")
-            }
-        }
 
-        onBeforeToolCallDispatchForTests?.invoke(appId, toolName)
-        val installed = try {
-            withTimeoutOrNull(verificationRemaining()) { route.endpoint.installMatches() }
-                ?: return reject(AapErrorType.EXECUTION_TIMEOUT, "Installation deadline reached before dispatch")
+            onBeforeToolCallDispatchForTests?.invoke(appId, toolName)
+            val installed = try {
+                withTimeoutOrNull(verificationRemaining()) { route.endpoint.installMatches() }
+                    ?: return reject(AapErrorType.EXECUTION_TIMEOUT, "Installation deadline reached before dispatch")
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                false
+            }
+            if (!installed || !catalog.isCurrent(route)) {
+                catalog.invalidate(route, "The app route changed before dispatch")
+                return reject(AapErrorType.APP_UNAVAILABLE, "The app route changed before dispatch")
+            }
+            // A grant may have been revoked during validation. Re-verify right before entering IPC,
+            // and ALSO bind live dispatch-boundary verification inside PinnedBinderTransport's post-queue
+            // commit section so queued requests never cross Binder with stale permissions.
+            val (granted, preQueueReject) = checkAuthorization(metadataCaller)
+            if (preQueueReject != null || granted == null) return preQueueReject!!
+            val budget = minOf(timeoutMs, remaining())
+            if (budget <= 0) return reject(AapErrorType.EXECUTION_TIMEOUT, "Deadline reached before dispatch")
+            CallerContext(callerId = gatewayCallerId, grantedPermissions = granted) to budget
         } catch (cancel: CancellationException) {
+            onConfirmedNotDispatched?.invoke()
             throw cancel
-        } catch (_: Exception) {
-            false
         }
-        if (!installed || !catalog.isCurrent(route)) {
-            catalog.invalidate(route, "The app route changed before dispatch")
-            return reject(AapErrorType.APP_UNAVAILABLE, "The app route changed before dispatch")
-        }
-        // A grant may have been revoked during validation. Never forward vetoed grants to the provider.
-        val granted = effectiveGrantsFor(route.app.identity)
-        checkPermissions(granted)?.let { return it }
-        val caller = CallerContext(callerId = gatewayCallerId, grantedPermissions = granted)
-        val businessBudget = minOf(timeoutMs, remaining())
-        if (businessBudget <= 0) return reject(AapErrorType.EXECUTION_TIMEOUT, "Deadline reached before dispatch")
-        val verified = traceStage(TraceStage.EXECUTION) { client.callToolDetailed(
+        val dispatchTransport = (route.transport as? PinnedBinderTransport)
+            ?.withDispatchAuthorization(::authorizeAtDispatch, onConfirmedNotDispatched) ?: route.transport
+        val callClient = if (dispatchTransport === route.transport) client else AapClient(dispatchTransport)
+        val verified = traceStage(TraceStage.EXECUTION) { callClient.callToolDetailed(
             caller = caller,
             toolName = toolName,
             arguments = arguments,
@@ -338,15 +405,27 @@ class PhoneGateway(
             }
         }
 
-        // A delayed read from a retired connection cannot become evidence for a new task.
+        // A delayed read from a retired or post-revocation route cannot become evidence for a task.
         // A matching validated write receipt, by contrast, still records a committed operation.
-        if (envelope.isSuccess && knownTool.sideEffect == SideEffect.READ_ONLY && !catalog.isCurrent(route)) {
-            envelope = AapResponseEnvelope.error(
-                id = envelope.id, errorType = AapErrorType.APP_UNAVAILABLE,
-                message = "Read arrived from a retired connection",
-                details = buildJsonObject { put("dispatched", true); put("outcomeUnknown", false) }
-            )
-            rawResponse = AapCodec.encodeResponse(envelope)
+        if (envelope.isSuccess && knownTool.sideEffect == SideEffect.READ_ONLY) {
+            if (!catalog.isCurrent(route)) {
+                envelope = AapResponseEnvelope.error(
+                    id = envelope.id, errorType = AapErrorType.APP_UNAVAILABLE,
+                    message = "Read arrived from a retired connection",
+                    details = buildJsonObject { put("dispatched", true); put("outcomeUnknown", false) }
+                )
+                rawResponse = AapCodec.encodeResponse(envelope)
+            } else {
+                val postReadAuth = authorizeAtDispatch(caller)
+                if (postReadAuth is DispatchAuthorizationResult.Denied) {
+                    envelope = AapResponseEnvelope.error(
+                        id = envelope.id, errorType = AapErrorType.PERMISSION_DENIED,
+                        message = postReadAuth.message,
+                        details = buildJsonObject { put("dispatched", true); put("outcomeUnknown", false) }
+                    )
+                    rawResponse = AapCodec.encodeResponse(envelope)
+                }
+            }
         }
         val dur = elapsedMs(startedNs)
 

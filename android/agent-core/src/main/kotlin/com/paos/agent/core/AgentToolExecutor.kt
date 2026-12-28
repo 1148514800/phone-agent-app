@@ -83,7 +83,11 @@ data class AgentToolCallRequest(
     /** Security-relevant snapshot verified before approval. Recheck at the final local route. */
     val expectedToolDefinitionHash: String? = null,
     /** Reserved only for live verification in the local gateway. Never added to tools/call. */
-    val verificationBudgetMs: Long = 0L
+    val verificationBudgetMs: Long = 0L,
+    /** Fast non-blocking caller/policy recheck evaluated at the final Binder dispatch commit boundary. */
+    val preDispatchAuthorize: (() -> String?)? = null,
+    /** Invoked strictly when a transport proves cancellation completed before crossing into remote execution. */
+    val onConfirmedNotDispatched: (() -> Unit)? = null
 )
 
 enum class WriteOperationState {

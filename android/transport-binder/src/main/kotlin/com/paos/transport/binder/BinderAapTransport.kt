@@ -30,9 +30,35 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Live authorization verdict evaluated strictly at the Binder dispatch commit boundary. */
+sealed interface DispatchAuthorizationResult {
+    data class Allowed(val grantedPermissions: Set<String>) : DispatchAuthorizationResult
+    data class Denied(val message: String, val missingPermissions: List<String> = emptyList()) : DispatchAuthorizationResult
+    data class Unavailable(val message: String) : DispatchAuthorizationResult
+}
+
+/** Generation-pinned Binder transport supporting live dispatch-boundary authorization. */
+class PinnedBinderTransport internal constructor(
+    private val transport: BinderAapTransport,
+    private val generation: Long,
+    private val authorizeAtDispatch: ((CallerContext) -> DispatchAuthorizationResult)? = null,
+    private val onConfirmedNotDispatched: (() -> Unit)? = null
+) : AapTransport {
+    fun withDispatchAuthorization(
+        authorize: (CallerContext) -> DispatchAuthorizationResult,
+        onConfirmedNotDispatched: (() -> Unit)? = null
+    ): AapTransport = PinnedBinderTransport(transport, generation, authorize, onConfirmedNotDispatched)
+
+    override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String =
+        transport.sendChecked(requestJson, caller, timeoutMs, generation, authorizeAtDispatch, onConfirmedNotDispatched)
+}
 
 /**
  * Android Binder/AIDL implementation of [AapTransport].
@@ -74,42 +100,51 @@ class BinderAapTransport(
     fun isConnected(): Boolean = synchronized(stateLock) { service?.asBinder()?.isBinderAlive == true }
 
     /** A verified route must never rebind between metadata verification and dispatch. */
-    fun connectedTransport(): AapTransport {
+    fun connectedTransport(): PinnedBinderTransport {
         val generation = synchronized(stateLock) { currentGeneration }
-        return object : AapTransport {
-            override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long) =
-                sendChecked(requestJson, caller, timeoutMs, generation)
-        }
+        return PinnedBinderTransport(this, generation)
     }
 
     override suspend fun sendRaw(requestJson: String, caller: CallerContext, timeoutMs: Long): String =
-        sendChecked(requestJson, caller, timeoutMs, null)
+        sendChecked(requestJson, caller, timeoutMs, null, null, null)
 
-    private suspend fun sendChecked(
-        requestJson: String, caller: CallerContext, timeoutMs: Long, requiredGeneration: Long?
+    internal suspend fun sendChecked(
+        requestJson: String,
+        caller: CallerContext,
+        timeoutMs: Long,
+        requiredGeneration: Long?,
+        authorizeAtDispatch: ((CallerContext) -> DispatchAuthorizationResult)?,
+        onConfirmedNotDispatched: (() -> Unit)?
     ): String {
         val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(1L) * 1_000_000L
         return withContext(Dispatchers.IO) {
             val trace = TaskTrace.current()
             var generation = requiredGeneration ?: synchronized(stateLock) { currentGeneration }
-            var submitted = false
+            val submitted = AtomicBoolean(false)
             // A successful Binder response includes the original id. Only parse it on local failures.
             fun failure(
-                type: AapErrorType, message: String, reason: String? = null
+                type: AapErrorType,
+                message: String,
+                reason: String? = null,
+                missingPermissions: List<String> = emptyList()
             ) = AapCodec.encodeResponse(AapResponseEnvelope.error(
                 id = AapCodec.parseRequest(requestJson).getOrNull()?.id ?: JsonNull,
                 errorType = type, message = message,
                 details = buildJsonObject {
-                    put("dispatched", submitted)
-                    put("outcomeUnknown", submitted)
+                    val wasSubmitted = submitted.get()
+                    put("dispatched", wasSubmitted)
+                    put("outcomeUnknown", wasSubmitted)
                     if (reason != null) put("reason", reason)
+                    if (missingPermissions.isNotEmpty()) {
+                        put("missingPermissions", JsonArray(missingPermissions.map { JsonPrimitive(it) }))
+                    }
                     if (type == AapErrorType.EXECUTION_TIMEOUT) {
                         put("timeoutMs", timeoutMs)
                         put("remoteCancelled", false)
                     }
                 }
             ))
-            fun timeout() = failure(AapErrorType.EXECUTION_TIMEOUT, if (submitted)
+            fun timeout() = failure(AapErrorType.EXECUTION_TIMEOUT, if (submitted.get())
                 "Binder IPC timed out. Remote execution may continue. Recover with the original idempotency key."
                 else "Binder deadline reached before dispatch.")
 
@@ -125,7 +160,7 @@ class BinderAapTransport(
                 } ?: return@withContext if (remainingMs(deadline) <= 0) timeout()
                     else failure(AapErrorType.APP_UNAVAILABLE, "Target Binder is unavailable")
                 generation = handle.generation
-                val permissions = caller.grantedPermissions.sorted().toTypedArray()
+                var livePermissions: Array<String>? = null
                 val budget = remainingMs(deadline)
                 if (budget <= 0) return@withContext timeout()
                 ipcExecutor.executeWithTimeout(
@@ -137,17 +172,34 @@ class BinderAapTransport(
                         if (requiredGeneration != null) verifyPackage(trace)
                     },
                     onSubmitted = {
+                        // Linearization boundary: runs inside BoundedIpcExecutor's cancellation gate
+                        // and stateLock AFTER queue wait and PackageManager lookup, NEVER held across Binder IPC.
                         synchronized(stateLock) {
                             if (currentGeneration != generation || service !== handle.binder ||
                                 !handle.binder.asBinder().isBinderAlive) throw Unavailable()
-                            submitted = true
+                            if (authorizeAtDispatch != null) {
+                                when (val auth = authorizeAtDispatch(caller)) {
+                                    is DispatchAuthorizationResult.Allowed -> {
+                                        livePermissions = auth.grantedPermissions.sorted().toTypedArray()
+                                    }
+                                    is DispatchAuthorizationResult.Denied -> {
+                                        throw DispatchDenied(auth.message, auth.missingPermissions)
+                                    }
+                                    is DispatchAuthorizationResult.Unavailable -> {
+                                        throw Unavailable(auth.message)
+                                    }
+                                }
+                            } else {
+                                livePermissions = caller.grantedPermissions.sorted().toTypedArray()
+                            }
+                            submitted.set(true)
                         }
                     }
                 ) {
                     val start = if (trace != null) System.nanoTime() else 0L
                     var response: String? = null
                     try {
-                        response = handle.binder.execute(requestJson, permissions)
+                        response = handle.binder.execute(requestJson, checkNotNull(livePermissions))
                         response
                     } finally {
                         trace?.record(TraceStage.IPC, System.nanoTime() - start,
@@ -159,9 +211,13 @@ class BinderAapTransport(
                             requestJson.toByteArray().size, response?.toByteArray()?.size ?: 0)
                     }
                 } ?: failure(AapErrorType.EXECUTION_FAILED, "Binder returned no response", "nullBinderResponse")
-            } catch (_: Unavailable) {
+            } catch (e: DispatchDenied) {
+                // Keep healthy Binder intact; only this call's live authorization failed before dispatch.
+                failure(AapErrorType.PERMISSION_DENIED, e.message ?: "Permission revoked before dispatch",
+                    "permissionRevokedBeforeDispatch", e.missingPermissions)
+            } catch (e: Unavailable) {
                 invalidateGeneration(generation)
-                failure(AapErrorType.APP_UNAVAILABLE, "Binder or package identity changed before dispatch")
+                failure(AapErrorType.APP_UNAVAILABLE, e.message ?: "Binder or package identity changed before dispatch")
             } catch (e: RemoteException) {
                 invalidateGeneration(generation)
                 failure(AapErrorType.APP_UNAVAILABLE, "Binder remote failure",
@@ -170,18 +226,23 @@ class BinderAapTransport(
                 invalidateGeneration(generation)
                 failure(AapErrorType.PERMISSION_DENIED, "Android denied Binder access")
             } catch (_: TimeoutCancellationException) {
+                if (!submitted.get()) onConfirmedNotDispatched?.invoke()
                 currentCoroutineContext().ensureActive()
                 timeout()
             } catch (cancel: CancellationException) {
+                // BoundedIpcExecutor's finally synchronized on `gate` before rethrowing, so `!submitted.get()`
+                // proves the worker never entered onSubmitted() or handle.binder.execute().
+                if (!submitted.get()) onConfirmedNotDispatched?.invoke()
                 throw cancel
             } catch (_: Exception) {
-                failure(if (submitted) AapErrorType.EXECUTION_FAILED else AapErrorType.APP_UNAVAILABLE,
+                failure(if (submitted.get()) AapErrorType.EXECUTION_FAILED else AapErrorType.APP_UNAVAILABLE,
                     "Binder transport error", "unexpectedTransportException")
             }
         }
     }
 
-    private class Unavailable : Exception()
+    private class Unavailable(message: String? = null) : Exception(message)
+    private class DispatchDenied(message: String, val missingPermissions: List<String>) : Exception(message)
 
     private fun verifyPackage(trace: TaskTrace?): IdentityVerificationResult.Verified {
         val start = if (trace != null) System.nanoTime() else 0L

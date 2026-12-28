@@ -276,8 +276,14 @@ class TaskRouter {
             }
         }
 
-        internal fun termMatches(token: String, lower: String) = token in lower &&
-            (token.first() !in 'a'..'z' || words.findAll(lower).any { it.value == token || it.value == token + "s" })
+        internal fun termMatches(token: String, lower: String): Boolean {
+            if (token.first() !in 'a'..'z') return token in lower
+            val base = if (token.length >= 6 && token.endsWith("ed")) token.removeSuffix("ed") else token
+            return base in lower && words.findAll(lower).any { w ->
+                val v = w.value
+                v == token || v == "${token}s" || v == base || v == "${base}s" || v == "${base}ed" || v == "${base}ing"
+            }
+        }
 
         /** Hints are advisory. Task routing still matches the actual authorized catalog. */
         internal fun namespaceHints(lower: String): Set<String> {

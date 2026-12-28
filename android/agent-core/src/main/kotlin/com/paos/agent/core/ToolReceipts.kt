@@ -16,6 +16,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** All transports, including explicit retries, must supply a consistent receipt.
  * A failed read never creates a pending write. Only a definite refusal, not a
@@ -27,7 +28,9 @@ internal suspend fun AgentToolExecutor.invokeBound(
     expectedGeneration: String?,
     timeoutMs: Long,
     definitionHash: String = tool.toolDefinitionHash(),
-    verificationBudgetMs: Long = 0L
+    verificationBudgetMs: Long = 0L,
+    preDispatchAuthorize: (() -> String?)? = null,
+    onConfirmedNotDispatched: (() -> Unit)? = null
 ): AgentToolCallResult {
     val remaining = ActiveDeadline.remaining()
     if (remaining <= 0) return AgentToolCallResult(
@@ -35,11 +38,17 @@ internal suspend fun AgentToolExecutor.invokeBound(
         safeErrorMessage = "Task deadline reached before dispatch."
     )
     val businessMs = minOf(timeoutMs.coerceAtLeast(1L), remaining)
+    val confirmedNotDispatched = AtomicBoolean(false)
     val request = AgentToolCallRequest(
         trustRef = tool.trustRef, aapToolName = tool.aapToolName, arguments = arguments,
         idempotencyKey = idempotencyKey, timeoutMs = businessMs,
         expectedAppInstanceGeneration = expectedGeneration, expectedToolDefinitionHash = definitionHash,
-        verificationBudgetMs = verificationBudgetMs.coerceIn(0L, minOf(remaining - businessMs, com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS))
+        verificationBudgetMs = verificationBudgetMs.coerceIn(0L, minOf(remaining - businessMs, com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS)),
+        preDispatchAuthorize = preDispatchAuthorize,
+        onConfirmedNotDispatched = {
+            confirmedNotDispatched.set(true)
+            onConfirmedNotDispatched?.invoke()
+        }
     )
     val write = tool.sideEffect != SideEffect.READ_ONLY
     val start = System.nanoTime()
@@ -63,7 +72,16 @@ internal suspend fun AgentToolExecutor.invokeBound(
         }
     } catch (_: TimeoutCancellationException) {
         currentCoroutineContext().ensureActive() // propagate outer cancellation
-        delivered ?: return missing("EXECUTION_TIMEOUT")
+        delivered ?: if (write && confirmedNotDispatched.get()) {
+            return AgentToolCallResult(
+                status = ToolExecutionStatus.DENIED_UNAVAILABLE,
+                errorType = "EXECUTION_TIMEOUT",
+                safeErrorMessage = "Binder deadline reached before dispatch.",
+                durationMs = (System.nanoTime() - start) / 1_000_000L
+            )
+        } else {
+            return missing("EXECUTION_TIMEOUT")
+        }
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (_: Exception) {

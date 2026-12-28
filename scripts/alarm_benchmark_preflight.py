@@ -51,7 +51,7 @@ def dependencies(home):
     compiler = runtime + [
         jar("org.jetbrains.kotlin", "kotlin-compiler-embeddable", versions["kotlin"]),
         jar("org.jetbrains.kotlin", "kotlin-script-runtime", versions["kotlin"]),
-        jar("org.jetbrains.kotlin", "kotlin-reflect"),
+        jar("org.jetbrains.kotlin", "kotlin-reflect", versions["kotlin"]),
         jar("org.jetbrains.intellij.deps", "trove4j"),
     ]
     return runtime, compiler

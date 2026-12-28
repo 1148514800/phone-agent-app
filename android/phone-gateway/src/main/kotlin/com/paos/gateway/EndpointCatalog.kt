@@ -32,6 +32,7 @@ internal class BoundRoute(
     val transport = endpoint.connectedTransport()
     var users = 0
     var observer: Job? = null
+    @Volatile var retired: Boolean = false
 }
 
 /**
@@ -238,6 +239,7 @@ internal class EndpointCatalog(
     }
 
     private fun disconnect(slot: Slot) {
+        slot.route?.retired = true
         slot.route?.observer?.cancel()
         slot.route = null
         runCatching { slot.endpoint.disconnect() }

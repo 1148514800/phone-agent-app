@@ -218,7 +218,9 @@ data class SecureToolExecutionRequest(
     val preDispatchGuard: (suspend () -> String?)? = null,
     /** Revalidate the exact read dependencies after approval and on explicit same-key retry. */
     val verifySources: (suspend () -> Boolean)? = null,
-    val verificationBudgetMs: Long = 0L
+    val verificationBudgetMs: Long = 0L,
+    /** Fast non-blocking live policy check evaluated atomically at the Binder dispatch commit boundary. */
+    val preDispatchAuthorize: (() -> String?)? = null
 ) {
     companion object {
         const val DEFAULT_APPROVAL_TIMEOUT_MS = 60_000L
@@ -626,7 +628,8 @@ class SecureToolExecutor(
                 // manifest without letting that RPC consume or extend the business deadline.
                 verificationBudgetMs = if (caller.sourceKind == CallSourceKind.LOCAL_AGENT &&
                     retry.trustRef.isLocalBinderTransport && toolExecutor.supportsTargetedDiscovery
-                ) minOf(defaultToolTimeoutMs, AapConstants.DEFAULT_TIMEOUT_MS) else 0L
+                ) minOf(defaultToolTimeoutMs, AapConstants.DEFAULT_TIMEOUT_MS) else 0L,
+                preDispatchAuthorize = buildDispatchAuthorizer(caller, liveTool)
             )
             if (result.isSuccess) {
                 if (operation != null && ledger?.confirmReceipt(operation, retry.arguments, result) == null) {
@@ -707,7 +710,8 @@ class SecureToolExecutor(
         val result = toolExecutor.invokeBound(
             liveTool, request.arguments, null,
             request.expectedToolDefinition?.appInstanceGeneration ?: liveTool.appInstanceGeneration, request.timeoutMs,
-            verificationBudgetMs = request.verificationBudgetMs
+            verificationBudgetMs = request.verificationBudgetMs,
+            preDispatchAuthorize = buildDispatchAuthorizer(request.caller, liveTool, request.isRequestAlive, request.preDispatchAuthorize)
         )
         return SecureToolExecutionOutcome(
             toolResult = sanitizeToolResult(result),
@@ -1367,7 +1371,8 @@ class SecureToolExecutor(
         val startNs = System.nanoTime()
         val result = toolExecutor.invokeBound(
             liveTool, request.arguments, existingOp.idempotencyKey, existingOp.appInstanceGeneration, request.timeoutMs,
-            existingOp.approvedToolHash, request.verificationBudgetMs
+            existingOp.approvedToolHash, request.verificationBudgetMs,
+            preDispatchAuthorize = buildDispatchAuthorizer(request.caller, liveTool, request.isRequestAlive, request.preDispatchAuthorize)
         )
         if (result.isSuccess) {
             finalizeReceipt(existingOp, liveTool)?.let { return it }
@@ -1557,19 +1562,43 @@ class SecureToolExecutor(
         waitHandle?.dispatched?.set(true)
 
         val startNs = System.nanoTime()
+        val confirmedNotDispatched = AtomicBoolean(false)
         val execResult = try {
             request.onStateChanged?.invoke(SecureExecutionPhase.EXECUTING_TOOL, "Executing ${liveTool.aapToolName}...")
             toolExecutor.invokeBound(
                 liveTool, request.arguments, serverIdempotencyKey, liveInstanceGen, request.timeoutMs,
-                approvedDefinition, request.verificationBudgetMs
+                approvedDefinition, request.verificationBudgetMs,
+                preDispatchAuthorize = buildDispatchAuthorizer(request.caller, liveTool, request.isRequestAlive, request.preDispatchAuthorize),
+                onConfirmedNotDispatched = { confirmedNotDispatched.set(true) }
             )
         } catch (ce: CancellationException) {
-            retainUnknown(preRecordedWrite)
-            if (autoCtx != null) withContext(NonCancellable) {
-                runCatching {
-                    autoCtx.operationLedger.markOutcomeUnknown(
-                        autoCtx.taskId, autoCtx.logicalOperationId, "CANCELLED_IN_FLIGHT"
-                    )
+            if (confirmedNotDispatched.get()) {
+                if (autoCtx != null) withContext(NonCancellable) {
+                    runCatching {
+                        autoCtx.operationLedger.markDefinitelyFailed(
+                            autoCtx.taskId, autoCtx.logicalOperationId, "CANCELLED_BEFORE_DISPATCH"
+                        )
+                    }
+                }
+                clearUnresolvedIfOwnedBy(preRecordedWrite.operationId)
+                if (!isLedgerReplay && request.caller.sourceKind == CallSourceKind.REMOTE_DEVICE && liveTool.idempotencyRequired) {
+                    runCatching {
+                        remoteOperationLedger.remove(
+                            callerNamespace = request.caller.callerNamespace,
+                            targetGrantScopeKey = liveTool.trustRef.grantScopeKey,
+                            aapToolName = liveTool.aapToolName,
+                            idempotencyKey = serverIdempotencyKey
+                        )
+                    }
+                }
+            } else {
+                retainUnknown(preRecordedWrite)
+                if (autoCtx != null) withContext(NonCancellable) {
+                    runCatching {
+                        autoCtx.operationLedger.markOutcomeUnknown(
+                            autoCtx.taskId, autoCtx.logicalOperationId, "CANCELLED_IN_FLIGHT"
+                        )
+                    }
                 }
             }
             throw ce
@@ -1669,6 +1698,30 @@ class SecureToolExecutor(
                     approvalDurationMs = approvalDurationMs,
                     executionDurationMs = execDurationMs
                 )
+            }
+        }
+    }
+
+    private fun buildDispatchAuthorizer(
+        caller: TrustedCallerPrincipal,
+        liveTool: AgentCallableTool,
+        isRequestAlive: () -> Boolean = { true },
+        extraPolicyCheck: (() -> String?)? = null
+    ): (() -> String?) {
+        val remoteVerifier = if (caller.sourceKind == CallSourceKind.REMOTE_DEVICE) remoteAuthorizationVerifier else null
+        return {
+            if (!isRequestAlive()) {
+                "CLIENT_DISCONNECTED"
+            } else {
+                val policyDenial = extraPolicyCheck?.invoke()
+                if (policyDenial != null) {
+                    policyDenial
+                } else if (remoteVerifier != null) {
+                    val res = remoteVerifier.verify(caller, liveTool.trustRef, liveTool, AuthorizationCheckStage.PRE_DISPATCH)
+                    if (res.allowed) null else (res.errorCode ?: "DEVICE_PERMISSION_DENIED")
+                } else {
+                    null
+                }
             }
         }
     }

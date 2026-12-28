@@ -21,6 +21,7 @@ class SharedPrefsPermissionStoreTest {
         assertFalse(store.loadFailed)
         store.grant(app, "notes.read")
         val before = store.grants.value
+        val epochBefore = store.revocationEpoch(app)
         for (operation in listOf<() -> Unit>(
             { store.grant(app, "notes.write") },
             { store.revoke(app, "notes.read") },
@@ -29,13 +30,16 @@ class SharedPrefsPermissionStoreTest {
             prefs.failNextCommit = true
             assertThrows(IllegalStateException::class.java) { operation() }
             assertEquals(before, store.grants.value)
+            assertEquals(epochBefore, store.revocationEpoch(app))
             assertEquals(before, SharedPrefsPermissionStore { prefs }.grants.value)
         }
         store.grant(app.copy(principalId = "other"), "notes.write")
+        assertEquals(epochBefore, store.revocationEpoch(app))
         val restarted = SharedPrefsPermissionStore { TestPrefs(prefs.disk) }
         assertEquals(setOf("notes.read"), restarted.grantedFor(app))
         assertEquals(store.grants.value, restarted.grants.value)
         store.revokeAll(app)
+        assertEquals(epochBefore + 1L, store.revocationEpoch(app))
         assertTrue(SharedPrefsPermissionStore { TestPrefs(prefs.disk) }.grantedFor(app).isEmpty())
     }
 

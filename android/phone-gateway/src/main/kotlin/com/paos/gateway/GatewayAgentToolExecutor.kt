@@ -85,7 +85,7 @@ class GatewayAgentToolExecutor(
             safeErrorMessage = "The authorized tool definition changed before dispatch."
         )
 
-        // PhoneGateway checks grants before verification and again immediately before dispatch.
+        // PhoneGateway checks grants before verification and again atomically at the Binder dispatch boundary.
         val callRes = gateway.callTool(
             appId = liveApp.appId,
             toolName = toolDescriptor.name,
@@ -95,7 +95,9 @@ class GatewayAgentToolExecutor(
             expectedAppInstanceGeneration = request.expectedAppInstanceGeneration,
             expectedApp = liveApp,
             verifyToolDefinition = request.expectedToolDefinitionHash != null,
-            verificationBudgetMs = request.verificationBudgetMs
+            verificationBudgetMs = request.verificationBudgetMs,
+            callerAuthorizeAtDispatch = request.preDispatchAuthorize,
+            onConfirmedNotDispatched = request.onConfirmedNotDispatched
         )
 
         val env = callRes.envelope
