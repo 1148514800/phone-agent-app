@@ -142,12 +142,25 @@ internal class CalendarEvidence(private val clock: Clock) {
         return CalendarProgress(matched, savedAlarmIds.size)
     }
 
+    private val elseBranch = Regex("""否则|不然|\botherwise\b""", RegexOption.IGNORE_CASE)
+
+    fun hasMatchingEvent(goal: String): Boolean {
+        val request = CalendarRequest.parse(goal, clock) ?: return false
+        return eligible(request)?.isNotEmpty() == true
+    }
+
     fun check(goal: String, target: LocalDateTime?, confirmed: Boolean, habit: Boolean, alarmId: String?): String? {
         val request = CalendarRequest.parse(goal, clock)
             ?: return "Clarify the calendar date, selector, zone and alarm lead."
         val matches = eligible(request)
             ?: return "Read calendar.get for the selected ID or every calendar.list page for the requested local day. Clarify all-day events."
-        if (matches.isEmpty()) return "No matching calendar event. Do not create an alarm."
+        if (matches.isEmpty()) {
+            if (elseBranch.containsMatchIn(goal)) {
+                selectedReads = if (request.eventId != null) listOfNotNull(detail) else pages.toList()
+                return null
+            }
+            return "No matching calendar event. Do not create an alarm."
+        }
         val expected = if (request.each) Batch(request.lead, matches.associateBy { it.id }) else null
         if (group != null && group != expected)
             return "Matching events changed after a write. Check the existing alarms before proceeding."

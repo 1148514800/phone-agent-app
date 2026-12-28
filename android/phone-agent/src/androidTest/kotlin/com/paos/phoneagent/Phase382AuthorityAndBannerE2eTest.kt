@@ -60,7 +60,7 @@ class Phase382AuthorityAndBannerE2eTest {
         assertEquals(AppConnectionStatus.CONNECTED, calendar!!.status)
 
         // 1. Unified Gradle BuildConfig version parity between APK and AAP describe
-        assertEquals("0.6.2", BuildConfig.VERSION_NAME)
+        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
         assertEquals(30, BuildConfig.VERSION_CODE)
         assertEquals("0.1.4", notes.appVersion)
         assertEquals("0.1.3", todo.appVersion)

@@ -90,7 +90,7 @@ class TaskRouter {
                 complexityScore = score
             )
         }
-        if (hasMultiStepNumbering || score >= 4) {
+        if (hasMultiStepNumbering || score >= 4 || (hasConditionalFallback && matchedAppIds.isNotEmpty())) {
             return TaskRouteDecision(
                 path = TaskExecutionPath.SLOW,
                 reasonCode = when {
@@ -253,7 +253,7 @@ class TaskRouter {
 
         internal fun compoundGoal(lower: String): Boolean = SOURCE_DEPENDENCY.containsMatchIn(lower)
 
-        private val SOURCE_DEPENDENCY = Regex("""根据|结合|按照|参考|写入|写到|保存到|记到|并|然后|同时|\b(?:and|based on|using|according to|into|from)\b""")
+        private val SOURCE_DEPENDENCY = Regex("""根据|结合|按照|参考|写入|写到|写进|加进|放进|保存到|记到|顺便|，把|，再|并|然后|同时|\b(?:and|based on|using|according to|into|from)\b""")
         private val metadataTerms = Regex("""[a-z][a-z0-9]{2,31}|[\u4e00-\u9fff]{2,}""")
         private val genericMetadata = setOf("this", "that", "all", "your", "with", "show", "using", "from",
             "only", "new", "can", "current", "available", "latest", "today", "我的", "时间", "相关", "最近")
@@ -309,8 +309,12 @@ class TaskRouter {
         private val CLAUSE_SPLIT_REGEX = Regex("[。；;！!\\n]|，然后|，再|，并|，同时|,\\s*then\\b|,\\s*and then\\b|\\band then\\b|\\bafter that\\b|\\bfinally\\b")
         private val MULTI_APP_CONJUNCTION_REGEX = Regex("(并|并且|然后|同时|再|，|,|\\band\\b)")
         private val SEQUENCING_REGEX = Regex("(先.{1,40}(再|然后|接着|最后)|然后.{1,30}(并|再|最后)|依次|分步|步骤|first\\b.{1,50}\\bthen\\b|\\bafter that\\b|\\bfollowed by\\b|\\bstep by step\\b)")
-        private val CONDITIONAL_REGEX = Regex("(如果.{1,30}(冲突|失败|不行|满了|占用|没有|已存在).{0,20}(就|则|改|调整|换)|否则|若.{1,25}则|\\bif\\b.{1,40}\\b(conflict|fail|busy|unavailable|already)\\b|\\botherwise\\b|\\bfallback\\b)")
-        private val PLANNING_VERIFY_REGEX = Regex("(规划|计划|安排.{1,25}(并|同时|然后)|整理.{1,25}(并|生成|创建|写入)|汇总.{1,25}(并|写入|创建|记录)|对比.{1,25}(并|生成)|核对|确认完成|验证结果|\\bplan\\b|\\bcoordinate\\b|\\borganize and\\b|\\bsummarize and (create|save|schedule)\\b|\\bverify\\b)")
+        private val CONDITIONAL_REGEX = Regex(
+            "(?:(?:如果|假如|要是|若).{1,45}(?:就|则|那么|改|调整|换|提醒|设置|创建|添加)|否则|不然|" +
+                "\\bif\\b.{1,50}\\b(?:then|set|create|add|schedule|reschedule|move|remind|adjust|conflict|fail|busy|unavailable|already)\\b|" +
+                "\\botherwise\\b|\\bfallback\\b)"
+        )
+        private val PLANNING_VERIFY_REGEX = Regex("(规划|计划|安排.{1,25}(?:并|同时|然后|工作|行程)|整理.{1,25}(?:并|生成|创建|写入|出发|行程)|综合.{1,25}(?:安排|规划|整理|生成)|汇总.{1,25}(?:并|写入|创建|记录)|对比.{1,25}(?:并|生成)|核对|确认完成|验证结果|\\bplan\\b|\\bcoordinate\\b|\\borganize and\\b|\\bsummarize and (?:create|save|schedule)\\b|\\bverify\\b)")
         // A decimal or version such as "1.0 vs 2.0" is not an explicit list of actions.
         private val NUMBERED_LIST_REGEX = Regex("(?ms)(^|\\s)[1１](?:\\.(?![0-9０-９])|[、)）]).{2,100}[2２](?:\\.(?![0-9０-９])|[、)）])")
 

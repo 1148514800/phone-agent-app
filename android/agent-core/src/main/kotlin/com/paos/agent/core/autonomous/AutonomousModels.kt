@@ -211,6 +211,8 @@ data class PlanStep(
     val successCriteria: String = "",
     /** Advisory tool aliases/names suggested by the planner; NEVER grants permissions. */
     val suggestedTools: List<String> = emptyList(),
+    /** Optional advisory precondition for conditional branches (e.g. "only if tomorrow has a morning meeting"). */
+    val condition: String? = null,
     val status: PlanStepStatus = PlanStepStatus.PENDING,
     /** Privacy-safe concise execution summary (never raw private tool outputs if cloud egress denied). */
     val summary: String? = null,
@@ -250,7 +252,9 @@ data class TaskPlan(
     val successCriteria: List<String> = emptyList(),
     val createdAtIso: String = Instant.now().toString(),
     val replanReason: String? = null,
-    val intent: PlanIntentSummary? = null
+    val intent: PlanIntentSummary? = null,
+    /** Advisory unconnected local appIds requested by the planner for bounded discovery (NEVER grants permissions). */
+    val requestedDiscoveryAppIds: List<String> = emptyList()
 ) {
     val completedStepCount: Int
         get() = steps.count { it.status == PlanStepStatus.COMPLETED || it.status == PlanStepStatus.SKIPPED }
@@ -289,7 +293,9 @@ data class GoalRequirement(
     val expectedStatus: String? = null,
     val expectedDateOrTime: String? = null,
     val expectedDurationMinutes: Int? = null,
-    val expectedMaxCount: Int? = null
+    val expectedMaxCount: Int? = null,
+    /** True when the clause is explicitly conditional ("if ... then ... / otherwise ..."). */
+    val isConditional: Boolean = false
 )
 
 /**

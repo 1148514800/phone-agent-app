@@ -98,7 +98,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun test1_roomMigration4To5EncryptedLedgerAndDeletedCheckpointTombstone() {
         val a = app()
-        assertEquals("0.6.2", BuildConfig.VERSION_NAME)
+        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
         assertEquals(30, BuildConfig.VERSION_CODE)
 
         val suffix = System.currentTimeMillis().toString().takeLast(5)
@@ -520,7 +520,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun verifyLiveUpgradedFromV049State() {
         val a = app()
-        assertEquals("0.6.2", BuildConfig.VERSION_NAME)
+        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
         assertEquals(30, BuildConfig.VERSION_CODE)
 
         // 1. Real upgraded SessionDatabase (paos_sessions.db) migrated v4 -> v5 & preserved v0.4.9 chat history
@@ -622,7 +622,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun test4_phase392CorruptedLedgerRowFailClosedAndIdenticalArgsNotesInRealRoomDb() {
         val a = app()
-        assertEquals("0.6.2", BuildConfig.VERSION_NAME)
+        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
         assertEquals(30, BuildConfig.VERSION_CODE)
 
         val suffix = System.currentTimeMillis().toString().takeLast(5)
@@ -769,7 +769,7 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun test5_phase310ExcessSameStepDuplicateNotesBlockedAndMultiTurnTodoFollowUp() {
         val a = app()
-        assertEquals("0.6.2", BuildConfig.VERSION_NAME)
+        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
         assertEquals(30, BuildConfig.VERSION_CODE)
         val suffix = System.currentTimeMillis().toString().takeLast(6)
         val singleTitle = "P310_Single_Note_$suffix"

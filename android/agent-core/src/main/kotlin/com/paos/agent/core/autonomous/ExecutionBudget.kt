@@ -75,11 +75,12 @@ class ExecutionBudgetTracker(
     initialActiveElapsedMs: Long = 0L,
     trackWallTime: Boolean = false
 ) {
-    var modelCallsUsed: Int = initialModelCalls
+    private val lock = Any()
+    @Volatile var modelCallsUsed: Int = initialModelCalls
         private set
-    var toolCallsUsed: Int = initialToolCalls
+    @Volatile var toolCallsUsed: Int = initialToolCalls
         private set
-    var replansUsed: Int = initialReplans
+    @Volatile var replansUsed: Int = initialReplans
         private set
     // Account for discovery, serialization, ledger and verification gaps without
     // adding model/tool durations twice. Replay-only trackers retain explicit billing.
@@ -87,27 +88,29 @@ class ExecutionBudgetTracker(
     private val carriedMs = initialActiveElapsedMs
     private var excludedNs = 0L
     private var billedMs = initialActiveElapsedMs
-    val activeElapsedMs: Long get() = origin?.let {
-        maxOf(billedMs, carriedMs + (System.nanoTime() - it - excludedNs) / 1_000_000L)
-    } ?: billedMs
-    var planningDurationMs: Long = 0L
+    val activeElapsedMs: Long get() = synchronized(lock) {
+        origin?.let {
+            maxOf(billedMs, carriedMs + (System.nanoTime() - it - excludedNs) / 1_000_000L)
+        } ?: billedMs
+    }
+    @Volatile var planningDurationMs: Long = 0L
         private set
-    var promptTokensUsed: Int = 0
+    @Volatile var promptTokensUsed: Int = 0
         private set
-    var completionTokensUsed: Int = 0
+    @Volatile var completionTokensUsed: Int = 0
         private set
-    var userConfirmationsCount: Int = 0
+    @Volatile var userConfirmationsCount: Int = 0
         private set
-    var consecutiveFailedSteps: Int = 0
+    @Volatile var consecutiveFailedSteps: Int = 0
         private set
-    var noProgressSteps: Int = 0
+    @Volatile var noProgressSteps: Int = 0
         private set
 
     private val failureSignatureCounts = mutableMapOf<String, Int>()
 
-    fun remainingModelCalls(): Int = (config.maxModelCalls - modelCallsUsed).coerceAtLeast(0)
-    fun remainingToolCalls(): Int = (config.maxToolCalls - toolCallsUsed).coerceAtLeast(0)
-    fun remainingReplans(): Int = (config.maxReplans - replansUsed).coerceAtLeast(0)
+    fun remainingModelCalls(): Int = synchronized(lock) { (config.maxModelCalls - modelCallsUsed).coerceAtLeast(0) }
+    fun remainingToolCalls(): Int = synchronized(lock) { (config.maxToolCalls - toolCallsUsed).coerceAtLeast(0) }
+    fun remainingReplans(): Int = synchronized(lock) { (config.maxReplans - replansUsed).coerceAtLeast(0) }
     fun remainingActiveDurationMs(): Long = (config.maxActiveDurationMs - activeElapsedMs).coerceAtLeast(0L)
 
     /** A runtime turn can consume the planner's already-billed response without calling the model. */
@@ -115,14 +118,14 @@ class ExecutionBudgetTracker(
         val prefetched = if (policy.initialPrefetchedModelResult == null) 0 else 1
         val turns = remainingModelCalls().coerceAtMost(Int.MAX_VALUE - prefetched) + prefetched
         return policy.copy(
-            onUserWaitNs = { excludedNs += it },
+            onUserWaitNs = { synchronized(lock) { excludedNs += it } },
             maxModelTurnsOverride = minOf(turns, policy.maxModelTurnsOverride ?: Int.MAX_VALUE, if (step) 6 else Int.MAX_VALUE),
             maxToolCallsOverride = minOf(remainingToolCalls(), policy.maxToolCallsOverride ?: Int.MAX_VALUE, if (step) 10 else Int.MAX_VALUE),
             maxRunActiveDurationMsOverride = minOf(remainingActiveDurationMs(), policy.maxRunActiveDurationMsOverride ?: Long.MAX_VALUE)
         )
     }
 
-    internal fun recordRun(result: AgentRunResult) {
+    internal fun recordRun(result: AgentRunResult) = synchronized(lock) {
         recordModelCalls(result.countedModelTurns)
         recordToolCalls(result.totalToolCalls)
         recordActiveDurationMs(result.activeElapsedMs)
@@ -130,39 +133,41 @@ class ExecutionBudgetTracker(
         recordUserConfirmations(result.userConfirmationsCount)
     }
 
-    internal fun tokenUsage(): TokenUsage? = if (promptTokensUsed == 0 && completionTokensUsed == 0) null
+    internal fun tokenUsage(): TokenUsage? = synchronized(lock) {
+        if (promptTokensUsed == 0 && completionTokensUsed == 0) null
         else TokenUsage(promptTokensUsed, completionTokensUsed, promptTokensUsed + completionTokensUsed)
+    }
 
-    fun recordModelCalls(count: Int) {
+    fun recordModelCalls(count: Int) = synchronized(lock) {
         if (count > 0) modelCallsUsed += count
     }
 
-    fun recordToolCalls(count: Int) {
+    fun recordToolCalls(count: Int) = synchronized(lock) {
         if (count > 0) toolCallsUsed += count
     }
 
-    fun recordReplan() {
+    fun recordReplan() = synchronized(lock) {
         replansUsed += 1
     }
 
-    fun recordActiveDurationMs(durationMs: Long) {
+    fun recordActiveDurationMs(durationMs: Long) = synchronized(lock) {
         if (durationMs > 0L) billedMs += durationMs
     }
 
-    fun recordPlanningDurationMs(durationMs: Long) {
+    fun recordPlanningDurationMs(durationMs: Long) = synchronized(lock) {
         if (durationMs > 0L) planningDurationMs += durationMs
     }
 
-    fun recordTokenUsage(promptTokens: Int?, completionTokens: Int?) {
+    fun recordTokenUsage(promptTokens: Int?, completionTokens: Int?) = synchronized(lock) {
         if (promptTokens != null && promptTokens > 0) promptTokensUsed += promptTokens
         if (completionTokens != null && completionTokens > 0) completionTokensUsed += completionTokens
     }
 
-    fun recordUserConfirmations(count: Int) {
+    fun recordUserConfirmations(count: Int) = synchronized(lock) {
         if (count > 0) userConfirmationsCount += count
     }
 
-    fun recordStepProgress(madeProgress: Boolean, failed: Boolean, failureSignature: String? = null) {
+    fun recordStepProgress(madeProgress: Boolean, failed: Boolean, failureSignature: String? = null) = synchronized(lock) {
         if (madeProgress) {
             noProgressSteps = 0
         } else {
@@ -178,7 +183,7 @@ class ExecutionBudgetTracker(
         }
     }
 
-    fun canStartModelCall(): BudgetCheckResult {
+    fun canStartModelCall(): BudgetCheckResult = synchronized(lock) {
         if (modelCallsUsed >= config.maxModelCalls) {
             return BudgetCheckResult.Exhausted(
                 budgetKind = "MAX_MODEL_CALLS",
@@ -187,18 +192,19 @@ class ExecutionBudgetTracker(
                 message = "Execution budget exhausted: reached maximum model calls ($modelCallsUsed/${config.maxModelCalls})."
             )
         }
-        if (activeElapsedMs >= config.maxActiveDurationMs) {
+        val elapsed = activeElapsedMs
+        if (elapsed >= config.maxActiveDurationMs) {
             return BudgetCheckResult.Exhausted(
                 budgetKind = "MAX_ACTIVE_DURATION_MS",
-                used = activeElapsedMs,
+                used = elapsed,
                 limit = config.maxActiveDurationMs,
-                message = "Execution budget exhausted: reached maximum active duration (${activeElapsedMs / 1000}s/${config.maxActiveDurationMs / 1000}s)."
+                message = "Execution budget exhausted: reached maximum active duration (${elapsed / 1000}s/${config.maxActiveDurationMs / 1000}s)."
             )
         }
         return BudgetCheckResult.Allowed
     }
 
-    fun canStartNextStep(): BudgetCheckResult {
+    fun canStartNextStep(): BudgetCheckResult = synchronized(lock) {
         val modelCheck = canStartModelCall()
         if (modelCheck is BudgetCheckResult.Exhausted) return modelCheck
         if (toolCallsUsed > config.maxToolCalls) {

@@ -205,10 +205,21 @@ class BinderQueuedRevocationHostTest {
     }
 
     private val permissionStore = InMemoryPermissionStore()
+    @Volatile private var ownerOverride: String? = null
+    private val identityRegistry = object : AppIdentityRegistryStore {
+        private val delegate = InMemoryAppIdentityRegistryStore()
+        override fun ownerPrincipalOf(deviceId: String, appId: String): String? =
+            ownerOverride ?: delegate.ownerPrincipalOf(deviceId, appId)
+        override fun pinOwner(deviceId: String, appId: String, principalId: String) =
+            delegate.pinOwner(deviceId, appId, principalId)
+        override fun clearOwner(deviceId: String, appId: String) =
+            delegate.clearOwner(deviceId, appId)
+    }
     private val gateway = PhoneGateway(
         discovery = AndroidPackageEndpointDiscovery(context),
         permissionStore = permissionStore,
         historyStore = InMemoryCallHistoryStore(),
+        identityRegistryStore = identityRegistry,
         permissionAllowed = { _, _ -> policyAllowed }
     )
 
@@ -952,6 +963,67 @@ class BinderQueuedRevocationHostTest {
             readyToQueueWrite.countDown()
             releaseBlockers.countDown()
             gateway.onBeforeToolCallDispatchForTests = null
+            onExecuteHook = null
+            gateway.shutdown()
+            drainSharedPool()
+        }
+    }
+
+    @Test
+    fun postReadOwnershipDriftAndConnectionLossWithholdStaleReadResults() = runBlocking {
+        // Case A: Ownership drift occurs AFTER read dispatched and BEFORE PhoneGateway returns result!
+        val app = setupApp()
+        val readEntered = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        try {
+            onExecuteHook = { req ->
+                if (req.contains("notes.list")) {
+                    readEntered.countDown()
+                    releaseRead.await(5, TimeUnit.SECONDS)
+                }
+            }
+            val readJob = async(Dispatchers.IO) {
+                gateway.callTool(app.appId, "notes.list", buildJsonObject {}, timeoutMs = 4_000L)
+            }
+            assertTrue(readEntered.await(3, TimeUnit.SECONDS))
+            // Simulate ownership changing mid-flight while catalog still points to the old route -> Unavailable!
+            ownerOverride = "com.paos.other.impostor:deadbeef"
+            releaseRead.countDown()
+
+            val driftRes = readJob.await()
+            assertTrue("Stale read after ownership drift MUST be withheld", driftRes.envelope.isError)
+            assertEquals(AapErrorType.APP_UNAVAILABLE.name, driftRes.envelope.error?.data?.errorType)
+            assertEquals(JsonPrimitive(true), driftRes.envelope.error?.data?.details?.get("dispatched"))
+            assertEquals(JsonPrimitive(false), driftRes.envelope.error?.data?.details?.get("outcomeUnknown"))
+            assertNull("Route must be invalidated after Unavailable post-read rejection", gateway.connectedApp(app.appId, app.identity.grantScopeKey))
+
+            // Case B: Binder connection dies mid-flight AFTER read dispatched -> Unavailable, never leaks stale output!
+            ownerOverride = null
+            onExecuteHook = null
+            val reconnected = setupApp()
+            val readEntered2 = CountDownLatch(1)
+            val releaseRead2 = CountDownLatch(1)
+            onExecuteHook = { req ->
+                if (req.contains("notes.list")) {
+                    readEntered2.countDown()
+                    releaseRead2.await(5, TimeUnit.SECONDS)
+                }
+            }
+            val readJob2 = async(Dispatchers.IO) {
+                gateway.callTool(reconnected.appId, "notes.list", buildJsonObject {}, timeoutMs = 4_000L)
+            }
+            assertTrue(readEntered2.await(3, TimeUnit.SECONDS))
+            activeConn?.onBindingDied(null)
+            releaseRead2.countDown()
+
+            val deadConnRes = readJob2.await()
+            assertTrue("Stale read after connection death MUST be withheld", deadConnRes.envelope.isError)
+            assertEquals(AapErrorType.APP_UNAVAILABLE.name, deadConnRes.envelope.error?.data?.errorType)
+            assertEquals(JsonPrimitive(true), deadConnRes.envelope.error?.data?.details?.get("dispatched"))
+            assertEquals(JsonPrimitive(false), deadConnRes.envelope.error?.data?.details?.get("outcomeUnknown"))
+        } finally {
+            ownerOverride = null
+            releaseRead.countDown()
             onExecuteHook = null
             gateway.shutdown()
             drainSharedPool()

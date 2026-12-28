@@ -99,7 +99,7 @@ class Phase39AutonomousAgentE2eTest {
     @Test
     fun test1_threeAppAutonomousPlanReplanAndComposeUiBilingualScreenshots() {
         val a = app()
-        assertEquals("0.6.2", BuildConfig.VERSION_NAME)
+        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
         assertEquals(30, BuildConfig.VERSION_CODE)
 
         val suffix = System.currentTimeMillis().toString()

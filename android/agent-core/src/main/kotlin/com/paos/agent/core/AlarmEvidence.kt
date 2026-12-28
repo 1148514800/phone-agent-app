@@ -18,6 +18,7 @@ class AlarmEvidence internal constructor(private val clock: Clock = Clock.system
     private val calendar = CalendarEvidence(clock)
     internal fun calendarReads() = calendar.reads()
     internal fun noCalendarMatch(goal: String) = calendar.noMatch(goal)
+    internal fun hasMatchingCalendarEvent(goal: String) = calendar.hasMatchingEvent(goal)
     internal fun invalidateCalendar() = calendar.clear()
     internal fun calendarProgress(goal: String): CalendarProgress? {
         val text = goal.lowercase()
@@ -107,13 +108,14 @@ class AlarmEvidence internal constructor(private val clock: Clock = Clock.system
                 return "Read the latest revision of the selected alarm."
             if (name != "alarm.update" || args.keys.none { it in timeKeys }) return null
         }
-        val notesSource = notes.containsMatchIn(text) && derived.containsMatchIn(text)
+        val notesSource = notes.containsMatchIn(text) && derived.containsMatchIn(text) &&
+            !addingNote.containsMatchIn(text)
         val todoSource = todo.containsMatchIn(text) && derived.containsMatchIn(text) &&
             !addingTodo.containsMatchIn(text)
         val visualSource = visual.containsMatchIn(text)
         val eventSource = CalendarRequest.mentionsCalendar(text) &&
             (derived.containsMatchIn(text) || eventRelation.containsMatchIn(text) || CalendarRequest.requestsEach(text)) &&
-            (!(notesSource || visualSource || todoSource) || explicitCalendar.containsMatchIn(text))
+            (!(notesSource || visualSource || todoSource) || (explicitCalendar.containsMatchIn(text) && !addingCalendar.containsMatchIn(text)))
         if (visualSource && !authorizedVision) return "Read the write-authorized visual result first."
         if (habit.containsMatchIn(text) && !hasMemory && !confirmed && !explicitTime.containsMatchIn(text))
             return "No authorized preference is available. Ask for the intended wake time."
@@ -145,6 +147,8 @@ class AlarmEvidence internal constructor(private val clock: Clock = Clock.system
         private val eventRelation = Regex("""提前|之前|开始前|出发前|前.{1,6}(?:分钟|小时)|eventid|calendar event|如果|若|第一个|第一场|分别|每个|每场|首场|首个|\b(?:before|first|if|each)\b""")
         private val explicitCalendar = Regex("""日程(?!图片|照片|截图)|日历(?!图片|照片|截图)|eventid|\bcalendar\b(?!\s+(?:photo|image|picture))""")
         private val addingTodo = Regex("""(?:添加|新建|创建|加一条).{0,12}待办|\b(?:add|create).{0,24}(?:to-?do|task)\b""")
+        private val addingNote = Regex("""(?:添加|新建|创建|记录|记一条|写一条).{0,12}(?:笔记|便签)|\b(?:add|create|write|record).{0,24}note\b""")
+        private val addingCalendar = Regex("""(?:添加|新建|创建|加一个|安排).{0,12}(?:日程|行程)|\b(?:add|create|schedule)\s+(?:a|an|the)?\s*(?:tomorrow'?s\s+)?(?:calendar|event|meeting)\b""")
         private val derived = Regex("""根据|按照|从|结合|最早|指定|给.{0,24}(?:设置|设个)|\b(?:from|based on|according to|using|earliest)\b""")
         private val notes = Regex("""笔记|便签|\bnotes?\b""")
         private val todo = Regex("""待办|\b(?:to-?do|task)s?\b""")
@@ -152,7 +156,7 @@ class AlarmEvidence internal constructor(private val clock: Clock = Clock.system
         private val explicitTime = Regex("""[0-9零一二三四五六七八九十两](?:点|时|:\d\d|\s*[ap]m)""")
         private val habit = Regex("""习惯|平时|偏好|\b(?:usual|normally|preference)\b""")
         private val timeKeys = setOf("hour", "minute", "date", "inMinutes", "weekdays")
-        private val leadPattern = Regex("""(?:提前|开始前|出发前|前)\s*(\d{1,5}|一|两|二|三|半|十|十五|三十|四十五)\s*(分钟|小时)|(?<![a-z0-9.,])(\d{1,5}|one|two|an?)\s*(hours?|minutes?|mins?|hrs?)\s+before\b""")
+        private val leadPattern = Regex("""(?:提前|开始前|出发前|前)\s*(\d{1,5}|一|两|二|三|半|十|十五|三十|四十五)\s*(?:个)?\s*(分钟|小时)|(?<![a-z0-9.,])(\d{1,5}|one|two|an?)\s*(hours?|minutes?|mins?|hrs?)\s+before\b""")
         // A single component must never be taken from a fractional, composite or approximate duration.
         private val inexactLead = Regex("""(?:小时|分钟)\s*(?:左右|上下|多|半|又|零|[一二两三四五六七八九十\d])|(?:hours?|hrs?)\s+(?:and\s+)?(?:\d+|[a-z]+)\s+(?:minutes?|mins?)\s+before|\b(?:about|around|approximately)\s+\d+\s*(?:hours?|minutes?)\s+before""")
         internal fun leadMinutes(text: String): Long? {

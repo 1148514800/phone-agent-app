@@ -390,7 +390,12 @@ class AutonomousTaskOrchestrator(
                     )
                 }
                 val observedGens = mutableMapOf<String, String>()
-                val liveCatalogForFast = discoverLiveCatalog(scopedPolicy, modelProvider, budget)
+                val escalatedPolicy = if (fastResult.expandedCandidateAppIds != null) {
+                    scopedPolicy.copy(candidateAppIds = fastResult.expandedCandidateAppIds, discoveryExpanded = true)
+                } else {
+                    scopedPolicy
+                }
+                val liveCatalogForFast = discoverLiveCatalog(escalatedPolicy, modelProvider, budget)
                 val preservedEvidence = collectEvidence("fast-prior", fastResult.toolRecords, liveCatalogForFast, observedGens, budget)
                 val fastArtifacts = StepArtifactManager.buildArtifactsForStep(
                     stepId = "fast-prior",
@@ -419,7 +424,7 @@ class AutonomousTaskOrchestrator(
                     userGoal = userGoal,
                     priorMessages = priorMessages,
                     modelProvider = modelProvider,
-                    executionPolicy = scopedPolicy,
+                    executionPolicy = escalatedPolicy,
                     executionPath = TaskExecutionPath.FAST_ESCALATED_TO_SLOW,
                     routingReasonCode = escalation.reasonCode,
                     budget = budget,
@@ -1191,6 +1196,34 @@ class AutonomousTaskOrchestrator(
             // === PHASE A: Generate & Validate Initial Plan (unless resuming an existing plan) ===
             var catalogPolicy = executionPolicy
             var liveCatalog = discoverLiveCatalog(catalogPolicy, modelProvider, budget)
+            fun currentAdditionalCapabilitiesSummary(): String? {
+                if (catalogPolicy.allowedToolBindings != null ||
+                    catalogPolicy.candidateAppIds.isNullOrEmpty() ||
+                    !runtime.secureExecutor.liveToolExecutor.supportsTargetedDiscovery
+                ) return null
+                return CapabilityDemand.renderUnselectedSummary(
+                    hints = runtime.secureExecutor.liveToolExecutor.localCapabilityHints(),
+                    selectedAppIds = catalogPolicy.candidateAppIds
+                ).ifBlank { null }
+            }
+            suspend fun expandPlannerRequestedApps(requestedIds: List<String>): String? {
+                if (requestedIds.isEmpty() || unifiedCloudSendRecheck() != null) return null
+                val outcome = withTimeoutOrNull(budget.remainingActiveDurationMs()) {
+                    CapabilityDemand.expandSpecificApps(runtime.secureExecutor.liveToolExecutor, catalogPolicy, requestedIds)
+                } ?: return "Requested apps could not be discovered."
+                catalogPolicy = outcome.updatedPolicy
+                liveCatalog = discoverLiveCatalog(catalogPolicy, modelProvider, budget)
+                val authorizedIds = liveCatalog.appGroups.mapTo(hashSetOf()) { it.appId }
+                val unavailableOrDenied = outcome.validRequestedIds.filter { it !in authorizedIds }
+                val parts = mutableListOf<String>()
+                if (unavailableOrDenied.isNotEmpty()) {
+                    parts += "Installed apps without user permission or currently unavailable: ${unavailableOrDenied.joinToString()} (do NOT fabricate data or assume permission)."
+                }
+                if (outcome.unknownRequestedIds.isNotEmpty()) {
+                    parts += "Not installed on device: ${outcome.unknownRequestedIds.joinToString()}."
+                }
+                return parts.joinToString(" ").ifBlank { null }
+            }
             // Reuse only the interpretation of this fixed user request. Authorizations,
             // live catalogs and plan quantities are still evaluated for every step.
             var quotaCatalog: CapabilityCatalog? = null
@@ -1213,7 +1246,7 @@ class AutonomousTaskOrchestrator(
                     allowOneTimeEgress = allowOneTimeArtifacts,
                     isOneTimeEgressStillValid = isOneTimeEgressStillValid
                 )
-                val planOutcome = planningEngine.createInitialPlan(
+                var planOutcome = planningEngine.createInitialPlan(
                     userGoal = userGoal,
                     catalog = liveCatalog,
                     budget = budget,
@@ -1226,8 +1259,34 @@ class AutonomousTaskOrchestrator(
                     originalRequirements = originalRequirements,
                     isEgressGrantAllowed = egressChecker,
                     allowOneTimeArtifacts = allowOneTimeArtifacts,
-                    isOneTimeEgressStillValid = isOneTimeEgressStillValid
+                    isOneTimeEgressStillValid = isOneTimeEgressStillValid,
+                    additionalCapabilitiesSummary = currentAdditionalCapabilitiesSummary()
                 )
+                // Bounded 1-shot model-assisted capability discovery before executing Slow Path steps.
+                if (planOutcome is PlanningOutcome.Success &&
+                    planOutcome.plan.requestedDiscoveryAppIds.isNotEmpty() &&
+                    !hadSideEffects && !hasUncertainWrite && unifiedCloudSendRecheck() == null &&
+                    budget.canStartModelCall() is BudgetCheckResult.Allowed
+                ) {
+                    val discoveryNotice = expandPlannerRequestedApps(planOutcome.plan.requestedDiscoveryAppIds)
+                    planOutcome = planningEngine.createInitialPlan(
+                        userGoal = userGoal,
+                        catalog = liveCatalog,
+                        budget = budget,
+                        modelProvider = modelProvider,
+                        livePolicyRecheck = unifiedCloudSendRecheck,
+                        memoryContextBlock = executionPolicy.memoryContextBlock,
+                        recentObjectsBlock = recentObjectsForPlanner.ifBlank { null },
+                        preservedCompletedSteps = preservedCompletedSteps,
+                        escalationReason = escalationReason,
+                        originalRequirements = originalRequirements,
+                        isEgressGrantAllowed = egressChecker,
+                        allowOneTimeArtifacts = allowOneTimeArtifacts,
+                        isOneTimeEgressStillValid = isOneTimeEgressStillValid,
+                        additionalCapabilitiesSummary = currentAdditionalCapabilitiesSummary(),
+                        discoveryNotice = discoveryNotice
+                    )
+                }
                 when (planOutcome) {
                     is PlanningOutcome.DirectToolCallsFallback -> {
                         runtime.publishEvent { ts, seq ->
@@ -2124,7 +2183,46 @@ class AutonomousTaskOrchestrator(
                 val hadUnrecoveredPermDeny = hadPermDenied && !hadVerifiedSuccessInStep
                 val stepFailed = hadLedgerUnavailable || hadLedgerWriteFailure || stepResult.finalState != RunState.COMPLETED || hadUnrecoveredReject || hadUnrecoveredPermDeny
 
-                if (!stepFailed) {
+                val conditionalSkipObserved = !stepFailed &&
+                    !step.condition.isNullOrBlank() &&
+                    stepEvidence.none { it.writeCommitted } &&
+                    allEvidenceRefs.any { it.sideEffect == SideEffect.READ_ONLY && (it.status == "SUCCESS" || it.status == "REPLAYED") } &&
+                    CONDITION_NOT_MET_REGEX.containsMatchIn(stepResult.assistantMessage.orEmpty())
+
+                if (conditionalSkipObserved) {
+                    currentPlan = updateStepInPlan(currentPlan!!, step.stepId) {
+                        it.copy(
+                            status = PlanStepStatus.SKIPPED,
+                            errorCode = "CONDITION_NOT_MET",
+                            summary = stepResult.assistantMessage?.trim()?.take(300) ?: "Condition not met; skipped.",
+                            evidenceRefs = (it.evidenceRefs + stepEvidence).distinctBy { ev -> ev.logicalOperationId ?: "${ev.stepId}:${ev.toolCallId}" },
+                            durationMs = it.durationMs + stepActiveDurationMs
+                        )
+                    }
+                    if (!stepResult.assistantMessage.isNullOrBlank()) {
+                        lastSuccessfulStepText = stepResult.assistantMessage.trim()
+                    }
+                    budget.recordStepProgress(madeProgress = true, failed = false)
+                    runtime.publishEvent { ts, seq ->
+                        AgentRunEvent.PlanStepCompleted(
+                            runId = logicalRunId,
+                            timestampMs = ts,
+                            sequence = seq,
+                            taskId = taskId,
+                            planId = currentPlan!!.planId,
+                            stepId = step.stepId,
+                            stepIndex = stepIndex,
+                            totalSteps = currentPlan!!.steps.size,
+                            status = PlanStepStatus.SKIPPED.name,
+                            durationMs = stepActiveDurationMs
+                        )
+                    }
+                    val (_, savedSkip) = persistCheckpoint(GoalVerificationStatus.INTERRUPTED)
+                    if (!savedSkip) {
+                        checkpointSaveFailedError = "CHECKPOINT_SAVE_FAILED: Failed to durably persist checkpoint after skipped step '${step.stepId}'."
+                        break@loop
+                    }
+                } else if (!stepFailed) {
                     val anyEgressBlocked = stepEvidence.any { it.cloudEgressBlocked }
                     val anySensitiveInStep = stepResult.consumedVisionSources.isNotEmpty() ||
                         stepEvidence.any { it.dataClassification == com.paos.protocol.DataClassification.SENSITIVE }
@@ -2228,9 +2326,15 @@ class AutonomousTaskOrchestrator(
                         break@loop
                     }
 
+                    val diagnosis = diagnoseStepFailure(
+                        reasonCode = reasonCode,
+                        stepEvidence = stepEvidence,
+                        hasPriorCommits = allEvidenceRefs.any { it.writeCommitted },
+                        hasAdditionalApps = currentAdditionalCapabilitiesSummary() != null
+                    )
                     // Dynamic Replanning for genuinely recoverable plan-level failures
                     val canReplan = budget.canReplan()
-                    if (canReplan is BudgetCheckResult.Allowed && unifiedCloudSendRecheck() == null) {
+                    if (diagnosis.recoverable && canReplan is BudgetCheckResult.Allowed && unifiedCloudSendRecheck() == null) {
                         // A failed plan may be missing a dependency. Expand once, and only on
                         // an already budgeted replan. All permissions and evidence remain live.
                         if (!catalogPolicy.discoveryExpanded && catalogPolicy.candidateAppIds?.isNotEmpty() == true &&
@@ -2242,7 +2346,7 @@ class AutonomousTaskOrchestrator(
                                 catalogPolicy = catalogPolicy.copy(candidateAppIds = null, discoveryExpanded = true)
                             }
                         }
-                        val refreshedCatalog = discoverLiveCatalog(catalogPolicy, modelProvider, budget)
+                        var refreshedCatalog = discoverLiveCatalog(catalogPolicy, modelProvider, budget)
                         val replanRecentObjects = StepArtifactManager.formatUntrustedRecentObjectsContext(
                             references = recentBusinessObjects,
                             isCloudModel = isCloudProvider,
@@ -2250,7 +2354,7 @@ class AutonomousTaskOrchestrator(
                             allowOneTimeEgress = allowOneTimeArtifacts,
                             isOneTimeEgressStillValid = isOneTimeEgressStillValid
                         )
-                        val replanAttempt = tryReplanAfterFailure(
+                        var replanAttempt = tryReplanAfterFailure(
                             taskId = taskId,
                             logicalRunId = logicalRunId,
                             userGoal = userGoal,
@@ -2268,8 +2372,42 @@ class AutonomousTaskOrchestrator(
                             isOneTimeEgressStillValid = isOneTimeEgressStillValid,
                             recentObjectsBlock = replanRecentObjects.ifBlank { null },
                             failureDetailsWithheld = failureEgressWithheld,
-                            redactSensitiveTaskContext = taskHasSensitiveSource()
+                            redactSensitiveTaskContext = taskHasSensitiveSource(),
+                            additionalCapabilitiesSummary = currentAdditionalCapabilitiesSummary(),
+                            recoveryHint = diagnosis.recoveryHint
                         )
+                        // Bounded 1-shot targeted app discovery requested during replanning (never alters completed steps or permissions).
+                        if (replanAttempt != null &&
+                            replanAttempt.revokedError == null &&
+                            replanAttempt.plan.requestedDiscoveryAppIds.isNotEmpty() &&
+                            budget.canReplan() is BudgetCheckResult.Allowed &&
+                            unifiedCloudSendRecheck() == null
+                        ) {
+                            val discNote = expandPlannerRequestedApps(replanAttempt.plan.requestedDiscoveryAppIds)
+                            refreshedCatalog = liveCatalog
+                            replanAttempt = tryReplanAfterFailure(
+                                taskId = taskId,
+                                logicalRunId = logicalRunId,
+                                userGoal = userGoal,
+                                currentPlan = currentPlan!!,
+                                failureReasonCode = reasonCode,
+                                failureSummary = listOfNotNull(safeFailureSummary, discNote).joinToString(" "),
+                                catalog = refreshedCatalog,
+                                budget = budget,
+                                modelProvider = modelProvider,
+                                executionPolicy = executionPolicy,
+                                unifiedCloudSendRecheck = unifiedCloudSendRecheck,
+                                originalRequirements = originalRequirements,
+                                isEgressGrantAllowed = egressChecker,
+                                allowOneTimeArtifacts = allowOneTimeArtifacts && !taskHasSensitiveSource(),
+                                isOneTimeEgressStillValid = isOneTimeEgressStillValid,
+                                recentObjectsBlock = replanRecentObjects.ifBlank { null },
+                                failureDetailsWithheld = failureEgressWithheld,
+                                redactSensitiveTaskContext = taskHasSensitiveSource(),
+                                additionalCapabilitiesSummary = currentAdditionalCapabilitiesSummary(),
+                                recoveryHint = diagnosis.recoveryHint
+                            ) ?: replanAttempt
+                        }
                         if (replanAttempt != null) {
                             if (replanAttempt.revokedError != null) {
                                 revokedError = replanAttempt.revokedError
@@ -2628,7 +2766,9 @@ class AutonomousTaskOrchestrator(
         isOneTimeEgressStillValid: ((String?, com.paos.protocol.DataClassification?) -> Boolean)? = null,
         recentObjectsBlock: String? = null,
         failureDetailsWithheld: Boolean,
-        redactSensitiveTaskContext: Boolean = false
+        redactSensitiveTaskContext: Boolean = false,
+        additionalCapabilitiesSummary: String? = null,
+        recoveryHint: String? = null
     ): ReplanAttemptResult? {
         val outcome = planningEngine.replan(
             userGoal = userGoal,
@@ -2646,7 +2786,9 @@ class AutonomousTaskOrchestrator(
             allowOneTimeArtifacts = allowOneTimeArtifacts,
             isOneTimeEgressStillValid = isOneTimeEgressStillValid,
             failureDetailsWithheld = failureDetailsWithheld,
-            redactSensitiveTaskContext = redactSensitiveTaskContext
+            redactSensitiveTaskContext = redactSensitiveTaskContext,
+            additionalCapabilitiesSummary = additionalCapabilitiesSummary,
+            recoveryHint = recoveryHint
         )
         return when (outcome) {
             is PlanningOutcome.Success -> {
@@ -2758,6 +2900,59 @@ class AutonomousTaskOrchestrator(
         return CapabilityCatalog.build(discovered, executionPolicy, modelProvider.capabilities)
     }
 
+    private data class StepFailureDiagnosis(
+        val category: String,
+        val recoverable: Boolean,
+        val recoveryHint: String
+    )
+
+    private fun diagnoseStepFailure(
+        reasonCode: String,
+        stepEvidence: List<TaskEvidenceRef>,
+        hasPriorCommits: Boolean,
+        hasAdditionalApps: Boolean
+    ): StepFailureDiagnosis {
+        val statuses = stepEvidence.map { it.status }.toSet()
+        val priorGuard = if (hasPriorCommits) " Preserve all completed steps verbatim; never repeat committed writes." else ""
+        return when {
+            "OUTCOME_UNKNOWN" in statuses || "TIMEOUT_OUTCOME_UNKNOWN" in statuses || reasonCode == "OUTCOME_UNKNOWN" ->
+                StepFailureDiagnosis("OUTCOME_UNKNOWN", false, "Halt pending writes until unresolved write is verified.")
+            "DENIED_PERMISSION" in statuses || "USER_REJECTED" in statuses ->
+                StepFailureDiagnosis("DENIED_PERMISSION", false, "Never retry unauthorized or user-rejected operations.")
+            "BUSINESS_REJECTED" in statuses || reasonCode == "BUSINESS_REJECTED" ->
+                StepFailureDiagnosis(
+                    "BUSINESS_OBJECT_CHANGED_OR_CONFLICT",
+                    true,
+                    "A business constraint or stale object revision rejected the write. Read the latest records/schedule first, then adjust only flexible aspects (never alter immutable user constraints).$priorGuard"
+                )
+            "INVALID_ARGUMENTS" in statuses || reasonCode == "INVALID_ARGUMENTS" ->
+                StepFailureDiagnosis(
+                    "INVALID_ARGUMENTS",
+                    true,
+                    "Fix the tool argument format/required fields (e.g. ISO-8601 date/time or verified objectId) before retrying.$priorGuard"
+                )
+            "DENIED_UNREGISTERED" in statuses || "TOOL_NOT_FOUND" in statuses ->
+                StepFailureDiagnosis(
+                    "WRONG_TOOL",
+                    true,
+                    (if (hasAdditionalApps) "Select only live authorized tools or request needed installed apps via requestedDiscoveryAppIds."
+                    else "Select only live authorized tools from the capability catalog.") + priorGuard
+                )
+            "DENIED_UNAVAILABLE" in statuses || reasonCode == "TOOL_CAPABILITY_UNAVAILABLE" ->
+                StepFailureDiagnosis(
+                    "APP_UNAVAILABLE",
+                    true,
+                    "Target app is unavailable; adjust only remaining feasible steps or stop honestly without fabricating data.$priorGuard"
+                )
+            else ->
+                StepFailureDiagnosis(
+                    "PLAN_OR_EXECUTION_ERROR",
+                    true,
+                    "Adjust remaining pending steps using verified evidence and available authorized tools.$priorGuard"
+                )
+        }
+    }
+
     private fun updateStepInPlan(
         plan: TaskPlan,
         stepId: String,
@@ -2786,6 +2981,9 @@ class AutonomousTaskOrchestrator(
         appendLine("Current Step (${step.stepId}): ${step.stepGoal}")
         if (step.expectedOutcome.isNotBlank()) {
             appendLine("Expected Outcome: ${step.expectedOutcome}")
+        }
+        if (!step.condition.isNullOrBlank()) {
+            appendLine("Step Condition (if prior verified read proves this condition is FALSE, do NOT execute writes and explicitly report CONDITION_NOT_MET): ${step.condition}")
         }
         if (step.suggestedTools.isNotEmpty()) {
             appendLine("Suggested Tool Aliases (advisory only): ${step.suggestedTools.joinToString(", ")}")
@@ -2967,5 +3165,12 @@ class AutonomousTaskOrchestrator(
                 )
             }
         }
+    }
+
+    companion object {
+        private val CONDITION_NOT_MET_REGEX = Regex(
+            """(?:CONDITION_NOT_MET|条件不满足|条件未满足|不需要(?:创建|设置|添加|修改)|无需(?:创建|设置|添加|修改)|没有(?:会议|符合|超标|超过|触发)|\b(?:condition\s+not\s+met|not\s+needed|no\s+matching|no\s+meeting|skipped)\b)""",
+            RegexOption.IGNORE_CASE
+        )
     }
 }

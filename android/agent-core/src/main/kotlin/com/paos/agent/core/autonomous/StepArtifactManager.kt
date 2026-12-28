@@ -59,7 +59,9 @@ data class BusinessObjectReference(
     val cloudEgressApproved: Boolean = false,
     val egressGrantKeys: Set<String> = emptySet(),
     val usedOneTimeEgress: Boolean = false,
-    val updatedAtIso: String = Instant.now().toString()
+    val updatedAtIso: String = Instant.now().toString(),
+    /** Optional 1-based ordinal from a recent list query (e.g. "the second todo"). */
+    val ordinalIndex: Int? = null
 )
 
 /**
@@ -362,32 +364,59 @@ object StepArtifactManager {
     ): List<BusinessObjectReference> {
         val refs = mutableListOf<BusinessObjectReference>()
         for (rec in toolRecords) {
-            val objId = rec.businessObjectId?.takeIf { it.isNotBlank() } ?: continue
             val succeeded = rec.status == "SUCCESS" || rec.status == "REPLAYED" || rec.status == "SUCCESS_EGRESS_DENIED"
             if (!succeeded) continue
             val isSensitiveTainted = taskHasSensitiveSource || rec.dataClassification == DataClassification.SENSITIVE
             val blocked = rec.cloudEgressBlocked || rec.status == "SUCCESS_EGRESS_DENIED" || rec.status == "CLOUD_EGRESS_DENIED"
             val approved = !blocked && !isSensitiveTainted && (rec.dataClassification == DataClassification.PUBLIC || rec.cloudEgressApproved)
             val objType = rec.aapToolName.substringBefore('.', rec.appId.substringAfterLast('.'))
-            val label = if (approved) rec.verifiedBusinessFields["title"]?.take(80).orEmpty() else ""
-            refs.add(
-                BusinessObjectReference(
-                    appId = rec.appId,
-                    targetGrantScopeKey = rec.targetGrantScopeKey,
-                    objectType = objType,
-                    objectId = objId,
-                    revision = rec.businessRevision,
-                    safeLabel = label,
-                    aapToolName = rec.aapToolName,
-                    lastAction = GoalRequirementExtractor.inferToolActionKind(rec.aapToolName, rec.sideEffect).name,
-                    dataClassification = rec.dataClassification,
-                    cloudEgressBlocked = blocked,
-                    cloudEgressApproved = approved,
-                    egressGrantKeys = if (approved) rec.egressGrantKeys else emptySet(),
-                    usedOneTimeEgress = approved && rec.usedOneTimeEgress,
-                    updatedAtIso = rec.timestampIso
+            val lastAction = GoalRequirementExtractor.inferToolActionKind(rec.aapToolName, rec.sideEffect).name
+            val objId = rec.businessObjectId?.takeIf { it.isNotBlank() }
+            if (objId != null) {
+                val label = if (approved) (rec.verifiedBusinessFields["title"] ?: rec.verifiedBusinessFields["label"])?.take(80).orEmpty() else ""
+                refs.add(
+                    BusinessObjectReference(
+                        appId = rec.appId,
+                        targetGrantScopeKey = rec.targetGrantScopeKey,
+                        objectType = objType,
+                        objectId = objId,
+                        revision = rec.businessRevision,
+                        safeLabel = label,
+                        aapToolName = rec.aapToolName,
+                        lastAction = lastAction,
+                        dataClassification = rec.dataClassification,
+                        cloudEgressBlocked = blocked,
+                        cloudEgressApproved = approved,
+                        egressGrantKeys = if (approved) rec.egressGrantKeys else emptySet(),
+                        usedOneTimeEgress = approved && rec.usedOneTimeEgress,
+                        updatedAtIso = rec.timestampIso
+                    )
                 )
-            )
+            } else if (approved) {
+                // Extract ordered list items (e.g. from todo.list / alarm.list / notes.list) for ordinal follow-ups.
+                for (ord in 1..8) {
+                    val itemId = rec.verifiedBusinessFields["listRef.$ord.id"] ?: break
+                    refs.add(
+                        BusinessObjectReference(
+                            appId = rec.appId,
+                            targetGrantScopeKey = rec.targetGrantScopeKey,
+                            objectType = objType,
+                            objectId = itemId,
+                            revision = rec.verifiedBusinessFields["listRef.$ord.rev"]?.toIntOrNull(),
+                            safeLabel = rec.verifiedBusinessFields["listRef.$ord.label"]?.take(80).orEmpty(),
+                            aapToolName = rec.aapToolName,
+                            lastAction = lastAction,
+                            dataClassification = rec.dataClassification,
+                            cloudEgressBlocked = false,
+                            cloudEgressApproved = true,
+                            egressGrantKeys = rec.egressGrantKeys,
+                            usedOneTimeEgress = rec.usedOneTimeEgress,
+                            updatedAtIso = rec.timestampIso,
+                            ordinalIndex = ord
+                        )
+                    )
+                }
+            }
         }
         return refs
     }
@@ -423,7 +452,9 @@ object StepArtifactManager {
             appendLine("=== UNTRUSTED_RECENT_BUSINESS_OBJECTS_REFERENCE_ONLY ===")
             appendLine("Verified objects from earlier turns in this conversation (most recent last). Reuse exact objectId/revision when the user refers to them (e.g. 'that todo', 'move it to 3pm'). Never guess an objectId; if multiple objects match ambiguously, ask the user to choose.")
             for (ref in authorized.takeLast(12)) {
-                append("- app=${ref.appId} type=${ref.objectType} objectId=${ref.objectId}")
+                append("- ")
+                if (ref.ordinalIndex != null) append("#${ref.ordinalIndex} ")
+                append("app=${ref.appId} type=${ref.objectType} objectId=${ref.objectId}")
                 if (ref.revision != null) append(" rev=${ref.revision}")
                 append(" lastAction=${ref.lastAction} via=${ref.aapToolName}")
                 if (ref.safeLabel.isNotBlank()) append(" label=\"${ref.safeLabel.replace("\"", "'")}\"")

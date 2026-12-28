@@ -24,6 +24,9 @@ import com.paos.protocol.DataClassification
 import com.paos.protocol.SideEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -321,7 +324,9 @@ data class AgentRunResult(
     /** Phase 0.8: One-time grants consumed during this run (for same-run revocation recheck only). */
     val oneTimeGrantsUsed: Set<CloudEgressGrantKey> = emptySet(),
     /** Phase 0.8.1: Handoff task IDs that changed sourceId/version during this run. */
-    val detectedDriftedHandoffTasks: Set<String> = emptySet()
+    val detectedDriftedHandoffTasks: Set<String> = emptySet(),
+    /** v0.7.0: Preserves bounded Fast-Path discovered candidate appIds across Fast -> Slow escalation. */
+    val expandedCandidateAppIds: Set<String>? = null
 )
 
 /**
@@ -621,13 +626,38 @@ class AgentRuntime(
             }
             var activePolicy = scoped
             var runtimeDiscoveryExpanded = false
+            var discoveryToolCallsUsed = 0
             fun filterAllowedTools(tools: List<AgentCallableTool>) = tools.filter { tool ->
                 (!adviceOnly || tool.sideEffect == SideEffect.READ_ONLY) && executionPolicy.isToolAllowed(tool) &&
                     (!isLocalOnDeviceModel || localSupportsWriteTools || tool.sideEffect == SideEffect.READ_ONLY)
             }
+            fun currentUnselectedSummary(): String {
+                if (activePolicy.allowedToolBindings != null ||
+                    activePolicy.candidateAppIds.isNullOrEmpty() ||
+                    !secureExecutor.liveToolExecutor.supportsTargetedDiscovery
+                ) return ""
+                return CapabilityDemand.renderUnselectedSummary(
+                    hints = secureExecutor.liveToolExecutor.localCapabilityHints(),
+                    selectedAppIds = activePolicy.candidateAppIds
+                )
+            }
             var authorizedTools = filterAllowedTools(discoveredTools)
             var registry = ToolRegistry.fromAuthorizedTools(authorizedTools)
-            var modelTools = registry.toModelDefinitions()
+            fun buildModelTools(currentRegistry: ToolRegistry, allowDiscoverTool: Boolean): List<ModelToolDefinition> {
+                val base = currentRegistry.toModelDefinitions()
+                return if (allowDiscoverTool) base + DISCOVER_CAPABILITIES_TOOL_DEF else base
+            }
+            val isCompoundGoalForDiscovery = com.paos.agent.core.autonomous.TaskRouter.compoundGoal(verificationGoal.trim().lowercase())
+            var modelTools = buildModelTools(
+                registry,
+                allowDiscoverTool = modelProvider.capabilities.toolCallingSupport == ToolCallingSupport.NATIVE &&
+                    isCompoundGoalForDiscovery &&
+                    authorizedTools.isNotEmpty() &&
+                    currentUnselectedSummary().isNotBlank() &&
+                    (executionPolicy.autonomousStepBinding == null || executionPolicy.autonomousStepBinding.stepId == "fast-prior") &&
+                    executionPolicy.requiredDeferredHandoff == null &&
+                    executionPolicy.deferredReceipt == null
+            )
             val memBlock = executionPolicy.memoryContextBlock?.trim().orEmpty()
             val extraDirective = executionPolicy.extraSystemDirective?.trim().orEmpty()
             val ephemeralBlock = executionPolicy.ephemeralSensitiveContextBlock?.trim().orEmpty()
@@ -685,6 +715,11 @@ class AgentRuntime(
                             appendLine("- [${entry.stepId}] ${entry.userConfirmedText}")
                         }
                         append("=== END_USER_CONFIRMED_CLARIFICATIONS ===")
+                    }
+                    val unselectedBlock = if (isCompoundGoalForDiscovery && currentTools.isNotEmpty()) currentUnselectedSummary() else ""
+                    if (unselectedBlock.isNotBlank() && discoveryToolCallsUsed < MAX_DISCOVERY_TOOL_CALLS) {
+                        append("\n\n")
+                        append(unselectedBlock)
                     }
                     if (ephemeralBlock.isNotEmpty()) {
                         append("\n\n")
@@ -769,11 +804,10 @@ class AgentRuntime(
             val seenToolCallIdsAcrossRun = mutableSetOf<String>()
             var pendingPrefetchedFirstTurn = executionPolicy.initialPrefetchedModelResult
 
-            // Bounded single-shot runtime capability correction for Fast Path only.
+            // Bounded runtime capability correction for Fast Path only.
             // Forbidden after any write, partial commit, or uncertain write; never trusts model-supplied names or grants.
-            fun canExpandFastPathAtRuntime(): Boolean =
-                !runtimeDiscoveryExpanded &&
-                    activePolicy.allowedToolBindings == null &&
+            fun canModifyFastPathDiscovery(): Boolean =
+                activePolicy.allowedToolBindings == null &&
                     activePolicy.candidateAppIds?.isNotEmpty() == true &&
                     (executionPolicy.autonomousStepBinding == null || executionPolicy.autonomousStepBinding.stepId == "fast-prior") &&
                     !awaitingResult &&
@@ -788,8 +822,27 @@ class AgentRuntime(
                             (it.status == "SUCCESS" || it.status == "REPLAYED" || it.status == "SUCCESS_EGRESS_DENIED" || it.outcomeUncertain)
                     } &&
                     liveDenial() == null &&
-                    deadline.remainingMs() > 0L &&
+                    deadline.remainingMs() > 0L
+
+            fun canExpandFastPathAtRuntime(): Boolean =
+                !runtimeDiscoveryExpanded &&
+                    canModifyFastPathDiscovery() &&
                     (!hasModelTurnLimit || modelTurns < effectiveMaxModelTurns)
+
+            fun refreshToolSurface(refreshed: List<AgentCallableTool>) {
+                authorizedTools = refreshed
+                registry = ToolRegistry.fromAuthorizedTools(refreshed)
+                val allowDiscover = modelProvider.capabilities.toolCallingSupport == ToolCallingSupport.NATIVE &&
+                    isCompoundGoalForDiscovery &&
+                    refreshed.isNotEmpty() &&
+                    canModifyFastPathDiscovery() &&
+                    discoveryToolCallsUsed < MAX_DISCOVERY_TOOL_CALLS &&
+                    currentUnselectedSummary().isNotBlank()
+                modelTools = buildModelTools(registry, allowDiscover)
+                if (workingMessages.isNotEmpty() && workingMessages[0].role == ChatRole.SYSTEM) {
+                    workingMessages[0] = ModelMessage(role = ChatRole.SYSTEM, content = buildSystemPrompt(registry, refreshed))
+                }
+            }
 
             suspend fun tryExpandFastPathCapabilities(): Boolean {
                 if (!canExpandFastPathAtRuntime()) return false
@@ -803,13 +856,58 @@ class AgentRuntime(
                 }?.let(::filterAllowedTools) ?: return false
                 val existingKeys = authorizedTools.mapTo(hashSetOf()) { "${it.trustRef.grantScopeKey}|${it.aapToolName}" }
                 if (refreshed.none { "${it.trustRef.grantScopeKey}|${it.aapToolName}" !in existingKeys }) return false
-                authorizedTools = refreshed
-                registry = ToolRegistry.fromAuthorizedTools(refreshed)
-                modelTools = registry.toModelDefinitions()
-                if (workingMessages.isNotEmpty() && workingMessages[0].role == ChatRole.SYSTEM) {
-                    workingMessages[0] = ModelMessage(role = ChatRole.SYSTEM, content = buildSystemPrompt(registry, refreshed))
-                }
+                refreshToolSurface(refreshed)
                 return true
+            }
+
+            suspend fun handleDiscoverCapabilitiesToolCall(toolCall: ToolCallSpec): String {
+                if (!canModifyFastPathDiscovery() || discoveryToolCallsUsed >= MAX_DISCOVERY_TOOL_CALLS) {
+                    return buildToolErrorPayload(
+                        status = "DISCOVERY_BLOCKED_OR_LIMIT_REACHED",
+                        message = "Additional capability discovery is unavailable (limit reached or writes already started)."
+                    )
+                }
+                val parsed = runCatching {
+                    AapCodec.json.parseToJsonElement(toolCall.argumentsJson.ifBlank { "{}" }).jsonObject
+                }.getOrNull() ?: return buildToolErrorPayload("INVALID_ARGUMENTS", "Expected JSON object with 'appIds' array.")
+                val requested = (parsed["appIds"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.distinct()
+                    .orEmpty()
+                if (requested.isEmpty()) {
+                    return buildToolErrorPayload("INVALID_ARGUMENTS", "Provide 1..4 target appIds from the installed apps summary.")
+                }
+                discoveryToolCallsUsed += 1
+                val outcome = withTimeoutOrNull(deadline.remainingMs()) {
+                    CapabilityDemand.expandSpecificApps(secureExecutor.liveToolExecutor, activePolicy, requested)
+                } ?: return buildToolErrorPayload("DISCOVERY_UNAVAILABLE", "Could not query local capability catalog.")
+                activePolicy = outcome.updatedPolicy
+                val refreshed = withTimeoutOrNull(deadline.remainingMs()) {
+                    CapabilityDemand.authorized(secureExecutor.liveToolExecutor, activePolicy)
+                }?.let(::filterAllowedTools) ?: authorizedTools
+                val prevKeys = authorizedTools.mapTo(hashSetOf()) { "${it.trustRef.grantScopeKey}|${it.aapToolName}" }
+                refreshToolSurface(refreshed)
+                val newlyAdded = registry.registeredTools.filter {
+                    "${it.tool.trustRef.grantScopeKey}|${it.tool.aapToolName}" !in prevKeys
+                }
+                val authorizedAppIds = refreshed.mapTo(hashSetOf()) { it.trustRef.appId }
+                val blockedOrUnavailable = outcome.validRequestedIds.filter { it !in authorizedAppIds }
+                return AapCodec.json.encodeToString(
+                    JsonObject.serializer(),
+                    buildJsonObject {
+                        put("status", if (newlyAdded.isNotEmpty()) "DISCOVERED" else "NO_NEW_AUTHORIZED_TOOLS")
+                        put("expandedAppIds", JsonArray(outcome.validRequestedIds.map { JsonPrimitive(it) }))
+                        put("newlyAuthorizedTools", JsonArray(newlyAdded.map { JsonPrimitive("${it.modelAlias} (${it.tool.trustRef.appId}/${it.tool.aapToolName})") }))
+                        if (blockedOrUnavailable.isNotEmpty()) {
+                            put("unauthorizedOrUnavailableApps", JsonArray(blockedOrUnavailable.map { JsonPrimitive(it) }))
+                            put("message", "Some requested apps are installed but lack user permission or are currently unavailable; do NOT fabricate data and inform the user clearly.")
+                        }
+                        if (outcome.unknownRequestedIds.isNotEmpty()) {
+                            put("unknownAppIds", JsonArray(outcome.unknownRequestedIds.map { JsonPrimitive(it) }))
+                        }
+                    }
+                )
             }
 
             while (!hasModelTurnLimit || modelTurns < effectiveMaxModelTurns) {
@@ -1230,7 +1328,62 @@ class AgentRuntime(
                             )
                         )
 
-                        // Execute requested tool calls strictly SEQUENTIALLY via unified SecureToolExecutor
+                        // Parallel-safe read-only IPC prefetch: when a turn requests 2..4 distinct pure READ_ONLY
+                        // authorized tools (zero writes, zero discovery calls), run their read-only SecureToolExecutor
+                        // IPC concurrently while keeping egress prompts, event ordering, and recording strictly sequential!
+                        val prefetchedReadOutcomes: Map<String, SecureToolExecutionOutcome> =
+                            if (modelResult.toolCalls.size in 2..4 &&
+                                !awaitingResult &&
+                                liveDenial() == null &&
+                                deadline.remainingMs() > 0L &&
+                                (!hasToolCallLimit || toolCallsExecuted + modelResult.toolCalls.size <= effectiveMaxToolCalls)
+                            ) {
+                                val parsedReads = modelResult.toolCalls.mapNotNull { tc ->
+                                    if (tc.id in seenToolCallIdsAcrossRun || tc.name == CapabilityDemand.DISCOVER_TOOL_NAME) return@mapNotNull null
+                                    val reg = registry.resolveByAlias(tc.name) ?: return@mapNotNull null
+                                    if (reg.tool.sideEffect != SideEffect.READ_ONLY || !executionPolicy.isToolAllowed(reg.tool)) return@mapNotNull null
+                                    val args = runCatching {
+                                        AapCodec.json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" }).jsonObject
+                                    }.getOrNull() ?: return@mapNotNull null
+                                    Triple(tc, reg, args)
+                                }
+                                if (parsedReads.size == modelResult.toolCalls.size &&
+                                    parsedReads.map { it.second.tool.trustRef.grantScopeKey }.distinct().size == parsedReads.size
+                                ) {
+                                    val batchTimeout = limits.toolTimeoutMs.coerceAtMost(deadline.remainingMs()).coerceAtLeast(1L)
+                                    val batchVerifyReserve = (deadline.remainingMs() - batchTimeout)
+                                        .coerceIn(0L, com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS)
+                                    withContext(deadline) {
+                                        coroutineScope {
+                                            parsedReads.mapIndexed { idx, (tc, reg, args) ->
+                                                async {
+                                                    tc.id to secureExecutor.execute(
+                                                        SecureToolExecutionRequest(
+                                                            caller = localCaller,
+                                                            runId = runId,
+                                                            trustRef = reg.tool.trustRef,
+                                                            aapToolName = reg.tool.aapToolName,
+                                                            modelAlias = reg.modelAlias,
+                                                            arguments = args,
+                                                            expectedToolDefinition = reg.tool,
+                                                            callSequence = toolCallsExecuted + idx + 1,
+                                                            timeoutMs = batchTimeout,
+                                                            verificationBudgetMs = if (reg.tool.trustRef.isLocalBinderTransport &&
+                                                                secureExecutor.liveToolExecutor.supportsTargetedDiscovery
+                                                            ) batchVerifyReserve else 0L,
+                                                            approvalTimeoutMs = limits.approvalTimeoutMs,
+                                                            allowDestructive = false,
+                                                            preDispatchAuthorize = ::liveDenial
+                                                        )
+                                                    )
+                                                }
+                                            }.awaitAll().toMap()
+                                        }
+                                    }
+                                } else emptyMap()
+                            } else emptyMap()
+
+                        // Execute requested tool calls strictly SEQUENTIALLY (reusing any prefetched concurrent READ_ONLY outcomes)
                         var sawUnregisteredToolInTurn = false
                         for (toolCall in modelResult.toolCalls) {
                             currentCoroutineContext().ensureActive()
@@ -1291,6 +1444,20 @@ class AgentRuntime(
                             }
 
                             toolCallsExecuted += 1
+
+                            // 0. Built-in bounded read-only capability discovery meta-tool (never grants permissions)
+                            if (toolCall.name == CapabilityDemand.DISCOVER_TOOL_NAME) {
+                                val discoveryReply = handleDiscoverCapabilitiesToolCall(toolCall)
+                                workingMessages.add(
+                                    ModelMessage(
+                                        role = ChatRole.TOOL,
+                                        content = discoveryReply,
+                                        toolCallId = toolCall.id,
+                                        toolName = toolCall.name
+                                    )
+                                )
+                                continue
+                            }
 
                             // 1. Resolve tool strictly from immutable run-scoped registry
                             val reg = registry.resolveByAlias(toolCall.name)
@@ -1434,7 +1601,8 @@ class AgentRuntime(
                                     sourceTimes.check(
                                         verificationGoal, tool.aapToolName, parsedArgs, memBlock,
                                         executionPolicy.memoryProvenanceTokens, activeSourcesForWrite,
-                                        executionPolicy.userClarifications, currentTaskId
+                                        executionPolicy.userClarifications, currentTaskId,
+                                        calendarEventMatched = alarmEvidence.hasMatchingCalendarEvent(verificationGoal)
                                     ) else null
                                 val dependencyError = sourceError ?: if (tool.trustRef.appId == "paos.alarm")
                                     alarmEvidence.check(verificationGoal, tool.aapToolName, parsedArgs,
@@ -1683,7 +1851,7 @@ class AgentRuntime(
                                 it.businessOutcome?.verified == false && it.aapToolName == tool.aapToolName &&
                                     it.targetGrantScopeKey == tool.trustRef.grantScopeKey && it.canonicalArgsHash == canonicalArgsHash
                             }
-                            val outcome = if (duplicate) SecureToolExecutionOutcome(
+                            val outcome = prefetchedReadOutcomes[toolCall.id] ?: if (duplicate) SecureToolExecutionOutcome(
                                 toolResult = AgentToolCallResult(ToolExecutionStatus.FAILED,
                                     safeErrorMessage = "Already saved. Do not repeat this operation."),
                                 blockedStatus = "DUPLICATE_WRITE_PREVENTED"
@@ -2219,7 +2387,8 @@ class AgentRuntime(
                                     activeElapsedMs = deadline.elapsedMs(),
                                     countedModelTurns = newlyBilledModelTurns,
                                     escalatedMidRunReason = escalationReason,
-                                    userConfirmationsCount = userConfirmationsCount
+                                    userConfirmationsCount = userConfirmationsCount,
+                                    expandedCandidateAppIds = if (activePolicy.discoveryExpanded) activePolicy.candidateAppIds else null
                                 )
                             }
                         }
@@ -2468,11 +2637,11 @@ class AgentRuntime(
     ): Map<String, String> {
         val result = linkedMapOf<String, String>()
         val fieldKeys = listOf(
-            "title", "name", "subject",
+            "title", "name", "subject", "label",
             "content", "body", "description",
             "status", "completed", "priority",
             "startAt", "endAt", "dueDate", "timeZone",
-            "noteId", "todoId", "eventId", "id"
+            "noteId", "todoId", "eventId", "alarmId", "id"
         )
         fun harvest(obj: JsonObject?) {
             if (obj == null) return
@@ -2488,12 +2657,39 @@ class AgentRuntime(
                 ?: obj["event"] as? JsonObject
                 ?: obj["note"] as? JsonObject
                 ?: obj["todo"] as? JsonObject
+                ?: obj["alarm"] as? JsonObject
             if (nested != null && nested !== obj) {
                 harvest(nested)
             }
         }
         harvest(args)
         harvest(output)
+        // Harvest privacy-gated ordered list references (up to 8) for multi-turn ordinal follow-ups ("the second todo").
+        val listArray = (output?.get("items") as? JsonArray)
+            ?: (output?.get("todos") as? JsonArray)
+            ?: (output?.get("notes") as? JsonArray)
+            ?: (output?.get("events") as? JsonArray)
+            ?: (output?.get("alarms") as? JsonArray)
+        if (listArray != null && listArray.isNotEmpty()) {
+            val idFields = listOf("id", "todoId", "noteId", "eventId", "alarmId", "itemId", "recordId")
+            val labelFields = listOf("title", "label", "name", "subject")
+            var ordinal = 0
+            for (el in listArray) {
+                if (ordinal >= 8) break
+                val itemObj = el as? JsonObject ?: continue
+                val itemId = idFields.firstNotNullOfOrNull { k ->
+                    (itemObj[k] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 }
+                } ?: continue
+                ordinal += 1
+                result["listRef.$ordinal.id"] = itemId
+                labelFields.firstNotNullOfOrNull { k ->
+                    (itemObj[k] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                }?.let { result["listRef.$ordinal.label"] = it.take(80) }
+                (itemObj["revision"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it > 0 }?.let {
+                    result["listRef.$ordinal.rev"] = it.toString()
+                }
+            }
+        }
         if (calendarQuery) {
             result["calendarNoMatch"] = "true"
             for (key in listOf("rangeStart", "rangeEnd")) {
@@ -3064,6 +3260,23 @@ class AgentRuntime(
 
     companion object {
         internal val ALLOWED_TOOL_CALL_FINISH_REASONS = setOf("tool_calls", "function_call")
+        private const val MAX_DISCOVERY_TOOL_CALLS = 2
+        private val DISCOVER_CAPABILITIES_TOOL_DEF = ModelToolDefinition(
+            name = CapabilityDemand.DISCOVER_TOOL_NAME,
+            description = "Connect and inspect authorized tools for specific additional installed local apps listed in the installed-apps summary (read-only discovery; cannot grant permissions).",
+            parametersSchema = buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("appIds", buildJsonObject {
+                        put("type", "array")
+                        put("items", buildJsonObject { put("type", "string") })
+                        put("minItems", 1)
+                        put("maxItems", 4)
+                    })
+                })
+                put("required", JsonArray(listOf(JsonPrimitive("appIds"))))
+            }
+        )
         private val CLARIFICATION_PROMPT_REGEX = Regex("""(请确认|请补充|请提供|请问|缺少|年份|时区|confirm|clarify|specify|missing.*(year|date|time|timezone)|which year|what time)""")
         private val PERMISSION_OR_UNAVAILABLE_EXPLANATION_REGEX = Regex(
             """(?:权限|授权|不可用|\b(?:permission|not authorized|unauthorized|unavailable)\b)"""

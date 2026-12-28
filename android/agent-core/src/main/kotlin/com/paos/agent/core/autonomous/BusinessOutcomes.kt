@@ -38,7 +38,7 @@ internal object BusinessOutcomes {
     private val writes = setOf("alarm.create", "alarm.update", "alarm.set_enabled", "alarm.delete")
     fun required(app: String, name: String) = app == "paos.alarm" && name in writes
     private val alarm = Regex("""闹钟|闹铃|叫我起床|(?:点|分|半|早|后|小时|分钟|[0-9])\s*叫我|叫醒我|\balarm(?:s)?\b|\bwake me(?: up)?\b""", RegexOption.IGNORE_CASE)
-    private val set = Regex("""设置|设个|设一个|定个|叫我|叫醒我|\b(?:set|wake me)\b""")
+    private val set = Regex("""设置|设个|设一个|定个|定一个|叫我|叫醒我|\b(?:set|wake me)\b""")
     private val toggle = Regex("""关闭|停用|禁用|启用|开启|打开|\b(?:enable|disable|turn (?:on|off))\b""")
     private val qualified = Regex("""如果|若|建议|是否|要不要|不用|不要|\b(?:if|unless|should|recommend|advice|don't)\b""")
     fun isAlarmRequest(goal: String) = alarm.containsMatchIn(goal)
@@ -47,7 +47,7 @@ internal object BusinessOutcomes {
     fun isExplicitToggle(text: String) = isAlarmRequest(text) && toggle.containsMatchIn(text) && !qualified.containsMatchIn(text)
 
     private val ifEvent = Regex("""(?:如果|若).{0,28}(?<!没)(?<!不)有.{0,128}(?:会议|例会|日程|航班)|\bif\b.{0,36}\b(?:meeting|event)s?\b""")
-    private val additionalOrNegative = Regex("""待办|笔记|没有|无日程|不要|不创建|建议|\b(?:no|not|don't|nothing|todo|note|advice|instead)\b""")
+    private val additionalOrNegative = Regex("""待办|笔记|没有|无日程|不要|不创建|建议|否则|不然|\b(?:no|not|don't|nothing|todo|note|advice|instead|otherwise)\b""")
     fun conditionalAlarm(goal: String): Boolean {
         if (!isAlarmRequest(goal)) return false
         val text = goal.lowercase()

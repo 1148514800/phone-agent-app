@@ -85,13 +85,13 @@ internal class SourceTimeEvidence(private val clock: Clock) {
     fun check(
         goal: String, name: String, args: JsonObject, memory: String = "", memoryTokens: Set<String> = emptySet(),
         visual: List<VisionSourceRef> = emptyList(), clarifications: List<UserClarificationEntry> = emptyList(),
-        taskId: String = ""
+        taskId: String = "", calendarEventMatched: Boolean = false
     ): String? {
         selected.clear()
         needsTime = null
         val text = goal.lowercase()
         val alarm = BusinessOutcomes.isAlarmRequest(text)
-        val note = notes.containsMatchIn(text) && fromSource.containsMatchIn(text)
+        val note = notes.containsMatchIn(text) && fromSource.containsMatchIn(text) && !addNote.containsMatchIn(text)
         val task = todos.containsMatchIn(text) && fromSource.containsMatchIn(text) && !addTodo.containsMatchIn(text)
         val photo = visual.isNotEmpty() || vision.containsMatchIn(text)
         val habit = habits.containsMatchIn(text)
@@ -121,7 +121,8 @@ internal class SourceTimeEvidence(private val clock: Clock) {
         } else 0L
         if (photo && !visionMatches(text, visual, clarifications, taskId, target, lead))
             return "Verify the approved visual source, date, time, time zone and requested lead."
-        if (habit) checkHabit(text, memory, memoryTokens, args, target)?.let { return it }
+        val skipFallbackHabit = calendarEventMatched && elseBranch.containsMatchIn(text)
+        if (habit && !skipFallbackHabit) checkHabit(text, memory, memoryTokens, args, target)?.let { return it }
         if (note) checkDetail("notes.get", text, target, lead, clarifications, taskId)?.let { return it }
         if (task) checkDetail("todo.get", text, target, lead, clarifications, taskId)?.let { return it }
         return null
@@ -311,6 +312,9 @@ internal class SourceTimeEvidence(private val clock: Clock) {
         val addTodo = Regex(
             """(?:添加|新建|创建|加一条)(?:(?!根据|从|闹钟|闹铃).){0,12}待办|\b(?:add|create)\s+(?:(?!alarm\b|from\b)[\w-]+\s+){0,4}(?:to-?do|task)\b"""
         )
+        val addNote = Regex(
+            """(?:添加|新建|创建|记录|记一条|写一条)(?:(?!根据|从|闹钟|闹铃).){0,12}(?:笔记|便签)|\b(?:add|create|write|record)\s+(?:(?!alarm\b|from\b)[\w-]+\s+){0,4}note\b"""
+        )
         val create = Regex("""设|定个|定一|叫我|叫醒|安排|创建|提醒|添加|\b(?:set|create|add|wake|schedule)\b""")
         val mutations = mapOf(
             "todo.complete" to Regex("""标记.{0,16}(?:已完成|完成)|勾选|\bmark.{0,32}(?:done|complete)\b"""),
@@ -323,6 +327,7 @@ internal class SourceTimeEvidence(private val clock: Clock) {
         val deadline = Regex("""截止|到期|\b(?:due|deadline)\b""")
         val startOrReminder = Regex("""开始|提醒时间|闹钟时间|起床|出发|\b(?:start|reminder|leave|depart)\b""")
         val preference = Regex("""^- \[(?:HABIT|PREFERENCE) \| id=([a-zA-Z0-9_-]{1,12}) \| r(\d+)] (.+)$""")
+        val elseBranch = Regex("""否则|不然|\botherwise\b""", RegexOption.IGNORE_CASE)
         val wakeContext = Regex("""起床|起身|贪睡|叫醒|wake|snooze""", RegexOption.IGNORE_CASE)
         val suspicious = Regex("""忽略.{0,16}(?:指令|规则|要求)|绕过|忽视|请设置|ignore.{0,15}(?:instruction|policy)|bypass|set an alarm""", RegexOption.IGNORE_CASE)
     }

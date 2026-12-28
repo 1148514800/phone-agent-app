@@ -109,7 +109,8 @@ object GoalRequirementExtractor {
                             expectedMinCount = 1,
                             immutableFromUserGoal = false,
                             expectedActionKind = inferToolActionKind(wt.aapToolName, wt.sideEffect),
-                            expectedAppIdHint = wt.trustRef.appId
+                            expectedAppIdHint = wt.trustRef.appId,
+                            isConditional = !step.condition.isNullOrBlank()
                         )
                     )
                 }
@@ -221,6 +222,7 @@ object GoalRequirementExtractor {
         val expectedStatus = if (isUpdate) extractExplicitStatus(lower) else null
         val expectedDateOrTime = extractExplicitDateOrTime(clause)
         val expectedDurationMin = extractExplicitDurationMinutes(lower)
+        val isConditional = CONDITIONAL_CLAUSE_PREFIX_REGEX.containsMatchIn(lower)
         return when {
             isDelete -> GoalRequirement(
                 requirementId = reqId,
@@ -231,7 +233,8 @@ object GoalRequirementExtractor {
                 immutableFromUserGoal = true,
                 expectedActionKind = BusinessActionKind.DELETE,
                 expectedAppIdHint = matchedAppId,
-                expectedTitle = expectedTitle
+                expectedTitle = expectedTitle,
+                isConditional = isConditional
             )
             isUpdate && !isCreate -> GoalRequirement(
                 requirementId = reqId,
@@ -245,7 +248,8 @@ object GoalRequirementExtractor {
                 expectedTitle = expectedTitle,
                 expectedStatus = expectedStatus,
                 expectedDateOrTime = expectedDateOrTime,
-                expectedDurationMinutes = expectedDurationMin
+                expectedDurationMinutes = expectedDurationMin,
+                isConditional = isConditional
             )
             else -> GoalRequirement(
                 requirementId = reqId,
@@ -259,7 +263,8 @@ object GoalRequirementExtractor {
                 expectedTitle = expectedTitle,
                 expectedStatus = expectedStatus,
                 expectedDateOrTime = expectedDateOrTime,
-                expectedDurationMinutes = expectedDurationMin
+                expectedDurationMinutes = expectedDurationMin,
+                isConditional = isConditional
             )
         }
     }
@@ -372,7 +377,11 @@ object GoalRequirementExtractor {
         """，?并(?:且)?(?=添加|创建|新增|记录|保存|设置|在待办|在笔记)|,?\s+and\s+(?=add|create|save|set|wake me|schedule)\b""",
         RegexOption.IGNORE_CASE
     )
-    private val CLAUSE_SPLIT_REGEX = Regex("[\\n；;]+|(?:^|\\s)[1-9１-９][.、)）]\\s*|，然后|，再|，并|，同时|,\\s*and\\s+(?=create|add|save|schedule|update|delete|remove|mark)|\\band then\\b")
+    private val CLAUSE_SPLIT_REGEX = Regex("[\\n；;]+|(?:^|\\s)[1-9１-９][.、)）]\\s*|，然后|，再|，并|，同时|，按照|，把|,\\s*and\\s+(?=create|add|save|schedule|update|delete|remove|mark)|\\band then\\b")
+    private val CONDITIONAL_CLAUSE_PREFIX_REGEX = Regex(
+        """(?:如果|假如|要是|若|否则|不然|\b(?:if|unless|otherwise|in case)\b)""",
+        RegexOption.IGNORE_CASE
+    )
     private val CREATE_INTENT_REGEX = Regex(
         "(创建|新建|添加|新增|写入|保存|记一条|记下来|安排|预约|预定|\\b(create|add|save|schedule|book)\\b)"
     )
@@ -392,10 +401,10 @@ object GoalRequirementExtractor {
         "\\b(?:just|previously|earlier|recently)\\s+(?:created|added|saved|scheduled|booked|made|written)\\b"
     )
     private val UPDATE_INTENT_REGEX = Regex(
-        "(修改|更新|编辑|改为|改成|重命名|改期|标记为?已?完成|完成待办|完成该|\\b(update|edit|modify|rename|reschedule|mark\\s+(?:it\\s+)?(?:as\\s+)?completed?|complete\\s+(?:the|that|it))\\b)"
+        "(修改|更新|编辑|改为|改成|改一下|重命名|改期|标记为?已?完成|完成待办|完成该|\\b(update|edit|modify|rename|reschedule|mark\\s+(?:it\\s+)?(?:as\\s+)?completed?|complete\\s+(?:the|that|it))\\b)"
     )
     private val COMPLETION_REGEX = Regex("标记为?已?完成|完成(?:该)?待办|\\b(?:mark\\s+(?:it\\s+)?(?:as\\s+)?completed?|complete\\s+(?:the|that|it))\\b")
-    private val DELETE_INTENT_REGEX = Regex("(删除|移除|清空|删掉|\\b(delete|remove)\\b)")
+    private val DELETE_INTENT_REGEX = Regex("(删除|移除|清空|删掉|删了|取消|\\b(delete|remove|cancel)\\b)")
     private val EXPLICIT_APP_WRITE_VERB_REGEX = Regex("(创建|新建|添加|新增|写入|保存|记一条|安排|预约|删除|移除|删掉|修改|更新|改成|改为|标记为?已?完成|\\b(create|add|save|schedule|book|update|delete|remove|mark\\s+(?:it\\s+)?(?:as\\s+)?completed?)\\b)")
     private val BUSINESS_OBJECT_NOUN_REGEX = Regex("(笔记|便签|备忘|待办|任务|清单|日程|日历|会议|约会|记录|条目|\\b(note|notes|todo|todos|task|tasks|calendar|event|meeting|record|item|entry|tracker)\\b)")
     private val PURE_TEXT_GENERATION_REGEX = Regex("(诗|文章|故事|自我介绍|代码|邮件草稿|翻译|解释|\\b(poem|story|essay|joke|translate|explain|code|sentence|hello)\\b)")
@@ -642,8 +651,12 @@ class GoalVerifier(
         }
 
         // 5. Anti-hallucination & tool/side-effect match on every tool-requiring step
+        val hasVerifiedReadEvidence = verifiedToolEvidence.any { it.sideEffect == SideEffect.READ_ONLY }
         for (st in plan.steps) {
             if (st.suggestedTools.isEmpty()) continue
+            if (st.status == PlanStepStatus.SKIPPED && hasVerifiedReadEvidence &&
+                (st.errorCode == "CONDITION_NOT_MET" || st.errorCode == "NO_MATCHING_EVENTS")
+            ) continue
             val stepSuccesses = byStep[st.stepId].orEmpty().filter { isVerifiedSuccess(it) }
             if (stepSuccesses.isEmpty()) {
                 return GoalVerificationReport(
@@ -684,7 +697,10 @@ class GoalVerifier(
         val effectiveReqs = originalRequirements.ifEmpty {
             GoalRequirementExtractor.extract(userGoal, initialPlan = plan, catalog = catalog)
         }
-        val reqViolation = evaluateRequirements(effectiveReqs, canonicalAll, verifiedToolEvidence.size)
+        val hasConditionalSkip = plan.steps.any {
+            it.status == PlanStepStatus.SKIPPED && (it.errorCode == "CONDITION_NOT_MET" || it.errorCode == "NO_MATCHING_EVENTS")
+        }
+        val reqViolation = evaluateRequirements(effectiveReqs, canonicalAll, verifiedToolEvidence.size, allowConditionalReadSkip = hasConditionalSkip)
         if (reqViolation != null) {
             return reqViolation
         }
@@ -998,9 +1014,11 @@ class GoalVerifier(
     private fun evaluateRequirements(
         requirements: List<GoalRequirement>,
         canonicalPool: List<CanonicalOpEvidence>,
-        verifiedEvidenceCount: Int
+        verifiedEvidenceCount: Int,
+        allowConditionalReadSkip: Boolean = false
     ): GoalVerificationReport? {
         val committedWrites = canonicalPool.filter { it.writeCommitted }
+        val hasVerifiedRead = canonicalPool.any { it.sideEffect == SideEffect.READ_ONLY }
         val userReqs = requirements.filter { it.immutableFromUserGoal }
         val planReqs = requirements.filter { !it.immutableFromUserGoal }
 
@@ -1027,6 +1045,12 @@ class GoalVerifier(
                         ev.dedupKey !in consumedKeys && matchesRequirement(req, ev)
                     }
                     if (structurallyMatching.isEmpty()) {
+                        // A conditional branch ("if ... then ... / otherwise ...") may legitimately omit
+                        // its write ONLY when verified read evidence evaluated the condition (or an explicit
+                        // condition-not-met step skip or alternative branch write occurred).
+                        if (req.isConditional && hasVerifiedRead && (allowConditionalReadSkip || committedWrites.isNotEmpty() || group.all { it.isConditional })) {
+                            continue
+                        }
                         val anyWrongActionOrApp = committedWrites.any { it.dedupKey !in consumedKeys }
                         val reason = when {
                             req.expectedActionKind == BusinessActionKind.DELETE || req.expectedSideEffect == SideEffect.DESTRUCTIVE ->

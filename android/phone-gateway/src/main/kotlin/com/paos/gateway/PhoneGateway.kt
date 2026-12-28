@@ -405,7 +405,7 @@ class PhoneGateway(
             }
         }
 
-        // A delayed read from a retired or post-revocation route cannot become evidence for a task.
+        // A delayed read from a retired, dead, drifted, or post-revocation route cannot become task evidence.
         // A matching validated write receipt, by contrast, still records a committed operation.
         if (envelope.isSuccess && knownTool.sideEffect == SideEffect.READ_ONLY) {
             if (!catalog.isCurrent(route)) {
@@ -416,14 +416,24 @@ class PhoneGateway(
                 )
                 rawResponse = AapCodec.encodeResponse(envelope)
             } else {
-                val postReadAuth = authorizeAtDispatch(caller)
-                if (postReadAuth is DispatchAuthorizationResult.Denied) {
-                    envelope = AapResponseEnvelope.error(
-                        id = envelope.id, errorType = AapErrorType.PERMISSION_DENIED,
-                        message = postReadAuth.message,
-                        details = buildJsonObject { put("dispatched", true); put("outcomeUnknown", false) }
-                    )
-                    rawResponse = AapCodec.encodeResponse(envelope)
+                when (val postReadAuth = authorizeAtDispatch(caller)) {
+                    is DispatchAuthorizationResult.Allowed -> Unit
+                    is DispatchAuthorizationResult.Denied -> {
+                        envelope = AapResponseEnvelope.error(
+                            id = envelope.id, errorType = AapErrorType.PERMISSION_DENIED,
+                            message = postReadAuth.message,
+                            details = buildJsonObject { put("dispatched", true); put("outcomeUnknown", false) }
+                        )
+                        rawResponse = AapCodec.encodeResponse(envelope)
+                    }
+                    is DispatchAuthorizationResult.Unavailable -> {
+                        envelope = AapResponseEnvelope.error(
+                            id = envelope.id, errorType = AapErrorType.APP_UNAVAILABLE,
+                            message = postReadAuth.message,
+                            details = buildJsonObject { put("dispatched", true); put("outcomeUnknown", false) }
+                        )
+                        rawResponse = AapCodec.encodeResponse(envelope)
+                    }
                 }
             }
         }

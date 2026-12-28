@@ -86,13 +86,18 @@ object PlanValidator {
         }
         val parsedIntent = intentObj?.let { parseIntentSummary(it) }
 
+        val requestedDiscoveryAppIds = (root.references("requestedDiscoveryAppIds")
+            ?: return PlanValidationResult.Invalid("PLAN_INVALID_DISCOVERY_REQUEST", "'requestedDiscoveryAppIds' must be an array of non-blank appIds."))
+            .distinct().take(4)
+
         val stepsElement = root["steps"] as? JsonArray
             ?: return PlanValidationResult.Invalid("PLAN_MISSING_STEPS", "Plan must include a 'steps' JSON array.")
         val isClarificationOnly = parsedIntent?.needsClarification == true &&
             !parsedIntent.clarificationQuestion.isNullOrBlank() &&
             stepsElement.isEmpty() &&
             preservedCompletedSteps.isEmpty()
-        if (stepsElement.isEmpty() && preservedCompletedSteps.isEmpty() && !isClarificationOnly) {
+        val isDiscoveryOnly = requestedDiscoveryAppIds.isNotEmpty() && stepsElement.isEmpty()
+        if (stepsElement.isEmpty() && preservedCompletedSteps.isEmpty() && !isClarificationOnly && !isDiscoveryOnly) {
             return PlanValidationResult.Invalid("PLAN_EMPTY_STEPS", "Plan must contain at least one step.")
         }
 
@@ -146,6 +151,7 @@ object PlanValidator {
                     expectedOutcome = obj.text("expectedOutcome").orEmpty().take(300),
                     successCriteria = obj.text("successCriteria").orEmpty().take(300),
                     suggestedTools = resolvedAliases.distinct(),
+                    condition = obj.text("condition")?.take(200),
                     status = PlanStepStatus.PENDING
                 )
             )
@@ -164,9 +170,10 @@ object PlanValidator {
             steps = finalSteps,
             successCriteria = successCriteria.take(10),
             replanReason = replanReason,
-            intent = parsedIntent
+            intent = parsedIntent,
+            requestedDiscoveryAppIds = requestedDiscoveryAppIds
         )
-        if (isClarificationOnly) {
+        if (isClarificationOnly || (isDiscoveryOnly && finalSteps.isEmpty())) {
             return PlanValidationResult.Valid(candidatePlan, emptyList())
         }
         val structural = validatePlan(candidatePlan, catalog, budgetConfig)
@@ -175,7 +182,7 @@ object PlanValidator {
         // Phase 3.10 Section 5: If planner itself identified adviceOnly=true and user goal had NO write requirements,
         // reject unsolicited mutating tools in the plan!
         val requiresWrite = originalRequirements.any {
-            it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE
+            !it.isConditional && (it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE)
         }
         if (parsedIntent?.adviceOnly == true && !requiresWrite) {
             val unsolicitedWrite = candidatePlan.steps.any { st ->
@@ -206,7 +213,10 @@ object PlanValidator {
                 .filter { it.status == PlanStepStatus.PENDING }
                 .flatMap { it.suggestedTools }
                 .mapNotNull { catalog.resolveToolIdentifier(it)?.tool }
-            for (req in originalRequirements.filter { it.immutableFromUserGoal && (it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE) }) {
+            for (req in originalRequirements.filter {
+                it.immutableFromUserGoal && !it.isConditional &&
+                    (it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE)
+            }) {
                 val alreadySatisfied = preservedCommittedTools.any { ev ->
                     (req.expectedSideEffect == null || ev.sideEffect == req.expectedSideEffect) &&
                         (req.expectedAppIdHint.isNullOrBlank() || ev.appId == req.expectedAppIdHint)

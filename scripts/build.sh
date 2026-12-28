@@ -12,7 +12,11 @@ cd "$PAOS_PROJECT_ROOT"
 [ -x "./gradlew" ] || { echo "ERROR: ./gradlew not found." >&2; exit 1; }
 [ -f "$PAOS_SIGNING_PROPS" ] || { echo "ERROR: Signing config missing at $PAOS_SIGNING_PROPS. Run ./scripts/bootstrap.sh first." >&2; exit 1; }
 
-echo "=== Building PAOS Official APKs (Phone Agent v0.6.2, Notes v0.1.4, Todo v0.1.3, Calendar v0.1.4, AI Camera v0.8.1, AI Gallery v0.5.1, Alarm v0.1.2), Desktop CLI & Security Test APK ==="
+# Pre-build signing verification: fail-closed if keystore cert != signing.properties,
+# and fail with exit 2 when PAOS_EXPECTED_CERT_SHA256 is set and mismatches (cross-signed).
+python3 -B "$SCRIPT_DIR/verify_signing.py" --signing-props "$PAOS_SIGNING_PROPS" ${PAOS_EXPECTED_CERT_SHA256:+--expected-cert "$PAOS_EXPECTED_CERT_SHA256" --strict-upgrade}
+
+echo "=== Building PAOS Official APKs (Phone Agent v0.7.0, Notes v0.1.4, Todo v0.1.3, Calendar v0.1.4, AI Camera v0.8.1, AI Gallery v0.5.1, Alarm v0.1.2), Desktop CLI & Security Test APK ==="
 echo "JAVA_HOME        : $JAVA_HOME"
 echo "ANDROID_HOME     : $ANDROID_HOME"
 echo "GRADLE_USER_HOME : $GRADLE_USER_HOME"
