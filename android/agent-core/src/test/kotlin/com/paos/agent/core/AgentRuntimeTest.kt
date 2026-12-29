@@ -378,6 +378,16 @@ class AgentRuntimeTest {
         assertEquals(GoalVerificationStatus.COMPLETED, result.verification.status)
         assertEquals("明天没有日程，未创建闹钟。", result.runResult.assistantMessage)
         assertFalse(result.runResult.hadSideEffects)
+
+        val direct = runtime.executeRun("如果明天有会议，就设置一个早上七点的闹钟", emptyList(),
+            ScriptedModelProvider(listOf(
+                { ModelResult.Success(null, listOf(ToolCallSpec("read", "calendar__list", calendarArgs))) },
+                { ModelResult.Success("Alarm set", emptyList()) }
+            )))
+        assertEquals(4, reads)
+        assertFalse(direct.hadSideEffects)
+        assertEquals(RunState.COMPLETED, direct.finalState)
+        assertEquals("明天没有日程，未创建闹钟。", direct.assistantMessage)
     }
 
     @Test

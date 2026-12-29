@@ -172,7 +172,7 @@ internal class ConditionEvidence private constructor(
 
     suspend fun validated(
         userGoal: String, evidence: List<TaskEvidenceRef>, count: Int, secure: SecureToolExecutor,
-        runId: String, timeout: Long, recheck: () -> String?
+        runId: String, timeout: Long, recheck: () -> String?, direct: Boolean = false
     ): Boolean {
         if (userGoal != goal || truth == Truth.UNKNOWN || recheck() != null ||
             evidence.none { it.aapToolName == sourceTool && it.appId == "paos." + sourceTool.substringBefore('.') &&
@@ -180,7 +180,7 @@ internal class ConditionEvidence private constructor(
         val target = selected()
         if (target == null) {
             val keys = reads()
-            return inactive.isNotEmpty() && keys.isNotEmpty() && count == 0 && committedStep == null &&
+            return (direct || inactive.isNotEmpty()) && keys.isNotEmpty() && count == 0 && committedStep == null &&
                 source.sourceChecks.pin(keys, secure, runId, timeout, recheck)?.invoke() == true
         }
         return count == 1 && target == committedTarget && evidence.any {

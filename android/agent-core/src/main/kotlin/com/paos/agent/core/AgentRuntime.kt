@@ -1272,17 +1272,29 @@ class AgentRuntime(
 
                             // The orchestration layer accounts for all steps. A directly invoked
                             // runtime must also never publish a failed registration as success.
-                            val noAction = if (emitOuterEvents && BusinessOutcomes.conditionalAlarm(verificationGoal)) {
-                                BusinessOutcomes.emptyCalendar(verificationGoal, toolRecords.map {
+                            // Direct runs have no plan step to mark skipped. Certify only an
+                            // explicit no-op from a fresh negative calendar proof.
+                            val noAction = if (emitOuterEvents && !hadSideEffects && !hasUncertainWrite &&
+                                condition?.truth == ConditionEvidence.Truth.FALSE && BusinessOutcomes.conditionalAlarm(verificationGoal)) {
+                                val evidence = toolRecords.map {
                                     com.paos.agent.core.autonomous.TaskEvidenceRef.fromToolRecord("direct", it)
-                                })
+                                }
+                                BusinessOutcomes.emptyCalendar(verificationGoal, evidence)?.takeIf {
+                                    withContext(deadline) {
+                                        condition.validated(verificationGoal, evidence, 0, secureExecutor, runId,
+                                            minOf(limits.toolTimeoutMs, deadline.remainingMs()), ::liveDenial, direct = true)
+                                    }
+                                }
                             } else null
                             val receiptAnswer = noAction?.summary ?: BusinessOutcomes.runtimeSummary(verificationGoal, toolRecords)
                             val missing = emitOuterEvents && verifyBeforeDisplay && receiptAnswer == null &&
                                 GoalRequirementExtractor.extract(verificationGoal).any { it.expectedAppIdHint == "paos.alarm" }
                             val incomplete = if (emitOuterEvents) BusinessOutcomes.missingAssociations(verificationGoal, alarmEvidence) else null
-                            val conditionUnverified = emitOuterEvents && condition != null && !hadSideEffects
-                            val localAnswer = if (conditionUnverified) "Condition or action not verified. Please confirm." else if (missing) BusinessOutcomes.missing(verificationGoal,
+                            val conditionUnverified = emitOuterEvents && condition != null && !hadSideEffects && noAction == null
+                            val localAnswer = if (conditionUnverified) {
+                                if (verificationGoal.any { it in '一'..'龥' }) "条件或操作尚未核实，请确认。"
+                                else "Condition or action not verified. Please confirm."
+                            } else if (missing) BusinessOutcomes.missing(verificationGoal,
                                 authorizedTools.none { BusinessOutcomes.required(it.trustRef.appId, it.aapToolName) } ||
                                     toolRecords.any { it.status == "USER_REJECTED" || it.status == "DENIED_PERMISSION" }
                             ) else listOfNotNull(receiptAnswer, incomplete).takeIf { it.isNotEmpty() }?.joinToString(" ")
