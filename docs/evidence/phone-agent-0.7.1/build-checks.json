@@ -1,0 +1,88 @@
+{
+  "source": "aeb65d03e6aea389ed00b470ddb275f13efe6740",
+  "gradleVersion": "8.9",
+  "jdk": "17.0.21",
+  "flags": "--offline --max-workers=2 --console=plain --build-cache --continue",
+  "runs": {
+    "verified": {
+      "tasks": ":android:protocol-core:test --rerun :android:memory-core:test --rerun :android:agent-core:test --rerun :android:model-openai-compatible:test --rerun :network-core:test --rerun :desktop-cli:test --rerun :desktop-gateway:test --rerun :transport-https:test --rerun :android:agent-sdk:testDebugUnitTest --rerun :android:app-locale:testDebugUnitTest --rerun :android:transport-binder:testDebugUnitTest --rerun :android:phone-gateway:testDebugUnitTest --rerun :android:phone-agent:testDebugUnitTest --rerun :android:apps:alarm:testDebugUnitTest --rerun :android:apps:calendar:testDebugUnitTest --rerun :android:apps:camera:testDebugUnitTest --rerun :android:apps:gallery:testDebugUnitTest --rerun :android:apps:notes:testDebugUnitTest --rerun :android:apps:todo:testDebugUnitTest --rerun assembleDebug assembleDebugAndroidTest :android:phone-agent:lintDebug :android:phone-gateway:lintDebug :android:transport-binder:lintDebug",
+      "results": [
+        "Phase070IntelligenceEvaluationTest > engineeringHarness86TaskIntelligenceEvaluation FAILED",
+        "> Task :android:model-openai-compatible:test FAILED",
+        "50 tests completed, 1 failed, 21 skipped",
+        "955 actionable tasks: 59 executed, 2 from cache, 894 up-to-date",
+        "BUILD FAILED in 2m 4s"
+      ]
+    },
+    "mobverified": {
+      "tasks": "-I android/transport-binder/ipc-host.gradle -I scripts/motion-host.gradle -I scripts/alarm-host.gradle :android:transport-binder:testDebugUnitTest --rerun :android:phone-gateway:testDebugUnitTest --rerun :android:phone-agent:testDebugUnitTest --rerun :android:apps:alarm:testDebugUnitTest --rerun :android:apps:calendar:testDebugUnitTest --rerun",
+      "results": [
+        "BUILD SUCCESSFUL in 1m 57s",
+        "178 actionable tasks: 73 executed, 105 from cache"
+      ]
+    },
+    "buildonly": {
+      "tasks": "assembleDebug assembleDebugAndroidTest :android:phone-agent:lintDebug :android:phone-gateway:lintDebug :android:transport-binder:lintDebug",
+      "results": [
+        "BUILD SUCCESSFUL in 6s",
+        "873 actionable tasks: 3 executed, 870 up-to-date"
+      ]
+    }
+  },
+  "lint": {
+    "android/transport-binder": {
+      "severity": {},
+      "issues": {}
+    },
+    "android/phone-gateway": {
+      "severity": {
+        "Warning": 3
+      },
+      "issues": {
+        "ApplySharedPref": 3
+      }
+    },
+    "android/phone-agent": {
+      "severity": {
+        "Warning": 84
+      },
+      "issues": {
+        "ApplySharedPref": 7,
+        "UnusedAttribute": 1,
+        "AppBundleLocaleChanges": 1,
+        "ModifierParameter": 3,
+        "PrivateResource": 4,
+        "PluralsCandidate": 21,
+        "StringFormatCount": 1,
+        "ExportedContentProvider": 1,
+        "DataExtractionRules": 1,
+        "ObsoleteSdkInt": 4,
+        "UnusedResources": 38,
+        "TypographyEllipsis": 1,
+        "MonochromeLauncherIcon": 1
+      }
+    }
+  },
+  "androidTestPackages": [
+    "android/transport-binder",
+    "android/agent-sdk",
+    "android/app-locale",
+    "android/phone-gateway",
+    "android/phone-agent",
+    "android/apps/notes",
+    "android/apps/todo",
+    "android/apps/calendar",
+    "android/apps/camera",
+    "android/apps/gallery",
+    "android/apps/alarm",
+    "android/apps/untrusted-caller",
+    "android/apps/test-fixtures"
+  ],
+  "ipc": [
+    "PAOS_HOST IPC_QUEUE us n=40 p50=28 p95=102 max=161 request=0 response=0",
+    "PAOS_HOST PACKAGE_VERIFY us n=40 p50=55 p95=94 max=115 request=0 response=0",
+    "PAOS_HOST IPC us n=40 p50=123 p95=284 max=385 request=6360 response=10080"
+  ],
+  "unitPython": "26 passed",
+  "emulatorAcceleration": "6 - Android Emulator hypervisor driver is not installed on this machine"
+}

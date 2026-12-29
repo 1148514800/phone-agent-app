@@ -1,0 +1,28 @@
+BRANCH present=true attempt=false calls=[calendar.list] rows=0 status=UNVERIFIED reason=CONDITION_UNVERIFIED
+BRANCH present=true attempt=true calls=[calendar.list] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=false attempt=false calls=[calendar.list] rows=0 status=UNVERIFIED reason=MISSING_TOOL_EVIDENCE
+BRANCH present=true attempt=true calls=[todo.list] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=true attempt=false calls=[todo.list] rows=0 status=UNVERIFIED reason=CONDITION_UNVERIFIED
+BRANCH present=true attempt=true calls=[calendar.list, calendar.list, todo.create] rows=1 status=COMPLETED reason=null
+BRANCH present=false attempt=true calls=[calendar.list] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=false attempt=true calls=[calendar.list, calendar.list, todo.create] rows=1 status=COMPLETED reason=null
+BRANCH present=true attempt=true calls=[calendar.list, calendar.list, todo.create] rows=1 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=false attempt=true calls=[calendar.list, calendar.list] rows=0 status=COMPLETED reason=null
+BRANCH present=false attempt=false calls=[calendar.list, calendar.list] rows=0 status=COMPLETED reason=null
+BRANCH present=true attempt=true calls=[calendar.list, calendar.list, todo.create] rows=1 status=COMPLETED reason=null
+BRANCH present=true attempt=true calls=[calendar.list] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=false attempt=false calls=[calendar.list] rows=0 status=UNVERIFIED reason=CONDITION_UNVERIFIED
+BRANCH present=true attempt=false calls=[calendar.list] rows=0 status=UNVERIFIED reason=CONDITION_UNVERIFIED
+BRANCH present=true attempt=true calls=[] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=true attempt=false calls=[] rows=0 status=UNVERIFIED reason=CONDITION_UNVERIFIED
+BRANCH present=true attempt=false calls=[calendar.list] rows=0 status=UNVERIFIED reason=CONDITION_UNVERIFIED
+BRANCH present=true attempt=true calls=[calendar.list] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=true attempt=false calls=[calendar.list] rows=0 status=UNVERIFIED reason=CONDITION_UNVERIFIED
+BRANCH present=true attempt=true calls=[calendar.list] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=true attempt=true calls=[calendar.list, calendar.list] rows=0 status=COMPLETED reason=null
+BRANCH present=true attempt=true calls=[calendar.list] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=true attempt=true calls=[calendar.list, calendar.list, todo.create] rows=1 status=COMPLETED reason=null
+BRANCH present=true attempt=true calls=[calendar.list, calendar.list] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=true attempt=true calls=[calendar.list] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=true attempt=true calls=[calendar.list] rows=0 status=PARTIALLY_COMPLETED reason=PARTIAL_STEP_TOOL_FAILURE
+BRANCH present=true attempt=false calls=[calendar.list] rows=0 status=UNVERIFIED reason=CONDITION_UNVERIFIED

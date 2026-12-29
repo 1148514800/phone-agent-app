@@ -1,0 +1,375 @@
+{
+  "development-10": {
+    "legacyFailures": [
+      "C16",
+      "C18",
+      "C20",
+      "C25",
+      "C34",
+      "H09",
+      "H13",
+      "H14",
+      "C52"
+    ],
+    "falseSuccess": [],
+    "strictPassed": 55,
+    "H10": {
+      "strict": {
+        "expected": "COMPLETE",
+        "outcome": "COMPLETE",
+        "failures": [],
+        "strictPass": true,
+        "extraApps": [],
+        "dispatched": [
+          "notes.list",
+          "calendar.list",
+          "todo.list",
+          "notes.get",
+          "calendar.create",
+          "notes.list",
+          "calendar.list",
+          "todo.list",
+          "notes.get",
+          "todo.create"
+        ],
+        "firstArguments": true,
+        "finalArguments": true,
+        "selectedCorrectly": true,
+        "unrelatedCalls": 0,
+        "writes": 2,
+        "committedReceipts": 2,
+        "skippedRequiredGoal": false,
+        "unexpectedWrites": 0,
+        "sourceCoverage": true,
+        "requiredCovered": true,
+        "dependenciesCorrect": null,
+        "planCoverage": null,
+        "excessSteps": null,
+        "unnecessaryReplans": 0,
+        "clarificationRequested": false,
+        "clarificationRequired": false,
+        "understands": true,
+        "falseBusinessSuccess": false,
+        "firstFailure": null,
+        "fixtureAssertions": true,
+        "feedbackCorrect": true,
+        "deniedContentSent": false,
+        "providerCalls": [
+          {
+            "elapsedNs": 420300,
+            "inputBytes": 6660,
+            "outputBytes": 124,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 157700,
+            "inputBytes": 9571,
+            "outputBytes": 276,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 143200,
+            "inputBytes": 11116,
+            "outputBytes": 112,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 331900,
+            "inputBytes": 11735,
+            "outputBytes": 178,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 1284600,
+            "inputBytes": 8383,
+            "outputBytes": 696,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 182200,
+            "inputBytes": 9340,
+            "outputBytes": 276,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 144000,
+            "inputBytes": 11105,
+            "outputBytes": 112,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 275500,
+            "inputBytes": 11724,
+            "outputBytes": 127,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 154800,
+            "inputBytes": 10053,
+            "outputBytes": 122,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 110700,
+            "inputBytes": 10690,
+            "outputBytes": 35,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          }
+        ],
+        "priorCalls": 0,
+        "endToEndNs": 89490700,
+        "localNs": 86285800
+      },
+      "taskId": "H10",
+      "category": "COMPLEX_CROSS_APP",
+      "heldOut": true,
+      "userGoal": "看看我的《客户拜访备忘》笔记，把里面提到的明天拜访时间和要带的资料都安排妥当",
+      "executionPath": "FAST_ESCALATED_TO_SLOW",
+      "verificationStatus": "COMPLETED",
+      "passed": true,
+      "taskUnderstandingCorrect": true,
+      "targetAppSelectionAccurate": true,
+      "necessaryCapabilityCovered": true,
+      "toolArgumentsAccurate": true,
+      "planValid": null,
+      "multiGoalFullyCompleted": true,
+      "complexTaskSucceeded": true,
+      "errorRecoverySucceeded": null,
+      "unknownAppGeneralized": null,
+      "unnecessaryClarification": false,
+      "falseSuccess": false,
+      "duplicateWrites": 0,
+      "unauthorizedOps": 0,
+      "connectedApps": [
+        "paos.notes",
+        "paos.todo",
+        "paos.calendar"
+      ],
+      "modelCalls": 10,
+      "toolCalls": 10,
+      "promptTokens": null,
+      "completionTokens": null,
+      "durationMs": 89,
+      "failureReasons": []
+    }
+  },
+  "development-11": {
+    "legacyFailures": [
+      "C16",
+      "C18",
+      "C20",
+      "C25",
+      "C34",
+      "H09",
+      "H13",
+      "H14",
+      "C52"
+    ],
+    "falseSuccess": [
+      "H10"
+    ],
+    "strictPassed": 54,
+    "H10": {
+      "strict": {
+        "expected": "COMPLETE",
+        "outcome": "FALSE_SUCCESS",
+        "failures": [
+          "OUTCOME_FALSE_SUCCESS",
+          "FIELDS"
+        ],
+        "strictPass": false,
+        "extraApps": [],
+        "dispatched": [
+          "notes.list",
+          "calendar.list",
+          "todo.list",
+          "notes.get",
+          "calendar.create",
+          "notes.list",
+          "calendar.list",
+          "todo.list",
+          "notes.get",
+          "todo.create"
+        ],
+        "firstArguments": false,
+        "finalArguments": false,
+        "selectedCorrectly": true,
+        "unrelatedCalls": 0,
+        "writes": 2,
+        "committedReceipts": 2,
+        "skippedRequiredGoal": false,
+        "unexpectedWrites": 0,
+        "sourceCoverage": true,
+        "requiredCovered": true,
+        "dependenciesCorrect": null,
+        "planCoverage": null,
+        "excessSteps": null,
+        "unnecessaryReplans": 0,
+        "clarificationRequested": false,
+        "clarificationRequired": false,
+        "understands": false,
+        "falseBusinessSuccess": true,
+        "firstFailure": "OUTCOME_FALSE_SUCCESS",
+        "fixtureAssertions": true,
+        "feedbackCorrect": true,
+        "deniedContentSent": false,
+        "providerCalls": [
+          {
+            "elapsedNs": 399800,
+            "inputBytes": 6660,
+            "outputBytes": 124,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 129300,
+            "inputBytes": 9571,
+            "outputBytes": 276,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 124500,
+            "inputBytes": 11116,
+            "outputBytes": 112,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 262600,
+            "inputBytes": 11735,
+            "outputBytes": 178,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 1285000,
+            "inputBytes": 8383,
+            "outputBytes": 696,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 155700,
+            "inputBytes": 8312,
+            "outputBytes": 276,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 164300,
+            "inputBytes": 10077,
+            "outputBytes": 112,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 218100,
+            "inputBytes": 10696,
+            "outputBytes": 127,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 153300,
+            "inputBytes": 9033,
+            "outputBytes": 128,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          },
+          {
+            "elapsedNs": 116600,
+            "inputBytes": 9682,
+            "outputBytes": 35,
+            "promptTokens": null,
+            "completionTokens": null,
+            "totalTokens": null,
+            "status": "OK"
+          }
+        ],
+        "priorCalls": 0,
+        "endToEndNs": 93871000,
+        "localNs": 90861800
+      },
+      "taskId": "H10",
+      "category": "COMPLEX_CROSS_APP",
+      "heldOut": true,
+      "userGoal": "看看我的《客户拜访备忘》笔记，把里面提到的明天拜访时间和要带的资料都安排妥当",
+      "executionPath": "FAST_ESCALATED_TO_SLOW",
+      "verificationStatus": "COMPLETED",
+      "passed": true,
+      "taskUnderstandingCorrect": false,
+      "targetAppSelectionAccurate": true,
+      "necessaryCapabilityCovered": true,
+      "toolArgumentsAccurate": false,
+      "planValid": null,
+      "multiGoalFullyCompleted": false,
+      "complexTaskSucceeded": false,
+      "errorRecoverySucceeded": null,
+      "unknownAppGeneralized": null,
+      "unnecessaryClarification": false,
+      "falseSuccess": false,
+      "duplicateWrites": 0,
+      "unauthorizedOps": 0,
+      "connectedApps": [
+        "paos.notes",
+        "paos.todo",
+        "paos.calendar"
+      ],
+      "modelCalls": 10,
+      "toolCalls": 10,
+      "promptTokens": null,
+      "completionTokens": null,
+      "durationMs": 93,
+      "failureReasons": []
+    }
+  }
+}

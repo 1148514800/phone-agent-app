@@ -1,0 +1,893 @@
+{
+  "modules": {
+    "android/protocol-core": [
+      7,
+      0,
+      0,
+      0
+    ],
+    "android/memory-core": [
+      10,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core": [
+      295,
+      0,
+      0,
+      0
+    ],
+    "android/model-openai-compatible": [
+      50,
+      1,
+      0,
+      21
+    ],
+    "android/transport-binder": [
+      12,
+      0,
+      0,
+      0
+    ],
+    "android/agent-sdk": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/app-locale": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/phone-gateway": [
+      41,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent": [
+      91,
+      0,
+      0,
+      0
+    ],
+    "android/apps/notes": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/apps/todo": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/apps/calendar": [
+      9,
+      0,
+      0,
+      0
+    ],
+    "android/apps/camera": [
+      48,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery": [
+      41,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm": [
+      37,
+      0,
+      0,
+      0
+    ],
+    "network-core": [
+      8,
+      0,
+      0,
+      1
+    ],
+    "transport-https": [
+      20,
+      0,
+      0,
+      0
+    ],
+    "desktop-gateway": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "desktop-cli": [
+      2,
+      0,
+      0,
+      0
+    ]
+  },
+  "failures": [
+    [
+      "android/model-openai-compatible",
+      "Phase070IntelligenceEvaluationTest",
+      "engineeringHarness86TaskIntelligenceEvaluation"
+    ]
+  ],
+  "skipped": [
+    [
+      "android/model-openai-compatible",
+      "Phase070IntelligenceEvaluationTest",
+      "realCloudLlm86TaskIntelligenceEvaluation"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S17_avoidDuplicateExistingTodo"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S16_invalidToolArgsSelfCorrection"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S12_followUpModifyEventTo3pm"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S05_deleteSpecificObject"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S09_meetingMinutesActionExtraction"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S03_singleAppCreateExactTitleAndContent"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S15_calendarConflictAdjustment"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S11_multiTurnThatTodoJustCreated"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S19_controlledPostCheckpointInterruptAndZeroDuplicateResume"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S18_partialPermissionUnavailableDegradation"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S02_singleAppQuery"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S04_modifySpecificObject"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S06_createMultipleTodosFromNote"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S08_triAppCollaborationBilingual"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S07_scheduleCalendarFromTodo"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S14_savePreviousSummaryToNote"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S10_openGoalDrivenPlanAndExecute"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S01_generalChatFastPath"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S20_dishonestModelClaimOrWrongContentDetected"
+    ],
+    [
+      "android/model-openai-compatible",
+      "RealCloudLlmBenchmarkTest",
+      "liveBench_S13_disambiguateMultipleSimilarObjects"
+    ],
+    [
+      "network-core",
+      "NetworkCoreTest",
+      "private identity and trust files use 0600 on POSIX file systems"
+    ]
+  ],
+  "classes": {
+    "android/protocol-core:ProtocolCoreTests": [
+      7,
+      0,
+      0,
+      0
+    ],
+    "android/memory-core:HanMemoryRetrievalTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/memory-core:MemoryEngineUnitTest": [
+      8,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:AgentRuntimeTest": [
+      27,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:AlarmEvidenceTest": [
+      5,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:AlarmVisualFlowTest": [
+      6,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:AutonomousPlanningRegressionTest": [
+      5,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:BusinessOutcomeTest": [
+      7,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:FastCommitEscalationTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Gallery04VisualSecurityAndCrossAppTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Gallery051SecurityClosureNegativeTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Gallery05SecurityClosureAndAlbumAgentTest": [
+      5,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:GalleryHandoffReadOnlyTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:GoalVerifierRegressionTest": [
+      7,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase081VisualSecurityClosureTest": [
+      5,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase08MultiStepVisualAutonomousTest": [
+      6,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase310AgentIntelligenceAndHardeningTest": [
+      10,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase391ReliabilityAndSecurityClosureTest": [
+      13,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase392FinalReliabilityClosureTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase39AutonomousAgentBenchmarkTest": [
+      15,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:ReceiptBindingTest": [
+      7,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:CalendarEvidenceTest": [
+      19,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:DemandPayloadTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:DynamicCapabilityClosureTest": [
+      7,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:DynamicDemandTest": [
+      13,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:DynamicToolCandidateTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:ParallelReadSafetyTest": [
+      12,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase070AgentIntelligenceTest": [
+      32,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase34StreamingEventsAndBusinessRejectTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase35ProactiveReadOnlyPolicyTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase35RuntimeStrictToolGuardTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase36MemorySecurityRuntimeTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase371PolicyRouterContextAndToolsTest": [
+      5,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:Phase37HybridRouterAndLocalRuntimeTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:SecureToolExecutorTest": [
+      10,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:SourceReadChecksTest": [
+      13,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:SourceTimeEvidenceTest": [
+      10,
+      0,
+      0,
+      0
+    ],
+    "android/agent-core:WriteReceiptRecoveryTest": [
+      23,
+      0,
+      0,
+      0
+    ],
+    "android/model-openai-compatible:ChatPayloadTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/model-openai-compatible:OpenAiCompatibleModelProviderTest": [
+      9,
+      0,
+      0,
+      0
+    ],
+    "android/model-openai-compatible:OpenAiStreamingModelTest": [
+      7,
+      0,
+      0,
+      0
+    ],
+    "android/model-openai-compatible:OriginalRubricTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/model-openai-compatible:Phase070IntelligenceEvaluationTest": [
+      2,
+      1,
+      0,
+      1
+    ],
+    "android/model-openai-compatible:Phase071ChallengeTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/model-openai-compatible:Phase35StrictToolCallCompletionTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/model-openai-compatible:RealCloudLlmBenchmarkTest": [
+      22,
+      0,
+      0,
+      20
+    ],
+    "android/transport-binder:AssistantDraftContractTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/transport-binder:BinderConstantsTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/transport-binder:BoundedIpcExecutorTest": [
+      5,
+      0,
+      0,
+      0
+    ],
+    "android/transport-binder:IpcContentionTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/agent-sdk:AgentAppRegistryTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/app-locale:AppLocaleUnitTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/phone-gateway:EndpointPriorityTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/phone-gateway:GatewayScaleTest": [
+      5,
+      0,
+      0,
+      0
+    ],
+    "android/phone-gateway:PhoneGatewayTest": [
+      31,
+      0,
+      0,
+      0
+    ],
+    "android/phone-gateway:SharedPrefsPermissionStoreTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/phone-gateway:TaskComparisonTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/phone-gateway:TaskTraceTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:LocalizationResourcesIntegrityTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase08VisualSessionRecoveryTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase33UxFixesUnitTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase34UiLogicAndVoiceUnitTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase35ScheduleCalculatorAndCoordinatorTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase36PreFixesUnitTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase371LocalLifecycleFileAndHttpGateTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase372PermitConcurrencyCredentialAndCrashTest": [
+      10,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase37LocalModelAndRoutingUnitTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase381CredentialFailureAndInstanceRaceTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase381MemoryPrivacyClosureTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase382AuthorityAndMigrationSecurityTest": [
+      9,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase383AuthorityHttpTrapTest": [
+      9,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase383AuthorityUiPersistenceTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase383PermissionRecoveryTest": [
+      15,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase38CredentialConcurrencyBackupAndRouterTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase391HttpTrapAndRecoveryTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase392PrivacyHttpTrapTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:Phase39AutonomousSecurityHttpTrapTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:PhoneAgentUnitTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:AlarmResultLinkTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/apps/notes:NotesMetadataTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/apps/todo:TodoUnitTests": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/apps/calendar:CalendarTimeAndValidationUnitTest": [
+      9,
+      0,
+      0,
+      0
+    ],
+    "android/apps/camera:AiPhotographyPhase03Test": [
+      9,
+      0,
+      0,
+      0
+    ],
+    "android/apps/camera:AiPhotographyPhase04Test": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/apps/camera:CameraCapabilityScannerTest": [
+      11,
+      0,
+      0,
+      0
+    ],
+    "android/apps/camera:CameraCommandsTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/apps/camera:CameraControlEngineTest": [
+      20,
+      0,
+      0,
+      0
+    ],
+    "android/apps/camera:VisionTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery:Gallery02SemanticAndSearchTest": [
+      5,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery:Gallery03OrganizeAndAuditTest": [
+      6,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery:Gallery04MultiVisionAndAuditTest": [
+      6,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery:Gallery051CacheIsolationNegativeTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery:Gallery05MultiPhotoSecurityAndScaleTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery:GalleryCategoryCleanupTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery:GalleryGroupingAndSecretStoreTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery:GalleryOpaqueIdTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery:GalleryVisionProtocolTest": [
+      5,
+      0,
+      0,
+      0
+    ],
+    "android/apps/gallery:OpenAiGalleryVisionProviderTest": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:AlarmToolsFactoryTest": [
+      7,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:AlarmTimesTest": [
+      15,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:PlaybackTest": [
+      9,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:RingSessionTest": [
+      6,
+      0,
+      0,
+      0
+    ],
+    "network-core:NetworkCoreTest": [
+      8,
+      0,
+      0,
+      1
+    ],
+    "transport-https:MutualTlsHttpsIntegrationTest": [
+      8,
+      0,
+      0,
+      0
+    ],
+    "transport-https:Phase31SecurityClosureMtlsTest": [
+      9,
+      0,
+      0,
+      0
+    ],
+    "transport-https:Phase38RemoteSecurityClosureMtlsTest": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "desktop-gateway:DesktopGatewayTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "desktop-cli:DesktopCliTest": [
+      2,
+      0,
+      0,
+      0
+    ]
+  },
+  "totalTestsFailuresErrorsSkipped": [
+    677,
+    1,
+    0,
+    22
+  ]
+}

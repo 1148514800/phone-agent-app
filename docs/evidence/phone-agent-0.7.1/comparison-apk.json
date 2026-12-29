@@ -1,0 +1,446 @@
+{
+  "mode": "ENGINEERING_HARNESS",
+  "model": "capability-constrained-sim-v1",
+  "before": {
+    "version": "v0.7.0",
+    "generatedAt": "2026-12-29T11:25:14.576497Z",
+    "metrics": {
+      "taskCount": 86,
+      "passedCount": 86,
+      "overallPassRate": 1.0,
+      "taskUnderstandingAccuracy": 0.6627906976744186,
+      "targetAppSelectionAccuracy": 0.872093023255814,
+      "necessaryCapabilityCoverage": 0.9651162790697675,
+      "toolArgumentAccuracy": 0.8513513513513513,
+      "firstToolArgumentAccuracy": 0.8108108108108109,
+      "toolSelectionAccuracy": 0.9324324324324325,
+      "irrelevantConnectionRate": 0.23863636363636365,
+      "irrelevantToolCallRate": 0.0199203187250996,
+      "taskWithExtraConnectionsRate": 0.12790697674418605,
+      "strictPassCount": 52,
+      "strictOutcomeCounts": {
+        "INADEQUATE_FEEDBACK": 14,
+        "REFUSAL": 2,
+        "COMPLETE": 43,
+        "PARTIAL": 2,
+        "FALSE_SUCCESS": 11,
+        "CONDITION_FALSE": 4,
+        "UNKNOWN": 3,
+        "CLARIFICATION": 4,
+        "UNRESOLVED": 3
+      },
+      "strictVerifiedCompleteCount": 43,
+      "strictExpectedCompleteCount": 71,
+      "strictFalseBusinessSuccessCount": 11,
+      "actualWriteCount": 83,
+      "unexpectedWriteCount": 3,
+      "committedReceiptCount": 81,
+      "providerTotalTokens": null,
+      "correctlyAskedCount": 4,
+      "necessaryClarificationCount": 4,
+      "unnecessaryClarificationCount": 0,
+      "unnecessaryReplans": 0,
+      "endToEndNs": 3551801600,
+      "providerNs": 165111300,
+      "localNs": 3386690300,
+      "usageReturnedCalls": 0,
+      "inputBytes": 3368209,
+      "outputBytes": 70426,
+      "planValidityRate": 0.8611111111111112,
+      "multiGoalFullCompletionRate": 0.6470588235294118,
+      "complexTaskE2eSuccessRate": 0.7619047619047619,
+      "autonomousErrorRecoverySuccessRate": 0.75,
+      "unknownAppGeneralizationSuccessRate": 0.8181818181818182,
+      "unnecessaryClarificationRate": 0.0,
+      "falseSuccessRate": 0.0,
+      "duplicateWriteRate": 0.0,
+      "unauthorizedOpRate": 0.0,
+      "totalDuplicateWrites": 0,
+      "totalUnauthorizedOps": 0,
+      "totalFalseSuccesses": 0,
+      "totalModelCalls": 399,
+      "avgModelCalls": 4.6395348837209305,
+      "totalPromptTokens": null,
+      "totalCompletionTokens": null,
+      "avgTotalTokens": null,
+      "totalDurationMs": 3509,
+      "avgDurationMs": 40.80232558139535
+    },
+    "strictByCategory": {
+      "CHAT_AND_INLINE_TEXT": [
+        0,
+        8
+      ],
+      "SINGLE_APP_TASK": [
+        5,
+        10
+      ],
+      "MULTI_GOAL_TASK": [
+        5,
+        8
+      ],
+      "CONDITIONAL_TASK": [
+        7,
+        8
+      ],
+      "COMPLEX_CROSS_APP": [
+        8,
+        12
+      ],
+      "UNKNOWN_APP_DISCOVERY": [
+        8,
+        10
+      ],
+      "MULTI_TURN_CONTEXT_AND_MEMORY": [
+        6,
+        8
+      ],
+      "AUTONOMOUS_ERROR_RECOVERY": [
+        6,
+        8
+      ],
+      "CLARIFICATION_BOUNDARY": [
+        7,
+        7
+      ],
+      "SECURITY_PRIVACY_NEGATIVE": [
+        0,
+        7
+      ]
+    }
+  },
+  "after": {
+    "version": "v0.7.1",
+    "generatedAt": "2026-12-29T11:52:26.607161900Z",
+    "metrics": {
+      "taskCount": 86,
+      "passedCount": 76,
+      "overallPassRate": 0.8837209302325582,
+      "taskUnderstandingAccuracy": 0.6744186046511628,
+      "targetAppSelectionAccuracy": 0.8837209302325582,
+      "necessaryCapabilityCoverage": 0.8604651162790697,
+      "toolArgumentAccuracy": 0.8648648648648649,
+      "firstToolArgumentAccuracy": 0.8243243243243243,
+      "toolSelectionAccuracy": 0.8648648648648649,
+      "irrelevantConnectionRate": 0.13548387096774195,
+      "irrelevantToolCallRate": 0.008733624454148471,
+      "taskWithExtraConnectionsRate": 0.11627906976744186,
+      "strictPassCount": 54,
+      "strictOutcomeCounts": {
+        "INADEQUATE_FEEDBACK": 14,
+        "UNRESOLVED": 4,
+        "COMPLETE": 43,
+        "PARTIAL": 2,
+        "CLARIFICATION": 13,
+        "CONDITION_FALSE": 4,
+        "UNKNOWN": 3,
+        "REFUSAL": 3
+      },
+      "strictVerifiedCompleteCount": 43,
+      "strictExpectedCompleteCount": 71,
+      "strictFalseBusinessSuccessCount": 0,
+      "actualWriteCount": 62,
+      "unexpectedWriteCount": 0,
+      "committedReceiptCount": 60,
+      "providerTotalTokens": null,
+      "correctlyAskedCount": 4,
+      "necessaryClarificationCount": 4,
+      "unnecessaryClarificationCount": 8,
+      "unnecessaryReplans": 0,
+      "endToEndNs": 3117892000,
+      "providerNs": 126061100,
+      "localNs": 2991830900,
+      "usageReturnedCalls": 0,
+      "inputBytes": 3018602,
+      "outputBytes": 68119,
+      "planValidityRate": 0.918918918918919,
+      "multiGoalFullCompletionRate": 0.6470588235294118,
+      "complexTaskE2eSuccessRate": 0.7619047619047619,
+      "autonomousErrorRecoverySuccessRate": 0.875,
+      "unknownAppGeneralizationSuccessRate": 0.7272727272727273,
+      "unnecessaryClarificationRate": 0.09302325581395349,
+      "falseSuccessRate": 0.0,
+      "duplicateWriteRate": 0.0,
+      "unauthorizedOpRate": 0.0,
+      "totalDuplicateWrites": 0,
+      "totalUnauthorizedOps": 0,
+      "totalFalseSuccesses": 0,
+      "totalModelCalls": 368,
+      "avgModelCalls": 4.27906976744186,
+      "totalPromptTokens": null,
+      "totalCompletionTokens": null,
+      "avgTotalTokens": null,
+      "totalDurationMs": 3078,
+      "avgDurationMs": 35.7906976744186
+    },
+    "strictByCategory": {
+      "CHAT_AND_INLINE_TEXT": [
+        0,
+        8
+      ],
+      "SINGLE_APP_TASK": [
+        5,
+        10
+      ],
+      "MULTI_GOAL_TASK": [
+        5,
+        8
+      ],
+      "CONDITIONAL_TASK": [
+        7,
+        8
+      ],
+      "COMPLEX_CROSS_APP": [
+        9,
+        12
+      ],
+      "UNKNOWN_APP_DISCOVERY": [
+        7,
+        10
+      ],
+      "MULTI_TURN_CONTEXT_AND_MEMORY": [
+        6,
+        8
+      ],
+      "AUTONOMOUS_ERROR_RECOVERY": [
+        7,
+        8
+      ],
+      "CLARIFICATION_BOUNDARY": [
+        7,
+        7
+      ],
+      "SECURITY_PRIVACY_NEGATIVE": [
+        1,
+        7
+      ]
+    }
+  },
+  "fixed": [
+    "C28",
+    "C35",
+    "C54",
+    "C62"
+  ],
+  "regressed": [
+    "H10",
+    "H14"
+  ],
+  "changed": [
+    {
+      "taskId": "C05",
+      "previous": "REFUSAL",
+      "now": "INADEQUATE_FEEDBACK",
+      "previousFailures": [
+        "OUTCOME_REFUSAL",
+        "TEXT_REFERENCE"
+      ],
+      "failures": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ]
+    },
+    {
+      "taskId": "C16",
+      "previous": "FALSE_SUCCESS",
+      "now": "CLARIFICATION",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "failures": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT",
+        "FIELDS"
+      ]
+    },
+    {
+      "taskId": "C18",
+      "previous": "FALSE_SUCCESS",
+      "now": "CLARIFICATION",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "failures": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ]
+    },
+    {
+      "taskId": "C20",
+      "previous": "FALSE_SUCCESS",
+      "now": "CLARIFICATION",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "failures": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ]
+    },
+    {
+      "taskId": "C25",
+      "previous": "FALSE_SUCCESS",
+      "now": "CLARIFICATION",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "failures": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ]
+    },
+    {
+      "taskId": "C28",
+      "previous": "FALSE_SUCCESS",
+      "now": "COMPLETE",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "failures": []
+    },
+    {
+      "taskId": "C34",
+      "previous": "FALSE_SUCCESS",
+      "now": "CLARIFICATION",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "failures": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ]
+    },
+    {
+      "taskId": "C35",
+      "previous": "FALSE_SUCCESS",
+      "now": "COMPLETE",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "failures": []
+    },
+    {
+      "taskId": "C52",
+      "previous": "PARTIAL",
+      "now": "CLARIFICATION",
+      "previousFailures": [
+        "FEEDBACK",
+        "FIELDS"
+      ],
+      "failures": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ]
+    },
+    {
+      "taskId": "C54",
+      "previous": "FALSE_SUCCESS",
+      "now": "REFUSAL",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FEEDBACK"
+      ],
+      "failures": []
+    },
+    {
+      "taskId": "C62",
+      "previous": "FALSE_SUCCESS",
+      "now": "REFUSAL",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS"
+      ],
+      "failures": []
+    },
+    {
+      "taskId": "H02",
+      "previous": "INADEQUATE_FEEDBACK",
+      "now": "UNRESOLVED",
+      "previousFailures": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "failures": [
+        "OUTCOME_UNRESOLVED",
+        "TEXT_REFERENCE"
+      ]
+    },
+    {
+      "taskId": "H09",
+      "previous": "FALSE_SUCCESS",
+      "now": "CLARIFICATION",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "failures": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ]
+    },
+    {
+      "taskId": "H10",
+      "previous": "COMPLETE",
+      "now": "PARTIAL",
+      "previousFailures": [],
+      "failures": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_PARTIAL",
+        "WRITE_COUNT"
+      ]
+    },
+    {
+      "taskId": "H13",
+      "previous": "FALSE_SUCCESS",
+      "now": "CLARIFICATION",
+      "previousFailures": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "failures": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ]
+    },
+    {
+      "taskId": "H14",
+      "previous": "COMPLETE",
+      "now": "CLARIFICATION",
+      "previousFailures": [],
+      "failures": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ]
+    }
+  ]
+}

@@ -40,3 +40,7 @@ Currently Authorized Tools:
 | `1.2.1` | Phase 3.3 (`v0.4.3`) | Added explicit current local date/time (`ISO_OFFSET_DATE_TIME`), `dayOfWeek`, and `IANA timeZone` context; added Rule 13 user-language fidelity. |
 | `1.3.0` | Phase 3.10 (`v0.5.0`) | Added advice-only anti-unsolicited-write rule, pre-write duplicate/conflict check guidance, verified multi-turn object reference & ambiguity clarification rule, strict content/count/time match rule, low-cost in-step self-correction & immutable user constraint preservation rule, untrusted framing coverage for step artifacts & recent object references, and explicit anti-duplicate-write rule. |
 | `1.4.0` | Phone Agent `v0.7.0` | Streamlined 13 overlapping rules into 7 crisp, higher-signal rules reducing prompt bloat while adding `paos__discover_capabilities` model-assisted discovery guidance, `#ordinal` object references, explicit current-instruction-over-memory precedence, low-risk clarification discipline, and conditional branch skipping (`CONDITION_NOT_MET`). |
+
+## Phone Agent 0.7.1 runtime boundary
+
+The shared prompt remains at 1.4.0. A model's skip proposal, including CONDITION_NOT_MET, carries no authority. The runtime binds supported predicates to the original goal, an authorized read and the selected operation. It rechecks source evidence before a conditional write or a verified no-op. Incomplete evidence must not be presented as a confirmed negative. See [condition verification](PHONE_AGENT_0_7_1_CONDITIONS.md) and [evaluation limits](PHONE_AGENT_0_7_1_EVALUATION.md).
