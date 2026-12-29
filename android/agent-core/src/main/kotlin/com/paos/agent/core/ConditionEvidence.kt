@@ -212,7 +212,13 @@ internal class ConditionEvidence private constructor(
         private val flexibleSlot = Regex("""(?:如果|若)冲突(?:就)?(?:调整|顺延|改到|改期)(?:到)?(?:空闲时间|\d\d?:\d\d)[。]?$|\bif (?:it )?conflicts? (?:then )?(?:move|adjust|reschedule) (?:it )?to \d\d?:\d\d[.]?$""")
         private val sourcePrefix = Regex("""^(?:查看|检查|读取|看看|查询)(?:我的?)?(?:笔记|待办|日程|日历)[，,]\s*""")
         private val noteThreshold = Regex("""if (?:my |the )?([a-z0-9 -]{2,48}) note mentions (?:an? )?([a-z0-9 -]{2,48}) before (\d{1,2}:\d\d)""")
-        private val marker = Regex("""如果|若|假如|要是|只要|\b(?:if|unless|provided that|in case)\b""")
+        // Recognition is intentionally broader than the closed predicates above.
+        // A prerequisite may follow the action. Unparsed conjunctions and "only
+        // when" constraints must stay UNKNOWN rather than authorize a bare write.
+        private val marker = Regex(
+            """如果|若|假如|要是|只要|只有|唯有|仅当|除非|前提是|(?:仅在|当)(?=[^。！？\n]*才)|""" +
+                """\b(?:if|unless|provided\s+that|in\s+case|only\s+(?:when|after|once)|as\s+long\s+as|on\s+condition\s+that)\b"""
+        )
         private val redundantSkip = Regex("""如果(?:已经|已)?有了就跳过$""")
         private val fallback = Regex("""[；;，, ]*(?:否则|不然|如果(?:已经|已)?有了就|没有就|\b(?:otherwise|else)\b)""")
         private val delimiter = Regex("""[，,]\s*(?:就|如果有就)?|就(?=设置|设|创建|添加)|\s+then\s+""")

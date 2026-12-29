@@ -295,7 +295,9 @@ data class GoalRequirement(
     val expectedDurationMinutes: Int? = null,
     val expectedMaxCount: Int? = null,
     /** True when the clause is explicitly conditional ("if ... then ... / otherwise ..."). */
-    val isConditional: Boolean = false
+    val isConditional: Boolean = false,
+    /** Number of earlier, named user goals whose commits must precede this operation. */
+    val requiredPriorCount: Int = 0
 )
 
 /**

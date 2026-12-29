@@ -320,8 +320,16 @@ internal object BusinessOutcomes {
 
     // Bind a single explicitly dictated body to its named note. Do not infer
     // contents for summaries, extracted facts or open writing requests.
-    private val namedCreation = Regex("""(?:创建|添加|新建|建|记录|记)(?:一[个条份])?\s*(笔记|待办|日程)\s*[《「“"]([^》」”"]{1,120})[》」”"]""")
-    private val titleFields = mapOf("notes.create" to "笔记", "todo.create" to "待办", "calendar.create" to "日程")
+    private val namedCreation = Regex(
+        """(?:(?:创建|添加|新建|建|记录|记)(?:一[个条份])?\s*|\b(?:create|add|save|write)\s+(?:an?\s+)?)""" +
+            """(笔记|待办|日程|note|task|to-?do|(?:calendar )?event)(?:\s+(?:titled|named|called))?\s*[《「“"]([^》」”"]{1,120})[》」”"]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val titleFields = mapOf(
+        "notes.create" to setOf("笔记", "note"),
+        "todo.create" to setOf("待办", "task", "todo", "to-do"),
+        "calendar.create" to setOf("日程", "event", "calendar event")
+    )
     private val dictated = Regex("""(?:笔记|便签)\s*[《「“"]([^》」”"]{1,120})[》」”"]\s*(?:内容(?:是|为|[：:])|写上?|填入)\s*([^，,。；;\n]{1,256})(?=$|[。；;]|[，,]\s*(?:并|再|然后|同时|另外|顺便))""")
     /** Bind only the literal body of a single, already matching named creation.
      * No retargeting, no new tool call. Approval, schema, hash and ledger all see
@@ -347,7 +355,7 @@ internal object BusinessOutcomes {
         val kind = titleFields[name]
         if (kind != null && app == "paos." + name.substringBefore('.') &&
             !com.paos.agent.core.ConditionEvidence.applies(goal)) {
-            val requested = namedCreation.findAll(goal).filter { it.groupValues[1] == kind }.singleOrNull()
+            val requested = namedCreation.findAll(goal).filter { it.groupValues[1].lowercase() in kind }.singleOrNull()
             if (requested != null && requested.groupValues[2].trim() != args.text("title")?.trim()) return true
         }
         if (app == "paos.notes" && name == "notes.create") {

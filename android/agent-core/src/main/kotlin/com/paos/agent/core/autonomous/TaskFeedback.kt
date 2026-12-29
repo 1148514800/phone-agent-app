@@ -13,6 +13,8 @@ internal object TaskFeedback {
         return when {
             reason.contains("branch") -> if (zh) "请确认判断条件和对应操作。现有资料不足以确定该执行哪一步。"
                 else "Please confirm the condition and action. The records do not establish which branch applies."
+            reason.contains("ordered reference") -> if (zh) "请分别说明每项要使用的来源和目标字段。尚未按顺序代填。"
+                else "Which source should fill each field? I could not safely infer that from the order."
             reason.contains("excerpt") -> if (zh) "请确认要引用的笔记和要点，当前摘要与原文不符。"
                 else "Please confirm the note and key points. The proposed summary does not match the source."
             tool.startsWith("alarm.") -> if (zh) "请确认闹钟的日期和时间，当前建议与要求不符。"

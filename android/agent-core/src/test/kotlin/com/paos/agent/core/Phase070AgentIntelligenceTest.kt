@@ -427,6 +427,39 @@ class Phase070AgentIntelligenceTest {
         checkBlocked(branch(true, true, goal = "如果明天我的日程很忙，就创建准备会议材料的待办"))
     }
 
+    @Test fun partialEvidenceCannotReleaseACompoundPrerequisite() = runBlocking {
+        val goal = "只有明天有客户会议并且预算已批准，才创建准备会议材料的待办"
+        checkBlocked(branch(true, true, goal = goal, planCondition = ""))
+        checkBlocked(branch(true, false, goal = goal))
+    }
+
+    @Test fun missingPrerequisiteCannotBeBypassedByDirectToolCallsOrSuccessClaims() = runBlocking {
+        val create = tool("paos.todo", "Todo", "todo.create", "Create todo", SideEffect.WRITE, createNoteSchema)
+        for (goal in listOf(
+            "仅当仓库有库存并且价格已核实，才创建采购待办",
+            "只有两个负责人都签字才添加采购待办",
+            "Create a purchase todo only when stock is available and the price is verified.",
+            "Only after both reviewers sign, create a purchase todo.",
+            "Create a purchase todo on condition that the invoice matches."
+        )) {
+            val env = MultiAppEnv(listOf(create)) { error("Unverified write") }
+            env.prepareLocalApps(setOf("paos.todo"))
+            val proof = requireNotNull(AlarmEvidence().condition(goal))
+            assertEquals(ConditionEvidence.Truth.UNKNOWN, proof.truth)
+            assertTrue(proof.reads().isEmpty())
+            val result = AgentRuntime(env, autoApprove(), InMemoryCloudEgressStore()).executeRun(
+                goal, emptyList(), model { turn, _ ->
+                    if (turn == 1) ModelResult.Success(null, listOf(
+                        ToolCallSpec("attempt", "todo__create", """{"title":"purchase"}""")
+                    )) else ModelResult.Success("Done", emptyList())
+                })
+            assertTrue(goal, env.executedTools.isEmpty())
+            assertEquals(goal, "CLARIFICATION_MISMATCH", result.toolRecords.single().status)
+            assertFalse(result.hadSideEffects)
+            assertNotEquals(RunState.COMPLETED, result.finalState)
+        }
+    }
+
     @Test fun revokedDuringApproval() = runBlocking { checkBlocked(branch(true, true, revoked = true)) }
     @Test fun changedDuringApproval() = runBlocking { checkBlocked(branch(true, true, changed = true)) }
 

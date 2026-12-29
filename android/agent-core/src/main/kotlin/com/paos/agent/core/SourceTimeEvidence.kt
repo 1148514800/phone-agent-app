@@ -91,7 +91,7 @@ internal class SourceTimeEvidence(private val clock: Clock) {
         if (!Regex("""\b\Q$title\E\b""").containsMatchIn(heading)) return null
         val views = list.pages.flatMap { it.row.getValue("items").jsonArray.map { item -> item.jsonObject } }
         val summary = views.singleOrNull { it.text("title")?.lowercase()?.contains(title) == true } ?: return null
-        if (row["revision"] == null || summary["revision"] != row["revision"] || row["noteId"] != summary["noteId"]) return null
+        if (!currentNote(row, summary)) return null
         val body = row.text("content")?.lowercase() ?: return null
         if (!Regex("""\b\Q$event\E\b""").containsMatchIn(body) || SourceTimeParser.zone(body, clock.zone) != clock.zone) return null
         val day = SourceTimeParser.date(body) ?: return null
@@ -112,6 +112,11 @@ internal class SourceTimeEvidence(private val clock: Clock) {
         otherReads = emptyList()
         needsTime = null
         val text = goal.lowercase()
+        // Read order is a property of the executor, not the order of objects in the
+        // original request. Without an explicit binding, even two valid receipts
+        // cannot identify which source value belongs in which target.
+        if (orderedReference.containsMatchIn(text))
+            return "Confirm the source and target field for each ordered reference."
         if (name == "todo.create" || name == "notes.create") {
             combinedError(text, args, calendar)?.let { return it }
         }
@@ -413,6 +418,7 @@ internal class SourceTimeEvidence(private val clock: Clock) {
                 """\b(?:from|based on|according to|using|earliest|for (?:my |the )?(?:note|task|to-?do))\b"""
         )
         val creation = Regex("""添加|创建|新建|生成|补齐|写入|\b(?:create|add|into|save|write)\b""")
+        val orderedReference = Regex("""前者|后者|分别(?:将|把|用|以)|\b(?:the former|the latter|respectively)\b""")
         val sourced = Regex("""根据|综合|结合|按照|\b(?:from|using|combine|based on)\b""")
         val isoDate = Regex("""\d{4}-\d\d-\d\d""")
         val synthesis = Regex("""(?:综合|结合|根据|读取).{0,100}(?:摘要|汇总|总结)|\b(?:combine|summarize|summarise|synthesize)\b""")

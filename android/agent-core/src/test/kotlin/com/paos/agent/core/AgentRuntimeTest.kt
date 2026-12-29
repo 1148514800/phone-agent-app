@@ -1361,6 +1361,42 @@ class AgentRuntimeTest {
         }
     }
 
+    @Test fun oneListReceiptCannotSatisfyAnUnresolvedAggregate() = runBlocking {
+        val issued = mutableListOf<String>()
+        val tool = makeListTool(notesTrust.copy(transportKind = "binder"), DataClassification.PUBLIC)
+            .copy(appInstanceGeneration = "notes-1")
+        val runtime = AgentRuntime(executorWith(tool) { request ->
+            issued += request.aapToolName
+            AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject { put("items", JsonArray(emptyList())) })
+        }, approveAllGate(), InMemoryCloudEgressStore())
+        val model = ScriptedModelProvider(listOf(
+            { ModelResult.Success(null, listOf(ToolCallSpec("l", "notes__list", "{}"))) },
+            { ModelResult.Success("全部查到了。", emptyList()) }))
+        val result = AutonomousTaskOrchestrator(runtime).execute("请将笔记和停车位、泳池的使用记录汇总。", emptyList(),
+            model, forcePath = TaskExecutionPath.FAST)
+        assertEquals(listOf("notes.list"), issued)
+        assertNotEquals(GoalVerificationStatus.COMPLETED, result.verification.status)
+        assertFalse(result.runResult.assistantMessage.orEmpty().contains("全部查到了"))
+    }
+
+    @Test fun positionalSourceReferenceCannotAuthorizeUnverifiedMapping() = runBlocking {
+        val issued = mutableListOf<String>()
+        val tool = makeCreateTool(notesTrust.copy(transportKind = "binder"), DataClassification.PUBLIC)
+            .copy(appInstanceGeneration = "notes-1")
+        val runtime = AgentRuntime(executorWith(tool) { request ->
+            issued += request.aapToolName
+            AgentToolCallResult(ToolExecutionStatus.SUCCESS, request.arguments)
+        }, approveAllGate(), InMemoryCloudEgressStore())
+        val model = ScriptedModelProvider(listOf(
+            { ModelResult.Success(null, listOf(ToolCallSpec("a", "notes__create", """{"title":"A1","content":"A1"}"""))) },
+            { ModelResult.Success(null, listOf(ToolCallSpec("b", "notes__create", """{"title":"B2","content":"B2"}"""))) },
+            { ModelResult.Success("已保存。", emptyList()) }))
+        val result = runtime.executeRun("查找发货单号和发票号，用后者创建笔记。", emptyList(), model)
+        assertTrue(issued.isEmpty())
+        assertFalse(result.hadSideEffects)
+        assertTrue(result.assistantMessage.orEmpty().contains("来源"))
+    }
+
     @Test fun retryInstructionCannotAuthorizeAMutationOrMaskAnActualPredicate() {
         val retry = "查门票，若临时不可用请再试一次。"
         assertTrue(CapabilityDemand.forbidsWrites(retry))

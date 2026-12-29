@@ -136,6 +136,7 @@ data class AutonomousOperationContext(
      */
     val requireExplicitDuplicateConfirmation: Boolean = true,
     val goalSlot: Int? = null,
+    val requiredPriorCount: Int = 0,
     /**
      * Optional deterministic hook invoked AFTER `operationLedger.markConfirmedSuccess` succeeds
      * and BEFORE `PendingWriteJournal` is cleared (used for crash-window verification tests).

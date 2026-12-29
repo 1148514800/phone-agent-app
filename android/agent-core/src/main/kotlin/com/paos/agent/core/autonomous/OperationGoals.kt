@@ -13,20 +13,26 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 internal object OperationGoals {
     private val create = Regex("""(?:创建|新建|添加|建|create\b|add\b)\s*""", RegexOption.IGNORE_CASE)
+    private val prefix = Regex("""^(?:(?:请|帮我|please\b)\s*)*(先|first\b[,，]?)?\s*""", RegexOption.IGNORE_CASE)
+    private val noExtras = Regex(
+        """[,，;；]\s*(?:请?(?:不要|别|禁止)(?:再)?(?:多|重复)(?:创建|添加|新建|建)|no (?:extras|duplicates))$""",
+        RegexOption.IGNORE_CASE
+    )
     private val target = Regex(
-        """(?:一[条个份]\s*|a\s+)?(笔记|待办|note|todo|to-do)(?:\s+(?:titled|named))?\s*[《“「"]([^》”」"《“「\n]{1,120})[》”」"]""",
+        """(?:一[条个份]\s*|a\s+)?(笔记|待办|note|todo|to-do|task)(?:\s+(?:titled|named|called))?\s*[《“「"]([^》”」"《“「\n]{1,120})[》”」"]""",
         RegexOption.IGNORE_CASE
     )
     private val next = Regex(
-        """\s*(?:[;；]\s*|(?:[,，]\s*)?(?:然后\s*再?|并且|再|和|并|、|and(?:\s+then)?\b|then\b)\s*)""",
+        """\s*(?:[;；]\s*|(?:[,，]\s*)?(?:(然后\s*再?|(?:之)?后\s*再?|接着|再|(?:and\s+)?then\b|followed\s+by\b)|并且|和|并|、|and\b)\s*)""",
         RegexOption.IGNORE_CASE
     )
     private val complete = Regex("""(?:将其|把它)?标记为?已?完成|mark it (?:as )?complete(?:d)?""", RegexOption.IGNORE_CASE)
 
     fun parse(goal: String): List<GoalRequirement> {
         if (goal.length !in 5..400 || ConditionEvidence.applies(goal)) return emptyList()
-        val text = goal.trim().removePrefix("请").trimStart().removePrefix("帮我").trimStart()
-            .removePrefix("先").removeSuffix("。").removeSuffix(".").trim()
+        val start = prefix.find(goal.trim()) ?: return emptyList()
+        val text = noExtras.replace(goal.trim().drop(start.value.length).removeSuffix("。").removeSuffix("."), "").trim()
+        var priorCount = 0
         val goals = mutableListOf<GoalRequirement>()
         var pos = 0
         while (goals.size < 12) {
@@ -43,10 +49,15 @@ internal object OperationGoals {
                 requirementId = "named-" + goals.size, description = tool, expectedToolHint = tool,
                 expectedSideEffect = SideEffect.WRITE, expectedAppIdHint = "paos.$app", expectedTitle = title,
                 expectedStatus = if (finish) "completed" else null,
+                requiredPriorCount = if (finish) 1 else priorCount,
                 expectedActionKind = if (finish) BusinessActionKind.UPDATE else BusinessActionKind.CREATE
             )
             if (match == null || match.range.last == text.lastIndex) return goals.takeIf { it.size > 1 }.orEmpty()
-            pos = next.matchAt(text, match.range.last + 1)?.range?.last?.plus(1) ?: return emptyList()
+            val separator = next.matchAt(text, match.range.last + 1) ?: return emptyList()
+            // "A and B then C" requires both receipts for C. "A then B and C" only
+            // requires A for each. A bare conjunction does not impose an order.
+            if (separator.groups[1] != null || goals.size == 1 && start.groups[1] != null) priorCount = goals.size
+            pos = separator.range.last + 1
         }
         return emptyList()
     }

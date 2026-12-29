@@ -133,7 +133,7 @@ internal object CapabilityDemand {
 
     private val sourceIntro = Regex("""^(?:请|帮我)?(?:查看|查询|读取|综合|结合|根据|查一下|检查|阅读|read |check |combine |list |based on )""")
     private val creation = Regex("""创建|新建|生成|补齐|添加|写入|记录一|保存到|设置|设好|\b(?:add|create|save|write|set|into)\b""")
-    private val query = Regex("""^(?:请|帮我)?(?:查看|查询|列出|查一下|显示|list |show |check )""")
+    private val query = Regex("""^(?:请|帮我)?(?:查看|查询|列出|查一下|显示|查我|汇总|list |show |check |report )|(?:汇总|逐项回答)(?:一下)?[。.！]?$""")
 
     // In a read-then-create request the nouns before the action describe sources.
     // Only narrow recognized create operations. Never synthesize a target or a grant.
@@ -163,7 +163,7 @@ internal object CapabilityDemand {
 
     fun missingRead(goal: String, observed: Set<String>): Boolean {
         val text = goal.trim().lowercase()
-        if (!personalQuery(text) && !query.containsMatchIn(text)) return false
+        if (suppliedText(text) || !personalQuery(text) && !query.containsMatchIn(text)) return false
         if (creation.containsMatchIn(text) && !forbidsWrites(text) || ConditionEvidence.applies(goal)) return false
         val ids = explicitId.findAll(text).map { it.value }.toSet()
         if (ids.any { it !in observed } || missingApps(goal, observed).isNotEmpty()) return true
@@ -238,7 +238,7 @@ internal object CapabilityDemand {
         val base = if (resume) null else traceStage(TraceStage.CANDIDATES) { select(lower, recentIds) }
         if (base?.isEmpty() == true && !personalHintProbe.containsMatchIn(lower)) return blocked()
         if (policy.livePolicyRecheck?.invoke() != null) return blocked()
-        val mixed = base?.isNotEmpty() == true && TaskRouter.compoundGoal(lower)
+        val mixed = base?.isNotEmpty() == true && (TaskRouter.compoundGoal(lower) || listedQuery(lower))
         val mayIndex = !resume && !pendingWrite && policy.committedVisionWrites.isEmpty() &&
             policy.autonomousStepBinding == null && (base.isNullOrEmpty() || mixed)
         try {

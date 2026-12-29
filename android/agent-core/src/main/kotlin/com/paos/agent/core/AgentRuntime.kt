@@ -1919,6 +1919,7 @@ class AgentRuntime(
                                     requestedIdenticalWriteQuota = it.requestedIdenticalWriteQuota,
                                     operationQuotas = it.operationQuotas,
                                     goalSlot = goalSlot,
+                                    requiredPriorCount = goalSlot?.let { slot -> executionPolicy.operationGoals.getOrNull(slot)?.requiredPriorCount } ?: 0,
                                     allowDuplicateConfirmedWrite = it.allowDuplicateConfirmedWrite,
                                     onAfterLedgerConfirmedBeforeJournalClear = it.onAfterLedgerConfirmedBeforeJournalClear
                                 )

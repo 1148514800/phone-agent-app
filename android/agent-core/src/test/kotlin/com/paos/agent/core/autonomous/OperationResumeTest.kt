@@ -101,7 +101,7 @@ class OperationResumeTest {
 
     @Test fun sameAppDifferentUserTargetsCanCommitOnceEvenAfterReorderedCalls() = runBlocking {
         val db = Store()
-        val result = db.execute(dual, action(second, first, repeat))
+        val result = db.execute("创建笔记《行程》和笔记《清单》", action(second, first, repeat))
         assertEquals(listOf("清单", "行程"), db.rows)
         assertEquals(2, db.approvals)
         assertEquals(2, db.dispatches.map { it.idempotencyKey }.distinct().size)
@@ -114,9 +114,48 @@ class OperationResumeTest {
     @Test fun titlePrefixMustNotConsumeTheLongerTitlesReceipt() = runBlocking {
         val db = Store()
         val longer = ToolCallSpec("l", "notes__create", """{"title":"行程表","content":"细节"}""")
-        val result = db.execute("先创建笔记《行程》，再创建笔记《行程表》", action(longer, first))
+        val result = db.execute("创建笔记《行程》和笔记《行程表》", action(longer, first))
         assertEquals(listOf("行程表", "行程"), db.rows)
         assertEquals(GoalVerificationStatus.COMPLETED, result.verification.status)
+    }
+
+    @Test fun explicitOrderCannotBeReversedOrSatisfiedByAnAttempt() = runBlocking {
+        val db = Store()
+        val result = db.execute(dual, action(second, first))
+        assertEquals(listOf("行程"), db.rows)
+        assertEquals(1, db.approvals)
+        assertNotEquals(GoalVerificationStatus.COMPLETED, result.verification.status)
+        val rejected = Store().apply { rejectOnce = "todo.create" }
+        val next = rejected.execute("建待办《订票》之后再建笔记《行程》，请不要重复添加。", action(todo, first))
+        assertEquals(listOf("todo.create"), rejected.dispatches.map { it.aapToolName })
+        assertTrue(rejected.rows.isEmpty())
+        assertNotEquals(GoalVerificationStatus.COMPLETED, next.verification.status)
+    }
+
+    @Test fun englishTitleAndDestinationStayBoundEvenIfThePlanChangesThem() = runBlocking {
+        val db = Store()
+        val goal = "Please add a task called “订票” followed by a note named “行程”."
+        val swapped = db.execute(goal, action(
+            todo.copy(argumentsJson = """{"title":"行程"}"""),
+            first.copy(argumentsJson = """{"title":"订票","content":"错配"}""")
+        ))
+        assertTrue(db.rows.isEmpty())
+        assertEquals(0, db.approvals)
+        assertNotEquals(GoalVerificationStatus.COMPLETED, swapped.verification.status)
+        val fresh = Store()
+        val correct = fresh.execute(goal, action(todo, first))
+        assertEquals(listOf("订票", "行程"), fresh.rows)
+        assertEquals(GoalVerificationStatus.COMPLETED, correct.verification.status)
+        val single = Store()
+        single.execute("Create a note titled “单据”.", action(first))
+        assertTrue(single.dispatches.isEmpty())
+    }
+
+    @Test fun orderedGroupRequiresEveryEarlierReceiptButNotOrderingInsideTheGroup() {
+        val paired = OperationGoals.parse("Add a note “Rain” and a task “Sun” then add a note “Cloud”.")
+        assertEquals(listOf(0, 0, 2), paired.map { it.requiredPriorCount })
+        val later = OperationGoals.parse("先建笔记《相册》，再建待办《排版》和笔记《归档》")
+        assertEquals(listOf(0, 1, 1), later.map { it.requiredPriorCount })
     }
 
     @Test fun completeRefersOnlyToTheCreatedObject() = runBlocking {

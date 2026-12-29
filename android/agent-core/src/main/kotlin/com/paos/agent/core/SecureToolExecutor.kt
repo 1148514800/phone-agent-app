@@ -897,6 +897,15 @@ class SecureToolExecutor(
             val prior = taskRecords.filter { it.state == AutonomousOperationState.CONFIRMED_SUCCESS &&
                 it.targetAppId == liveToolBeforeApproval.trustRef.appId }
             val slot = autoCtx.goalSlot
+            // Only confirmed receipts from this task satisfy user-ordered dependencies,
+            // including those from another app or an earlier execution attempt.
+            if (slot != null && (autoCtx.requiredPriorCount !in 0..slot ||
+                    (0 until autoCtx.requiredPriorCount).any { earlier ->
+                        taskRecords.none { it.goalSlot == earlier && it.state == AutonomousOperationState.CONFIRMED_SUCCESS }
+                    })) return blockedOutcome(
+                "PRIOR_GOAL_REQUIRED", ToolExecutionStatus.FAILED, "PRIOR_GOAL_REQUIRED",
+                "Complete the earlier requested actions first.", liveToolBeforeApproval
+            )
             val repeat = if (slot != null) {
                 priorInstance = prior.firstOrNull()?.appInstanceGeneration
                 slot < 0 || prior.any { it.goalSlot == null || it.goalSlot == slot ||
