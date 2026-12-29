@@ -8,6 +8,15 @@ CERT_B = "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
 
 
 class VerifySigningTest(unittest.TestCase):
+    def test_official_release_signer_cannot_be_silently_omitted(self):
+        rows = [{"official": True, "signerCertSha256": CERT_A},
+                {"official": False, "signerCertSha256": CERT_B}]
+        self.assertEqual(CERT_A, verify_signing.reference_signer({"apks": rows}))
+        self.assertEqual(CERT_B, verify_signing.reference_signer({"signer": CERT_B}))
+        for invalid in ({}, {"apks": []}, {"signer": CERT_B, "apks": rows}):
+            with self.assertRaises(ValueError):
+                verify_signing.reference_signer(invalid)
+
     def test_matching_keystore_and_expected_cert_passes(self):
         res = verify_signing.evaluate_signing_compatibility(
             actual_cert=CERT_A,

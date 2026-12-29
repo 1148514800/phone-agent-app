@@ -98,8 +98,8 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun test1_roomMigration4To5EncryptedLedgerAndDeletedCheckpointTombstone() {
         val a = app()
-        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
-        assertEquals(30, BuildConfig.VERSION_CODE)
+        assertEquals("0.7.1", BuildConfig.VERSION_NAME)
+        assertEquals(32, BuildConfig.VERSION_CODE)
 
         val suffix = System.currentTimeMillis().toString().takeLast(5)
         val dbName = "paos_p391_mig45_$suffix.db"
@@ -520,8 +520,8 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun verifyLiveUpgradedFromV049State() {
         val a = app()
-        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
-        assertEquals(30, BuildConfig.VERSION_CODE)
+        assertEquals("0.7.1", BuildConfig.VERSION_NAME)
+        assertEquals(32, BuildConfig.VERSION_CODE)
 
         // 1. Real upgraded SessionDatabase (paos_sessions.db) migrated v4 -> v5 & preserved v0.4.9 chat history
         val convs = runBlocking { a.sessionRepository.observeConversations().first() }
@@ -622,8 +622,8 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun test4_phase392CorruptedLedgerRowFailClosedAndIdenticalArgsNotesInRealRoomDb() {
         val a = app()
-        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
-        assertEquals(30, BuildConfig.VERSION_CODE)
+        assertEquals("0.7.1", BuildConfig.VERSION_NAME)
+        assertEquals(32, BuildConfig.VERSION_CODE)
 
         val suffix = System.currentTimeMillis().toString().takeLast(5)
         val corruptTaskId = "p392-corrupt-$suffix"
@@ -769,8 +769,8 @@ class Phase391CrashRecoveryAndClosureE2eTest {
     @Test
     fun test5_phase310ExcessSameStepDuplicateNotesBlockedAndMultiTurnTodoFollowUp() {
         val a = app()
-        assertEquals("0.7.0", BuildConfig.VERSION_NAME)
-        assertEquals(30, BuildConfig.VERSION_CODE)
+        assertEquals("0.7.1", BuildConfig.VERSION_NAME)
+        assertEquals(32, BuildConfig.VERSION_CODE)
         val suffix = System.currentTimeMillis().toString().takeLast(6)
         val singleTitle = "P310_Single_Note_$suffix"
         val singleBody = "OnlyOneAllowed_$suffix"

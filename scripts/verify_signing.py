@@ -123,6 +123,21 @@ def evaluate_signing_compatibility(
     }
 
 
+def reference_signer(manifest: dict) -> str:
+    """Both legacy suite manifests and per-APK reports must identify one signer."""
+    values = set()
+    if "signer" in manifest:
+        values.add(normalize_sha256(manifest["signer"]))
+    if "apks" in manifest:
+        official = [row for row in manifest["apks"] if row.get("official") is True]
+        if not official:
+            raise ValueError("No official APKs in reference manifest")
+        values.update(normalize_sha256(row["signerCertSha256"]) for row in official)
+    if len(values) != 1:
+        raise ValueError("Missing or conflicting reference signers")
+    return values.pop()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Verify PAOS pre-build signing configuration and upgrade compatibility.")
     parser.add_argument(
@@ -158,8 +173,9 @@ def main():
                 raw_path = item
                 label = Path(raw_path).parent.name
             manifest = json.loads(Path(raw_path).read_text(encoding="utf-8"))
-            if "signer" in manifest:
-                ref_certs[label] = manifest["signer"]
+            if label in ref_certs:
+                raise ValueError("Duplicate reference label")
+            ref_certs[label] = reference_signer(manifest)
 
         report = evaluate_signing_compatibility(
             actual_cert=actual,
