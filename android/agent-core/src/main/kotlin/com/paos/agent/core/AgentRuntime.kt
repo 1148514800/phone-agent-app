@@ -273,7 +273,15 @@ data class AgentRunExecutionPolicy(
         "${tool.trustRef.grantScopeKey}|${tool.aapToolName}|${tool.toolDefinitionHash()}"
 
     fun isToolAllowed(tool: AgentCallableTool): Boolean {
-        if (tool.sideEffect != SideEffect.READ_ONLY && (readOnlyOnly || tool.trustRef.appId in committedFastApps)) return false
+        if (tool.sideEffect != SideEffect.READ_ONLY) {
+            if (readOnlyOnly || tool.trustRef.appId in committedFastApps) return false
+            // Escalation after a commit is not permission to invent a second destination.
+            // The original request must name it. Ambiguity requires a fresh confirmation.
+            if (committedFastApps.isNotEmpty()) {
+                val user = verificationGoal?.lowercase() ?: return false
+                if (tool.trustRef.appId !in CapabilityDemand.select(user).orEmpty()) return false
+            }
+        }
         if (createTargets != null && tool.sideEffect != SideEffect.READ_ONLY && tool.aapToolName.endsWith(".create") &&
             com.paos.agent.core.autonomous.TaskRouter.knownAppId(tool.trustRef.appId) &&
             tool.trustRef.appId !in createTargets) return false
