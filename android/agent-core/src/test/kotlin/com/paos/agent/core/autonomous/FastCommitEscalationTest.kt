@@ -24,6 +24,10 @@ class FastCommitEscalationTest {
             val ref = AgentAppTrustRef("local-android", "android-binder", "cert-$app", "paos.$app", app)
             scenarioTool(ref, "$app.create", "Create $app", SideEffect.WRITE, schema, schema, DataClassification.PUBLIC)
         }
+        val partial = AgentRunExecutionPolicy(committedFastApps = setOf("paos.notes"))
+        assertTrue(!partial.isToolAllowed(tools[0]))
+        assertTrue(partial.isToolAllowed(tools[1]))
+        assertTrue(!partial.copy(readOnlyOnly = true).isToolAllowed(tools[1]))
         val executor = object : AgentToolExecutor {
             override suspend fun listAuthorizedTools() = tools
             override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef) = "generation"

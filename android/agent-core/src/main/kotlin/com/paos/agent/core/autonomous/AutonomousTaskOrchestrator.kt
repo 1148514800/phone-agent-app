@@ -1078,9 +1078,10 @@ class AutonomousTaskOrchestrator(
         var pendingWriteRetry: PendingWriteRetry? = runtime.unresolvedWrite.value
         var hadSideEffects = priorEvidenceRefs.any { it.writeCommitted }
         // A new plan can rename steps and paraphrase arguments, creating new ledger identities
-        // for writes that already committed on Fast Path. Keep their receipts and only permit
-        // verification reads after escalation, including direct fallback and checkpoint resume.
-        val verifyPriorWritesOnly = priorEvidenceRefs.any { it.stepId == "fast-prior" && it.writeCommitted }
+        // for writes that already committed on Fast Path. Keep those destinations read-only
+        // even after checkpoint resume. A separate planned destination still needs approval.
+        val committedFastApps = priorEvidenceRefs.filter { it.stepId == "fast-prior" && it.writeCommitted }
+            .mapTo(executionPolicy.committedFastApps.toMutableSet()) { it.appId }
         var budgetExhaustedReason: String? = null
         var revokedError: String? = null
         var checkpointSaveFailedError: String? = null
@@ -1311,7 +1312,7 @@ class AutonomousTaskOrchestrator(
                             priorMessages = priorMessages,
                             modelProvider = modelProvider,
                             executionPolicy = budget.constrain(executionPolicy.copy(
-                                readOnlyOnly = executionPolicy.readOnlyOnly || verifyPriorWritesOnly,
+                                readOnlyOnly = executionPolicy.readOnlyOnly || committedFastApps.isNotEmpty(),
                                 runIdOverride = logicalRunId,
                                 emitOuterLifecycleEvents = false,
                                 preExistingEgressGrants = accumulatedEgressGrants.toSet(),
@@ -1906,14 +1907,14 @@ class AutonomousTaskOrchestrator(
                 val stepOpQuotas = GoalRequirementExtractor.quotasFor(quotaRequirements, currentPlan?.intent)
                 val requestedWriteQuota = if (stepOpQuotas.isEmpty()) 1 else (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
                 val stepPolicy = catalogPolicy.copy(
-                    readOnlyOnly = catalogPolicy.readOnlyOnly || verifyPriorWritesOnly,
+                    committedFastApps = committedFastApps,
                     verificationGoal = userGoal,
                     alarmEvidence = alarmEvidence,
                     runIdOverride = logicalRunId,
                     emitOuterLifecycleEvents = false,
                     extraSystemDirective = stepDirective,
                     requiredDeferredHandoff = handoffForThisStep,
-                    forceExplicitApprovalForWrites = hasUntrustedExternalEvidence || executionPolicy.forceExplicitApprovalForWrites,
+                    forceExplicitApprovalForWrites = committedFastApps.isNotEmpty() || hasUntrustedExternalEvidence || executionPolicy.forceExplicitApprovalForWrites,
                     priorVisionSources = accumulatedVisionSources.toList(),
                     userClarifications = accumulatedUserClarifications.toList(),
                     preExistingOneTimeGrants = sameRunOneTimeGrants.toSet(),

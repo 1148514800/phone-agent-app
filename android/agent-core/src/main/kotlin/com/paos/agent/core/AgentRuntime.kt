@@ -265,6 +265,7 @@ data class AgentRunExecutionPolicy(
     internal val candidateAppIds: Set<String>? = null,
     internal val summaryDiscovery: Boolean = false,
     internal val createTargets: Set<String>? = null,
+    internal val committedFastApps: Set<String> = emptySet(),
     /** The host may reconcile pre-existing autonomous authority, never a model grant. */
     val afterLocalDiscovery: (suspend () -> Unit)? = null
 ) {
@@ -272,7 +273,7 @@ data class AgentRunExecutionPolicy(
         "${tool.trustRef.grantScopeKey}|${tool.aapToolName}|${tool.toolDefinitionHash()}"
 
     fun isToolAllowed(tool: AgentCallableTool): Boolean {
-        if (readOnlyOnly && tool.sideEffect != SideEffect.READ_ONLY) return false
+        if (tool.sideEffect != SideEffect.READ_ONLY && (readOnlyOnly || tool.trustRef.appId in committedFastApps)) return false
         if (createTargets != null && tool.sideEffect != SideEffect.READ_ONLY && tool.aapToolName.endsWith(".create") &&
             com.paos.agent.core.autonomous.TaskRouter.knownAppId(tool.trustRef.appId) &&
             tool.trustRef.appId !in createTargets) return false
