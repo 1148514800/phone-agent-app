@@ -264,6 +264,7 @@ data class AgentRunExecutionPolicy(
     internal val discoveryExpanded: Boolean = false,
     internal val candidateAppIds: Set<String>? = null,
     internal val summaryDiscovery: Boolean = false,
+    internal val createTargets: Set<String>? = null,
     /** The host may reconcile pre-existing autonomous authority, never a model grant. */
     val afterLocalDiscovery: (suspend () -> Unit)? = null
 ) {
@@ -272,6 +273,9 @@ data class AgentRunExecutionPolicy(
 
     fun isToolAllowed(tool: AgentCallableTool): Boolean {
         if (readOnlyOnly && tool.sideEffect != SideEffect.READ_ONLY) return false
+        if (createTargets != null && tool.sideEffect != SideEffect.READ_ONLY && tool.aapToolName.endsWith(".create") &&
+            com.paos.agent.core.autonomous.TaskRouter.knownAppId(tool.trustRef.appId) &&
+            tool.trustRef.appId !in createTargets) return false
         if (!allowRemoteDevices && !tool.trustRef.isLocalBinderTransport) return false
         val bindings = allowedToolBindings
         if (bindings != null && bindingKeyFor(tool) !in bindings) return false
@@ -633,7 +637,7 @@ class AgentRuntime(
             var runtimeDiscoveryExpanded = false
             var discoveryToolCallsUsed = 0
             fun filterAllowedTools(tools: List<AgentCallableTool>) = tools.filter { tool ->
-                (!adviceOnly || tool.sideEffect == SideEffect.READ_ONLY) && executionPolicy.isToolAllowed(tool) &&
+                (!adviceOnly || tool.sideEffect == SideEffect.READ_ONLY) && activePolicy.isToolAllowed(tool) &&
                     (!isLocalOnDeviceModel || localSupportsWriteTools || tool.sideEffect == SideEffect.READ_ONLY)
             }
             fun currentUnselectedSummary(): String {
@@ -1599,7 +1603,8 @@ class AgentRuntime(
                                         executionPolicy.userClarifications, currentTaskId,
                                         calendarEventMatched = alarmEvidence.hasMatchingCalendarEvent(verificationGoal)
                                     ) else null
-                                val branchError = if (condition?.denies(tool, parsedArgs) == true)
+                                val branchError = if (condition?.denies(tool, parsedArgs) == true ||
+                                    alarmEvidence.wrongSlot(verificationGoal, tool, parsedArgs))
                                     "This write does not match a verified branch. Check the complete, authorized source or ask the user."
                                 else null
                                 val dependencyError = branchError ?: sourceError ?: if (tool.trustRef.appId == "paos.alarm")
@@ -1892,10 +1897,11 @@ class AgentRuntime(
                                         executionPolicy.forceExplicitApprovalForWrites || isAlbumMutation,
                                     preDispatchGuard = liveVisionPreDispatchGuard,
                                     preDispatchAuthorize = ::liveDenial,
-                                    verifySources = if (isWriteOp && (condition != null || tool.trustRef.appId == "paos.alarm")) {
+                                    verifySources = if (isWriteOp && (condition != null || tool.trustRef.appId == "paos.alarm" ||
+                                            alarmEvidence.sourceTimes.reads().isNotEmpty())) {
                                         alarmEvidence.sourceChecks.pin(
-                                            (condition?.reads().orEmpty() + if (tool.trustRef.appId == "paos.alarm")
-                                                alarmEvidence.calendarReads() + alarmEvidence.sourceTimes.reads() else emptyList()).distinct(),
+                                            (condition?.reads().orEmpty() + alarmEvidence.sourceTimes.reads() +
+                                                if (tool.trustRef.appId == "paos.alarm") alarmEvidence.calendarReads() else emptyList()).distinct(),
                                             secureExecutor, runId, effectiveToolTimeout,
                                             executionPolicy.livePolicyRecheck ?: if (memBlock.isNotEmpty()) {
                                                 { "MEMORY_POLICY_UNAVAILABLE" }
@@ -1972,6 +1978,8 @@ class AgentRuntime(
                                 pendingWriteRetry = outcome.pendingWriteRetry
                             }
 
+                            if (isWriteOp && outcome.blockedStatus == null && !outcome.outcomeUncertain)
+                                alarmEvidence.rejectSlot(tool, parsedArgs, outcome.toolResult)
                             if (outcome.blockedStatus != null && !isWriteOp) {
                                 pendingReads.remove(toolCall.id)
                                 alarmEvidence.rejectRead(tool, parsedArgs)

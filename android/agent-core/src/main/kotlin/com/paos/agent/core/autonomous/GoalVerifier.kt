@@ -37,7 +37,7 @@ object GoalRequirementExtractor {
     ): List<GoalRequirement> = traceStage(TraceStage.REQUIREMENTS) {
         val text = userGoal.trim()
         // A prohibition ("do not create an alarm") cannot be an immutable write requirement.
-        if (text.isEmpty() || AlarmEvidence.adviceOnly(text)) return emptyList()
+        if (text.isEmpty() || AlarmEvidence.adviceOnly(text) || com.paos.agent.core.CapabilityDemand.forbidsWrites(text)) return emptyList()
 
         val reqs = mutableListOf<GoalRequirement>()
         val explicitTargetId = extractExplicitTargetObjectId(text)
@@ -712,6 +712,7 @@ class GoalVerifier(
                 verifiedEvidenceCount = verifiedToolEvidence.size
             )
         }
+        if (canonicalCommittedWrites.isEmpty()) missingQuery(userGoal, evidenceRefs)?.let { return it }
         val required = if (proof == null) effectiveReqs else effectiveReqs.filterNot { proof.inactiveRequirement(it) }
         val reqViolation = evaluateRequirements(required, canonicalAll, verifiedToolEvidence.size)
         if (reqViolation != null) {
@@ -918,6 +919,7 @@ class GoalVerifier(
                 unverifiedReasonCode = "FAST_PATH_TOOL_FAILURE"
             )
         }
+        if (committedWrites.isEmpty()) missingQuery(userGoal, evidence)?.let { return it }
         if (committedWrites.isNotEmpty() && evidence.any { it.writeCommitted && it.cloudEgressBlocked && it.businessOutcome?.verified != true }) {
             return GoalVerificationReport(
                 status = GoalVerificationStatus.UNVERIFIED,
@@ -1235,6 +1237,17 @@ class GoalVerifier(
             }
         }
         return true
+    }
+
+    private fun missingQuery(goal: String, evidence: List<TaskEvidenceRef>): GoalVerificationReport? {
+        val reads = evidence.filter { it.sideEffect == SideEffect.READ_ONLY && !it.cloudEgressBlocked && isVerifiedSuccess(it) }
+        if (!com.paos.agent.core.CapabilityDemand.missingRead(goal, reads.mapTo(mutableSetOf()) { it.appId })) return null
+        return GoalVerificationReport(
+            status = GoalVerificationStatus.UNVERIFIED,
+            summary = if (goal.any { it in '一'..'龥' }) "未取得所需的全部数据，请检查应用和权限。"
+                else "Required records are missing or unavailable. Check app access.",
+            verifiedEvidenceCount = reads.size, unverifiedReasonCode = "MISSING_REQUESTED_READ"
+        )
     }
 
     private fun isVerifiedSuccess(ev: TaskEvidenceRef): Boolean =

@@ -18,28 +18,31 @@ internal class ConditionEvidence private constructor(
             tool.trustRef.appId == "paos." + name.substringBefore('.') &&
             tool.sideEffect == SideEffect.WRITE && tool.aapToolName == name
     }
-    private val text = goal.lowercase().trim()
-    private val single = marker.findAll(text.removeSuffix("如果已经有了就跳过")).take(2).count() == 1
+    private val text = goal.lowercase().trim().trimEnd('.', '。')
+    private val single = marker.findAll(text.replace(redundantSkip, "")).take(2).count() == 1
     private val parts: List<String> = fallback.split(text, limit = 2)
-    private val clauses: List<String> = delimiter.split(parts.first(), limit = 2)
-    private val subject = clauses.first().substringAfterLast("如果").substringAfterLast("若").trim()
+    private val instruction = parts.first().replaceFirst(sourcePrefix, "")
+    private val clauses: List<String> = delimiter.split(instruction, limit = 2)
+    private val subject = clauses.first().removePrefix("如果").removePrefix("若").trim()
     private val missingTitle = absent.matchEntire(subject)?.groupValues?.get(1)
     private val literal = mentions.matchEntire(subject)?.groupValues?.get(1)
+    private val threshold = noteThreshold.matchEntire(subject)?.groupValues
+    private fun noteTime() = threshold?.let { source.sourceTimes.noteOccurrence(it[1], it[2]) }
     private val schedule = when {
         calendarZh.matches(subject) -> subject.replace("有没有", "有")
         calendarEn.matches(subject) -> subject.removePrefix("if ").removePrefix("there is ")
-        interview.matches(subject) -> subject.substringBefore("有没有")
+        calendarQuestion.matches(subject) -> subject.substringBefore("有没有")
         else -> null
     }
     private val yes = target(clauses.getOrNull(1).orEmpty())
     private val other = parts.getOrNull(1)?.trim(' ', '，', ',', '。', '.')?.takeUnless { noAction.matches(it) }
     private val no = other?.let(::target)
     private val understood = single && yes != null && (other == null || no != null) &&
-        !additional.containsMatchIn(text) && (schedule != null || missingTitle != null && "待办" in text ||
-            literal != null && "笔记" in text)
+        parts.none { additional.containsMatchIn(it) || ';' in it || '；' in it } && (schedule != null || missingTitle != null && "待办" in text ||
+            literal != null && "笔记" in text || threshold != null)
     private val sourceTool = when {
         missingTitle != null -> "todo.list"
-        literal != null -> "notes.list"
+        literal != null || threshold != null -> "notes.list"
         else -> "calendar.list"
     }
     private val coverage = ReadCoverage(if (missingTitle != null) "todoId" else "noteId", 400)
@@ -60,7 +63,7 @@ internal class ConditionEvidence private constructor(
             return Target("todo.create", title.ifEmpty { null })
         }
         createEnglish.matchEntire(action)?.let { return Target("todo.create", it.groupValues[1].trim().ifEmpty { null }) }
-        if (missingTitle != null && action == "创建一条") return Target("todo.create", missingTitle)
+        if (missingTitle != null && Regex("""(?:创建|添加|新建)(?:一条|一个)?""").matches(action)) return Target("todo.create", missingTitle)
         if (alarm.containsMatchIn(action)) return Target("alarm.create")
         if (note.containsMatchIn(action)) return Target("notes.create", quoted.find(action)?.groupValues?.get(1))
         return null
@@ -68,7 +71,7 @@ internal class ConditionEvidence private constructor(
 
     // No raw notes retained. Partial summaries cannot prove that a literal is absent.
     fun observe(tool: AgentCallableTool, args: JsonObject, output: JsonObject?) {
-        if (sourceTool != tool.aapToolName || schedule != null) return
+        if (sourceTool != tool.aapToolName || schedule != null || threshold != null) return
         fun clear() { pages.clear(); coverage.reset(); found = false }
         if ("offset" !in args || args["offset"] == JsonPrimitive(0)) clear()
         if (output == null || args.keys.any { it !in setOf("offset", "limit") } ||
@@ -85,10 +88,14 @@ internal class ConditionEvidence private constructor(
 
     val truth: Truth get() {
         if (!understood) return Truth.UNKNOWN
-        val matches = if (schedule != null) {
+        val matches = if (threshold != null) {
+            val time = noteTime()?.first ?: return Truth.UNKNOWN
+            time.toLocalTime() < (SourceTimeParser.singleTime(threshold[3]) ?: return Truth.UNKNOWN)
+        } else if (schedule != null) {
             val cue = when {
                 "call" in schedule -> schedule.substringBefore(" tomorrow").substringBefore(" today")
                     .substringAfter("have ").removePrefix("a ").removePrefix("any ")
+                calendarQuestion.matches(subject) -> subject.substringAfter("有没有").removeSuffix("日程")
                 "面试" in subject -> "面试"
                 else -> null
             }
@@ -105,7 +112,11 @@ internal class ConditionEvidence private constructor(
         Truth.FALSE -> no
         Truth.UNKNOWN -> null
     }
-    fun reads() = if (schedule != null) source.calendar.conditionReads() else pages.toList()
+    fun reads() = when {
+        threshold != null -> noteTime()?.second.orEmpty()
+        schedule != null -> source.calendar.conditionReads()
+        else -> pages.toList()
+    }
 
     fun prepareStep(step: PlanStep, catalog: CapabilityCatalog, alreadyCommitted: Boolean): Boolean {
         val declared = step.suggestedTools.mapNotNull { catalog.resolveToolIdentifier(it)?.tool }
@@ -124,6 +135,17 @@ internal class ConditionEvidence private constructor(
         val target = selected() ?: return true
         if (!allowed || committedStep != null || !target.accepts(tool) ||
             writeSteps?.contains(target.name) == false || reads().isEmpty()) return true
+        if (threshold != null) {
+            val occurrence = noteTime()?.first ?: return true
+            val expected = if (truth == Truth.TRUE) {
+                val lead = AlarmEvidence.leadMinutes(clauses.last()) ?: return true
+                occurrence.minusMinutes(lead)
+            } else occurrence.toLocalDate().atTime(SourceTimeParser.singleTime(other.orEmpty()) ?: return true)
+            if (args["date"] != JsonPrimitive(expected.toLocalDate().toString()) ||
+                args["hour"] != JsonPrimitive(expected.hour) || args["minute"] != JsonPrimitive(expected.minute) ||
+                "inMinutes" in args || "weekdays" in args) return true
+        }
+        if (target.name == "todo.create" && "紧急" in text && args["priority"] != JsonPrimitive("high")) return true
         val title = (args["title"] as? JsonPrimitive)?.content?.trim()?.lowercase()
         return target.title != null && target.title != title
     }
@@ -167,15 +189,18 @@ internal class ConditionEvidence private constructor(
     }
 
     companion object {
-        private val flexibleSlot = Regex("""(?:如果|若)冲突(?:就)?(?:调整|顺延|改到|改期)[^，。；;]*$|\bif (?:it )?conflicts? (?:then )?(?:move|adjust|reschedule) (?:it )?to \d\d?:\d\d[.]?$""")
+        private val flexibleSlot = Regex("""(?:如果|若)冲突(?:就)?(?:调整|顺延|改到|改期)(?:到)?(?:空闲时间|\d\d?:\d\d)[。]?$|\bif (?:it )?conflicts? (?:then )?(?:move|adjust|reschedule) (?:it )?to \d\d?:\d\d[.]?$""")
+        private val sourcePrefix = Regex("""^(?:查看|检查|读取|看看|查询)(?:我的?)?(?:笔记|待办|日程|日历)[，,]\s*""")
+        private val noteThreshold = Regex("""if (?:my |the )?([a-z0-9 -]{2,48}) note mentions (?:an? )?([a-z0-9 -]{2,48}) before (\d{1,2}:\d\d)""")
         private val marker = Regex("""如果|若|假如|要是|只要|\b(?:if|unless|provided that|in case)\b""")
-        private val fallback = Regex("""[；;，, ]*(?:否则|不然|如果已经有了就|没有就|\b(?:otherwise|else)\b)""")
+        private val redundantSkip = Regex("""如果(?:已经|已)?有了就跳过$""")
+        private val fallback = Regex("""[；;，, ]*(?:否则|不然|如果(?:已经|已)?有了就|没有就|\b(?:otherwise|else)\b)""")
         private val delimiter = Regex("""[，,]\s*(?:就|如果有就)?|就(?=设置|设|创建|添加)|\s+then\s+""")
         private val absent = Regex("""还?没有['“"]([^'”"]{1,100})['”"]""")
         private val mentions = Regex("""里面提到(?:了)?([^，,。；;]{2,64})""")
         private val calendarZh = Regex("""(?:明天|今天|后天|明早|\d{4}-\d\d-\d\d)(?:上午|下午|晚上|早上)?有(?:客户|团队|项目|部门|标题为「[^」]+」的)?(?:会议|早会|例会|周会|航班|日程|面试)""")
         private val calendarEn = Regex("""if (?:there (?:is|are) |i have )?(?:an? |any )?(?:client |team )?(?:meetings?|call|events?|flights?) (?:today|tomorrow)(?: morning| afternoon)?""")
-        private val interview = Regex("""(?:看看|查一下)?(?:明天|今天)(?:上午|下午)?有没有面试日程""")
+        private val calendarQuestion = Regex("""(?:看看|查一下)?(?:明天|今天)(?:上午|下午)?有没有(?:面试|培训|考试|出差)日程""")
         private val todo = Regex("""(?:创建|新建|添加)(?:一条|一个)?(?:紧急)?([^，。；;]{0,80}?)待办(?:事项)?[：: ]*([^，。；;]{0,80})""")
         private val createEnglish = Regex("""(?:create|add) (?:a |an )?([a-z0-9 -]*?)\s*todo""")
         private val note = Regex("""(?:创建|新建|添加|写入).{0,32}笔记|\b(?:create|add|write) (?:a )?note\b""")
@@ -184,12 +209,20 @@ internal class ConditionEvidence private constructor(
         private val noAction = Regex("""(?:不用|无需|不要|不|什么都不用)(?:设闹钟|设置闹钟|创建待办|操作|创建|建|做|执行)?|跳过|do nothing|skip|(?:do not|don't) (?:add|create|set)(?: any)?(?: todo| alarm)?""")
         private val negative = Regex("""不要|不许|不用|无需|\b(?:not|never|don't)\b""")
         private val additional = Regex("""(?:并且?|然后|同时|还要|另外|以及|\band\b).{0,16}(?:添加|创建|新建|设置|写入|设个|删除|create|set|add|delete)""")
+        fun slotRetry(goal: String): Pair<String, String?>? {
+            val text = goal.lowercase()
+            val suffix = flexibleSlot.find(text) ?: return null
+            val prefix = text.substring(0, suffix.range.first)
+            if (marker.containsMatchIn(prefix) || !Regex("""日程|会议|calendar|meeting""").containsMatchIn(prefix)) return null
+            val times = Regex("""(?:[01]?\d|2[0-3]):[0-5]\d""")
+            val original = times.findAll(prefix).singleOrNull()?.value ?: return null
+            return original.padStart(5, '0') to times.find(suffix.value)?.value?.padStart(5, '0')
+        }
         fun applies(goal: String): Boolean {
             val text = goal.lowercase()
             return marker.containsMatchIn(text) && !text.startsWith("translate:") &&
                 !text.startsWith("翻译：") && !text.startsWith("翻译:") &&
-                !(flexibleSlot.containsMatchIn(text) && marker.findAll(text).count() == 1 &&
-                    Regex("""日程|会议|calendar|meeting""").containsMatchIn(text.substringBefore(marker.find(text)!!.value)))
+                slotRetry(text) == null
         }
         fun forGoal(goal: String, source: AlarmEvidence) = if (applies(goal)) ConditionEvidence(goal, source) else null
     }

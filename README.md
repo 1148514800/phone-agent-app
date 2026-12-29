@@ -1,10 +1,12 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phone Agent v0.7.0 · versionCode 31 · AAP v0.1**
+**Phone Agent v0.7.1 · versionCode 32 · AAP v0.1**
 
 Phone Agent coordinates six independent Android apps. At startup it checks installed service identities. A greeting or a self-contained translation can run without binding a business app. Asking for the next alarm prepares Alarm. A request involving a meeting, an alarm and a to-do can prepare Calendar, Alarm and Todo together. Ambiguous requests, older components without an app ID constraint and explicit full refreshes may need broader discovery.
 
 A saved record, an external action and a verified user goal have separate outcomes. If a write loses its receipt, check the original operation in the owning app before trying again. Local app access and cloud sharing remain independent.
+
+Version 0.7.1 binds supported conditional actions to live source evidence, validates parallel reads before dispatch and separates engineering scores from real model evaluation. See the [0.7.1 report](docs/PHONE_AGENT_0_7_1_REPORT.md) for acceptance gaps.
 
 Version 0.7.0 elevates agent intelligence, model-assisted capability discovery, conditional & parallel-safe autonomous planning, structured 10-category error recovery, multi-turn `#ordinal` / `alarmId` object references, exhaustive post-read `Unavailable` Binder safety, pre-build signing verification, and an 86-task (64 Core + 22 Held-Out) intelligence evaluation harness (see the [0.7.0 delivery report](docs/PHONE_AGENT_0_7_0_REPORT.md), [intelligence architecture & recovery report](docs/PHONE_AGENT_0_7_0_ARCHITECTURE.md), [86-task evaluation & v0.6.2 comparison](docs/PHONE_AGENT_0_7_0_EVALUATION.md), and [regression & signing report](docs/PHONE_AGENT_0_7_0_REGRESSION.md)). Version 0.6.2 closed dispatch-boundary Binder revocation checks, undispatched cancellation/timeout receipt semantics, personal business query classification, and bounded single-shot Fast Path capability correction (see the [0.6.2 closure report](docs/PHONE_AGENT_0_6_2_REPORT.md), [Binder revocation report](docs/PHONE_AGENT_0_6_2_BINDER.md), [dynamic capability report](docs/PHONE_AGENT_0_6_2_DEMAND.md), and [regression report](docs/PHONE_AGENT_0_6_2_REGRESSION.md)). Version 0.6.1 isolated stalled Binder endpoints and budgeted discovery, verification and dispatch together ([0.6.1 report](docs/PHONE_AGENT_0_6_1_REPORT.md), [three-version comparison](docs/PHONE_AGENT_0_6_1_COMPARISON.md)).
 
@@ -51,7 +53,7 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.7.0, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.7.1, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
@@ -90,7 +92,7 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.6.1`, `versionCode=29`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.7.1`, `versionCode=32`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`

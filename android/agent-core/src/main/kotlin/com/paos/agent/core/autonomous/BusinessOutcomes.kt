@@ -317,7 +317,16 @@ internal object BusinessOutcomes {
         return (digit(tens) ?: return null) * 10 + (digit(units) ?: return null)
     }
 
+    // Bind a single explicitly dictated body to its named note. Do not infer
+    // contents for summaries, extracted facts or open writing requests.
+    private val dictated = Regex("""(?:笔记|便签)\s*[《「“"]([^》」”"]{1,120})[》」”"]\s*(?:内容(?:是|为|[：:])|写上?|填入)\s*([^，,。；;\n]{1,256})(?=$|[。；;]|[，,]\s*(?:并|再|然后|同时|另外|顺便))""")
     fun mismatch(goal: String, app: String, name: String, args: JsonObject, clock: Clock = Clock.systemDefaultZone()): Boolean {
+        if (app == "paos.notes" && name == "notes.create") {
+            val match = dictated.findAll(goal).singleOrNull() ?: return false
+            val body = match.groupValues[2].trim().trim('“', '”', '"', '「', '」')
+            return match.groupValues[1].trim() != args.text("title")?.trim() ||
+                args.text("content")?.contains(body) != true
+        }
         if (!required(app, name) || name == "alarm.delete") return false
         val text = goal.lowercase().substringBefore("，并").substringBefore(", and ")
         val disabled = off.containsMatchIn(text)
@@ -344,7 +353,7 @@ internal object BusinessOutcomes {
             val today = LocalDate.now(clock)
             val day = when {
                 "明天" in text || "明早" in text || "明晚" in text || "tomorrow" in text -> today.plusDays(1).toString()
-                "今天" in text || "today" in text -> today.toString()
+                "今天" in text || "今晚" in text || "今早" in text || "today" in text || "tonight" in text -> today.toString()
                 else -> explicitDate.find(text)?.value
             }
             if (day != null && args.text("date") != day) return true

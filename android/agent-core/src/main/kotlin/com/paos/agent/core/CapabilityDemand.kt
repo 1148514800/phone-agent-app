@@ -76,7 +76,7 @@ internal data class CapabilityExpansionOutcome(
 internal object CapabilityDemand {
     const val DISCOVER_TOOL_NAME = "paos__discover_capabilities"
 
-    private val greeting = Regex("""(?:你好|您好|嗨|谢谢你?|多谢|感谢|好的|再见|拜拜|早上好|晚安|在吗|你是谁|hello|hi|hey|thank you|thanks|good morning|who are you)[！？!?.。 ]*""")
+    private val greeting = Regex("""(?:你好(?:[，,]?(?:请问)?你能(?:帮我)?做什么)?|您好|嗨|谢谢你?|多谢|感谢|好的|再见|拜拜|早上好|晚安|在吗|你是谁|hello|hi|hey|thank you|thanks|good morning|who are you)[！？!?.。 ]*""")
     private val adviceOnly = Regex("""(?:只给建议|仅提供建议|只提建议|不要创建任何|别创建|不要执行任何操作|\badvice\s+only\b|\bdo\s+not\s+create\s+any\b|\bdon'?t\s+create\s+any\b)""")
     private val general = Regex("""^(?:请问)?(?:什么是|为什么|解释一下|给我讲个|what is |why |explain |tell me a joke|how does )""")
     private val personalHintProbe = Regex("""^what (?:is|are) (?:my|our) |^(?:请问)?为什么我的""")
@@ -109,6 +109,34 @@ internal object CapabilityDemand {
     }
 
     fun forbidsWrites(goal: String) = adviceOnly.containsMatchIn(goal.lowercase())
+
+    private val sourceIntro = Regex("""^(?:请|帮我)?(?:查看|查询|读取|综合|结合|根据|查一下|检查|阅读|read |check |combine |list |based on )""")
+    private val creation = Regex("""创建|新建|生成|补齐|添加|写入|记录一|保存到|设置|设好|\b(?:add|create|save|write|set|into)\b""")
+    private val query = Regex("""^(?:请|帮我)?(?:查看|查询|列出|查一下|显示|list |show |check )""")
+
+    // In a read-then-create request the nouns before the action describe sources.
+    // Only narrow recognized create operations. Never synthesize a target or a grant.
+    fun createTargets(goal: String): Set<String>? {
+        val lower = goal.trim().lowercase()
+        if (!sourceIntro.containsMatchIn(lower) || ConditionEvidence.applies(goal)) return null
+        val start = creation.find(lower)?.range?.first ?: return null
+        val prefix = lower.take(start)
+        if (TaskRouter.namespaceHints(prefix).isEmpty() || !prefix.any { it in "，,。；;" }) return null
+        val targets = TaskRouter.namespaceHints(lower.drop(start)).mapTo(mutableSetOf()) { "paos.$it" }
+        // Preserve implicit scheduling destinations in a source-dependent arrangement request.
+        if (Regex("""(?:把|将)[^，。；]{1,42}安排|\bschedule\b""").containsMatchIn(prefix))
+            targets += "paos.calendar"
+        return targets.ifEmpty { null }
+    }
+
+    fun missingRead(goal: String, observed: Set<String>): Boolean {
+        val text = goal.trim().lowercase()
+        if (!personalQuery(text) && !query.containsMatchIn(text)) return false
+        if (creation.containsMatchIn(text) && !forbidsWrites(text) || ConditionEvidence.applies(goal)) return false
+        val expected = TaskRouter.namespaceHints(text).filter { it !in setOf("camera", "gallery") }
+        return if (expected.isEmpty()) personalQuery(text) && observed.isEmpty()
+        else expected.any { "paos.$it" !in observed }
+    }
 
     fun select(goal: String, recentIds: Set<String> = emptySet()): Set<String>? {
         val text = goal.trim().lowercase()
@@ -163,7 +191,9 @@ internal object CapabilityDemand {
         executor: AgentToolExecutor, policy: AgentRunExecutionPolicy, goal: String,
         recentIds: Set<String> = emptySet(), recovery: Boolean = false, pendingWrite: Boolean = false
     ): AgentRunExecutionPolicy {
-        if (!executor.supportsTargetedDiscovery || policy.discoveryPrepared || policy.allowedToolBindings != null) return policy
+        if (policy.discoveryPrepared || policy.allowedToolBindings != null) return policy
+        val scoped = policy.copy(readOnlyOnly = policy.readOnlyOnly || forbidsWrites(goal), createTargets = createTargets(goal))
+        if (!executor.supportsTargetedDiscovery) return scoped
         fun blocked() = policy.copy(discoveryPrepared = true, candidateAppIds = emptySet())
         val resume = recovery || policy.deferredReceipt != null || policy.requiredDeferredHandoff != null
         val lower = goal.trim().lowercase()
@@ -182,7 +212,7 @@ internal object CapabilityDemand {
             // The model may ask for actual definitions using the existing bounded discovery tool.
             if (mayIndex && ids == null && personalQuery(lower) && !mixed &&
                 executor.localCapabilityHints().any { it.isUnknownExtension }) {
-                return policy.copy(discoveryPrepared = true, candidateAppIds = emptySet(), summaryDiscovery = true)
+                return scoped.copy(discoveryPrepared = true, candidateAppIds = emptySet(), summaryDiscovery = true)
             }
             executor.prepareLocalApps(ids)
             // A fresh inventory can add/change an extension. Correct the shortlist only
@@ -199,7 +229,7 @@ internal object CapabilityDemand {
             }
             if (policy.livePolicyRecheck?.invoke() != null) return blocked()
             policy.afterLocalDiscovery?.invoke()
-            return policy.copy(discoveryPrepared = true, candidateAppIds = fresh, discoveryExpanded = expand)
+            return scoped.copy(discoveryPrepared = true, candidateAppIds = fresh, discoveryExpanded = expand)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {

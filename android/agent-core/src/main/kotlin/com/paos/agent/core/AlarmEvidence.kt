@@ -17,6 +17,26 @@ class AlarmEvidence internal constructor(private val clock: Clock = Clock.system
     internal val sourceTimes = SourceTimeEvidence(clock)
     internal val calendar = CalendarEvidence(clock)
     private var branch: ConditionEvidence? = null
+    // A conditional alternative slot is allowed only after this same endpoint
+    // explicitly rejected the original time, never on the planner's assertion.
+    private var conflict: Pair<AgentCallableTool, JsonObject>? = null
+    internal fun rejectSlot(tool: AgentCallableTool, args: JsonObject, result: AgentToolCallResult) {
+        if (tool.trustRef.appId == "paos.calendar" && tool.aapToolName == "calendar.create" &&
+            result.isBusinessRejected && result.errorType == "CALENDAR_CONFLICT") conflict = tool to args
+    }
+    internal fun wrongSlot(goal: String, tool: AgentCallableTool, args: JsonObject): Boolean {
+        if (tool.aapToolName != "calendar.create") return false
+        val (first, alternate) = ConditionEvidence.slotRetry(goal) ?: return false
+        fun time(input: JsonObject) = input.text("slot")?.padStart(5, '0') ?: input.text("startAt")?.let {
+            runCatching { OffsetDateTime.parse(it).atZoneSameInstant(clock.zone).toLocalTime().toString().take(5) }.getOrNull()
+        }
+        val slot = time(args) ?: return true
+        if (slot == first) return false
+        val (previous, original) = conflict ?: return true
+        return tool != previous || time(original) != first || alternate != null && alternate != slot ||
+            original["title"] != args["title"] ||
+            original.text("startAt")?.substringBefore('T') != args.text("startAt")?.substringBefore('T')
+    }
     internal fun condition(goal: String): ConditionEvidence? {
         if (branch?.goal != goal) branch = ConditionEvidence.forGoal(goal, this)
         return branch
@@ -164,7 +184,7 @@ class AlarmEvidence internal constructor(private val clock: Clock = Clock.system
         private val explicitTime = Regex("""[0-9零一二三四五六七八九十两](?:点|时|:\d\d|\s*[ap]m)""")
         private val habit = Regex("""习惯|平时|偏好|\b(?:usual|normally|preference)\b""")
         private val timeKeys = setOf("hour", "minute", "date", "inMinutes", "weekdays")
-        private val leadPattern = Regex("""(?:提前|开始前|出发前|前)\s*(\d{1,5}|一|两|二|三|半|十|十五|三十|四十五)\s*(?:个)?\s*(分钟|小时)|(?<![a-z0-9.,])(\d{1,5}|one|two|an?)\s*(hours?|minutes?|mins?|hrs?)\s+before\b""")
+        private val leadPattern = Regex("""(?:提前|开始前|出发前|前)\s*(\d{1,5}|一|两|二|三|半|十|十五|三十|四十五)\s*(?:个)?\s*(分钟|小时)|(?<![a-z0-9.,])(\d{1,5}|one|two|an?)\s*(hours?|minutes?|mins?|hrs?)\s+(?:before|earlier)\b""")
         // A single component must never be taken from a fractional, composite or approximate duration.
         private val inexactLead = Regex("""(?:小时|分钟)\s*(?:左右|上下|多|半|又|零|[一二两三四五六七八九十\d])|(?:hours?|hrs?)\s+(?:and\s+)?(?:\d+|[a-z]+)\s+(?:minutes?|mins?)\s+before|\b(?:about|around|approximately)\s+\d+\s*(?:hours?|minutes?)\s+before""")
         internal fun leadMinutes(text: String): Long? {

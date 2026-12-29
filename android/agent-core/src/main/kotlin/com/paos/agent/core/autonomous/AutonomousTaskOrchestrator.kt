@@ -1204,7 +1204,7 @@ class AutonomousTaskOrchestrator(
                 ) return null
                 return CapabilityDemand.renderUnselectedSummary(
                     hints = runtime.secureExecutor.liveToolExecutor.localCapabilityHints(),
-                    selectedAppIds = catalogPolicy.candidateAppIds
+                    selectedAppIds = catalogPolicy.candidateAppIds, goal = userGoal
                 ).ifBlank { null }
             }
             suspend fun expandPlannerRequestedApps(requestedIds: List<String>): String? {
@@ -2561,7 +2561,7 @@ class AutonomousTaskOrchestrator(
                     "Task paused awaiting foreground app handoff in ${activePendingHandoff!!.appName} (taskId=${activePendingHandoff!!.handoffTaskId})."
                 verification.status == GoalVerificationStatus.WAITING_USER && activePendingClarification != null ->
                     activePendingClarification!!.question
-                condition != null || hasLocalOutcome || BusinessOutcomes.conditionalAlarm(userGoal) ||
+                verification.unverifiedReasonCode == "MISSING_REQUESTED_READ" || condition != null || hasLocalOutcome || BusinessOutcomes.conditionalAlarm(userGoal) ||
                     (verification.status != GoalVerificationStatus.COMPLETED && BusinessOutcomes.isAlarmRequest(userGoal)) ->
                     verification.summary
                 else -> buildFinalUserResponse(
@@ -3008,7 +3008,7 @@ class AutonomousTaskOrchestrator(
     ): AgentRunResult {
         // Do not append untrusted model prose to a locally verified receipt or a rejection.
         val local = fastResult.toolRecords.any { it.businessOutcome != null }
-        val requiresCheck = local || BusinessOutcomes.isAlarmRequest(userGoal) || com.paos.agent.core.ConditionEvidence.applies(userGoal)
+        val requiresCheck = verification.unverifiedReasonCode == "MISSING_REQUESTED_READ" || local || BusinessOutcomes.isAlarmRequest(userGoal) || com.paos.agent.core.ConditionEvidence.applies(userGoal)
         val honestFastMessage = when {
             fastResult.hasUncertainWrite || (verification.status != GoalVerificationStatus.COMPLETED &&
                 fastResult.toolRecords.any { it.status in setOf("BUSINESS_REJECTED", "DENIED_PERMISSION", "USER_REJECTED", "DENIED_UNAVAILABLE") }) ->

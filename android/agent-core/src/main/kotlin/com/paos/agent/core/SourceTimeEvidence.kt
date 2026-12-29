@@ -79,6 +79,26 @@ internal class SourceTimeEvidence(private val clock: Clock) {
     /** Only the selected reads must be repeated locally, after approval and before dispatch. */
     fun reads(): List<Pair<String, JsonObject>> = selected.map { it.tool to it.query }
 
+    /** A threshold may be applied only to one uniquely selected, versioned,
+     * unambiguous, device-local occurrence, never a list snippet. */
+    fun noteOccurrence(title: String, event: String): Pair<LocalDateTime, List<Pair<String, JsonObject>>>? {
+        val detail = latest["notes.get"] ?: return null
+        val list = lists[detail.tool] ?: return null
+        val row = detail.row
+        if (!list.unique(row) || list.pages.any { it.query.keys.any { k -> k !in setOf("offset", "limit") } }) return null
+        val heading = row.text("title")?.lowercase() ?: return null
+        if (!Regex("""\b\Q$title\E\b""").containsMatchIn(heading)) return null
+        val views = list.pages.flatMap { it.row.getValue("items").jsonArray.map { item -> item.jsonObject } }
+        val summary = views.singleOrNull { it.text("title")?.lowercase()?.contains(title) == true } ?: return null
+        if (row["revision"] == null || summary["revision"] != row["revision"] || row["noteId"] != summary["noteId"]) return null
+        val body = row.text("content")?.lowercase() ?: return null
+        if (!Regex("""\b\Q$event\E\b""").containsMatchIn(body) || SourceTimeParser.zone(body, clock.zone) != clock.zone) return null
+        val day = SourceTimeParser.date(body) ?: return null
+        val occurrence = day.atTime(SourceTimeParser.singleTime(body) ?: return null)
+        if (!exactLocal(occurrence)) return null
+        return occurrence to (list.pages + detail).map { it.tool to it.query }
+    }
+
     fun matches(name: String, args: JsonObject, result: JsonObject): Boolean =
         selected.any { it.tool == name && it.query == args && it.row == result }
 
@@ -90,6 +110,18 @@ internal class SourceTimeEvidence(private val clock: Clock) {
         selected.clear()
         needsTime = null
         val text = goal.lowercase()
+        // A synthesis referring to a retrieved note should retain at least a
+        // source phrase. Overlap by itself cannot verify semantic correctness.
+        if (name == "notes.create" && notes.containsMatchIn(text) && synthesis.containsMatchIn(text)) {
+            latest["notes.get"]?.let { detail ->
+                val source = detail.row.text("content").orEmpty().take(4096).lowercase()
+                val body = args.text("content").orEmpty().take(4096).lowercase()
+                val words = excerpt.findAll(source).take(128).map { it.groupValues[1] }.toList()
+                if (words.isNotEmpty() && words.none { it in body })
+                    return "No excerpt of the referenced note. Include a short source phrase or ask the user."
+                selected += detail
+            }
+        }
         val alarm = BusinessOutcomes.isAlarmRequest(text)
         val note = notes.containsMatchIn(text) && fromSource.containsMatchIn(text) && !addNote.containsMatchIn(text)
         val task = todos.containsMatchIn(text) && fromSource.containsMatchIn(text) && !addTodo.containsMatchIn(text)
@@ -301,6 +333,8 @@ internal class SourceTimeEvidence(private val clock: Clock) {
             """根据|按照|从|结合|最早|指定|[用按].{0,32}(?:笔记|待办)|给.{0,36}(?:设置|设个)|(?:笔记|待办)(?:里|中|上|的)|""" +
                 """\b(?:from|based on|according to|using|earliest|for (?:my |the )?(?:note|task|to-?do))\b"""
         )
+        val synthesis = Regex("""(?:综合|结合|根据|读取).{0,100}(?:摘要|汇总|总结)|\b(?:combine|summarize|summarise|synthesize)\b""")
+        val excerpt = Regex("""(?=([一-龥]{2}|\b[a-z]{5,}\b|\d{2}:\d{2}))""")
         val notes = Regex("""笔记|便签|\bnotes?\b|noteid""")
         val todos = Regex("""待办|\b(?:to-?do|task)s?\b|todoid""")
         val habits = Regex("""习惯|平时|偏好|\b(?:usual|normally|preferences?|habit)\b""")

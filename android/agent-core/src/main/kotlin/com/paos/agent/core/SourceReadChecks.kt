@@ -50,6 +50,7 @@ internal class SourceReadChecks {
             try {
                 withTimeoutOrNull(minOf(ActiveDeadline.remaining(), timeoutMs)) {
                     if (recheckPolicy?.invoke() != null) return@withTimeoutOrNull false
+                    val routes = mutableListOf<Pair<AgentCallableTool, suspend () -> Boolean>>()
                     for ((key, receipt) in snapshot) {
                         val tool = receipt.tool
                         val read = secure.execute(SecureToolExecutionRequest(
@@ -57,6 +58,7 @@ internal class SourceReadChecks {
                             trustRef = tool.trustRef, aapToolName = key.name,
                             arguments = key.arguments, expectedToolDefinition = tool, timeoutMs = timeoutMs
                         ))
+                        read.toolResult.readRouteCurrent?.let { routes += tool to it }
                         val output = read.toolResult.output
                         if (!read.isSuccess || output == null || CanonicalJson.sha256Hex(output) != receipt.digest)
                             return@withTimeoutOrNull false
@@ -65,6 +67,7 @@ internal class SourceReadChecks {
                     if (snapshot.isNotEmpty()) {
                         val live = secure.authorizedLocalTools()
                         if (snapshot.any { (_, r) -> live.none { it == r.tool } }) return@withTimeoutOrNull false
+                        if (routes.any { (tool, route) -> !secure.readCurrent(tool, route) }) return@withTimeoutOrNull false
                     }
                     recheckPolicy?.invoke() == null && ZoneId.systemDefault() == sourceZone &&
                         LocalDate.now(sourceZone) == sourceDay

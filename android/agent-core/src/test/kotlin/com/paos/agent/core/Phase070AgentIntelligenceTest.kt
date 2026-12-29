@@ -1,6 +1,6 @@
 package com.paos.agent.core
 
-import com.paos.agent.core.autonomous.AutonomousTaskOrchestrator
+import com.paos.agent.core.autonomous.*
 import com.paos.agent.core.autonomous.GoalVerificationStatus
 import com.paos.agent.core.autonomous.PlanStepStatus
 import com.paos.agent.core.autonomous.StepArtifactManager
@@ -256,7 +256,7 @@ class Phase070AgentIntelligenceTest {
         revoked: Boolean = false, changed: Boolean = false, title: String = "客户会议",
         goal: String = "如果明天有客户会议，就创建准备会议材料的待办",
         target: String = "准备会议材料", planCondition: String = "model-supplied",
-        missing: Boolean = false, unrelated: Boolean = false, second: String? = null
+        missing: Boolean = false, unrelated: Boolean = false, second: String? = null, resumeAfterWrite: Boolean = false
     ): Pair<GoalVerificationStatus, List<String>> {
         val cal = tool("paos.calendar", "Calendar", "calendar.list", "List events")
         val todo = tool("paos.todo", "Todo", "todo.create", "Create todo", SideEffect.WRITE, createNoteSchema)
@@ -294,9 +294,8 @@ class Phase070AgentIntelligenceTest {
                 return request.approve()
             }
         }
-        val result = AutonomousTaskOrchestrator(AgentRuntime(env, approval, InMemoryCloudEgressStore())).execute(
-            userGoal = goal, priorMessages = emptyList(), enableSemanticVerification = false,
-            modelProvider = model { _, req ->
+        val orchestrator = AutonomousTaskOrchestrator(AgentRuntime(env, approval, InMemoryCloudEgressStore()))
+        val provider = model { _, req ->
                 val user = req.messages.last().content.orEmpty()
                 val first = req.messages.none { it.role == ChatRole.TOOL }
                 when {
@@ -315,7 +314,17 @@ class Phase070AgentIntelligenceTest {
                     else -> ModelResult.Success("核对完成", emptyList())
                 }
             }
-        )
+        val result = orchestrator.execute(goal, emptyList(), provider, enableSemanticVerification = false)
+        if (resumeAfterWrite) {
+            val cp = requireNotNull(result.checkpoint)
+            assertEquals(1, cp.evidenceRefs.count { it.writeCommitted })
+            val plan = requireNotNull(cp.plan)
+            val interrupted = cp.copy(status = GoalVerificationStatus.INTERRUPTED,
+                plan = plan.copy(steps = plan.steps.map { if (it.stepId == "s2") it.copy(status = PlanStepStatus.PENDING) else it }))
+            val resumed = orchestrator.resumeFromCheckpoint(interrupted, provider, enableSemanticVerification = false)
+            assertNotEquals(GoalVerificationStatus.COMPLETED, resumed.verification.status)
+            assertEquals(1, env.executedTools.count { it == "todo.create" })
+        }
         assertEquals(storage.size, env.executedTools.count { it == "todo.create" })
         assertEquals(storage.size, result.evidenceRefs.count { it.writeCommitted })
         if (result.verification.status == GoalVerificationStatus.COMPLETED) {
@@ -327,6 +336,38 @@ class Phase070AgentIntelligenceTest {
         }
         println("BRANCH present=$present attempt=$attempt calls=${env.executedTools} rows=${storage.size} status=${result.verification.status} reason=${result.verification.unverifiedReasonCode}")
         return result.verification.status to storage.toList()
+    }
+
+    @Test fun partialCheckpointCannotReplayCommittedBranch() = runBlocking {
+        val (_, rows) = branch(true, true, resumeAfterWrite = true)
+        assertEquals(listOf("准备会议材料"), rows)
+    }
+
+    @Test fun conditionalRequirementSurvivesReplanningToReadsOnly() {
+        val tools = listOf(tool("paos.calendar", "Calendar", "calendar.list", "List events"),
+            tool("paos.todo", "Todo", "todo.create", "Create todo", SideEffect.WRITE, createNoteSchema))
+        val catalog = CapabilityCatalog.build(tools, AgentRunExecutionPolicy.INTERACTIVE_DEFAULT,
+            model { _, _ -> error("No model should be needed") }.capabilities)
+        val goal = "如果明天有客户会议，就创建准备会议材料的待办"
+        val validation = PlanValidator.parseAndValidate(
+            """{"goal":"list only","steps":[{"stepId":"read","stepGoal":"查询日历","dependencies":[],"suggestedTools":["calendar__list"]}]}""",
+            catalog, AutonomousExecutionBudgetConfig(), existingPlanId = "replan", planRevision = 2,
+            originalUserGoal = goal, originalRequirements = GoalRequirementExtractor.extract(goal, catalog = catalog))
+        assertTrue(validation is PlanValidationResult.Invalid)
+    }
+
+    @Test fun rankedSummaryIncludesLateAppAndLateTool() {
+        val definitions = (1..25).map { i ->
+            ToolDescriptor("item.lookup$i", if (i == 25) "reserved telescopes" else "generic lookup", emptySchema,
+                emptySchema, listOf("test.read"), SideEffect.READ_ONLY, IdempotencySpec(false), DataClassification.PUBLIC)
+        }
+        val hints = (1..30).map { i -> LocalCapabilityHint.from("demo.app$i", "Demo $i",
+            if (i == 30) definitions else definitions.take(3), false)!! }
+        val preview = CapabilityDemand.renderUnselectedSummary(hints, setOf("demo.app1"), goal = "List reserved telescopes")
+        assertTrue("demo.app30" in preview && "reserved telescopes" in preview)
+        assertEquals(16, preview.lines().count { it.startsWith("- appId=") })
+        assertEquals(setOf("paos.todo"), CapabilityDemand.select("根据我的待办给出建议，不要创建任何记录。"))
+        assertTrue(CapabilityDemand.forbidsWrites("根据我的待办给出建议，不要创建任何记录。"))
     }
 
     @Test fun lyingSkip() = runBlocking {
@@ -403,6 +444,50 @@ class Phase070AgentIntelligenceTest {
         assertEquals(GoalVerificationStatus.COMPLETED, status)
         val both = branch(true, true, goal = alternate, second = "整理资料")
         assertEquals(listOf("准备会议材料"), both.second)
+    }
+
+    @Test fun slotAlternativeRequiresActualConflictForSameCalendar() {
+        val proof = AlarmEvidence()
+        val app = tool("paos.calendar", "Calendar", "calendar.create", "Book", SideEffect.WRITE)
+        fun slot(h: Int) = buildJsonObject { put("title", "Discussion"); put("slot", "$h:00") }
+        val task = "Schedule a meeting at 12:00, if it conflicts move it to 13:00"
+        assertFalse(proof.wrongSlot(task, app, slot(12)))
+        assertTrue(proof.wrongSlot(task, app, slot(13)))
+        proof.rejectSlot(app, slot(12), AgentToolCallResult(ToolExecutionStatus.BUSINESS_REJECTED, errorType = "CALENDAR_CONFLICT"))
+        assertFalse(proof.wrongSlot(task, app, slot(13)))
+        assertTrue(proof.wrongSlot(task, app.copy(appInstanceGeneration = "new"), slot(13)))
+        assertTrue(proof.wrongSlot(task, app, slot(14)))
+    }
+
+    @Test fun unrelatedSynthesisOfAnExplicitlyReadNoteRequiresCorrection() {
+        val source = SourceTimeEvidence(java.time.Clock.systemUTC())
+        source.record("notes.get", buildJsonObject { put("noteId", "ref") },
+            buildJsonObject { put("noteId", "ref"); put("content", "核准交接清单") })
+        fun summary(value: String) = source.check("综合笔记和日程做汇总", "notes.create",
+            buildJsonObject { put("content", value) })
+        assertTrue(summary("无关的文字") != null)
+        assertTrue(summary("请先核准交接清单") == null)
+        assertEquals("notes.get", source.reads().single().first)
+    }
+
+    @Test fun literalNoteAndLocalDayAreCheckedBeforeDispatch() {
+        val request = "帮我新建笔记《书单》写上入门指南，然后添加待办"
+        fun note(body: String) = buildJsonObject { put("title", "书单"); put("content", body) }
+        assertFalse(BusinessOutcomes.mismatch(request, "paos.notes", "notes.create", note("入门指南")))
+        assertTrue(BusinessOutcomes.mismatch(request, "paos.notes", "notes.create", note("其他内容")))
+        val clock = java.time.Clock.fixed(java.time.Instant.parse("2026-04-30T12:00:00Z"), java.time.ZoneOffset.UTC)
+        val args = buildJsonObject { put("date", "2026-05-01"); put("hour", 22); put("minute", 0) }
+        assertTrue(BusinessOutcomes.mismatch("今晚22:00设闹钟", "paos.alarm", "alarm.create", args, clock))
+    }
+
+    @Test fun sourcesAndMultipleCreateTargetsRemainDistinct() {
+        assertEquals(setOf("paos.notes", "paos.calendar"),
+            CapabilityDemand.createTargets("根据相册中的活动海报，记录一条笔记并添加日程"))
+        assertEquals(setOf("paos.notes", "paos.todo"),
+            CapabilityDemand.createTargets("Combine my calendar, notes and todos into a note and add a todo"))
+        assertEquals(setOf("paos.calendar", "paos.alarm"),
+            CapabilityDemand.createTargets("读取笔记，把下周讨论安排好，设置闹钟"))
+        assertTrue(CapabilityDemand.forbidsWrites("根据我的待办给出建议，不要创建任何记录。"))
     }
 
     @Test fun oneReadDoesNotProveTwoPredicates() = runBlocking {
