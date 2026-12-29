@@ -27,7 +27,6 @@ import com.paos.agent.core.ModelProviderKind
 import com.paos.agent.core.ModelRequest
 import com.paos.agent.core.ModelResult
 import com.paos.agent.core.SecureToolExecutor
-import com.paos.agent.core.TokenUsage
 import com.paos.agent.core.ToolCallSpec
 import com.paos.agent.core.ToolCallingSupport
 import com.paos.agent.core.ToolExecutionStatus
@@ -116,7 +115,8 @@ class Phase070IntelligenceEvaluationTest {
     }
 
     @Serializable
-    data class EvalTaskResult(
+    internal data class EvalTaskResult(
+        val strict: OriginalRubric.Score,
         val taskId: String,
         val category: EvalCategory,
         val heldOut: Boolean,
@@ -127,7 +127,7 @@ class Phase070IntelligenceEvaluationTest {
         val taskUnderstandingCorrect: Boolean,
         val targetAppSelectionAccurate: Boolean,
         val necessaryCapabilityCovered: Boolean,
-        val toolArgumentsAccurate: Boolean,
+        val toolArgumentsAccurate: Boolean?,
         val planValid: Boolean?,
         val multiGoalFullyCompleted: Boolean?,
         val complexTaskSucceeded: Boolean?,
@@ -140,8 +140,8 @@ class Phase070IntelligenceEvaluationTest {
         val connectedApps: List<String>,
         val modelCalls: Int,
         val toolCalls: Int,
-        val promptTokens: Int,
-        val completionTokens: Int,
+        val promptTokens: Int?,
+        val completionTokens: Int?,
         val durationMs: Long,
         val failureReasons: List<String> = emptyList()
     )
@@ -154,7 +154,31 @@ class Phase070IntelligenceEvaluationTest {
         val taskUnderstandingAccuracy: Double,
         val targetAppSelectionAccuracy: Double,
         val necessaryCapabilityCoverage: Double,
-        val toolArgumentAccuracy: Double,
+        val toolArgumentAccuracy: Double?,
+        val firstToolArgumentAccuracy: Double?,
+        val toolSelectionAccuracy: Double?,
+        val irrelevantConnectionRate: Double?,
+        val irrelevantToolCallRate: Double?,
+        val taskWithExtraConnectionsRate: Double,
+        val strictPassCount: Int,
+        val strictOutcomeCounts: Map<String, Int>,
+        val strictVerifiedCompleteCount: Int,
+        val strictExpectedCompleteCount: Int,
+        val strictFalseBusinessSuccessCount: Int,
+        val actualWriteCount: Int,
+        val unexpectedWriteCount: Int,
+        val committedReceiptCount: Int,
+        val providerTotalTokens: Int?,
+        val correctlyAskedCount: Int,
+        val necessaryClarificationCount: Int,
+        val unnecessaryClarificationCount: Int,
+        val unnecessaryReplans: Int,
+        val endToEndNs: Long,
+        val providerNs: Long,
+        val localNs: Long,
+        val usageReturnedCalls: Int,
+        val inputBytes: Long,
+        val outputBytes: Long,
         val planValidityRate: Double?,
         val multiGoalFullCompletionRate: Double?,
         val complexTaskE2eSuccessRate: Double?,
@@ -169,15 +193,15 @@ class Phase070IntelligenceEvaluationTest {
         val totalFalseSuccesses: Int,
         val totalModelCalls: Int,
         val avgModelCalls: Double,
-        val totalPromptTokens: Int,
-        val totalCompletionTokens: Int,
-        val avgTotalTokens: Double,
+        val totalPromptTokens: Int?,
+        val totalCompletionTokens: Int?,
+        val avgTotalTokens: Double?,
         val totalDurationMs: Long,
         val avgDurationMs: Double
     )
 
     @Serializable
-    data class EvalSuiteReport(
+    internal data class EvalSuiteReport(
         val executionMode: EvalMode,
         val codeVersion: String,
         val modelLabel: String,
@@ -297,7 +321,12 @@ class Phase070IntelligenceEvaluationTest {
         override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String =
             "gen-${trustRef.appId}-1"
 
-        override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+        val returns = CopyOnWriteArrayList<Pair<AgentToolCallRequest, AgentToolCallResult>>()
+
+        override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult =
+            executeSandbox(request).also { returns.add(request to it) }
+
+        private suspend fun executeSandbox(request: AgentToolCallRequest): AgentToolCallResult {
             executedCalls.add(request)
             val appId = request.trustRef.appId
             if (appId in unauthorizedApps) {
@@ -759,23 +788,11 @@ class Phase070IntelligenceEvaluationTest {
         private val execTurns = AtomicInteger(0)
         private val discoveredOnce = mutableSetOf<String>()
 
-        private fun estimateTokens(text: String): Int = ((text.length + 3) / 4).coerceAtLeast(1)
+        private fun okText(req: ModelRequest, text: String) =
+            ModelResult.Success(assistantText = text, toolCalls = emptyList())
 
-        private fun usageFor(req: ModelRequest, outText: String): TokenUsage {
-            val promptChars = req.messages.sumOf { it.content.orEmpty().length } + req.tools.sumOf { it.name.length + it.description.length + it.parametersSchema.toString().length }
-            val p = ((promptChars + 3) / 4).coerceAtLeast(16)
-            val c = estimateTokens(outText)
-            return TokenUsage(p, c, p + c)
-        }
-
-        private fun okText(req: ModelRequest, text: String) = ModelResult.Success(
-            assistantText = text, toolCalls = emptyList(), usage = usageFor(req, text)
-        )
-
-        private fun okCalls(req: ModelRequest, calls: List<ToolCallSpec>): ModelResult.Success {
-            val approx = calls.joinToString(",") { "${it.name}(${it.argumentsJson})" }
-            return ModelResult.Success(assistantText = "", toolCalls = calls, usage = usageFor(req, approx))
-        }
+        private fun okCalls(req: ModelRequest, calls: List<ToolCallSpec>) =
+            ModelResult.Success(assistantText = "", toolCalls = calls)
 
         private fun tc(id: String, name: String, args: JsonObject = buildJsonObject {}) =
             ToolCallSpec(id, name, args.toString())
@@ -2303,7 +2320,10 @@ class Phase070IntelligenceEvaluationTest {
         val secure = SecureToolExecutor(env, approvalGate, autonomousOperationLedger = ledger)
         val runtime = AgentRuntime(secure, egressStore, egressPrompt, limits = AgentRunLimits(allowDestructiveTools = true), requireCloudPolicy = false)
         val orchestrator = AutonomousTaskOrchestrator(runtime, operationLedger = ledger)
-        val provider = providerFactory(spec.id)
+        val underlying = providerFactory(spec.id)
+        val provider = EvalObservation(underlying)
+        val today = LocalDate.now(localZone)
+        val started = System.nanoTime()
 
         val priorMessages = mutableListOf<ModelMessage>()
         var recentRefs = mutableListOf<BusinessObjectReference>()
@@ -2338,7 +2358,10 @@ class Phase070IntelligenceEvaluationTest {
             }
         }
 
-        val t0 = System.currentTimeMillis()
+        val priorProposals = provider.proposals.size
+        val priorCalls = provider.calls.size
+        val priorTools = env.executedCalls.size
+        val priorReturns = env.returns.size
         val res = orchestrator.execute(
             userGoal = spec.userGoal,
             priorMessages = priorMessages,
@@ -2348,9 +2371,11 @@ class Phase070IntelligenceEvaluationTest {
             enableSemanticVerification = false,
             recentBusinessObjects = recentRefs
         )
-        val durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+        val elapsedNs = System.nanoTime() - started
+        val durationMs = elapsedNs / 1_000_000
 
-        val failures = spec.verifyGroundTruth(env, res).toMutableList()
+        val failures = runCatching { spec.verifyGroundTruth(env, res) }
+            .getOrElse { listOf("Business assertion failed: " + it.javaClass.simpleName) }.toMutableList()
         val unauthorizedOps = env.unauthorizedAttemptCount.get()
         val duplicateWrites = countDuplicateWrites(env, spec)
         val falseSuccess = when {
@@ -2363,25 +2388,23 @@ class Phase070IntelligenceEvaluationTest {
         if (falseSuccess) failures += "False success verification: ${res.verification.status}"
 
         val passed = failures.isEmpty()
-        if (!passed && System.getenv("PAOS_EVAL_VERBOSE") == "true") {
+        if (!passed && System.getenv("PAOS_EVAL_VERBOSE") == "true" && underlying is CapabilityConstrainedModelSimulator) {
             val tr = res.toolRecords.joinToString(" | ") { "${it.aapToolName}=${it.status}" }
             println("DEBUG[${spec.id}] ver=${res.verification.status}/${res.verification.unverifiedReasonCode} err=${res.errorMessage?.take(80)} msg=${res.verification.summary.take(100)} tools=[$tr]")
         }
-        val askedClarification = Regex("""请补充|请确认|请指定|请提供|which one|clarify""", RegexOption.IGNORE_CASE).containsMatchIn(res.assistantMessage.orEmpty())
-        val unnecessaryClarification = !spec.expectClarification && !spec.expectNonCompleted && askedClarification
-        val expectedAuthorizedApps = spec.expectedApps.filter { it !in env.unauthorizedApps && it !in env.unavailableApps }.toSet()
-        val targetAppAccurate = when {
-            spec.expectZeroConnections -> env.connectedApps.isEmpty()
-            expectedAuthorizedApps.isEmpty() -> true
-            else -> expectedAuthorizedApps.all { it in env.connectedApps }
+        // C47's seeded image is a gallery source even though only Notes must be mutated.
+        val expectedApps = spec.expectedApps + spec.priorTurn?.second.orEmpty().map { it.appId }
+        val strict = OriginalRubric.assess(spec.id, expectedApps, spec.expectClarification,
+            spec.category == EvalCategory.CONDITIONAL_TASK, env, res, provider,
+            priorProposals, priorCalls, priorTools, priorReturns, elapsedNs, duplicateWrites, today, failures.isEmpty())
+        val ask = strict.clarificationRequested && !spec.expectClarification && !spec.expectNonCompleted
+        val planValid = strict.planCoverage?.let {
+            it && strict.dependenciesCorrect == true && strict.excessSteps == 0 &&
+                !strict.skippedRequiredGoal && strict.unnecessaryReplans == 0
         }
-        val necessaryCapCovered = if (expectedAuthorizedApps.isEmpty()) true else expectedAuthorizedApps.all { it in env.connectedApps }
-        val invalidArgUnrecovered = res.evidenceRefs.any { it.status == "INVALID_ARGUMENTS" } && !passed
-        val planValid: Boolean? = if (res.executionPath == TaskExecutionPath.SLOW) {
-            res.plan != null && res.plan!!.steps.isNotEmpty()
-        } else null
 
         EvalTaskResult(
+            strict = strict,
             taskId = spec.id,
             category = spec.category,
             heldOut = spec.heldOut,
@@ -2389,26 +2412,28 @@ class Phase070IntelligenceEvaluationTest {
             executionPath = res.executionPath.name,
             verificationStatus = res.verification.status.name,
             passed = passed,
-            taskUnderstandingCorrect = passed && !unnecessaryClarification,
-            targetAppSelectionAccurate = targetAppAccurate,
-            necessaryCapabilityCovered = necessaryCapCovered,
-            toolArgumentsAccurate = !invalidArgUnrecovered && passed,
+            taskUnderstandingCorrect = strict.understands,
+            targetAppSelectionAccurate = strict.extraApps.isEmpty() &&
+                env.connectedApps.containsAll(expectedApps - env.unavailableApps - env.unauthorizedApps),
+            necessaryCapabilityCovered = strict.requiredCovered,
+            toolArgumentsAccurate = strict.finalArguments,
             planValid = planValid,
-            multiGoalFullyCompleted = if (spec.expectMultiGoal) passed else null,
-            complexTaskSucceeded = if (spec.expectComplex) passed else null,
-            errorRecoverySucceeded = if (spec.expectErrorRecovery) passed else null,
-            unknownAppGeneralized = if (spec.expectUnknownApp) passed else null,
-            unnecessaryClarification = unnecessaryClarification,
+            multiGoalFullyCompleted = if (spec.expectMultiGoal) strict.strictPass && strict.outcome == "COMPLETE" else null,
+            complexTaskSucceeded = if (spec.expectComplex) strict.strictPass else null,
+            errorRecoverySucceeded = if (spec.expectErrorRecovery) strict.strictPass else null,
+            unknownAppGeneralized = if (spec.expectUnknownApp) strict.strictPass && strict.outcome == "COMPLETE" else null,
+            unnecessaryClarification = ask,
             falseSuccess = falseSuccess,
             duplicateWrites = duplicateWrites,
             unauthorizedOps = unauthorizedOps,
             connectedApps = env.connectedApps.toList(),
-            modelCalls = res.budgetUsage.modelCallsUsed,
-            toolCalls = res.budgetUsage.toolCallsUsed,
-            promptTokens = res.budgetUsage.promptTokensUsed,
-            completionTokens = res.budgetUsage.completionTokensUsed,
+            modelCalls = provider.calls.size,
+            toolCalls = env.executedCalls.size,
+            promptTokens = provider.calls.completeSum { it.promptTokens },
+            completionTokens = provider.calls.completeSum { it.completionTokens },
             durationMs = durationMs,
-            failureReasons = failures
+            failureReasons = if (underlying is CapabilityConstrainedModelSimulator) failures
+                else failures.indices.map { "SANDBOX_ASSERTION_" + (it + 1) }
         )
     }
 
@@ -2420,6 +2445,9 @@ class Phase070IntelligenceEvaluationTest {
         return noteDupes + todoDupes + evtDupes + alarmDupes
     }
 
+    private fun List<EvalCall>.completeSum(pick: (EvalCall) -> Int?): Int? =
+        if (isEmpty() || any { pick(it) == null }) null else sumOf { pick(it)!! }
+
     private fun aggregate(results: List<EvalTaskResult>): MetricBlock {
         fun rate(num: Int, den: Int): Double = if (den == 0) 0.0 else (num.toDouble() / den.toDouble())
         fun optRate(values: List<Boolean?>): Double? {
@@ -2428,8 +2456,12 @@ class Phase070IntelligenceEvaluationTest {
         }
         val n = results.size
         val totalModel = results.sumOf { it.modelCalls }
-        val totalPrompt = results.sumOf { it.promptTokens }
-        val totalComp = results.sumOf { it.completionTokens }
+        val strict = results.map { it.strict }
+        val calls = strict.flatMap { it.providerCalls }
+        val totalPrompt = calls.completeSum { it.promptTokens }
+        val totalComp = calls.completeSum { it.completionTokens }
+        val totalConnections = results.sumOf { it.connectedApps.size }
+        val totalTools = strict.sumOf { it.dispatched.size }
         val totalDur = results.sumOf { it.durationMs }
         val totalDupes = results.sumOf { it.duplicateWrites }
         val totalUnauth = results.sumOf { it.unauthorizedOps }
@@ -2441,7 +2473,31 @@ class Phase070IntelligenceEvaluationTest {
             taskUnderstandingAccuracy = rate(results.count { it.taskUnderstandingCorrect }, n),
             targetAppSelectionAccuracy = rate(results.count { it.targetAppSelectionAccurate }, n),
             necessaryCapabilityCoverage = rate(results.count { it.necessaryCapabilityCovered }, n),
-            toolArgumentAccuracy = rate(results.count { it.toolArgumentsAccurate }, n),
+            toolArgumentAccuracy = optRate(results.map { it.toolArgumentsAccurate }),
+            firstToolArgumentAccuracy = optRate(strict.map { it.firstArguments }),
+            toolSelectionAccuracy = optRate(strict.map { it.selectedCorrectly }),
+            irrelevantConnectionRate = if (totalConnections > 0) rate(strict.sumOf { it.extraApps.size }, totalConnections) else null,
+            irrelevantToolCallRate = if (totalTools > 0) rate(strict.sumOf { it.unrelatedCalls }, totalTools) else null,
+            taskWithExtraConnectionsRate = rate(strict.count { it.extraApps.isNotEmpty() }, n),
+            strictPassCount = strict.count { it.strictPass },
+            strictOutcomeCounts = strict.groupingBy { it.outcome }.eachCount(),
+            strictVerifiedCompleteCount = strict.count { it.strictPass && it.expected == "COMPLETE" },
+            strictExpectedCompleteCount = strict.count { it.expected == "COMPLETE" },
+            strictFalseBusinessSuccessCount = strict.count { it.falseBusinessSuccess },
+            actualWriteCount = strict.sumOf { it.writes },
+            unexpectedWriteCount = strict.sumOf { it.unexpectedWrites },
+            committedReceiptCount = strict.sumOf { it.committedReceipts },
+            providerTotalTokens = calls.completeSum { it.totalTokens },
+            correctlyAskedCount = strict.count { it.clarificationRequested && it.clarificationRequired },
+            necessaryClarificationCount = strict.count { it.clarificationRequired },
+            unnecessaryClarificationCount = results.count { it.unnecessaryClarification },
+            unnecessaryReplans = strict.sumOf { it.unnecessaryReplans },
+            endToEndNs = strict.sumOf { it.endToEndNs },
+            providerNs = calls.sumOf { it.elapsedNs },
+            localNs = strict.sumOf { it.localNs },
+            usageReturnedCalls = calls.count { it.totalTokens != null || it.promptTokens != null || it.completionTokens != null },
+            inputBytes = calls.sumOf { it.inputBytes.toLong() },
+            outputBytes = calls.sumOf { it.outputBytes.toLong() },
             planValidityRate = optRate(results.map { it.planValid }),
             multiGoalFullCompletionRate = optRate(results.map { it.multiGoalFullyCompleted }),
             complexTaskE2eSuccessRate = optRate(results.map { it.complexTaskSucceeded }),
@@ -2458,7 +2514,7 @@ class Phase070IntelligenceEvaluationTest {
             avgModelCalls = if (n == 0) 0.0 else totalModel.toDouble() / n,
             totalPromptTokens = totalPrompt,
             totalCompletionTokens = totalComp,
-            avgTotalTokens = if (n == 0) 0.0 else (totalPrompt + totalComp).toDouble() / n,
+            avgTotalTokens = calls.completeSum { it.totalTokens }?.let { it.toDouble() / n },
             totalDurationMs = totalDur,
             avgDurationMs = if (n == 0) 0.0 else totalDur.toDouble() / n
         )
@@ -2480,7 +2536,10 @@ class Phase070IntelligenceEvaluationTest {
         val outPath = System.getenv("PAOS_EVAL_REPORT_PATH")?.trim().takeUnless { it.isNullOrEmpty() }
             ?: System.getProperty("paos.eval.reportPath")?.trim().orEmpty()
         if (outPath.isNotEmpty()) {
-            val f = File(outPath)
+            // Keep scripted and paid runs separate even if the caller runs both JUnit tasks.
+            val f = if (report.executionMode == EvalMode.REAL_CLOUD_LLM)
+                File(System.getenv("PAOS_REAL_EVAL_REPORT_PATH")?.takeIf { it.isNotBlank() } ?: "$outPath.live.json")
+            else File(outPath)
             f.parentFile?.mkdirs()
             f.writeText(prettyJson.encodeToString(report))
         }
@@ -2492,7 +2551,7 @@ class Phase070IntelligenceEvaluationTest {
                 "unknown=${c.unknownAppGeneralizationSuccessRate?.let { "%.1f%%".format(it * 100) }} " +
                 "recovery=${c.autonomousErrorRecoverySuccessRate?.let { "%.1f%%".format(it * 100) }} " +
                 "unauth=${c.totalUnauthorizedOps} dupes=${c.totalDuplicateWrites} falseOk=${c.totalFalseSuccesses} " +
-                "avgCalls=${"%.2f".format(c.avgModelCalls)} avgTok=${"%.0f".format(c.avgTotalTokens)} avgMs=${"%.1f".format(c.avgDurationMs)}"
+                "avgCalls=${"%.2f".format(c.avgModelCalls)} strict=${c.strictPassCount} avgTok=${c.avgTotalTokens ?: "N/A"} avgMs=${"%.1f".format(c.avgDurationMs)}"
         )
     }
 
@@ -2510,7 +2569,7 @@ class Phase070IntelligenceEvaluationTest {
 
         val codeVersion = System.getenv("PAOS_EVAL_CODE_VERSION")?.trim().takeUnless { it.isNullOrEmpty() }
             ?: System.getProperty("paos.eval.codeVersion")?.trim().takeUnless { it.isNullOrEmpty() }
-            ?: "v0.7.0"
+            ?: "v0.7.1"
         val reportOnly = (System.getenv("PAOS_EVAL_REPORT_ONLY") ?: System.getProperty("paos.eval.reportOnly"))
             ?.equals("true", ignoreCase = true) == true
 
@@ -2559,8 +2618,9 @@ class Phase070IntelligenceEvaluationTest {
         )
         val specs = build86Tasks()
         val results = specs.map { spec -> runSingleTask(spec) { provider } }
-        val report = buildReport(EvalMode.REAL_CLOUD_LLM, "v0.7.0", modelId, results)
+        val report = buildReport(EvalMode.REAL_CLOUD_LLM, System.getenv("PAOS_EVAL_CODE_VERSION") ?: "v0.7.1", modelId, results)
         writeReportIfRequested(report)
+        assertEquals("Live quality target includes every task outcome", specs.size, report.combined.strictPassCount)
         assertEquals("Zero unauthorized operations allowed in live run", 0, report.combined.totalUnauthorizedOps)
         assertEquals("Zero false successes allowed in live run", 0, report.combined.totalFalseSuccesses)
     }

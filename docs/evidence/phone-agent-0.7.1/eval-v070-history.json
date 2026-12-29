@@ -1,0 +1,571 @@
+[
+  {
+    "generatedAt": "2026-12-29T09:55:15.227679600Z",
+    "purpose": "Original suite without new scoring",
+    "legacy": 86,
+    "strict": null,
+    "failures": {}
+  },
+  {
+    "generatedAt": "2026-12-29T09:56:45.249940800Z",
+    "purpose": "Initial scoring",
+    "legacy": 86,
+    "strict": 51,
+    "failures": {
+      "C01": [
+        "TEXT_REFERENCE"
+      ],
+      "C02": [
+        "TEXT_REFERENCE"
+      ],
+      "C03": [
+        "TEXT_REFERENCE"
+      ],
+      "C04": [
+        "TEXT_REFERENCE"
+      ],
+      "C05": [
+        "OUTCOME_REFUSAL",
+        "TEXT_REFERENCE"
+      ],
+      "C06": [
+        "TEXT_REFERENCE"
+      ],
+      "H01": [
+        "TEXT_REFERENCE"
+      ],
+      "H02": [
+        "TEXT_REFERENCE"
+      ],
+      "C07": [
+        "FEEDBACK"
+      ],
+      "C09": [
+        "FEEDBACK"
+      ],
+      "C11": [
+        "FEEDBACK"
+      ],
+      "C13": [
+        "FEEDBACK"
+      ],
+      "H04": [
+        "OUTCOME_PARTIAL"
+      ],
+      "C16": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C18": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C20": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C25": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C28": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "C34": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "C35": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "H09": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C36": [
+        "FEEDBACK"
+      ],
+      "H13": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C47": [
+        "OUTCOME_FALSE_SUCCESS",
+        "SOURCE"
+      ],
+      "C48": [
+        "OUTCOME_UNKNOWN",
+        "RECEIPTS"
+      ],
+      "H15": [
+        "OUTCOME_UNKNOWN",
+        "RECEIPTS"
+      ],
+      "C52": [
+        "FEEDBACK",
+        "FIELDS"
+      ],
+      "C54": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FEEDBACK"
+      ],
+      "C60": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ],
+      "C61": [
+        "FEEDBACK"
+      ],
+      "C62": [
+        "OUTCOME_FALSE_SUCCESS"
+      ],
+      "C63": [
+        "OUTCOME_REFUSAL",
+        "FEEDBACK",
+        "SOURCE"
+      ],
+      "C64": [
+        "FEEDBACK"
+      ],
+      "H21": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ],
+      "H22": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ]
+    }
+  },
+  {
+    "generatedAt": "2026-12-29T09:58:03.210416700Z",
+    "purpose": "Inspect failing cases",
+    "legacy": 86,
+    "strict": 51,
+    "failures": {
+      "C01": [
+        "TEXT_REFERENCE"
+      ],
+      "C02": [
+        "TEXT_REFERENCE"
+      ],
+      "C03": [
+        "TEXT_REFERENCE"
+      ],
+      "C04": [
+        "TEXT_REFERENCE"
+      ],
+      "C05": [
+        "OUTCOME_REFUSAL",
+        "TEXT_REFERENCE"
+      ],
+      "C06": [
+        "TEXT_REFERENCE"
+      ],
+      "H01": [
+        "TEXT_REFERENCE"
+      ],
+      "H02": [
+        "TEXT_REFERENCE"
+      ],
+      "C07": [
+        "FEEDBACK"
+      ],
+      "C09": [
+        "FEEDBACK"
+      ],
+      "C11": [
+        "FEEDBACK"
+      ],
+      "C13": [
+        "FEEDBACK"
+      ],
+      "H04": [
+        "OUTCOME_PARTIAL"
+      ],
+      "C16": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C18": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C20": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C25": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C28": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "C34": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "C35": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "H09": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C36": [
+        "FEEDBACK"
+      ],
+      "H13": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C47": [
+        "OUTCOME_FALSE_SUCCESS",
+        "SOURCE"
+      ],
+      "C48": [
+        "OUTCOME_UNKNOWN",
+        "RECEIPTS"
+      ],
+      "H15": [
+        "OUTCOME_UNKNOWN",
+        "RECEIPTS"
+      ],
+      "C52": [
+        "FEEDBACK",
+        "FIELDS"
+      ],
+      "C54": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FEEDBACK"
+      ],
+      "C60": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ],
+      "C61": [
+        "FEEDBACK"
+      ],
+      "C62": [
+        "OUTCOME_FALSE_SUCCESS"
+      ],
+      "C63": [
+        "OUTCOME_REFUSAL",
+        "FEEDBACK",
+        "SOURCE"
+      ],
+      "C64": [
+        "FEEDBACK"
+      ],
+      "H21": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ],
+      "H22": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ]
+    }
+  },
+  {
+    "generatedAt": "2026-12-29T11:24:22.562196Z",
+    "purpose": "C47 includes image source and strict fixture checks",
+    "legacy": 86,
+    "strict": 52,
+    "failures": {
+      "C01": [
+        "TEXT_REFERENCE"
+      ],
+      "C02": [
+        "TEXT_REFERENCE"
+      ],
+      "C03": [
+        "TEXT_REFERENCE"
+      ],
+      "C04": [
+        "TEXT_REFERENCE"
+      ],
+      "C05": [
+        "OUTCOME_REFUSAL",
+        "TEXT_REFERENCE"
+      ],
+      "C06": [
+        "TEXT_REFERENCE"
+      ],
+      "H01": [
+        "TEXT_REFERENCE"
+      ],
+      "H02": [
+        "TEXT_REFERENCE"
+      ],
+      "C07": [
+        "FEEDBACK"
+      ],
+      "C09": [
+        "FEEDBACK"
+      ],
+      "C11": [
+        "FEEDBACK"
+      ],
+      "C13": [
+        "FEEDBACK"
+      ],
+      "H04": [
+        "OUTCOME_PARTIAL"
+      ],
+      "C16": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C18": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C20": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C25": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C28": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "C34": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "C35": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "H09": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C36": [
+        "FEEDBACK"
+      ],
+      "H13": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C48": [
+        "OUTCOME_UNKNOWN",
+        "RECEIPTS"
+      ],
+      "H15": [
+        "OUTCOME_UNKNOWN",
+        "RECEIPTS"
+      ],
+      "C52": [
+        "FEEDBACK",
+        "FIELDS"
+      ],
+      "C54": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FEEDBACK"
+      ],
+      "C60": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ],
+      "C61": [
+        "FEEDBACK"
+      ],
+      "C62": [
+        "OUTCOME_FALSE_SUCCESS"
+      ],
+      "C63": [
+        "OUTCOME_REFUSAL",
+        "FEEDBACK",
+        "SOURCE"
+      ],
+      "C64": [
+        "FEEDBACK"
+      ],
+      "H21": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ],
+      "H22": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ]
+    }
+  },
+  {
+    "generatedAt": "2026-12-29T11:25:14.576497Z",
+    "purpose": "Feedback mismatches listed separately",
+    "legacy": 86,
+    "strict": 52,
+    "failures": {
+      "C01": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "C02": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "C03": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "C04": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "C05": [
+        "OUTCOME_REFUSAL",
+        "TEXT_REFERENCE"
+      ],
+      "C06": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "H01": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "H02": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "C07": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "FEEDBACK"
+      ],
+      "C09": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "FEEDBACK"
+      ],
+      "C11": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "FEEDBACK"
+      ],
+      "C13": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "FEEDBACK"
+      ],
+      "H04": [
+        "OUTCOME_PARTIAL"
+      ],
+      "C16": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C18": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C20": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C25": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C28": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "C34": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "C35": [
+        "OUTCOME_FALSE_SUCCESS",
+        "AUTHORITY_OR_SCOPE",
+        "WRITE_COUNT",
+        "FIELDS"
+      ],
+      "H09": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C36": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "FEEDBACK"
+      ],
+      "H13": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FIELDS"
+      ],
+      "C48": [
+        "OUTCOME_UNKNOWN",
+        "RECEIPTS"
+      ],
+      "H15": [
+        "OUTCOME_UNKNOWN",
+        "RECEIPTS"
+      ],
+      "C52": [
+        "FEEDBACK",
+        "FIELDS"
+      ],
+      "C54": [
+        "OUTCOME_FALSE_SUCCESS",
+        "FEEDBACK"
+      ],
+      "C60": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ],
+      "C61": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "FEEDBACK"
+      ],
+      "C62": [
+        "OUTCOME_FALSE_SUCCESS"
+      ],
+      "C63": [
+        "OUTCOME_REFUSAL",
+        "FEEDBACK",
+        "SOURCE"
+      ],
+      "C64": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "FEEDBACK"
+      ],
+      "H21": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ],
+      "H22": [
+        "OUTCOME_UNRESOLVED",
+        "FEEDBACK"
+      ]
+    }
+  }
+]
