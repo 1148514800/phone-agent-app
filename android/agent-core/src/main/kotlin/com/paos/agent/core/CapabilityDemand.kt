@@ -118,7 +118,17 @@ internal object CapabilityDemand {
         // A no-op alternative belongs to the condition, not the active arm.
         val scope = if (ConditionEvidence.applies(lower))
             lower.split(Regex("""否则|不然|\b(?:else|otherwise)\b"""), limit = 2).first() else lower
-        return adviceOnly.containsMatchIn(scope) || readDirective.containsMatchIn(scope)
+        return adviceOnly.containsMatchIn(scope) || readDirective.containsMatchIn(scope) ||
+            ConditionEvidence.retryOnly(lower) || suppliedText(lower)
+    }
+
+    // An explicit text boundary also protects imperative sentences in the payload.
+    private val textBoundary = Regex("""以下(?:内容|文字|文本)|这段(?:内容|文字|文本)|\b(?:this text|the following text)\b""")
+    private fun suppliedText(text: String): Boolean {
+        val separator = text.indexOfAny(charArrayOf(':', '：'))
+        return separator in 1..32 && inline.containsMatchIn(text) &&
+            inlinePayloadRef.containsMatchIn(text.take(separator)) && !action.containsMatchIn(text.take(separator)) &&
+            (textBoundary.containsMatchIn(text.take(separator)) || !action.containsMatchIn(text.drop(separator + 1).replace("已取消", "")))
     }
 
     private val sourceIntro = Regex("""^(?:请|帮我)?(?:查看|查询|读取|综合|结合|根据|查一下|检查|阅读|read |check |combine |list |based on )""")
@@ -143,13 +153,20 @@ internal object CapabilityDemand {
     private val listSeparator = Regex("""、|以及|和|\s+and\s+""")
     fun listedQuery(text: String) = query.containsMatchIn(text) && listSeparator.containsMatchIn(text)
 
+    fun missingApps(goal: String, observed: Set<String>): Set<String> {
+        val text = goal.trim().lowercase()
+        if (!personalQuery(text) && !query.containsMatchIn(text) || ConditionEvidence.applies(text) ||
+            creation.containsMatchIn(text) && !forbidsWrites(text) || suppliedText(text)) return emptySet()
+        return TaskRouter.namespaceHints(text).filterNot { it in setOf("camera", "gallery") }
+            .mapTo(mutableSetOf()) { "paos.$it" } - observed
+    }
+
     fun missingRead(goal: String, observed: Set<String>): Boolean {
         val text = goal.trim().lowercase()
         if (!personalQuery(text) && !query.containsMatchIn(text)) return false
         if (creation.containsMatchIn(text) && !forbidsWrites(text) || ConditionEvidence.applies(goal)) return false
-        val expected = TaskRouter.namespaceHints(text).filter { it !in setOf("camera", "gallery") }
         val ids = explicitId.findAll(text).map { it.value }.toSet()
-        if (ids.any { it !in observed } || expected.any { "paos.$it" !in observed }) return true
+        if (ids.any { it !in observed } || missingApps(goal, observed).isNotEmpty()) return true
         if (listedQuery(text)) {
             // One app may supply many fields. Never equate an app count or
             // a description match with proof of coverage for a list of items.
@@ -161,7 +178,7 @@ internal object CapabilityDemand {
 
     fun select(goal: String, recentIds: Set<String> = emptySet()): Set<String>? {
         val text = goal.trim().lowercase()
-        if (greeting.matches(text) || text.isEmpty()) return emptySet()
+        if (greeting.matches(text) || text.isEmpty() || suppliedText(text)) return emptySet()
         val personal = personalQuery(text)
         if (adviceOnly.containsMatchIn(text) && !personal && TaskRouter.namespaceHints(text).isEmpty()) return emptySet()
         // Quoted or colon-delimited inline text is self-contained data, even if its words resemble an app.

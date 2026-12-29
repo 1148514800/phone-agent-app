@@ -904,4 +904,18 @@ class Phase070AgentIntelligenceTest {
         assertEquals(GoalVerificationStatus.COMPLETED, res.verification.status)
         assertEquals(listOf("calendar.create", "todo.create", "alarm.create"), created.toList())
     }
+
+    @Test fun leadClarificationAcceptsAnExactDurationOnlyInTheCorrectTask() {
+        val pending = com.paos.agent.core.autonomous.PendingClarificationRef("s", "多久？",
+            listOf("leadMinutes"), reasonCode = "CALENDAR_LEAD_REQUIRED", targetToolName = "alarm.create")
+        fun accepts(text: String, target: String = "alarm.create") =
+            com.paos.agent.core.autonomous.ClarificationMatcher.classifyReply(
+                text, pending.copy(targetToolName = target), emptyList()).confirmedFields.contains("leadMinutes")
+        for (value in listOf("提前半小时。", "30 minutes before", "1 hour", "提前十五分钟"))
+            assertTrue(value, accepts(value))
+        for (value in listOf("提前半小时，顺便删了日程", "提前一小时或两小时", "不要提前半小时", "30", "0 minutes", "取消"))
+            assertFalse(value, accepts(value))
+        assertFalse(accepts("提前半小时", "notes.create"))
+    }
+
 }

@@ -2,6 +2,7 @@ package com.paos.agent.core.autonomous
 
 import com.paos.agent.core.AlarmEvidence
 import com.paos.agent.core.CalendarRequest
+import com.paos.agent.core.CapabilityDemand
 import com.paos.agent.core.ToolExecutionRecord
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -216,7 +217,7 @@ internal object BusinessOutcomes {
     fun missing(goal: String, unauthorized: Boolean): String {
         val zh = goal.any { it in '一'..'龥' }
         return if (unauthorized) {
-            if (zh) "未确认闹钟变更，请检查手机助手中的闹钟授权。" else "Alarm change unconfirmed. Check Phone Agent permissions."
+            if (zh) "未确认闹钟变更，请检查手机助手中的闹钟授权和可用权限。" else "Alarm change unconfirmed. Check Phone Agent permissions."
         } else {
             if (zh) "未确认闹钟变更，请检查闹钟和时间。" else "Alarm change unconfirmed. Check the alarm and its time."
         }
@@ -322,6 +323,26 @@ internal object BusinessOutcomes {
     private val namedCreation = Regex("""(?:创建|添加|新建|建|记录|记)(?:一[个条份])?\s*(笔记|待办|日程)\s*[《「“"]([^》」”"]{1,120})[》」”"]""")
     private val titleFields = mapOf("notes.create" to "笔记", "todo.create" to "待办", "calendar.create" to "日程")
     private val dictated = Regex("""(?:笔记|便签)\s*[《「“"]([^》」”"]{1,120})[》」”"]\s*(?:内容(?:是|为|[：:])|写上?|填入)\s*([^，,。；;\n]{1,256})(?=$|[。；;]|[，,]\s*(?:并|再|然后|同时|另外|顺便))""")
+    /** Bind only the literal body of a single, already matching named creation.
+     * No retargeting, no new tool call. Approval, schema, hash and ledger all see
+     * the same bound arguments. An ambiguous continuation must be clarified. */
+    fun bindDictation(goal: String, args: JsonObject): JsonObject {
+        if (CapabilityDemand.forbidsWrites(goal)) return args
+        val title = args.text("title") ?: return args
+        val creation = namedCreation.findAll(goal).filter { it.groupValues[1] == "笔记" }.singleOrNull() ?: return args
+        if (creation.groupValues[2] != title || args.keys != setOf("title", "content") ||
+            args.text("content") == null) return args
+        val match = dictated.findAll(goal).singleOrNull() ?: return args
+        if (match.groupValues[1] != title || match.range.first !in creation.range) return args
+        val literal = match.groupValues[2].trim()
+        val tail = goal.drop(match.range.last + 1).trim()
+        if (literal.isBlank() || literal.startsWith("一段") || literal.startsWith("一篇") || literal.any { it in "“”「」\"" } ||
+            tail.isNotEmpty() && tail !in setOf("。", "；", ";") &&
+            !Regex("""^[，,]\s*(?:并|再|然后|同时|另外|顺便)(?:加|添加|创建|新建|设置|设个)""").containsMatchIn(tail))
+            return args
+        return JsonObject(args + ("content" to JsonPrimitive(literal)))
+    }
+
     fun mismatch(goal: String, app: String, name: String, args: JsonObject, clock: Clock = Clock.systemDefaultZone()): Boolean {
         val kind = titleFields[name]
         if (kind != null && app == "paos." + name.substringBefore('.') &&

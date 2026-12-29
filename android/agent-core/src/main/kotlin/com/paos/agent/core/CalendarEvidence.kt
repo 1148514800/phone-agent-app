@@ -1,5 +1,7 @@
 package com.paos.agent.core
 
+import com.paos.agent.core.autonomous.BusinessActionKind
+import com.paos.agent.core.autonomous.GoalRequirementExtractor
 import kotlinx.serialization.json.*
 import java.time.*
 import java.time.temporal.ChronoUnit
@@ -159,7 +161,58 @@ internal class CalendarEvidence(private val clock: Clock) {
         return eligible(request)?.isNotEmpty() == true
     }
 
-    fun check(goal: String, target: LocalDateTime?, confirmed: Boolean, habit: Boolean, alarmId: String?): String? {
+    /** Bind a dependent action to a single versioned timed occurrence, including
+     * the query that established uniqueness. No date or title guessed by a model. */
+    fun sourceFor(goal: String): Triple<String, LocalDateTime, List<Pair<String, JsonObject>>>? {
+        val request = CalendarRequest.parse(goal, clock) ?: return null
+        if (request.each || request.conditional || pages.any { it.args.keys.any { k -> k !in conditionKeys } }) return null
+        val events = eligible(request) ?: return null
+        val start = events.minOfOrNull { it.start } ?: return null
+        val event = events.singleOrNull { !request.earliest || it.start == start } ?: return null
+        val reads = if (request.eventId != null) listOfNotNull(detail) else pages
+        return Triple(event.title, event.start.atZone(request.zone).toLocalDateTime(), reads.map { it.name to it.args })
+    }
+
+    private val created = mutableSetOf<Pair<String, Long>>()
+    fun created(id: String?, revision: Long?) {
+        if (!id.isNullOrBlank() && revision != null && revision > 0) created += id to revision
+    }
+
+    // A demonstrative references this task's receipt only, never the most recent
+    // calendar entry in a different conversation. Read it again even on resume.
+    private val referringAlarm = Regex("""(?:给|为)(?:这[个条场]|该)(?:日程|会议)(?:设置|设个|设一个)闹钟[。!！]?$|\bset an alarm for (?:it|that event)[.!]?$""")
+    fun refersToCreation(goal: String) = (created.isNotEmpty() ||
+        GoalRequirementExtractor.extract(goal).any { it.expectedAppIdHint == "paos.calendar" && it.expectedActionKind == BusinessActionKind.CREATE }) &&
+        referringAlarm.containsMatchIn(goal.lowercase().trim()) &&
+        !ConditionEvidence.applies(goal) && !CalendarRequest.requestsEach(goal)
+
+    fun needsLead(goal: String): Boolean {
+        if (refersToCreation(goal)) return created.size == 1 && AlarmEvidence.leadMinutes(goal.lowercase()) == null
+        val request = CalendarRequest.parse(goal, clock) ?: return false
+        if (request.lead != null || request.requestedTime != null || request.conditional || request.each) return false
+        val events = eligible(request) ?: return false
+        val first = events.minOfOrNull { it.start } ?: return false
+        return events.size == 1 || request.earliest && events.count { it.start == first } == 1
+    }
+
+    fun check(goal: String, target: LocalDateTime?, confirmed: Boolean, habit: Boolean, alarmId: String?,
+              clarifiedLead: Long? = null): String? {
+        if (refersToCreation(goal)) {
+            val anchor = created.singleOrNull() ?: return "Identify the one calendar entry created by this task."
+            val latest = detail ?: return "Read calendar.get for the event just created."
+            val entry = latest.events.single()
+            if (entry.allDay || (entry.id to entry.revision) != anchor)
+                return "The event or its version differs from the committed receipt."
+            val lead = AlarmEvidence.leadMinutes(goal.lowercase()) ?: clarifiedLead
+                ?: return "Ask how early the alarm should ring."
+            val expected = entry.start.minus(lead, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.MINUTES)
+            if (target == null || lead !in 1L..10080L || !expected.isAfter(clock.instant()) ||
+                clock.zone.rules.getValidOffsets(target).size != 1 || target.atZone(clock.zone).toInstant() != expected ||
+                entry.id in used) return "Check the alarm against the verified event and confirmed lead."
+            selected = Choice(entry.id, target, null)
+            selectedReads = listOf(latest)
+            return null
+        }
         val request = CalendarRequest.parse(goal, clock)
             ?: return "Clarify the calendar date, selector, zone and alarm lead."
         val matches = eligible(request)
@@ -176,7 +229,9 @@ internal class CalendarEvidence(private val clock: Clock) {
             return "Matching events changed after a write. Check the existing alarms before proceeding."
         if (alarmId != null && alarmId in savedAlarmIds)
             return "Do not move an alarm already associated with another event."
-        val lead = request.lead
+        if (clarifiedLead != null && (!needsLead(goal) || clarifiedLead !in 1L..10080L))
+            return "Re-read the requested event and verify the confirmed lead."
+        val lead = request.lead ?: clarifiedLead
         if (target == null || clock.zone.rules.getValidOffsets(target).size != 1 ||
             !target.atZone(clock.zone).toInstant().isAfter(clock.instant())
         ) return "Use a future, unambiguous device-local date and time. Never roll a past alarm forward."

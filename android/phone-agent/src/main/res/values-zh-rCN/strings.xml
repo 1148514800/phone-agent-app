@@ -836,7 +836,7 @@
     <string name="plan_card_expand">展开步骤</string>
     <string name="plan_card_collapse">收起步骤</string>
     <string name="plan_card_stop">停止</string>
-    <string name="plan_card_budget_exhausted">已达到执行预算上限（%1$s），已完成步骤已保留。</string>
+    <string name="plan_card_budget_exhausted">本轮已达执行上限，完成的步骤已保留。</string>
     <string name="plan_card_evidence_summary">已核验 %1$d 项真实工具执行</string>
     <string name="plan_step_pending">待执行</string>
     <string name="plan_step_in_progress">执行中</string>
@@ -853,9 +853,9 @@
     <string name="plan_verify_waiting_user">等待用户处理</string>
     <string name="plan_verify_unverified">未完全验证</string>
     <string name="checkpoint_card_title">发现未完成的任务</string>
-    <string name="checkpoint_card_progress">已完成 %1$d/%2$d 步 · 恢复前将重新校验权限，已确认写入不会重复执行。</string>
-    <string name="checkpoint_btn_resume">安全恢复任务</string>
-    <string name="checkpoint_btn_dismiss">忽略</string>
+    <string name="checkpoint_card_progress">已完成 %1$d/%2$d 步 · 继续前会重新核对权限和进度。</string>
+    <string name="checkpoint_btn_resume">继续未完成的步骤</string>
+    <string name="checkpoint_btn_dismiss">停止此任务</string>
     <!-- Phase 3.9.1 Reliability & Security Closure -->
     <string name="session_notice_checkpoint_save_failed">任务检查点保存失败。为防止重复写入，后续步骤已安全暂停。</string>
     <string name="session_notice_checkpoint_unavailable">该任务检查点已被删除、脱敏清理或不再可用。</string>
@@ -873,7 +873,7 @@
     <string name="checkpoint_handoff_title">等待在「%1$s」中完成采集</string>
     <string name="checkpoint_handoff_btn_resume">读取结果并继续</string>
     <string name="checkpoint_clarification_title">需要补充信息以继续原任务</string>
-    <string name="checkpoint_clarification_hint">已完成 %1$d/%2$d 步 · 请直接在下方输入框回复确认缺失信息，无需重新拍摄。</string>
+    <string name="checkpoint_clarification_hint">已完成 %1$d/%2$d 步 · 在对话中回复即可继续。</string>
     <string name="tasks_paused_title">已暂停的多步骤任务</string>
     <string name="chat_input_clarification_placeholder">输入补充信息以继续当前任务…</string>
     <string name="app_connect_progress">正在连接应用…</string>

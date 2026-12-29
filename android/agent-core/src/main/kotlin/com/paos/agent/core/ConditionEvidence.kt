@@ -52,6 +52,9 @@ internal class ConditionEvidence private constructor(
     private var committedStep: String? = null
     private var committedTarget: Target? = null
     private val inactive = mutableSetOf<String>()
+    // A single planned step may read the predicate and propose one or both branches.
+    // Only the matching, unselected write may be waived, never the read itself.
+    private val mixed = mutableMapOf<String, Set<String>>()
     private var writeSteps: Set<String>? = null
     private var allowed = true
 
@@ -124,6 +127,13 @@ internal class ConditionEvidence private constructor(
         val mutations = declared.filter { it.sideEffect != SideEffect.READ_ONLY }
         writeSteps = mutations.mapTo(mutableSetOf()) { it.aapToolName }
         allowed = !alreadyCommitted && committedStep == null
+        if (declared.size == step.suggestedTools.size && mutations.isNotEmpty() &&
+            declared.any { it.sideEffect == SideEffect.READ_ONLY && it.aapToolName == sourceTool &&
+                it.trustRef.appId == "paos." + sourceTool.substringBefore('.') } &&
+            declared.filter { it.sideEffect == SideEffect.READ_ONLY }.all {
+                it.trustRef.appId == "paos." + sourceTool.substringBefore('.') && it.aapToolName == sourceTool
+            } && mutations.all { yes?.accepts(it) == true || no?.accepts(it) == true } &&
+            writeSteps?.size == mutations.size) mixed[step.stepId] = writeSteps.orEmpty()
         if (truth == Truth.UNKNOWN || mutations.isEmpty() || declared.size != step.suggestedTools.size) return false
         val unused = if (truth == Truth.FALSE) yes else no
         if (unused == null || mutations.any { !unused.accepts(it) || selected()?.accepts(it) == true } ||
@@ -159,7 +169,12 @@ internal class ConditionEvidence private constructor(
     fun inactiveRequirement(req: GoalRequirement): Boolean {
         if (inactive.any { req.requirementId.startsWith("req-plan-$it-") }) return true
         val inactiveTarget = (if (truth == Truth.TRUE) no else yes) ?: return false
-        if (!req.immutableFromUserGoal || !req.isConditional) return false
+        if (!req.immutableFromUserGoal) {
+            return req.expectedToolHint == inactiveTarget.name && selected()?.name != inactiveTarget.name &&
+                mixed.any { (step, tools) -> step == committedStep && inactiveTarget.name in tools &&
+                    req.requirementId.substringAfter("req-plan-").substringBeforeLast('-') == step }
+        }
+        if (!req.isConditional) return false
         val app = "paos." + inactiveTarget.name.substringBefore('.')
         // Two alternatives can use the same operation. Match the immutable
         // clause ordinal, never exempt every requirement for that tool.
@@ -169,6 +184,10 @@ internal class ConditionEvidence private constructor(
     }
 
     fun skipped(step: String) = step in inactive
+    fun verifiedNoAction(step: String, refs: List<TaskEvidenceRef>): Boolean =
+        truth == Truth.FALSE && no == null && mixed[step] == setOf(yes?.name) &&
+            refs.any { it.stepId == step && it.aapToolName == sourceTool && it.status == "SUCCESS" &&
+                !it.cloudEgressBlocked && it.appId == "paos." + sourceTool.substringBefore('.') }
 
     suspend fun validated(
         userGoal: String, evidence: List<TaskEvidenceRef>, count: Int, secure: SecureToolExecutor,
@@ -180,7 +199,7 @@ internal class ConditionEvidence private constructor(
         val target = selected()
         if (target == null) {
             val keys = reads()
-            return (direct || inactive.isNotEmpty()) && keys.isNotEmpty() && count == 0 && committedStep == null &&
+            return (direct || inactive.isNotEmpty() || mixed.keys.any { verifiedNoAction(it, evidence) }) && keys.isNotEmpty() && count == 0 && committedStep == null &&
                 source.sourceChecks.pin(keys, secure, runId, timeout, recheck)?.invoke() == true
         }
         return count == 1 && target == committedTarget && evidence.any {
@@ -219,11 +238,20 @@ internal class ConditionEvidence private constructor(
             val original = times.findAll(prefix).singleOrNull()?.value ?: return null
             return original.padStart(5, '0') to times.find(suffix.value)?.value?.padStart(5, '0')
         }
+        // A final instruction to retry a failed read is not an external business
+        // predicate. Exempt only a closed suffix on an explicitly read-only scope.
+        private val readRetry = Regex("""[，,。；; ](?:若|如果)(?:读取失败|临时不可用|查询失败)[，,]?(?:则|请)?(?:重试|再试)(?:一次)?(?:[，,]再报告结果)?[。.！]?$|[,. ;]retry once if (?:the )?(?:read|query) fails[.]?$""")
+        fun retryOnly(goal: String): Boolean {
+            val text = goal.lowercase().trim()
+            val prefix = readRetry.find(text)?.let { text.take(it.range.first) } ?: return false
+            return !marker.containsMatchIn(prefix) && Regex("""^(?:请)?(?:查|读取|列出|获取|查看)|^(?:read|list|show|get|query) """).containsMatchIn(prefix) &&
+                !Regex("""创建|新建|设置|删除|写入|修改|添加|\b(?:create|set|update|add|delete)\b""").containsMatchIn(prefix)
+        }
         fun applies(goal: String): Boolean {
             val text = goal.lowercase()
             return marker.containsMatchIn(text) && !text.startsWith("translate:") &&
                 !text.startsWith("翻译：") && !text.startsWith("翻译:") &&
-                slotRetry(text) == null
+                slotRetry(text) == null && !retryOnly(text)
         }
         fun forGoal(goal: String, source: AlarmEvidence) = if (applies(goal)) ConditionEvidence(goal, source) else null
     }

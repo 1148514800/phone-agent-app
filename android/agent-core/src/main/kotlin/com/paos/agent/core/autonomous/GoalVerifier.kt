@@ -1,5 +1,7 @@
 package com.paos.agent.core.autonomous
 
+import com.paos.agent.core.CapabilityDemand
+
 import com.paos.protocol.TraceStage
 import com.paos.protocol.traceStage
 import com.paos.agent.core.AgentRunResult
@@ -41,7 +43,8 @@ object GoalRequirementExtractor {
 
         val reqs = mutableListOf<GoalRequirement>()
         val explicitTargetId = extractExplicitTargetObjectId(text)
-        val clauses = splitIndependentClauses(text)
+        if (explicitTargetId == null) reqs += OperationGoals.parse(text)
+        val clauses = if (reqs.isEmpty()) splitIndependentClauses(text) else emptyList()
 
         if (clauses.size >= 2) {
             var clauseIdx = 0
@@ -202,6 +205,7 @@ object GoalRequirementExtractor {
             .replace(ZH_SCHEDULE_NOUN_PHRASE_REGEX, " ")
             .let { if ("schedule" in it) it.replace(EN_SCHEDULE_NOUN_PHRASE_REGEX, "$1 ") else it }
             .replace(ZH_ANAPHORIC_PAST_REF_REGEX, " ")
+            .replace(Regex("""我(?:已|之前)?预约(?=[^，。；]{0,12}的)"""), " ")
             .replace(EN_ANAPHORIC_PAST_REF_REGEX, " ")
 
         val isDelete = DELETE_INTENT_REGEX.containsMatchIn(verbCheckText)
@@ -470,6 +474,7 @@ private data class CanonicalOpEvidence(
     val scope: String? = null,
     val generation: String? = null,
     val revision: Int? = null,
+    val goalSlot: Int? = null,
     val conflict: Boolean = false
 )
 
@@ -636,6 +641,16 @@ class GoalVerifier(
             )
         }
 
+        // A verified read alone is not partial fulfilment of an unresolved
+        // conditional mutation. Preserve denied/unknown states above this check.
+        if (conditional && proof == null && canonicalCommittedWrites.isEmpty() &&
+            evidenceRefs.any { it.status == "CLARIFICATION_MISMATCH" } &&
+            evidenceRefs.all { it.status in setOf("CLARIFICATION_MISMATCH", "SUCCESS", "REPLAYED") }) {
+            return GoalVerificationReport(GoalVerificationStatus.UNVERIFIED,
+                TaskFeedback.clarification(userGoal, "branch", ""), verifiedToolEvidence.size,
+                unverifiedReasonCode = "CONDITION_UNVERIFIED")
+        }
+
         // 4. Partial tool failures INSIDE steps marked COMPLETED
         val byStep = evidenceRefs.groupBy { it.stepId }
         val partialFailureStep = plan.steps.firstOrNull { hasUnrecoveredFailure(byStep[it.stepId].orEmpty()) }
@@ -686,7 +701,7 @@ class GoalVerifier(
                         unverifiedReasonCode = "MISSING_EXPECTED_DESTRUCTIVE_EVIDENCE"
                     )
                 }
-                if (expectedWrite && stepSuccesses.none { it.writeCommitted && it.sideEffect == SideEffect.WRITE }) {
+                if (expectedWrite && proof?.verifiedNoAction(st.stepId, stepSuccesses) != true && stepSuccesses.none { it.writeCommitted && it.sideEffect == SideEffect.WRITE }) {
                     return GoalVerificationReport(
                         status = GoalVerificationStatus.UNVERIFIED,
                         summary = "Step '${st.stepId}' expected a write/mutating tool, but only non-writing tool evidence was recorded.",
@@ -972,6 +987,7 @@ class GoalVerifier(
                 businessObjectId = old.businessObjectId ?: next.businessObjectId,
                 targetObjectIdArg = old.targetObjectIdArg ?: next.targetObjectIdArg,
                 localVerifiedFields = old.localVerifiedFields + next.localVerifiedFields,
+                goalSlot = old.goalSlot ?: next.goalSlot,
                 businessOutcome = old.businessOutcome ?: next.businessOutcome
             )
         }
@@ -996,7 +1012,7 @@ class GoalVerifier(
                 sideEffect = rec.sideEffect, actionKind = GoalRequirementExtractor.inferToolActionKind(rec.aapToolName, rec.sideEffect),
                 writeCommitted = true, businessObjectId = rec.businessObjectId, targetObjectIdArg = null,
                 businessOutcome = rec.businessOutcome, scope = rec.targetGrantScopeKey,
-                revision = rec.businessRevision, generation = rec.appInstanceGeneration
+                revision = rec.businessRevision, generation = rec.appInstanceGeneration, goalSlot = rec.goalSlot
             ))
         }
         return byKey.values.toList()
@@ -1174,6 +1190,13 @@ class GoalVerifier(
      */
     private fun matchesBusinessContent(req: GoalRequirement, ev: CanonicalOpEvidence): Boolean {
         val fields = ev.localVerifiedFields
+        if (req.requirementId.startsWith("named-")) {
+            // No substring matches for explicit names. After restart the local title is
+            // transient, so only a ledger-bound slot can stand in for it.
+            if (ev.businessObjectId.isNullOrBlank() ||
+                ev.goalSlot != null && req.requirementId != "named-" + ev.goalSlot) return false
+            if (req.expectedTitle != null) return fields["title"]?.let { it == req.expectedTitle } ?: (ev.goalSlot != null)
+        }
         if (!req.expectedTitle.isNullOrBlank()) {
             val actualTitle = fields["title"] ?: fields["name"] ?: fields["subject"]
             if (actualTitle != null) {
@@ -1241,11 +1264,29 @@ class GoalVerifier(
 
     private fun missingQuery(goal: String, evidence: List<TaskEvidenceRef>): GoalVerificationReport? {
         val reads = evidence.filter { it.sideEffect == SideEffect.READ_ONLY && !it.cloudEgressBlocked && isVerifiedSuccess(it) }
-        if (!com.paos.agent.core.CapabilityDemand.missingRead(goal, reads.mapTo(mutableSetOf()) { it.appId })) return null
+        val observed = reads.mapTo(mutableSetOf()) { it.appId }
+        if (!CapabilityDemand.missingRead(goal, observed)) return null
+        val zh = goal.any { it in '一'..'龥' }
+        val missing = CapabilityDemand.missingApps(goal, observed).mapNotNull {
+            when (it) {
+                "paos.calendar" -> if (zh) "日历" else "Calendar"
+                "paos.notes" -> if (zh) "笔记" else "Notes"
+                "paos.alarm" -> if (zh) "闹钟" else "Alarm"
+                "paos.todo" -> if (zh) "待办" else "Todo"
+                else -> null
+            }
+        }.joinToString(if (zh) "、" else ", ")
         return GoalVerificationReport(
             status = GoalVerificationStatus.UNVERIFIED,
-            summary = if (goal.any { it in '一'..'龥' }) "未取得所需的全部数据，请检查应用和权限。"
-                else "Required records are missing or unavailable. Check app access.",
+            summary = when {
+                evidence.any { it.cloudEgressBlocked } -> if (zh) "未获得向模型发送查询结果的权限，未提供受限制的内容。"
+                    else "Permission to share the result with the model was denied. Restricted content was withheld."
+                missing.isNotEmpty() -> if (zh) "还缺少${missing}的数据，请检查应用是否可用和读取权限。"
+                    else "Missing records from $missing. Check availability and read permission."
+                reads.isNotEmpty() -> if (zh) "未能核对每一项的来源，请指定各项对应的应用。" else "Which app provides each item? Some sources could not be verified."
+                zh -> "未取得所需的数据，请检查应用和权限。"
+                else -> "Required records are missing or unavailable. Check app access."
+            },
             verifiedEvidenceCount = reads.size, unverifiedReasonCode = "MISSING_REQUESTED_READ"
         )
     }

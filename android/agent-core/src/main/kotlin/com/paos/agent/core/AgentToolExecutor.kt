@@ -123,7 +123,9 @@ data class AgentToolCallResult(
     val remoteEgressDenied: Boolean = false,
     val remoteEgressMessage: String? = null,
     /** Ephemeral local read lease. Never carried in model input, records or recovery state. */
-    val readRouteCurrent: (suspend () -> Boolean)? = null
+    val readRouteCurrent: (suspend () -> Boolean)? = null,
+    /** Local read consent continuity only. A veto, never a substitute for live authorization. */
+    val readGrantCurrent: (() -> Boolean)? = null
 ) {
     val isSuccess: Boolean get() = status == ToolExecutionStatus.SUCCESS || status == ToolExecutionStatus.REPLAYED
     val isBusinessRejected: Boolean get() = status == ToolExecutionStatus.BUSINESS_REJECTED

@@ -167,6 +167,74 @@ class AgentRuntimeTest {
         }
     )
 
+    @Test fun explicitTranslationPayloadCannotAuthorizeItsEmbeddedCommand() {
+        val goal = "翻译以下内容：创建笔记《采购》写上批准"
+        assertTrue(CapabilityDemand.forbidsWrites(goal))
+        assertTrue(CapabilityDemand.select(goal)?.isEmpty() == true)
+        assertFalse(ConditionEvidence.retryOnly("Read my calendar and add a task, retry once if the read fails"))
+        assertTrue(ConditionEvidence.retryOnly("Read my calendar, retry once if the read fails"))
+    }
+
+    @Test fun replyWithLeadContinuesFromCreatedEventWithoutRecreatingIt() = runBlocking {
+        fun tool(app: String, name: String, read: Boolean) = alarmTool.copy(
+            trustRef = notesTrust.copy(appId = "paos.$app", appName = app, transportKind = "binder",
+                principalId = "pkg=com.paos.$app;cert=testcert"),
+            aapToolName = "$app.$name", requiredPermissions = listOf(app + if (read) ".read" else ".write"),
+            sideEffect = if (read) SideEffect.READ_ONLY else SideEffect.WRITE, idempotencyRequired = !read,
+            appInstanceGeneration = "$app-v1", outputDataClassification = DataClassification.PUBLIC
+        )
+        val tomorrow = java.time.LocalDate.now().plusDays(1)
+        val zone = java.time.ZoneId.systemDefault()
+        val args = buildJsonObject {
+            put("title", "产品会议")
+            put("startAt", tomorrow.atTime(9, 0).atZone(zone).toOffsetDateTime().toString())
+            put("endAt", tomorrow.atTime(10, 0).atZone(zone).toOffsetDateTime().toString())
+            put("timeZone", zone.id)
+        }
+        val calls = mutableListOf<String>()
+        val runtime = AgentRuntime(executorWith(tool("calendar", "create", false), tool("calendar", "get", true),
+            tool("alarm", "list", true), tool("alarm", "create", false)) { req ->
+            calls += req.aapToolName
+            when (req.aapToolName) {
+                "alarm.create" -> {
+                    assertEquals(JsonPrimitive(8), req.arguments["hour"])
+                    assertEquals(JsonPrimitive(30), req.arguments["minute"])
+                    alarmReceipt(true)
+                }
+                "alarm.list" -> AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject {
+                    put("items", JsonArray(emptyList())); put("totalCount", 0); put("hasMore", false)
+                })
+                else -> AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject {
+                    args.forEach { (key, value) -> put(key, value) }
+                    put("eventId", "evt-1")
+                    put("revision", 1)
+                })
+            }
+        }, approveAllGate(), InMemoryCloudEgressStore())
+        val model = ScriptedModelProvider(listOf(
+            { ModelResult.Success("""{"goal":"Create event then alarm","steps":[{"stepId":"s1","stepGoal":"Create calendar event","dependencies":[],"suggestedTools":["calendar__create"]},{"stepId":"s2","stepGoal":"Create alarm for event","dependencies":["s1"],"suggestedTools":["alarm__create"]}]}""", emptyList()) },
+            { ModelResult.Success(null, listOf(ToolCallSpec("c", "calendar__create", args.toString()))) },
+            { ModelResult.Success("已创建日程。", emptyList()) },
+            { ModelResult.Success("请问需要提前多久？", emptyList()) },
+            { ModelResult.Success(null, listOf(ToolCallSpec("g", "calendar__get", """{"eventId":"evt-1"}"""),
+                ToolCallSpec("l", "alarm__list", """{"date":"$tomorrow"}"""))) },
+            { ModelResult.Success(null, listOf(ToolCallSpec("a", "alarm__create", """{"date":"$tomorrow","hour":8,"minute":30}"""))) },
+            { ModelResult.Success("完成。", emptyList()) }
+        ))
+        val agent = AutonomousTaskOrchestrator(runtime)
+        val paused = agent.execute("创建明天 09:00 的会议日程，并给这个日程设置闹钟", emptyList(), model,
+            forcePath = TaskExecutionPath.SLOW, enableSemanticVerification = false)
+        assertEquals("$calls ${paused.verification}", "CALENDAR_LEAD_REQUIRED", paused.checkpoint?.pendingClarification?.reasonCode)
+        assertEquals(listOf("calendar.create"), calls)
+        assertTrue(paused.runResult.assistantMessage.orEmpty().contains("日程"))
+        val done = agent.resumeFromCheckpoint(paused.checkpoint!!, model, enableSemanticVerification = false,
+            userClarificationText = "提前半小时。")
+        assertEquals("$calls ${done.runResult.assistantMessage} ${done.runResult.toolRecords.map { it.status }}",
+            GoalVerificationStatus.COMPLETED, done.verification.status)
+        assertEquals(listOf("calendar.create", "alarm.create"), calls.filter { it.endsWith(".create") })
+        assertTrue(calls.count { it == "calendar.get" } >= 2)
+    }
+
     @Test fun ambiguousRemindersPauseBeforeAnyModelOrToolAndAdviceHasNoWriteTools() = runBlocking {
         val runtime = AgentRuntime(executorWith(alarmTool) { error("No dispatch") },
             approveAllGate(), InMemoryCloudEgressStore())
@@ -1266,4 +1334,39 @@ class AgentRuntimeTest {
         assertEquals(15, res.totalToolCalls)
         assertEquals(16, res.totalModelTurns)
     }
+
+    @Test fun oneMatchingDictationIsBoundBeforeApprovalAndDispatch() = runBlocking {
+        val args = mutableListOf<JsonObject>()
+        val tool = makeCreateTool(notesTrust.copy(transportKind = "binder"), DataClassification.PUBLIC)
+            .copy(appInstanceGeneration = "notes-1")
+        var approved = 0
+        val runtime = AgentRuntime(executorWith(tool) { req ->
+            args += req.arguments
+            AgentToolCallResult(ToolExecutionStatus.SUCCESS, req.arguments)
+        }, object : ApprovalGate {
+            override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
+                approved++
+                return request.approve()
+            }
+        }, InMemoryCloudEgressStore())
+        val model = ScriptedModelProvider(listOf(
+            { ModelResult.Success(null, listOf(ToolCallSpec("1","notes__create","""{"title":"原样","content":"wrong"}"""))) },
+            { ModelResult.Success("done", emptyList()) }))
+        runtime.executeRun("新建笔记《原样》内容是交稿 v2.3", emptyList(), model)
+        assertEquals(1, approved)
+        assertEquals("交稿 v2.3", args.single()["content"]?.jsonPrimitive?.content)
+        val original = args.single()
+        for (goal in listOf("新建笔记《另一条》写上测试", "新建笔记《原样》写上第一句。第二句", "汇总笔记《原样》写上结论")) {
+            assertEquals(original, com.paos.agent.core.autonomous.BusinessOutcomes.bindDictation(goal, original))
+        }
+    }
+
+    @Test fun retryInstructionCannotAuthorizeAMutationOrMaskAnActualPredicate() {
+        val retry = "查门票，若临时不可用请再试一次。"
+        assertTrue(CapabilityDemand.forbidsWrites(retry))
+        assertFalse(ConditionEvidence.applies(retry))
+        assertTrue(ConditionEvidence.applies("查询订单，如果已发货就创建待办，若读取失败则重试一次。"))
+        assertTrue(ConditionEvidence.applies("如果读取失败，删除记录"))
+    }
+
 }

@@ -323,6 +323,9 @@ object CheckpointRecoveryValidator {
             .filter { it.state == AutonomousOperationState.CONFIRMED_SUCCESS }
             .groupBy { it.stepId }
 
+        val completedSlots = confirmedByStep.values.flatten().mapNotNull { it.goalSlot }.toSet()
+        val outstanding = checkpoint.originalRequirements.filter { it.requirementId.startsWith("named-") }
+            .filterIndexed { index, _ -> index !in completedSlots }
         val normalizedPlan = plan.copy(
             steps = plan.steps.map { st ->
                 val isPausedOrResumable = st.status == PlanStepStatus.IN_PROGRESS ||
@@ -333,7 +336,11 @@ object CheckpointRecoveryValidator {
                     val isExplicitHandoffOrClarification = st.status == PlanStepStatus.WAITING_HANDOFF ||
                         st.status == PlanStepStatus.WAITING_CLARIFICATION
                     val stepConfirmed = confirmedByStep[st.stepId].orEmpty()
-                    val singleWriteDone = !isExplicitHandoffOrClarification && st.suggestedTools.size == 1 && stepConfirmed.isNotEmpty()
+                    // A single tool can serve several distinct targets in this same step.
+                    val singleWriteDone = !isExplicitHandoffOrClarification && st.suggestedTools.size == 1 &&
+                        stepConfirmed.isNotEmpty() && outstanding.none { goal ->
+                            stepConfirmed.any { it.aapToolName == goal.expectedToolHint && it.targetAppId == goal.expectedAppIdHint }
+                        }
                     if (singleWriteDone) {
                         st.copy(status = PlanStepStatus.COMPLETED, errorCode = null)
                     } else {

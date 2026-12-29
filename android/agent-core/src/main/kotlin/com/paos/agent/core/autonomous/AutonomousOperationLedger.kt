@@ -82,7 +82,9 @@ data class AutonomousOperationRecord(
     val cloudEgressApproved: Boolean = false,
     val egressGrantKeys: Set<String> = emptySet(),
     val usedOneTimeEgress: Boolean = false,
-    val businessOutcome: BusinessOutcome? = null
+    val businessOutcome: BusinessOutcome? = null,
+    /** Ordinal of a closed, explicit original goal. No private title is persisted here. */
+    val goalSlot: Int? = null
 )
 
 data class BusinessReceiptMetadata(
@@ -133,6 +135,7 @@ data class AutonomousOperationContext(
      * silently dispatching!
      */
     val requireExplicitDuplicateConfirmation: Boolean = true,
+    val goalSlot: Int? = null,
     /**
      * Optional deterministic hook invoked AFTER `operationLedger.markConfirmedSuccess` succeeds
      * and BEFORE `PendingWriteJournal` is cleared (used for crash-window verification tests).

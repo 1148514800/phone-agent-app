@@ -22,6 +22,25 @@ internal class SourceReadChecks {
     private val zone = ZoneId.systemDefault()
     private val day = LocalDate.now(zone)
 
+    // Only the ordered parent publishes reads. Send/dispatch checks may run on other
+    // threads. Never replace an old lease with a new grant for the same permissions.
+    @Volatile private var grants = emptyMap<Pair<String, List<String>>, () -> Boolean>()
+
+    fun retainGrant(tool: AgentCallableTool, current: (() -> Boolean)?) {
+        if (current == null || tool.sideEffect != SideEffect.READ_ONLY) return
+        val key = tool.trustRef.grantScopeKey to tool.requiredPermissions
+        if (key !in grants) grants = grants + (key to current)
+    }
+
+    fun grantsCurrent() = grants.values.all { it() }
+
+    /** Keep only the original grant probes, never payloads or the active task, for same-key retry. */
+    fun retryGuard(): (() -> String?)? {
+        val snapshot = grants.values
+        if (snapshot.isEmpty()) return null
+        return { if (snapshot.all { it() }) null else "SOURCE_INVALIDATED" }
+    }
+
     fun observe(tool: AgentCallableTool, args: JsonObject, output: JsonObject?) {
         if (tool.sideEffect != SideEffect.READ_ONLY || !tool.trustRef.isLocalBinderTransport) return
         val key = Key(tool.aapToolName, args)
@@ -38,7 +57,8 @@ internal class SourceReadChecks {
         timeoutMs: Long,
         recheckPolicy: (() -> String?)? = null
     ): (suspend () -> Boolean)? {
-        if (requested.isEmpty() && recheckPolicy == null) return null
+        val grantDenial = retryGuard()
+        if (requested.isEmpty() && recheckPolicy == null && grantDenial == null) return null
         if (requested.size > MAX_READS) return { false }
         val snapshot = requested.distinct().map { (name, args) ->
             val key = Key(name, args)
@@ -49,14 +69,15 @@ internal class SourceReadChecks {
         return { traceStage(TraceStage.SOURCE) {
             try {
                 withTimeoutOrNull(minOf(ActiveDeadline.remaining(), timeoutMs)) {
-                    if (recheckPolicy?.invoke() != null) return@withTimeoutOrNull false
+                    if (grantDenial?.invoke() != null || recheckPolicy?.invoke() != null) return@withTimeoutOrNull false
                     val routes = mutableListOf<Pair<AgentCallableTool, suspend () -> Boolean>>()
                     for ((key, receipt) in snapshot) {
                         val tool = receipt.tool
                         val read = secure.execute(SecureToolExecutionRequest(
                             caller = TrustedCallerPrincipal.localAgent(), runId = runId,
                             trustRef = tool.trustRef, aapToolName = key.name,
-                            arguments = key.arguments, expectedToolDefinition = tool, timeoutMs = timeoutMs
+                            arguments = key.arguments, expectedToolDefinition = tool, timeoutMs = timeoutMs,
+                            preDispatchAuthorize = grantDenial
                         ))
                         read.toolResult.readRouteCurrent?.let { routes += tool to it }
                         val output = read.toolResult.output
@@ -69,7 +90,7 @@ internal class SourceReadChecks {
                         if (snapshot.any { (_, r) -> live.none { it == r.tool } }) return@withTimeoutOrNull false
                         if (routes.any { (tool, route) -> !secure.readCurrent(tool, route) }) return@withTimeoutOrNull false
                     }
-                    recheckPolicy?.invoke() == null && ZoneId.systemDefault() == sourceZone &&
+                    grantDenial?.invoke() == null && recheckPolicy?.invoke() == null && ZoneId.systemDefault() == sourceZone &&
                         LocalDate.now(sourceZone) == sourceDay
                 } == true
             } catch (cancel: CancellationException) {

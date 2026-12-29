@@ -50,6 +50,7 @@ object ClarificationMatcher {
     const val FIELD_YEAR = "year"
     const val FIELD_DATE = "date"
     const val FIELD_TIME = "time"
+    const val FIELD_LEAD = "leadMinutes"
     const val FIELD_TIMEZONE = "timeZone"
     const val FIELD_DETAILS = "details"
     const val FIELD_USER_CONFIRMATION = "user_confirmation"
@@ -457,6 +458,19 @@ object ClarificationMatcher {
         }
 
         val requested = pending.missingFields.toSet()
+        if (FIELD_LEAD in requested) {
+            val lead = pending.reasonCode == "CALENDAR_LEAD_REQUIRED" &&
+                pending.targetToolName == "alarm.create" && visionSources.isEmpty() &&
+                com.paos.agent.core.AlarmEvidence.explicitLead(text) != null
+            return if (lead) ClarificationReplyAssessment(
+                intent = ClarificationReplyIntent.CLARIFICATION_ANSWER,
+                confirmedFields = setOf(FIELD_LEAD), remainingMissingFields = emptyList()
+            ) else ClarificationReplyAssessment(
+                intent = if (NEW_TASK_REGEX.containsMatchIn(text)) ClarificationReplyIntent.NEW_TASK
+                    else ClarificationReplyIntent.GENERAL_CHAT,
+                remainingMissingFields = pending.missingFields
+            )
+        }
         val confirmedFields = linkedSetOf<String>()
         var extractedDate: String? = null
         var extractedYear: Int? = null
@@ -835,6 +849,7 @@ object ClarificationMatcher {
     private fun zhFieldLabel(code: String): String = when (code) {
         FIELD_YEAR -> "年份"
         FIELD_DATE -> "完整日期（YYYY-MM-DD）"
+        FIELD_LEAD -> "提前多久响铃"
         FIELD_TIME -> "具体时间（如 10:00-11:00）"
         FIELD_TIMEZONE -> "时区（如 Asia/Shanghai / 北京时间）"
         FIELD_USER_CONFIRMATION -> "明确写入确认"
@@ -847,6 +862,7 @@ object ClarificationMatcher {
     private fun enFieldLabel(code: String): String = when (code) {
         FIELD_YEAR -> "year"
         FIELD_DATE -> "full date (YYYY-MM-DD)"
+        FIELD_LEAD -> "alarm lead time"
         FIELD_TIME -> "clock time (e.g. 10:00-11:00)"
         FIELD_TIMEZONE -> "timezone (e.g. Asia/Shanghai)"
         FIELD_USER_CONFIRMATION -> "explicit confirmation"

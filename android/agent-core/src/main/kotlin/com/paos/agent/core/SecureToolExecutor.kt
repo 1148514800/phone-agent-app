@@ -32,6 +32,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Instant
@@ -219,6 +220,8 @@ data class SecureToolExecutionRequest(
     /** Revalidate the exact read dependencies after approval and on explicit same-key retry. */
     val verifySources: (suspend () -> Boolean)? = null,
     val verificationBudgetMs: Long = 0L,
+    /** Original local read epochs only. Retain no task or user data in the retry guard. */
+    val sourceGrantDenial: (() -> String?)? = null,
     /** Fast non-blocking live policy check evaluated atomically at the Binder dispatch commit boundary. */
     val preDispatchAuthorize: (() -> String?)? = null
 ) {
@@ -518,6 +521,7 @@ class SecureToolExecutor(
             val inMemoryMatches = activeInMemory == retry &&
                 activeInMemory.preDispatchGuard === retry.preDispatchGuard &&
                 activeInMemory.verifySources === retry.verifySources &&
+                activeInMemory.sourceGrantDenial === retry.sourceGrantDenial &&
                 activeJournal.callerNamespace == retry.callerNamespace
             if (!journalMatches || !inMemoryMatches) {
                 return@withLock AgentToolCallResult(
@@ -601,7 +605,7 @@ class SecureToolExecutor(
                 safeErrorMessage = "Cannot establish continuity of the original idempotency record. Check the app."
             )
 
-            if (retry.verifySources?.invoke() == false) return@withLock AgentToolCallResult(
+            if (retry.sourceGrantDenial?.invoke() != null || retry.verifySources?.invoke() == false) return@withLock AgentToolCallResult(
                 status = ToolExecutionStatus.DENIED_PERMISSION,
                 errorType = "SOURCE_INVALIDATED",
                 safeErrorMessage = "Recheck the source and original operation before retrying."
@@ -629,7 +633,7 @@ class SecureToolExecutor(
                 verificationBudgetMs = if (caller.sourceKind == CallSourceKind.LOCAL_AGENT &&
                     retry.trustRef.isLocalBinderTransport && toolExecutor.supportsTargetedDiscovery
                 ) minOf(defaultToolTimeoutMs, AapConstants.DEFAULT_TIMEOUT_MS) else 0L,
-                preDispatchAuthorize = buildDispatchAuthorizer(caller, liveTool)
+                preDispatchAuthorize = buildDispatchAuthorizer(caller, liveTool, extraPolicyCheck = retry.sourceGrantDenial)
             )
             if (result.isSuccess) {
                 if (operation != null && ledger?.confirmReceipt(operation, retry.arguments, result) == null) {
@@ -816,6 +820,7 @@ class SecureToolExecutor(
         // ANY read or decryption failure MUST fail closed (OPERATION_LEDGER_UNAVAILABLE), never fall back to empty/null!
         val autoCtx = request.autonomousContext
         var needsExplicitDuplicateConfirmation = false
+        var priorInstance: String? = null
         if (autoCtx != null) {
             // Full task ledger scan verifies ALL rows decrypt cleanly, checks for any unresolved write,
             // and distinguishes legitimate identical-args writes from replan/recovery duplicates!
@@ -886,6 +891,32 @@ class SecureToolExecutor(
                     outcomeUncertain = true
                 )
             }
+
+            // This is the same task-wide scan under the write lock. A renamed plan
+            // step or edited body must never allocate another copy of an original goal.
+            val prior = taskRecords.filter { it.state == AutonomousOperationState.CONFIRMED_SUCCESS &&
+                it.targetAppId == liveToolBeforeApproval.trustRef.appId }
+            val slot = autoCtx.goalSlot
+            val repeat = if (slot != null) {
+                priorInstance = prior.firstOrNull()?.appInstanceGeneration
+                slot < 0 || prior.any { it.goalSlot == null || it.goalSlot == slot ||
+                    it.targetGrantScopeKey != liveToolBeforeApproval.trustRef.grantScopeKey ||
+                    it.appInstanceGeneration == null || it.appInstanceGeneration != priorInstance } ||
+                    (liveToolBeforeApproval.aapToolName == "todo.complete" && prior.singleOrNull()?.let {
+                        it.goalSlot == 0 && it.aapToolName == "todo.create" && it.businessObjectId != null &&
+                            request.arguments["todoId"] == JsonPrimitive(it.businessObjectId)
+                    } != true)
+            } else {
+                // Replanning / recovery cannot turn changed arguments into a fresh create.
+                prior.any { (autoCtx.isRecoveryAttempt || it.planRevision < autoCtx.planRevision) &&
+                    it.aapToolName == liveToolBeforeApproval.aapToolName &&
+                    it.aapToolName.endsWith(".create") && it.canonicalArgsHash != canonicalArgsHash }
+            }
+            if (repeat) return blockedOutcome(
+                "DUPLICATE_WRITE_PREVENTED", ToolExecutionStatus.FAILED, "DUPLICATE_WRITE_PREVENTED",
+                "No distinct remaining operation could be verified. Check the original request and prior records.",
+                liveToolBeforeApproval
+            )
 
             if (!autoCtx.allowDuplicateConfirmedWrite) {
                 val confirmedDups = taskRecords.filter {
@@ -974,7 +1005,8 @@ class SecureToolExecutor(
         // A live answer must also match discovery. Two matching post-reset probes
         // alone would allow a stale conversation to act on a replacement database.
         val advertised = liveToolBeforeApproval.appInstanceGeneration
-        if (advertised != null && advertised != instanceGenBeforeApproval) {
+        if (advertised != null && advertised != instanceGenBeforeApproval ||
+            priorInstance != null && priorInstance != instanceGenBeforeApproval) {
             val reason = if (instanceGenBeforeApproval == null) "APP_UNAVAILABLE" else "APP_INSTANCE_CHANGED"
             return blockedOutcome(
                 blockedStatus = reason, status = ToolExecutionStatus.FAILED, errorType = reason,
@@ -1161,7 +1193,7 @@ class SecureToolExecutor(
                 )
             }
 
-            if (request.verifySources?.invoke() == false) return blockedOutcome(
+            if (request.sourceGrantDenial?.invoke() != null || request.verifySources?.invoke() == false) return blockedOutcome(
                 blockedStatus = "SOURCE_INVALIDATED",
                 status = ToolExecutionStatus.DENIED_PERMISSION,
                 errorType = "SOURCE_INVALIDATED",
@@ -1458,6 +1490,7 @@ class SecureToolExecutor(
                 idempotencyKey = serverIdempotencyKey,
                 state = AutonomousOperationState.PREPARED,
                 planRevision = autoCtx.planRevision,
+                goalSlot = autoCtx.goalSlot,
                 dataClassification = liveTool.outputDataClassification
             )
             val preparedSaved = runCatching { traceStage(TraceStage.LEDGER) { autoCtx.operationLedger.recordPrepared(candidateRec) } }.getOrDefault(false)
@@ -1493,6 +1526,7 @@ class SecureToolExecutor(
             appInstanceGeneration = liveInstanceGen,
             preDispatchGuard = request.preDispatchGuard,
             verifySources = request.verifySources,
+            sourceGrantDenial = request.sourceGrantDenial,
             approvedCaller = request.caller,
             approvedToolHash = approvedDefinition,
             taskId = autoCtx?.taskId,

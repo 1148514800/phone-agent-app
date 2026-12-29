@@ -9,9 +9,12 @@ import com.paos.agent.core.autonomous.AutonomousStepExecutionBinding
 import com.paos.agent.core.autonomous.BusinessActionKind
 import com.paos.agent.core.autonomous.BusinessOutcome
 import com.paos.agent.core.autonomous.BusinessOutcomes
+import com.paos.agent.core.autonomous.TaskFeedback
 import com.paos.agent.core.autonomous.ClarificationMatcher
 import com.paos.agent.core.autonomous.CommittedVisionWriteRef
+import com.paos.agent.core.autonomous.GoalRequirement
 import com.paos.agent.core.autonomous.GoalRequirementExtractor
+import com.paos.agent.core.autonomous.OperationGoals
 import com.paos.agent.core.autonomous.GoalVerificationStatus
 import com.paos.agent.core.autonomous.LogicalIdempotencyKeyGenerator
 import com.paos.agent.core.autonomous.PendingClarificationRef
@@ -150,7 +153,8 @@ data class PendingWriteRetry(
     val approvedCaller: TrustedCallerPrincipal? = null,
     val approvedToolHash: String? = null,
     val taskId: String? = null,
-    val logicalOperationId: String? = null
+    val logicalOperationId: String? = null,
+    val sourceGrantDenial: (() -> String?)? = null
 ) {
     fun verifiedOutcome(result: AgentToolCallResult): BusinessOutcome? = if (result.isSuccess) {
         BusinessOutcomes.assess(trustRef.appId, aapToolName, arguments, result.output)
@@ -266,6 +270,7 @@ data class AgentRunExecutionPolicy(
     internal val summaryDiscovery: Boolean = false,
     internal val createTargets: Set<String>? = null,
     internal val committedFastApps: Set<String> = emptySet(),
+    internal val operationGoals: List<GoalRequirement> = emptyList(),
     /** The host may reconcile pre-existing autonomous authority, never a model grant. */
     val afterLocalDiscovery: (suspend () -> Unit)? = null
 ) {
@@ -274,7 +279,12 @@ data class AgentRunExecutionPolicy(
 
     fun isToolAllowed(tool: AgentCallableTool): Boolean {
         if (tool.sideEffect != SideEffect.READ_ONLY) {
-            if (readOnlyOnly || tool.trustRef.appId in committedFastApps) return false
+            if (readOnlyOnly) return false
+            if (operationGoals.isNotEmpty()) {
+                if (autonomousStepBinding == null || !tool.trustRef.isLocalBinderTransport ||
+                    operationGoals.none { it.expectedAppIdHint == tool.trustRef.appId &&
+                        it.expectedToolHint == tool.aapToolName && it.expectedSideEffect == tool.sideEffect }) return false
+            } else if (tool.trustRef.appId in committedFastApps) return false
             // Escalation after a commit is not permission to invent a second destination.
             // The original request must name it. Ambiguity requires a fresh confirmation.
             if (committedFastApps.isNotEmpty()) {
@@ -522,6 +532,7 @@ class AgentRuntime(
 
         fun liveDenial(): String? = runCatching {
             when {
+                !alarmEvidence.sourceChecks.grantsCurrent() -> "STALE_READ"
                 !isLocalOnDeviceModel && modelProvider.providerFingerprint != fingerprint -> "PROVIDER_CHANGED"
                 !isLocalOnDeviceModel && (requireCloudPolicy || cloudEgressStore !is InMemoryCloudEgressStore) &&
                     (executionPolicy.livePolicyRecheck == null ||
@@ -686,6 +697,7 @@ class AgentRuntime(
             val expectedDeferredScope = deferredHandoff?.targetGrantScopeKey ?: deferred?.targetGrantScopeKey
             val expectedDeferredResultTool = deferredHandoff?.resultTool ?: deferred?.verifiedBusinessFields?.get("resultTool")
             val expectedDeferredTaskId = deferredHandoff?.handoffTaskId ?: deferred?.businessObjectId
+            var promptedForMissingRead = false
             var awaitingResult = deferredHandoff != null || deferred != null
             var untrustedResult = executionPolicy.forceExplicitApprovalForWrites ||
                 executionPolicy.priorVisionSources.isNotEmpty() ||
@@ -706,6 +718,14 @@ class AgentRuntime(
                 activeSources = executionPolicy.priorVisionSources,
                 taskId = currentTaskId
             )
+            val clarifiedLead = initialActiveClarifications.activeEntries.lastOrNull {
+                it.boundSourceVersions.isEmpty() && ClarificationMatcher.FIELD_LEAD in it.confirmedFields
+            }?.let { AlarmEvidence.explicitLead(it.userConfirmedText) }
+            fun askLead() = clarifiedLead == null && condition == null && !adviceOnly &&
+                alarmEvidence.needsLead(verificationGoal) && CalendarRequest.mentionsCalendar(verificationGoal.lowercase()) &&
+                executionPolicy.memoryProvenanceTokens.isEmpty()
+            val leadQuestion = if (verificationGoal.any { it in '一'..'鿿' }) "希望在日程开始前多久响铃？例如提前半小时。"
+                else "How early should the alarm ring? For example, 30 minutes before."
             fun buildSystemPrompt(currentRegistry: ToolRegistry, currentTools: List<AgentCallableTool>): String {
                 val baseSystemPrompt = AgentSystemPrompt.build(
                     providerName = modelProvider.providerName,
@@ -730,7 +750,7 @@ class AgentRuntime(
                     }
                     if (initialActiveClarifications.activeEntries.isNotEmpty()) {
                         append("\n\n=== USER_CONFIRMED_CLARIFICATIONS ===\n")
-                        append("The user explicitly confirmed the following missing details for the active visual source version(s). Final write arguments MUST strictly match these confirmed values, while still requiring explicit approval for writes:\n")
+                        append("The user explicitly confirmed these missing details for the current task. Re-read any required source. Final write arguments MUST strictly match these confirmed values, while still requiring explicit approval for writes:\n")
                         initialActiveClarifications.activeEntries.forEach { entry ->
                             appendLine("- [${entry.stepId}] ${entry.userConfirmedText}")
                         }
@@ -822,6 +842,8 @@ class AgentRuntime(
                         verifiedGeneration = null
                     )
                 }
+                ephemeralSensitiveOutputs.clear()
+                consumedVisionSources.clear()
                 val msg = "STALE_READ: authorization or source changed before use."
                 _status.value = AgentRunStatusSnapshot(runId, RunState.FAILED, hasUncertainWrite = hasUncertainWrite, statusMessage = msg)
                 if (emitOuterEvents) emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "STALE_READ", hasUncertainWrite) }
@@ -950,6 +972,7 @@ class AgentRuntime(
                 currentCoroutineContext().ensureActive()
 
                 liveDenial()?.let { denialReason ->
+                    if (denialReason == "STALE_READ") return staleRead()
                     val errMsg = "POLICY_REVOKED: $denialReason"
                     if (emitOuterEvents) {
                         emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "POLICY_REVOKED", hasUncertainWrite) }
@@ -988,7 +1011,7 @@ class AgentRuntime(
 
                 // A different prompt or read may have invalidated an earlier result in this batch.
                 if (isLocalOnDeviceModel && readPins.isNotEmpty() && !withContext(deadline) {
-                    readPins.all { secureExecutor.readCurrent(it.tool, it.route) }
+                    readPins.all { secureExecutor.readCurrent(it.tool, it.route) } && alarmEvidence.sourceChecks.grantsCurrent()
                 }) return staleRead()
 
                 modelTurns += 1
@@ -1067,7 +1090,11 @@ class AgentRuntime(
                             if (useStreaming) {
                                 modelProvider.completeStream(checkedRequest) { delta ->
                                     if (delta.isNotEmpty()) {
-                                        if (condition != null || verifyBeforeDisplay || hasUncertainWrite || toolRecords.any { it.businessOutcome != null || it.status.startsWith("DENIED_") || it.status == "BUSINESS_REJECTED" }) return@completeStream
+                                        if (!alarmEvidence.sourceChecks.grantsCurrent() || condition != null || readPins.isNotEmpty() ||
+                                            verifyBeforeDisplay || hasUncertainWrite || toolRecords.any {
+                                                it.businessOutcome != null || it.status.startsWith("DENIED_") || it.status == "BUSINESS_REJECTED"
+                                            }
+                                        ) return@completeStream
                                         producedVisibleOutput = true
                                         partialTurnText.append(delta)
                                         if (!executionPolicy.suppressStreamingDeltas) {
@@ -1095,6 +1122,13 @@ class AgentRuntime(
 
                 currentCoroutineContext().ensureActive()
 
+                // The model may have been in flight across a revoke/regrant. Never use its
+                // answer or proposed actions to publish a stale read as trusted evidence.
+                if (readPins.isNotEmpty() && modelResult is ModelResult.Success && modelResult.toolCalls.isEmpty() &&
+                    !withContext(deadline) { readPins.all { secureExecutor.readCurrent(it.tool, it.route) } }
+                ) return staleRead()
+                // Recheck all epochs last. A sibling's route probe may have suspended.
+                if (!alarmEvidence.sourceChecks.grantsCurrent()) return staleRead()
                 when (modelResult) {
                     is ModelResult.Failure -> {
                         if (modelResult.error.type == ModelErrorType.AUTHORIZATION_REVOKED && readPins.isNotEmpty())
@@ -1159,6 +1193,29 @@ class AgentRuntime(
                                 )
                                 continue
                             }
+                            // One correction within the original budget. No redispatch of prior calls,
+                            // changes to permission prompts, new tool scope or automatic mutations.
+                            if (!promptedForMissingRead && canModifyFastPathDiscovery() &&
+                                (!hasModelTurnLimit || modelTurns < effectiveMaxModelTurns) &&
+                                (!hasToolCallLimit || toolCallsExecuted < effectiveMaxToolCalls) &&
+                                toolRecords.all { it.sideEffect == SideEffect.READ_ONLY && it.status == "SUCCESS" && !it.cloudEgressBlocked }) {
+                                val observed = toolRecords.mapTo(mutableSetOf()) { it.appId }
+                                val missing = CapabilityDemand.missingApps(verificationGoal, observed)
+                                val available = authorizedTools.filter {
+                                    it.sideEffect == SideEffect.READ_ONLY && it.trustRef.appId in missing
+                                }.map { it.trustRef.appId }.distinct()
+                                if (available.isNotEmpty() && !GoalRequirementExtractor.isExternalWriteIntent(verificationGoal)) {
+                                    promptedForMissingRead = true
+                                    activePolicy = activePolicy.copy(readOnlyOnly = true, allowedToolBindings = authorizedTools
+                                        .filter { it.sideEffect == SideEffect.READ_ONLY && it.trustRef.appId in missing }
+                                        .mapTo(mutableSetOf(), activePolicy::bindingKeyFor))
+                                    refreshToolSurface(filterAllowedTools(authorizedTools))
+                                    workingMessages.add(ModelMessage(role = ChatRole.SYSTEM,
+                                        content = "The requested query lacks evidence from ${available.joinToString()}. " +
+                                            "Use the relevant authorized reads only. Do not repeat previous actions."))
+                                    continue
+                                }
+                            }
                             val activeVisionSourcesNow = effectiveVisionSources()
                             val mergedClarNow = ClarificationMatcher.activeConfirmationsForSources(
                                 entries = executionPolicy.userClarifications,
@@ -1182,30 +1239,33 @@ class AgentRuntime(
                                 looksLikeClarificationQuestion(baseAnswer)
                             // A question is not proof of success. Pause only for a still-authorized
                             // requested action, before any write, and never display the model's prose.
-                            val alarmQuestion = if (verifyBeforeDisplay && !hadSideEffects && !hasUncertainWrite &&
+                            val alarmQuestion = if (verifyBeforeDisplay && (!hadSideEffects || askLead()) && !hasUncertainWrite &&
                                 activeVisionSourcesNow.isEmpty() && looksLikeClarificationQuestion(baseAnswer) &&
                                 !adviceOnly && liveDenial() == null && toolRecords.none {
                                     it.status == "USER_REJECTED" || it.status == "DENIED_PERMISSION" || it.businessOutcome != null
                                 }
                             ) {
-                                val requested = GoalRequirementExtractor.extract(verificationGoal)
+                                val requested = if (askLead()) BusinessActionKind.CREATE else GoalRequirementExtractor.extract(verificationGoal)
                                     .firstOrNull { it.expectedAppIdHint == "paos.alarm" }?.expectedActionKind
                                 val eligible = authorizedTools.filter {
                                     BusinessOutcomes.required(it.trustRef.appId, it.aapToolName) &&
                                         GoalRequirementExtractor.inferToolActionKind(it.aapToolName, it.sideEffect) == requested
                                 }
                                 if (eligible.isNotEmpty() && secureExecutor.listAuthorizedTools().any { it in eligible }) {
-                                    BusinessOutcomes.clarification(verificationGoal, requested == BusinessActionKind.CREATE)
+                                    if (requested == BusinessActionKind.CREATE && askLead()) leadQuestion
+                                    else BusinessOutcomes.clarification(verificationGoal, requested == BusinessActionKind.CREATE)
                                 } else null
                             } else null
                             if (needsModelClarificationPause || alarmQuestion != null) {
                                 val reasonCode = when {
+                                    alarmQuestion == leadQuestion -> "CALENDAR_LEAD_REQUIRED"
                                     alarmQuestion != null -> "ALARM_DETAILS_REQUIRED"
                                     activeVisionSourcesNow.any { it.injectionDetected && it.needsConfirmation } ->
                                         "PROMPT_INJECTION_CONFIRMATION_REQUIRED"
                                     else -> "CLARIFICATION_REQUIRED"
                                 }
-                                val missingList = if (alarmQuestion != null) listOf(ClarificationMatcher.FIELD_TIME)
+                                val missingList = if (alarmQuestion == leadQuestion) listOf(ClarificationMatcher.FIELD_LEAD)
+                                    else if (alarmQuestion != null) listOf(ClarificationMatcher.FIELD_TIME)
                                     else unconfirmedVisionMissing.ifEmpty { listOf(ClarificationMatcher.FIELD_DETAILS) }
                                 val safeQuestion = alarmQuestion ?: ClarificationMatcher.buildSafeClarificationQuestion(
                                     missingFields = missingList,
@@ -1215,6 +1275,7 @@ class AgentRuntime(
                                 val clarificationRef = PendingClarificationRef(
                                     stepId = executionPolicy.autonomousStepBinding?.stepId ?: "fast",
                                     question = safeQuestion,
+                                    targetToolName = if (alarmQuestion == leadQuestion) "alarm.create" else null,
                                     missingFields = missingList,
                                     relatedHandoffTaskIds = activeVisionSourcesNow.map { it.handoffTaskId }.distinct(),
                                     reasonCode = reasonCode,
@@ -1267,7 +1328,7 @@ class AgentRuntime(
                                 baseAnswer.isBlank() ->
                                     "(No response content returned by model.)"
                                 else ->
-                                    baseAnswer + truncatedSuffix
+                                    TaskFeedback.listReply(verificationGoal, baseAnswer, toolRecords) + truncatedSuffix
                             }
 
                             // The orchestration layer accounts for all steps. A directly invoked
@@ -1458,6 +1519,7 @@ class AgentRuntime(
                             }
 
                             liveDenial()?.let { denialReason ->
+                                if (denialReason == "STALE_READ") return staleRead()
                                 val errMsg = "POLICY_REVOKED: $denialReason"
                                 emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "POLICY_REVOKED", hasUncertainWrite) }
                                 _status.value = AgentRunStatusSnapshot(
@@ -1562,7 +1624,12 @@ class AgentRuntime(
 
                             // 2. Parse model JSON arguments before invoking SecureToolExecutor
                             // Phase 3.5 Section 2.1: NEVER auto-fill blank arguments as "{}"!
-                            val parsedArgs = pendingReads[toolCall.id]?.args ?: toolCall.parseArguments()
+                            val parsedArgs = pendingReads[toolCall.id]?.args ?: toolCall.parseArguments()?.let { args ->
+                                if (tool.aapToolName == "notes.create" && isWriteOp && tool.trustRef.isLocalBinderTransport &&
+                                    tool.trustRef.appId == "paos.notes" && effectiveVisionSources().isEmpty() &&
+                                    executionPolicy.userClarifications.isEmpty() && condition == null)
+                                    BusinessOutcomes.bindDictation(verificationGoal, args) else args
+                            }
 
                             if (parsedArgs == null) {
                                 toolRecords.add(
@@ -1597,6 +1664,7 @@ class AgentRuntime(
                                     tool.aapToolName != expectedDeferredResultTool ||
                                     parsedArgs["taskId"] != JsonPrimitive(expectedDeferredTaskId)))
                                 return failure("Read the matching task result first.")
+                            val goalSlot = if (isWriteOp) OperationGoals.slot(executionPolicy.operationGoals, tool, parsedArgs) else null
                             if (isWriteOp) {
                                 val activeSourcesForWrite = effectiveVisionSources()
                                 val targetIdForGuard = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(parsedArgs).businessObjectId
@@ -1624,7 +1692,8 @@ class AgentRuntime(
                                         verificationGoal, tool.aapToolName, parsedArgs, memBlock,
                                         executionPolicy.memoryProvenanceTokens, activeSourcesForWrite,
                                         executionPolicy.userClarifications, currentTaskId,
-                                        calendarEventMatched = alarmEvidence.hasMatchingCalendarEvent(verificationGoal)
+                                        calendarEventMatched = alarmEvidence.hasMatchingCalendarEvent(verificationGoal),
+                                        calendar = alarmEvidence.calendar
                                     ) else null
                                 val branchError = if (condition?.denies(tool, parsedArgs) == true ||
                                     alarmEvidence.wrongSlot(verificationGoal, tool, parsedArgs))
@@ -1632,7 +1701,9 @@ class AgentRuntime(
                                 else null
                                 val dependencyError = branchError ?: sourceError ?: if (tool.trustRef.appId == "paos.alarm")
                                     alarmEvidence.check(verificationGoal, tool.aapToolName, parsedArgs,
-                                        initialActiveClarifications.activeEntries.any { it.boundSourceVersions.isEmpty() },
+                                        initialActiveClarifications.activeEntries.any {
+                                            it.boundSourceVersions.isEmpty() && ClarificationMatcher.FIELD_LEAD !in it.confirmedFields
+                                        }, lead = clarifiedLead,
                                         authorizedVision = activeSourcesForWrite.any { !it.readOnlyEvidenceOnly },
                                         hasMemory = memBlock.isNotEmpty() && executionPolicy.memoryProvenanceTokens.isNotEmpty())
                                 else null
@@ -1640,15 +1711,25 @@ class AgentRuntime(
                                     verificationGoal, tool.aapToolName, parsedArgs, currentTaskId,
                                     executionPolicy.autonomousStepBinding?.stepId ?: "fast", activeSourcesForWrite
                                 )
-                                val writeGuard = if (clarifySource != null)
+                                val writeGuard = if (safetyGuard == WriteGuardOutcome.Allowed &&
+                                    tool.trustRef.appId == "paos.alarm" && tool.aapToolName == "alarm.create" &&
+                                    activeSourcesForWrite.isEmpty() && sourceError == null && askLead())
+                                    WriteGuardOutcome.PauseForClarification(PendingClarificationRef(
+                                        stepId = executionPolicy.autonomousStepBinding?.stepId ?: "fast",
+                                        question = leadQuestion, missingFields = listOf(ClarificationMatcher.FIELD_LEAD),
+                                        reasonCode = "CALENDAR_LEAD_REQUIRED", taskId = currentTaskId, targetToolName = tool.aapToolName
+                                    ))
+                                else if (clarifySource != null)
                                     WriteGuardOutcome.PauseForClarification(clarifySource)
                                 else if (safetyGuard == WriteGuardOutcome.Allowed && dependencyError != null)
                                     WriteGuardOutcome.ParameterMismatch(dependencyError, listOf(ClarificationMatcher.FIELD_DETAILS))
                                 else if (safetyGuard == WriteGuardOutcome.Allowed &&
-                                    BusinessOutcomes.mismatch(verificationGoal, tool.trustRef.appId, tool.aapToolName, parsedArgs)
+                                    (goalSlot?.let { it < 0 } ?: BusinessOutcomes.mismatch(
+                                        verificationGoal, tool.trustRef.appId, tool.aapToolName, parsedArgs))
                                 ) WriteGuardOutcome.ParameterMismatch(
                                     "parameters conflict with explicit user instructions",
-                                    listOf(ClarificationMatcher.FIELD_TIME)
+                                    listOf(if (tool.trustRef.appId == "paos.alarm") ClarificationMatcher.FIELD_TIME
+                                        else ClarificationMatcher.FIELD_DETAILS)
                                 ) else safetyGuard
                                 if (writeGuard is WriteGuardOutcome.ReadOnlyEvidenceBlocked) {
                                     toolRecords.add(
@@ -1713,7 +1794,9 @@ class AgentRuntime(
                                     }
                                     val mismatchClar = PendingClarificationRef(
                                         stepId = executionPolicy.autonomousStepBinding?.stepId ?: "fast",
-                                        question = ClarificationMatcher.buildSafeClarificationQuestion(
+                                        question = if (activeSourcesForWrite.isEmpty())
+                                            TaskFeedback.clarification(verificationGoal, writeGuard.reason, tool.aapToolName)
+                                        else ClarificationMatcher.buildSafeClarificationQuestion(
                                             missingFields = writeGuard.fieldsToReconfirm,
                                             reasonCode = "CLARIFICATION_PARAMETER_MISMATCH"
                                         ),
@@ -1835,6 +1918,7 @@ class AgentRuntime(
                                     isRecoveryAttempt = it.isRecoveryAttempt,
                                     requestedIdenticalWriteQuota = it.requestedIdenticalWriteQuota,
                                     operationQuotas = it.operationQuotas,
+                                    goalSlot = goalSlot,
                                     allowDuplicateConfirmedWrite = it.allowDuplicateConfirmedWrite,
                                     onAfterLedgerConfirmedBeforeJournalClear = it.onAfterLedgerConfirmedBeforeJournalClear
                                 )
@@ -1920,6 +2004,7 @@ class AgentRuntime(
                                         executionPolicy.forceExplicitApprovalForWrites || isAlbumMutation,
                                     preDispatchGuard = liveVisionPreDispatchGuard,
                                     preDispatchAuthorize = ::liveDenial,
+                                    sourceGrantDenial = alarmEvidence.sourceChecks.retryGuard(),
                                     verifySources = if (isWriteOp && (condition != null || tool.trustRef.appId == "paos.alarm" ||
                                             alarmEvidence.sourceTimes.reads().isNotEmpty())) {
                                         alarmEvidence.sourceChecks.pin(
@@ -1978,7 +2063,8 @@ class AgentRuntime(
 
                             val needsReadCheck = !isWriteOp && (delivered.isSuccess || delivered.toolResult.isBusinessRejected)
                             suspend fun readCurrent() = liveDenial() == null && withContext(deadline) {
-                                secureExecutor.readCurrent(tool, delivered.toolResult.readRouteCurrent)
+                                secureExecutor.readCurrent(tool, delivered.toolResult.readRouteCurrent) &&
+                                    delivered.toolResult.readGrantCurrent?.invoke() != false
                             }
                             val outcome = if (needsReadCheck && !readCurrent()) SecureToolExecutionOutcome(
                                 toolResult = AgentToolCallResult(ToolExecutionStatus.DENIED_UNAVAILABLE,
@@ -2211,6 +2297,7 @@ class AgentRuntime(
                                 // Revalidate after an interactive prompt before any artifact/evidence is published.
                                 if (!isLocalOnDeviceModel && tool.outputDataClassification != DataClassification.PUBLIC &&
                                     !readCurrent()) return staleRead()
+                                alarmEvidence.sourceChecks.retainGrant(tool, execResult.readGrantCurrent)
                                 readPins += ReadPin(tool, parsedArgs, toolRecords.size, execResult.readRouteCurrent)
                             }
                             pendingReads.remove(toolCall.id)
@@ -2293,6 +2380,8 @@ class AgentRuntime(
                                     verifiedBusinessFields = extractLocalVerifiedBusinessFields(
                                         parsedArgs, execResult.output, businessOutcome,
                                         calendarQuery = calendarProof,
+                                        listRead = tool.sideEffect == SideEffect.READ_ONLY && tool.aapToolName.endsWith(".list") &&
+                                            tool.trustRef.isLocalBinderTransport && !cloudEgressBlocked && execResult.isSuccess,
                                     )
                                 )
                             )
@@ -2697,7 +2786,7 @@ class AgentRuntime(
         args: JsonObject,
         output: JsonObject?,
         businessOutcome: BusinessOutcome?,
-        calendarQuery: Boolean
+        calendarQuery: Boolean, listRead: Boolean
     ): Map<String, String> {
         val result = linkedMapOf<String, String>()
         val fieldKeys = listOf(
@@ -2753,6 +2842,18 @@ class AgentRuntime(
                     result["listRef.$ordinal.rev"] = it.toString()
                 }
             }
+        }
+        if (listRead && listArray != null && listArray.isNotEmpty()) {
+            val preview = listArray.take(8).mapNotNull { row ->
+                val obj = row as? JsonObject ?: return@mapNotNull null
+                fun label(key: String) = (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?.filterNot { it.isISOControl() || it in '\u202a'..'\u202e' }?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+                val title = label("title") ?: label("label") ?: return@mapNotNull null
+                val detail = label("startAt") ?: label("dueDate") ?: label("summary")
+                "• “$title”" + (detail?.let { " · $it" } ?: "")
+            }
+            if (preview.size == minOf(8, listArray.size)) result["listPreview"] = preview.joinToString("\n") +
+                if (listArray.size > 8 || output?.get("hasMore") == JsonPrimitive(true)) "\n…" else ""
         }
         if (calendarQuery) {
             result["calendarNoMatch"] = "true"

@@ -839,7 +839,7 @@
     <string name="plan_card_expand">Show steps</string>
     <string name="plan_card_collapse">Hide steps</string>
     <string name="plan_card_stop">Stop</string>
-    <string name="plan_card_budget_exhausted">Execution limit reached (%1$s). Completed steps were preserved.</string>
+    <string name="plan_card_budget_exhausted">Execution limit reached. Completed steps were preserved.</string>
     <string name="plan_card_evidence_summary">Verified with %1$d tool action(s)</string>
     <string name="plan_step_pending">Pending</string>
     <string name="plan_step_in_progress">Running</string>
@@ -856,9 +856,9 @@
     <string name="plan_verify_waiting_user">Waiting for your action</string>
     <string name="plan_verify_unverified">Not fully verified</string>
     <string name="checkpoint_card_title">Interrupted Task Available</string>
-    <string name="checkpoint_card_progress">Completed %1$d/%2$d steps · Permissions will be re-verified before resuming; completed writes will not repeat.</string>
-    <string name="checkpoint_btn_resume">Resume Task</string>
-    <string name="checkpoint_btn_dismiss">Dismiss</string>
+    <string name="checkpoint_card_progress">%1$d/%2$d steps done · Access and progress will be checked again.</string>
+    <string name="checkpoint_btn_resume">Continue remaining steps</string>
+    <string name="checkpoint_btn_dismiss">Stop this task</string>
     <!-- Phase 3.9.1 Reliability & Security Closure -->
     <string name="session_notice_checkpoint_save_failed">Could not safely save task checkpoint. Remaining write steps were paused to prevent duplicate operations.</string>
     <string name="session_notice_checkpoint_unavailable">This saved task checkpoint was deleted, redacted, or is no longer available.</string>
@@ -876,7 +876,7 @@
     <string name="checkpoint_handoff_title">Waiting for %1$s</string>
     <string name="checkpoint_handoff_btn_resume">Read result and continue</string>
     <string name="checkpoint_clarification_title">More Details Needed to Continue</string>
-    <string name="checkpoint_clarification_hint">Completed %1$d/%2$d steps · Reply below to confirm missing details without re-shooting.</string>
+    <string name="checkpoint_clarification_hint">%1$d/%2$d steps done · Reply in chat to continue.</string>
     <string name="tasks_paused_title">Paused Multi-Step Task</string>
     <string name="chat_input_clarification_placeholder">Reply with missing details to continue this task…</string>
     <string name="app_connect_progress">Connecting to app…</string>

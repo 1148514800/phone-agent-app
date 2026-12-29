@@ -201,14 +201,14 @@ fun AutonomousPlanCard(
             }
 
             // Budget exhaustion safety notice (always visible even in Simple Mode!)
-            planUi.budgetExhaustedKind?.let { kind ->
+            planUi.budgetExhaustedKind?.let {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = paosWarningContainerColor(),
                     modifier = Modifier.fillMaxWidth().testTag("banner_plan_budget_exhausted")
                 ) {
                     Text(
-                        text = stringResource(R.string.plan_card_budget_exhausted, kind),
+                        text = stringResource(R.string.plan_card_budget_exhausted),
                         style = MaterialTheme.typography.labelSmall,
                         color = paosWarningContentColor(),
                         modifier = Modifier.padding(8.dp)
@@ -272,9 +272,8 @@ private fun PlanStepRow(
                 step.status == PlanStepStatus.WAITING_HANDOFF || step.status == PlanStepStatus.WAITING_CLARIFICATION
             ) {
                 val statusLabel = stringResource(statusRes)
-                val suffix = step.reasonCode?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                 Text(
-                    text = "$statusLabel$suffix",
+                    text = statusLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = tint
                 )
@@ -381,8 +380,6 @@ fun RecoverableCheckpointCard(
                     text = clarification.question,
                     style = MaterialTheme.typography.bodySmall,
                     color = contentColor,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("text_checkpoint_clarification_question")
                 )
             }

@@ -151,6 +151,48 @@ class SourceReadChecksTest {
         assertEquals(1, calls.size)
     }
 
+    @Test fun sameAppAndObjectsButDifferentGrantCannotBeApprovedAsTheOriginalSnapshot() = runBlocking {
+        var epoch = 1
+        checks.retainGrant(read) { epoch == 1 }
+        onApproval = {
+            epoch++
+            checks.retainGrant(read) { epoch == 2 }
+        }
+        assertBlocked(request(0))
+        assertFalse(checks.grantsCurrent())
+        assertTrue(calls.isEmpty())
+        val fresh = SourceReadChecks()
+        fresh.retainGrant(read) { epoch == 2 }
+        fresh.observe(read, query(0), data.getValue(query(0)))
+        val verify = fresh.pin(listOf(read.aapToolName to query(0)), secure, "fresh", 2000)
+        onApproval = {}
+        assertTrue(secure.execute(request(0).copy(verifySources = verify)).isSuccess)
+        assertEquals(1, writes.size)
+    }
+
+    @Test fun revocationDuringIdenticalPageRecheckDoesNotDispatchTheWrite() = runBlocking {
+        var epoch = 0
+        checks.retainGrant(read) { epoch == 0 }
+        onRead = { epoch++ }
+        assertBlocked(request(0))
+        assertEquals(1, calls.size)
+        assertEquals(1, approvals)
+    }
+
+    @Test fun regrantDoesNotEnableSameKeyRecoveryOnExpiredSources() = runBlocking {
+        var epoch = 0
+        checks.retainGrant(read) { epoch == 0 }
+        writeStatus = ToolExecutionStatus.OUTCOME_UNKNOWN
+        val pending = checkNotNull(secure.execute(request(0).copy(sourceGrantDenial = checks.retryGuard())).pendingWriteRetry)
+        epoch++
+        assertEquals("UNRESOLVED_WRITE_MISMATCH", secure.retryUnresolvedWrite(pending.copy(sourceGrantDenial = null)).errorType)
+        assertEquals("SOURCE_INVALIDATED", secure.retryUnresolvedWrite(pending).errorType)
+        assertEquals(pending.idempotencyKey, journal.load()?.idempotencyKey)
+        assertTrue(secure.hasUnresolvedWrite())
+        assertEquals(1, writes.size)
+        assertEquals(2, calls.size)
+    }
+
     @Test fun providerAndDiscoveryGenerationChangesAreBothFailClosed() = runBlocking {
         onApproval = { active = read.copy(appInstanceGeneration = "calendar-2") }
         assertBlocked(request(0))

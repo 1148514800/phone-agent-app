@@ -33,6 +33,7 @@ class ParallelReadSafetyTest {
         val actual = CopyOnWriteArrayList<String>()
         val requests = mutableListOf<ModelRequest>()
         var turns = listOf(both)
+        var beforeAnswer: () -> Unit = {}
         var read: suspend (AgentToolCallRequest) -> AgentToolCallResult = { success(it) }
         fun success(req: AgentToolCallRequest) = AgentToolCallResult(ToolExecutionStatus.SUCCESS,
             buildJsonObject { put("id", "private-" + req.aapToolName) })
@@ -52,7 +53,10 @@ class ParallelReadSafetyTest {
         override suspend fun testConnection() = ConnectionTestReport(true, true, true, "ok")
         override suspend fun complete(request: ModelRequest): ModelResult {
             requests += request
-            val calls = turns.getOrNull(requests.lastIndex) ?: return ModelResult.Success("Done", emptyList())
+            val calls = turns.getOrNull(requests.lastIndex) ?: run {
+                beforeAnswer()
+                return ModelResult.Success("Done", emptyList())
+            }
             return ModelResult.Success(null, calls)
         }
         suspend fun run(
@@ -128,14 +132,16 @@ class ParallelReadSafetyTest {
     }
 
     @Test fun finishedReadLosesAuthorityWhileWaitingForSibling() = runBlocking {
-        for (change in listOf("grant", "generation", "schema", "route")) {
+        for (change in listOf("grant", "generation", "schema", "route", "regrant")) {
             val p = Probe()
             val ready = CompletableDeferred<Unit>()
             var connected = true
+            var epoch = 0
             p.read = { req ->
                 if (req.aapToolName == "calendar.list") {
+                    val original = epoch
                     ready.complete(Unit)
-                    p.success(req).copy(readRouteCurrent = { connected })
+                    p.success(req).copy(readRouteCurrent = { connected }, readGrantCurrent = { original == epoch })
                 } else {
                     ready.await()
                     when (change) {
@@ -143,6 +149,7 @@ class ParallelReadSafetyTest {
                         "generation" -> p.tools[0] = p.tools[0].copy(appInstanceGeneration = "generation-2")
                         "schema" -> p.tools[0] = p.tools[0].copy(inputSchema = output)
                         "route" -> connected = false
+                        "regrant" -> epoch++
                     }
                     p.success(req)
                 }
@@ -217,6 +224,90 @@ class ParallelReadSafetyTest {
         assertEquals(2, p.actual.size)
         assertEquals(2, result.toolRecords.count { it.status == "READ_RETURNED_UNUSED" })
         assertEquals(1, p.requests.size)
+    }
+
+    @Test fun regrantDuringFirstOrSiblingDisclosureCannotRestoreOriginalRead() = runBlocking {
+        for (at in listOf("calendar.list", "todo.list")) {
+            val p = Probe(DataClassification.PRIVATE_CONTENT)
+            var epoch = 0
+            p.read = { req ->
+                val original = epoch
+                p.success(req).copy(readGrantCurrent = { req.aapToolName != "calendar.list" || original == epoch })
+            }
+            val result = p.run(object : CloudEgressPrompt {
+                override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest): CloudEgressPromptDecision {
+                    if (request.aapToolName == at) epoch++
+                    return CloudEgressPromptDecision.ALLOW_ONCE
+                }
+            })
+            assertEquals(RunState.FAILED, result.finalState)
+            assertEquals(2, p.actual.size)
+            assertEquals(2, result.toolRecords.size)
+            assertTrue(result.toolRecords.none { it.status == "SUCCESS" || it.cloudEgressApproved })
+            assertEquals(1, p.requests.size)
+            assertEquals(1, epoch)
+        }
+    }
+
+    @Test fun modelCannotPublishAnAnswerAfterAppConsentOrConnectionChangedInFlight() = runBlocking {
+        for (revoke in listOf(true, false)) {
+            val p = Probe()
+            p.turns = listOf(listOf(calendar))
+            var current = true
+            p.read = { req -> p.success(req).copy(
+                readGrantCurrent = { !revoke || current }, readRouteCurrent = { revoke || current }
+            ) }
+            p.beforeAnswer = { current = false }
+            val result = p.run()
+            assertEquals(2, p.requests.size)
+            assertEquals(listOf("calendar.list"), p.actual)
+            assertEquals("STALE_READ", result.toolRecords.single().status)
+            assertEquals(RunState.FAILED, result.finalState)
+            assertNull(result.assistantMessage)
+            assertNull(result.partialAssistantText)
+        }
+    }
+
+    @Test fun firstGrantMayExpireWhileFinalRouteOfSiblingIsBeingChecked() = runBlocking {
+        val p = Probe()
+        var original = true
+        var terminal = false
+        p.beforeAnswer = { terminal = true }
+        p.read = { req -> p.success(req).copy(
+            readGrantCurrent = { req.aapToolName != "calendar.list" || original },
+            readRouteCurrent = {
+                if (terminal && req.aapToolName == "todo.list") original = false
+                true
+            }
+        ) }
+        val result = p.run()
+        assertFalse(original)
+        assertEquals(2, p.actual.size)
+        assertEquals(2, result.toolRecords.count { it.status == "STALE_READ" })
+        assertEquals(RunState.FAILED, result.finalState)
+        assertNull(result.assistantMessage)
+    }
+
+    @Test fun earlierStepRevokedThenRegrantedBlocksLaterModelUse() = runBlocking {
+        val prior = AlarmEvidence()
+        val p = Probe()
+        val policy = AgentRunExecutionPolicy(alarmEvidence = prior)
+        p.turns = listOf(listOf(calendar))
+        var epoch = 0
+        p.read = { req ->
+            val original = epoch
+            p.success(req).copy(readGrantCurrent = { original == epoch })
+        }
+        assertEquals("SUCCESS", p.run(policy = policy).toolRecords.single().status)
+        epoch++
+        p.requests.clear()
+        p.actual.clear()
+        val rejected = p.run(policy = policy)
+        assertEquals(RunState.FAILED, rejected.finalState)
+        assertTrue(p.requests.isEmpty())
+        assertTrue(p.actual.isEmpty())
+        assertEquals("SUCCESS", p.run().toolRecords.single().status)
+        assertEquals(listOf("calendar.list"), p.actual)
     }
 
     @Test fun firstRouteDiesDuringSecondPromptNoBatchDataIsSent() = runBlocking {

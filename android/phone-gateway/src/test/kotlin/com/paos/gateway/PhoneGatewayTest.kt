@@ -36,6 +36,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -948,6 +949,63 @@ class PhoneGatewayTest {
         assertTrue(read().isError)
         assertEquals(3, target.opens)
         assertEquals(2, target.calls)
+    }
+
+    @Test
+    fun revokedReadLeaseDoesNotReviveEvenWithSameConnectionSchemaAndGeneration() = runTest {
+        val target = peer()
+        target.delegate = InMemoryAapTransport(sampleDispatcher("paos.future", "G1", readOnly = true))
+        val gateway = TestCatalog(target).gateway
+        val app = gateway.ensureAllApps().single()
+        val store = gateway.permissionStore
+        store.grant(app.identity, "notes.read")
+        val adapter = GatewayAgentToolExecutor(gateway)
+        val tool = adapter.listAuthorizedTools().single()
+        val args = buildJsonObject { put("title", "t"); put("content", "c") }
+        suspend fun read() = checkNotNull(adapter.executeTool(
+            AgentToolCallRequest(tool.trustRef, tool.aapToolName, args)
+        ).also { assertTrue(it.isSuccess) }.readRouteCurrent)
+        val old = read()
+        store.grant(app.identity, "notes.write")
+        store.revoke(app.identity, "notes.write")
+        assertTrue(old())
+        store.revoke(app.identity, "notes.read")
+        store.grant(app.identity, "notes.read")
+        assertEquals(tool, adapter.listAuthorizedTools().single())
+        assertFalse(old())
+        val fresh = read()
+        assertTrue(fresh())
+        store.revokeAll(app.identity)
+        store.grant(app.identity, "notes.read")
+        assertFalse(fresh())
+        assertFalse(old())
+        assertEquals(1, target.opens)
+        assertEquals(2, target.calls)
+        gateway.shutdown()
+    }
+
+    @Test
+    fun revocationInsideProviderCannotBeHiddenByRegrantBeforeReceipt() = runTest {
+        val target = peer()
+        lateinit var rotate: () -> Unit
+        target.delegate = InMemoryAapTransport(sampleDispatcher("paos.future", "G1", readOnly = true) { rotate() })
+        val gateway = TestCatalog(target).gateway
+        val app = gateway.ensureAllApps().single()
+        val store = gateway.permissionStore
+        store.grant(app.identity, "notes.read")
+        rotate = {
+            store.revoke(app.identity, "notes.read")
+            store.grant(app.identity, "notes.read")
+        }
+        val adapter = GatewayAgentToolExecutor(gateway)
+        val tool = adapter.listAuthorizedTools().single()
+        val read = adapter.executeTool(AgentToolCallRequest(tool.trustRef, tool.aapToolName,
+            buildJsonObject { put("title", "t"); put("content", "c") }))
+        // PhoneGateway re-authorizes just after tools/call. No payload may reach the adapter.
+        assertEquals(ToolExecutionStatus.DENIED_PERMISSION, read.status)
+        assertNull(read.output)
+        assertEquals(1, target.calls)
+        gateway.shutdown()
     }
 
     @Test

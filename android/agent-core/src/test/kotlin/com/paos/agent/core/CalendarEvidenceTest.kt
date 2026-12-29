@@ -345,4 +345,99 @@ class CalendarEvidenceTest {
         assertNotNull(gate(text, alarm(9)))
         assertNull(gate(text, alarm(10)))
     }
+
+    @Test fun actualLeadMustMatchTheSameDayAndTheSelectedInstant() {
+        val request = "根据明天的会议设置闹钟"
+        assertFalse(proof.needsLead(request))
+        proof.record("calendar.list", range(), page(event()))
+        assertTrue(proof.needsLead(request))
+        assertNotNull(proof.check(request, "alarm.create", alarm(8, 30), false))
+        assertNull(proof.check(request, "alarm.create", alarm(8, 30), false, lead = 30))
+        assertNotNull(proof.check(request, "alarm.create", alarm(8, 0), false, lead = 30))
+        proof.record("calendar.list", range(), page(event(), event(id = "b")))
+        assertFalse(proof.needsLead(request))
+        assertNotNull(proof.check(request, "alarm.create", alarm(8, 30), false, lead = 30))
+    }
+
+    @Test fun bindNoteAndCalendarToTheProposedTodoAndRecheckBothSources() {
+        val text = "根据明天的会议和相关笔记创建待办"
+        val query = buildJsonObject { put("noteId", "n") }
+        fun row(revision: Int) = buildJsonObject {
+            put("noteId", "n"); put("revision", revision); put("title", "产品会议")
+            put("content", "检查供货清单")
+        }
+        fun validate(title: String = "产品会议 09:00 检查清单", due: String = day.toString()) =
+            proof.sourceTimes.check(text, "todo.create", buildJsonObject {
+                put("title", title); put("dueDate", due)
+            }, calendar = proof.calendar)
+        proof.record("calendar.list", range(), page(event()))
+        assertNotNull(validate())
+        proof.record("notes.list", buildJsonObject {}, page(row(7)))
+        proof.record("notes.get", query, row(8))
+        assertNotNull(validate())
+        proof.record("notes.get", query, row(7))
+        assertNotNull(validate("产品会议 10:00 检查清单"))
+        assertNotNull(validate("产品会议 09:00 寄送材料"))
+        assertNotNull(validate("订货会议 检查清单"))
+        assertNotNull(validate(due = day.plusDays(1).toString()))
+        assertNull(validate())
+        assertEquals(setOf("calendar.list", "notes.list", "notes.get"), proof.sourceTimes.reads().map { it.first }.toSet())
+        proof.record("calendar.list", range(), page(event(), total = 2, next = 1))
+        assertNotNull(validate())
+        proof.record("calendar.list", range(day.plusDays(1)), page())
+        assertNotNull(validate())
+    }
+
+    @Test fun realNotesContractBindsNamedNoteSeparatelyFromCalendarInEitherClauseOrder() {
+        val query = buildJsonObject { put("noteId", "n") }
+        val created = "2027-02-20T08:00:00+08:00"
+        val content = "准备供货清单"
+        fun readNote(length: Int = content.length, updated: String = created, title: String = "采购记录") {
+            proof.record("notes.list", buildJsonObject {}, page(buildJsonObject {
+                put("noteId", "n"); put("title", title); put("createdAt", created); put("contentLength", length)
+            }))
+            proof.record("notes.get", query, buildJsonObject {
+                put("noteId", "n"); put("title", title); put("content", content)
+                put("createdAt", created); put("updatedAt", updated)
+            })
+        }
+        val before = "根据明天的会议《产品会议》和笔记《采购记录》创建待办"
+        val after = "创建待办，结合《采购记录》笔记和明天的会议"
+        val english = "Create a todo based on tomorrow's meeting and the note named “采购记录”"
+        fun validate(text: String) = proof.sourceTimes.check(text, "todo.create", buildJsonObject {
+            put("title", "产品会议 准备供货清单")
+        }, calendar = proof.calendar)
+        proof.record("calendar.list", range(), page(event()))
+        assertNotNull(validate(after))
+        assertNotNull(validate(english))
+        readNote(length = content.length + 1)
+        assertNotNull(validate(before))
+        readNote(updated = "2027-02-19T08:00:00+08:00")
+        assertNotNull(validate(after))
+        readNote(title = "产品会议")
+        assertNotNull(validate(before))
+        readNote()
+        assertNotNull(validate(before.replace("产品会议", "销售会议")))
+        assertNull(validate(before))
+        assertNull(validate(after))
+        assertNull(validate(english))
+        assertEquals(setOf("calendar.list", "notes.list", "notes.get"), proof.sourceTimes.reads().map { it.first }.toSet())
+    }
+
+    @Test fun eventLabelClockAndGenericWordsCannotStandInForRelatedNoteEvidence() {
+        val query = buildJsonObject { put("noteId", "n") }
+        val row = buildJsonObject {
+            put("noteId", "n"); put("title", "资料"); put("revision", 1)
+            put("content", "产品会议 09:00 准备供货清单")
+        }
+        proof.record("calendar.list", range(), page(event()))
+        proof.record("notes.list", buildJsonObject {}, page(row))
+        proof.record("notes.get", query, row)
+        fun validate(body: String) = proof.sourceTimes.check(
+            "创建待办，根据明天的会议《产品会议》和相关笔记", "todo.create",
+            buildJsonObject { put("title", body) }, calendar = proof.calendar
+        )
+        assertNotNull(validate("产品会议 09:00 准备护照"))
+        assertNull(validate("产品会议 09:00 整理清单"))
+    }
 }

@@ -420,6 +420,66 @@ class Phase383AuthorityHttpTrapTest {
     }
 
     @Test
+    fun regrantAtLastCloudSendGateDoesNotReviveAPreparedBody() = runBlocking {
+        LoopbackModelServer(listOf(call("old"), reply())).use { trap ->
+            val f = Fixture()
+            f.migrate()
+            val cfg = config(trap)
+            val fp = cfg.computeFingerprint()
+            f.coordinator.setCloud(scopeKey, fp, PRIVATE_CONTENT, true).getOrThrow()
+            val original = f.ledger.epoch
+            val chat = f.controller(cfg)
+            val gate = Gate()
+            val sends = AtomicInteger()
+            chat.dispatchTestHooks = CloudDispatchTestHooks(onAfterEnterNetworkSend = {
+                if (sends.incrementAndGet() == 2) gate.pause()
+            })
+            chat.sendMessage("List my notes")
+            gate.whilePaused {
+                assertEquals(1, f.executions.get())
+                // Keep the backing grant unchanged. A collector cannot notice this revoke.
+                assertTrue(f.ledger.recordUserCloudEgressRevoked(scopeKey, fp, PRIVATE_CONTENT))
+                assertTrue(f.ledger.recordUserCloudEgressGranted(scopeKey, fp, PRIVATE_CONTENT))
+                assertTrue(f.ledger.allowsPersistentCloud(scopeKey, fp, PRIVATE_CONTENT))
+                assertTrue(f.cloud.isAllowed(scopeKey, fp, PRIVATE_CONTENT))
+                assertNotNull(f.ledger.runDenialReason(original))
+            }
+            chat.finishTurn(shouldComplete = false)
+            assertEquals(RunState.FAILED, chat.runStatus.value.state)
+            assertEquals(2, sends.get())
+            assertEquals(1, trap.capturedBodies.size)
+            assertFalse(trap.capturedBodies.single().contains(NOTE))
+            assertEquals(0, f.routing.activePermitCount())
+        }
+    }
+
+    @Test
+    fun localRegrantWhileWaitingForCloudApprovalVetoesTheOldDialog() = runBlocking {
+        LoopbackModelServer(listOf(call("pending"), reply())).use { trap ->
+            val f = Fixture()
+            f.migrate()
+            val cfg = config(trap)
+            val fp = cfg.computeFingerprint()
+            val identity = TrustedAppIdentity(notes.deviceId, notes.transportKind, notes.principalId, notes.appId)
+            f.coordinator.setLocal(identity, "notes.read", true).getOrThrow()
+            val chat = f.controller(cfg)
+            chat.sendMessage("List my notes")
+            val dialog = withTimeout(5_000) { chat.pendingEgress.filterNotNull().first() }
+            assertEquals(PRIVATE_CONTENT, dialog.request.dataScope)
+            f.coordinator.setLocal(identity, "notes.read", false).getOrThrow()
+            f.coordinator.setLocal(identity, "notes.read", true).getOrThrow()
+            assertTrue(f.permissions.isGranted(identity, "notes.read"))
+            chat.resolveCloudEgress(CloudEgressPromptDecision.ALLOW_ALWAYS)
+            chat.finishTurn(shouldComplete = false)
+            assertFalse(f.cloud.isAllowed(scopeKey, fp, PRIVATE_CONTENT))
+            assertEquals(1, f.executions.get())
+            assertEquals(1, trap.capturedBodies.size)
+            assertFalse(trap.capturedBodies.single().contains(NOTE))
+            assertEquals(0, f.routing.activePermitCount())
+        }
+    }
+
+    @Test
     fun revokingMemoryAfterStreamPermit_blocksFirstByteAndAnyFallback(): Unit = runBlocking {
         LoopbackModelServer(listOf(reply())).use { trap ->
             val f = Fixture()

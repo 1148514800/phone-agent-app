@@ -2252,8 +2252,11 @@ class AgentSessionController(
                     val msg = result.assistantMessage?.takeIf { it.isNotBlank() }
                         ?: result.errorMessage
                         ?: "Agent run failed."
-                    _lastError.value = result.errorMessage ?: msg
-                    _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.RUN_FAILED, result.errorMessage ?: result.verificationStatus)
+                    // Keep the detailed diagnostic in the execution record. A verified
+                    // user-facing explanation already appears in this message.
+                    _lastError.value = msg
+                    _lastErrorNotice.value = if (result.assistantMessage.isNullOrBlank())
+                        SessionErrorNotice(SessionNoticeCode.RUN_FAILED, null) else null
                     ChatUiMessage(
                         id = assistantMsgId,
                         isUser = false,

@@ -47,6 +47,7 @@ internal class SourceTimeEvidence(private val clock: Clock) {
     }
 
     private val selected = mutableListOf<Detail>()
+    private var otherReads = emptyList<Pair<String, JsonObject>>()
     private var needsTime: Detail? = null
 
     private fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
@@ -77,7 +78,7 @@ internal class SourceTimeEvidence(private val clock: Clock) {
     private fun invalidate(name: String) { latest.remove(name) }
 
     /** Only the selected reads must be repeated locally, after approval and before dispatch. */
-    fun reads(): List<Pair<String, JsonObject>> = selected.map { it.tool to it.query }
+    fun reads(): List<Pair<String, JsonObject>> = selected.map { it.tool to it.query } + otherReads
 
     /** A threshold may be applied only to one uniquely selected, versioned,
      * unambiguous, device-local occurrence, never a list snippet. */
@@ -105,11 +106,15 @@ internal class SourceTimeEvidence(private val clock: Clock) {
     fun check(
         goal: String, name: String, args: JsonObject, memory: String = "", memoryTokens: Set<String> = emptySet(),
         visual: List<VisionSourceRef> = emptyList(), clarifications: List<UserClarificationEntry> = emptyList(),
-        taskId: String = "", calendarEventMatched: Boolean = false
+        taskId: String = "", calendarEventMatched: Boolean = false, calendar: CalendarEvidence? = null
     ): String? {
         selected.clear()
+        otherReads = emptyList()
         needsTime = null
         val text = goal.lowercase()
+        if (name == "todo.create" || name == "notes.create") {
+            combinedError(text, args, calendar)?.let { return it }
+        }
         // A synthesis referring to a retrieved note should retain at least a
         // source phrase. Overlap by itself cannot verify semantic correctness.
         if (name == "notes.create" && notes.containsMatchIn(text) && synthesis.containsMatchIn(text)) {
@@ -157,6 +162,74 @@ internal class SourceTimeEvidence(private val clock: Clock) {
         if (habit && !skipFallbackHabit) checkHabit(text, memory, memoryTokens, args, target)?.let { return it }
         if (note) checkDetail("notes.get", text, target, lead, clarifications, taskId)?.let { return it }
         if (task) checkDetail("todo.get", text, target, lead, clarifications, taskId)?.let { return it }
+        return null
+    }
+
+    // Notes v0.1 exposes timestamps on details and creation time + length on list rows.
+    // These check correspondence only. SourceReadChecks still re-reads the full responses.
+    private fun currentNote(note: JsonObject, summary: JsonObject?): Boolean {
+        val content = (note["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return false
+        if (summary != null && (summary["title"] != note["title"] || summary["noteId"] != note["noteId"])) return false
+        if ("revision" in note || summary?.containsKey("revision") == true) {
+            val revision = (note["revision"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull ?: return false
+            return revision > 0 && (summary == null || summary["revision"] == note["revision"])
+        }
+        fun timestamp(key: String) = runCatching { java.time.OffsetDateTime.parse(note.text(key)).toInstant() }.getOrNull()
+        val created = timestamp("createdAt") ?: return false
+        val updated = timestamp("updatedAt") ?: return false
+        return updated >= created && (summary == null || summary["createdAt"] == note["createdAt"] &&
+            summary["contentLength"] == JsonPrimitive(content.length))
+    }
+
+    private fun combinedError(text: String, args: JsonObject, calendar: CalendarEvidence?): String? {
+        val action = creation.find(text) ?: return null
+        val source = sourced.find(text) ?: return null
+        // Handle both "based on ... create ..." and "create ... based on ...".
+        val clause = if (source.range.first < action.range.first) text.take(action.range.first) else text.drop(source.range.first)
+        if (!notes.containsMatchIn(clause) || !CalendarRequest.mentionsCalendar(clause)) return null
+        val detail = latest["notes.get"] ?: return "Read the related note detail with notes.get."
+        val list = lists[detail.tool]
+        val note = detail.row
+        val noteTitle = note.text("title")?.trim()?.lowercase() ?: return "Read the note title."
+        val names = namedNote.findAll(clause).take(2).toList()
+        if (names.size > 1) return "Identify one source note."
+        val reference = names.singleOrNull()?.let { quoted.find(it.value)?.groupValues?.get(1)?.trim() }
+        val calendarClause = namedNote.replace(clause, " ")
+        val references = noteId.findAll(quoted.replace(clause, "")).take(2).toList()
+        if (references.size > 1) return "Identify one source note."
+        val requestedId = references.singleOrNull()?.groupValues?.get(1)
+        if (noteTitle.isBlank() || reference != null && reference != noteTitle ||
+            requestedId != null && requestedId != note.text("noteId"))
+            return "Read the named note and its latest revision."
+        val summary = if (requestedId == null) {
+            if (list == null || !list.unique(note) || list.pages.any { it.query.keys.any { k -> k !in setOf("offset", "limit") } })
+                return "Read every notes.list page to identify the note."
+            val rows = list.pages.flatMap { it.row.getValue("items").jsonArray }.map { it.jsonObject }
+            selected += list.pages
+            rows.singleOrNull { it["noteId"] == note["noteId"] } ?: return "Identify one source note."
+        } else null
+        if (!currentNote(note, summary)) return "Refresh the note detail and its list entry."
+        val (event, start, reads) = calendar?.sourceFor(calendarClause)
+            ?: return "Read the complete requested calendar range and identify one timed event."
+        val body = listOfNotNull(args.text("title"), args.text("content"), args.text("description")).joinToString(" ").lowercase()
+        val content = note.text("content").orEmpty().lowercase()
+        val label = event.lowercase()
+        if (reference == null && requestedId == null && label !in noteTitle && label !in content)
+            return "Clarify which note belongs to the event."
+        // Repeating the event name or clock alone cannot also count as a note excerpt.
+        val targetText = body.replace(label, " ")
+        val sourceText = content.take(4096).replace(label, " ")
+        if (label !in body || excerpt.findAll(sourceText).take(128).none {
+                val phrase = it.groupValues[1]
+                ':' !in phrase && phrase !in genericWords && phrase in targetText
+            }) return "Use the actual event title and a short excerpt of the related note."
+        val date = start.toLocalDate().toString()
+        if (args.text("dueDate")?.let { it != date } == true ||
+            SourceTimeParser.times(body).any { it != start.toLocalTime() } ||
+            isoDate.findAll(body).any { it.value != date })
+            return "Check the date and time against the selected event. Ask about a different deadline."
+        selected += detail
+        otherReads = reads
         return null
     }
 
@@ -328,11 +401,20 @@ internal class SourceTimeEvidence(private val clock: Clock) {
     private companion object {
         val named = Regex("""(?:根据|按照|按|从|给|结合|用)(?:我的)?([^，。、的《“「"]{1,64}?)(?:笔记|待办)""")
         val quoted = Regex("""[《“「"]([^》”」"]{1,160})[》”」"]""")
+        val namedNote = Regex(
+            """(?:笔记|便签|\bnotes?\b)\s*(?:标题为|named|titled)?\s*""" + quoted.pattern +
+                "|" + quoted.pattern + """\s*(?:笔记|便签|\bnotes?\b)"""
+        )
+        val genericWords = setOf("准备", "请带", "需要", "记得", "携带", "带上", "会议", "please", "bring", "prepare", "meeting")
+        val noteId = Regex("""(?:noteid|note id|笔记编号)[=:：\s]+([a-z0-9_-]+)""")
         val id = Regex("""(?:noteid|todoid|note id|task id|笔记编号|待办编号)[=:：\s]+([a-z0-9_-]+)""")
         val fromSource = Regex(
             """根据|按照|从|结合|最早|指定|[用按].{0,32}(?:笔记|待办)|给.{0,36}(?:设置|设个)|(?:笔记|待办)(?:里|中|上|的)|""" +
                 """\b(?:from|based on|according to|using|earliest|for (?:my |the )?(?:note|task|to-?do))\b"""
         )
+        val creation = Regex("""添加|创建|新建|生成|补齐|写入|\b(?:create|add|into|save|write)\b""")
+        val sourced = Regex("""根据|综合|结合|按照|\b(?:from|using|combine|based on)\b""")
+        val isoDate = Regex("""\d{4}-\d\d-\d\d""")
         val synthesis = Regex("""(?:综合|结合|根据|读取).{0,100}(?:摘要|汇总|总结)|\b(?:combine|summarize|summarise|synthesize)\b""")
         val excerpt = Regex("""(?=([一-龥]{2}|\b[a-z]{5,}\b|\d{2}:\d{2}))""")
         val notes = Regex("""笔记|便签|\bnotes?\b|noteid""")

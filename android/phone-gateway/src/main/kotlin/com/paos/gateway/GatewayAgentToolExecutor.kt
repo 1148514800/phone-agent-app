@@ -85,6 +85,16 @@ class GatewayAgentToolExecutor(
             safeErrorMessage = "The authorized tool definition changed before dispatch."
         )
 
+        // Capture before dispatch. The user can revoke and regrant while the provider,
+        // a sibling call or a prompt is outstanding. A fresh grant permits only fresh data.
+        val readGrant: (() -> Boolean)? = if (toolDescriptor.sideEffect == SideEffect.READ_ONLY) {
+            val store = gateway.permissionStore
+            val identity = liveApp.identity
+            val permissions = toolDescriptor.requiredPermissions
+            val epoch = store.revocationEpoch(identity, permissions)
+            fun(): Boolean = !store.loadFailed && store.revocationEpoch(identity, permissions) == epoch
+        } else null
+
         // PhoneGateway checks grants before verification and again atomically at the Binder dispatch boundary.
         val callRes = gateway.callTool(
             appId = liveApp.appId,
@@ -101,9 +111,9 @@ class GatewayAgentToolExecutor(
         )
 
         // A matching package and generation after reconnection do not identify the original route.
-        val readRoute: (suspend () -> Boolean)? = if (toolDescriptor.sideEffect == SideEffect.READ_ONLY) {
+        val readRoute: (suspend () -> Boolean)? = if (readGrant != null) {
             val scope = liveApp.identity.grantScopeKey
-            { gateway.connectedApp(liveApp.appId, scope) === liveApp }
+            { gateway.connectedApp(liveApp.appId, scope) === liveApp && readGrant() }
         } else null
         val env = callRes.envelope
         return if (env.isSuccess) {
@@ -112,7 +122,7 @@ class GatewayAgentToolExecutor(
             val replayed = resultObj?.get("replayed")?.jsonPrimitive?.booleanOrNull ?: false
             AgentToolCallResult(
                 status = if (replayed) ToolExecutionStatus.REPLAYED else ToolExecutionStatus.SUCCESS,
-                output = outputObj, readRouteCurrent = readRoute,
+                output = outputObj, readRouteCurrent = readRoute, readGrantCurrent = readGrant,
                 durationMs = callRes.durationMs
             )
         } else {
@@ -144,7 +154,7 @@ class GatewayAgentToolExecutor(
                 else -> ToolExecutionStatus.FAILED
             }
             AgentToolCallResult(
-                status = mappedStatus, readRouteCurrent = readRoute,
+                status = mappedStatus, readRouteCurrent = readRoute, readGrantCurrent = readGrant,
                 errorCode = err?.code,
                 errorType = err?.data?.errorType,
                 errorDetails = if (mappedStatus == ToolExecutionStatus.BUSINESS_REJECTED) err?.data?.details else null,
