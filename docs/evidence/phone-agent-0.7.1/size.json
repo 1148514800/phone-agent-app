@@ -1,0 +1,18 @@
+{
+  "a070a546971560a270ad4ed81b4dce48f45830e2": {
+    "agent-core": 19537,
+    "phone-agent": 24903,
+    "phone-gateway": 2085,
+    "protocol-core": 1873,
+    "transport-binder": 884,
+    "total": 49282
+  },
+  "5eb0a3df182f47d4eea84707d7a5439e7e7b2c68": {
+    "agent-core": 20016,
+    "phone-agent": 24903,
+    "phone-gateway": 2090,
+    "protocol-core": 1873,
+    "transport-binder": 884,
+    "total": 49766
+  }
+}

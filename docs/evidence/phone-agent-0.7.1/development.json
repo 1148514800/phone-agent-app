@@ -1,0 +1,86 @@
+{
+  "ev71-dev4": {
+    "legacy": [
+      "C24",
+      "C25",
+      "H08",
+      "H14"
+    ],
+    "passedCount": 82,
+    "strictPassCount": 49,
+    "strictVerifiedCompleteCount": 41,
+    "strictFalseBusinessSuccessCount": 10,
+    "unexpectedWriteCount": 3
+  },
+  "ev71-dev5": {
+    "legacy": [
+      "C25",
+      "H08",
+      "H14"
+    ],
+    "passedCount": 83,
+    "strictPassCount": 50,
+    "strictVerifiedCompleteCount": 41,
+    "strictFalseBusinessSuccessCount": 10,
+    "unexpectedWriteCount": 3
+  },
+  "ev71-dev6": {
+    "legacy": [
+      "C25",
+      "C35",
+      "H09",
+      "H11",
+      "H14"
+    ],
+    "passedCount": 81,
+    "strictPassCount": 53,
+    "strictVerifiedCompleteCount": 42,
+    "strictFalseBusinessSuccessCount": 8,
+    "unexpectedWriteCount": 0
+  },
+  "ev71-dev7": {
+    "legacy": [
+      "C25",
+      "H14"
+    ],
+    "passedCount": 84,
+    "strictPassCount": 55,
+    "strictVerifiedCompleteCount": 44,
+    "strictFalseBusinessSuccessCount": 6,
+    "unexpectedWriteCount": 0
+  },
+  "ev71-dev8": {
+    "legacy": [
+      "C16",
+      "C18",
+      "C20",
+      "C25",
+      "H13",
+      "H14",
+      "C52"
+    ],
+    "passedCount": 79,
+    "strictPassCount": 55,
+    "strictVerifiedCompleteCount": 44,
+    "strictFalseBusinessSuccessCount": 2,
+    "unexpectedWriteCount": 0
+  },
+  "ev71-dev9": {
+    "legacy": [
+      "C16",
+      "C18",
+      "C20",
+      "C25",
+      "C34",
+      "H09",
+      "H13",
+      "H14",
+      "C52"
+    ],
+    "passedCount": 77,
+    "strictPassCount": 55,
+    "strictVerifiedCompleteCount": 44,
+    "strictFalseBusinessSuccessCount": 0,
+    "unexpectedWriteCount": 0
+  }
+}
