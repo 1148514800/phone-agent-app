@@ -1825,6 +1825,12 @@ class SecureToolExecutor(
         }
     }
 
+    /** A read waiting for sibling calls or user interaction must still belong to the same live grant. */
+    internal suspend fun readCurrent(tool: AgentCallableTool, route: (suspend () -> Boolean)?): Boolean {
+        val live = findLiveAuthorizedTool(tool.trustRef, tool.aapToolName, restore = false) ?: return false
+        return tool == live && (route == null || boundedProbe { route() } == true)
+    }
+
     private suspend fun liveGeneration(tool: AgentCallableTool): String? =
         boundedProbe { traceStage(TraceStage.GENERATION) { toolExecutor.queryAppInstanceGeneration(tool.trustRef) } }
 

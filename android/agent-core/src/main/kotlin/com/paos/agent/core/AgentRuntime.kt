@@ -464,6 +464,9 @@ class AgentRuntime(
         val condition = alarmEvidence.condition(verificationGoal)
         val adviceOnly = AlarmEvidence.adviceOnly(verificationGoal) || CapabilityDemand.forbidsWrites(verificationGoal)
         val toolRecords = mutableListOf<ToolExecutionRecord>()
+        val pendingReads = linkedMapOf<String, PendingRead>()
+        fun interruptedRecords() = toolRecords + pendingReads.values.map { it.interruptedRecord() }
+        val readPins = mutableListOf<ReadPin>()
         var hasUncertainWrite = secureExecutor.hasUnresolvedWrite()
         var pendingWriteRetry: PendingWriteRetry? = secureExecutor.unresolvedWrite.value
         var modelTurns = 0
@@ -768,7 +771,7 @@ class AgentRuntime(
                 runId = runId,
                 finalState = RunState.FAILED,
                 assistantMessage = BusinessOutcomes.runtimeSummary(verificationGoal, toolRecords),
-                toolRecords = toolRecords.toList(),
+                toolRecords = interruptedRecords(),
                 errorMessage = message,
                 hasUncertainWrite = hasUncertainWrite,
                 pendingWriteRetry = pendingWriteRetry,
@@ -791,6 +794,24 @@ class AgentRuntime(
                 oneTimeGrantsUsed = runOneTimeGrants.toSet(),
                 detectedDriftedHandoffTasks = detectedDriftedHandoffTasks.toSet()
             )
+
+            // A failed live check invalidates the turn's evidence, even when a previous sibling
+            // already returned and its ordered disclosure prompt was accepted.
+            fun staleRead(): AgentRunResult {
+                readPins.forEach { pin ->
+                    alarmEvidence.rejectRead(pin.tool, pin.args)
+                    val record = toolRecords[pin.index]
+                    toolRecords[pin.index] = record.copy(
+                        status = "STALE_READ", cloudEgressApproved = false, cloudEgressBlocked = true,
+                        verifiedBusinessFields = emptyMap(), businessObjectId = null, businessRevision = null,
+                        verifiedGeneration = null
+                    )
+                }
+                val msg = "STALE_READ: authorization or source changed before use."
+                _status.value = AgentRunStatusSnapshot(runId, RunState.FAILED, hasUncertainWrite = hasUncertainWrite, statusMessage = msg)
+                if (emitOuterEvents) emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, "STALE_READ", hasUncertainWrite) }
+                return failure(msg)
+            }
 
             fun timedOut(): AgentRunResult {
                 val message = "Agent run timed out after ${effectiveMaxRunDurationMs}ms of active execution."
@@ -869,9 +890,7 @@ class AgentRuntime(
                         message = "Additional capability discovery is unavailable (limit reached or writes already started)."
                     )
                 }
-                val parsed = runCatching {
-                    AapCodec.json.parseToJsonElement(toolCall.argumentsJson.ifBlank { "{}" }).jsonObject
-                }.getOrNull() ?: return buildToolErrorPayload("INVALID_ARGUMENTS", "Expected JSON object with 'appIds' array.")
+                val parsed = toolCall.parseArguments() ?: return buildToolErrorPayload("INVALID_ARGUMENTS", "Expected JSON object with 'appIds' array.")
                 val requested = (parsed["appIds"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim() }
                     ?.filter { it.isNotEmpty() }
@@ -952,6 +971,11 @@ class AgentRuntime(
                     }
                 }
 
+                // A different prompt or read may have invalidated an earlier result in this batch.
+                if (isLocalOnDeviceModel && readPins.isNotEmpty() && !withContext(deadline) {
+                    readPins.all { secureExecutor.readCurrent(it.tool, it.route) }
+                }) return staleRead()
+
                 modelTurns += 1
                 partialTurnText.setLength(0)
                 val useStreaming = modelProvider.streamingEnabled
@@ -971,6 +995,7 @@ class AgentRuntime(
                 val turnGrants = runPersistentGrantsUsed.toSet()
                 val turnOnce = runOneTimeGrants.toSet()
                 val taskTools = taskEgressTools.toSet()
+                val turnReads = readPins.toList()
                 val cloudSendRecheck: (() -> String?)? = if (isLocalOnDeviceModel) null else {
                     {
                         runCatching {
@@ -983,7 +1008,13 @@ class AgentRuntime(
                                 }
                                 liveTools != null && appKeys.all { key -> covers(liveTools, key) }
                             }
+                            val readsValid = turnReads.isEmpty() || runBlocking(deadline) {
+                                withTimeoutOrNull(minOf(deadline.remainingMs(), modelTurnTimeout)) {
+                                    turnReads.all { secureExecutor.readCurrent(it.tool, it.route) }
+                                } == true
+                            }
                             when {
+                                !readsValid -> "STALE_READ"
                                 !identityValid || !turnGrants.all(::persistentAllowed) -> "CLOUD_EGRESS_REVOKED"
                                 turnOnce.any { foreground?.allowsOnce(it) == false } -> "ONE_TIME_EGRESS_REVOKED"
                                 !taskTools.all(::taskAllows) -> "TASK_EGRESS_REVOKED"
@@ -1051,6 +1082,8 @@ class AgentRuntime(
 
                 when (modelResult) {
                     is ModelResult.Failure -> {
+                        if (modelResult.error.type == ModelErrorType.AUTHORIZATION_REVOKED && readPins.isNotEmpty())
+                            return staleRead()
                         if (modelResult.error.type == ModelErrorType.CANCELLED) {
                             throw CancellationException(modelResult.error.message)
                         }
@@ -1331,62 +1364,30 @@ class AgentRuntime(
                             )
                         )
 
-                        // Parallel-safe read-only IPC prefetch: when a turn requests 2..4 distinct pure READ_ONLY
-                        // authorized tools (zero writes, zero discovery calls), run their read-only SecureToolExecutor
-                        // IPC concurrently while keeping egress prompts, event ordering, and recording strictly sequential!
-                        val prefetchedReadOutcomes: Map<String, SecureToolExecutionOutcome> =
-                            if (modelResult.toolCalls.size in 2..4 &&
-                                !awaitingResult &&
-                                liveDenial() == null &&
-                                deadline.remainingMs() > 0L &&
-                                (!hasToolCallLimit || toolCallsExecuted + modelResult.toolCalls.size <= effectiveMaxToolCalls)
-                            ) {
-                                val parsedReads = modelResult.toolCalls.mapNotNull { tc ->
-                                    if (tc.id in seenToolCallIdsAcrossRun || tc.name == CapabilityDemand.DISCOVER_TOOL_NAME) return@mapNotNull null
-                                    val reg = registry.resolveByAlias(tc.name) ?: return@mapNotNull null
-                                    if (reg.tool.sideEffect != SideEffect.READ_ONLY || !executionPolicy.isToolAllowed(reg.tool)) return@mapNotNull null
-                                    val args = runCatching {
-                                        AapCodec.json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" }).jsonObject
-                                    }.getOrNull() ?: return@mapNotNull null
-                                    Triple(tc, reg, args)
-                                }
-                                if (parsedReads.size == modelResult.toolCalls.size &&
-                                    parsedReads.map { it.second.tool.trustRef.grantScopeKey }.distinct().size == parsedReads.size
-                                ) {
-                                    val batchTimeout = limits.toolTimeoutMs.coerceAtMost(deadline.remainingMs()).coerceAtLeast(1L)
-                                    val batchVerifyReserve = (deadline.remainingMs() - batchTimeout)
-                                        .coerceIn(0L, com.paos.protocol.AapConstants.DEFAULT_TIMEOUT_MS)
-                                    withContext(deadline) {
-                                        coroutineScope {
-                                            parsedReads.mapIndexed { idx, (tc, reg, args) ->
-                                                async {
-                                                    tc.id to secureExecutor.execute(
-                                                        SecureToolExecutionRequest(
-                                                            caller = localCaller,
-                                                            runId = runId,
-                                                            trustRef = reg.tool.trustRef,
-                                                            aapToolName = reg.tool.aapToolName,
-                                                            modelAlias = reg.modelAlias,
-                                                            arguments = args,
-                                                            expectedToolDefinition = reg.tool,
-                                                            callSequence = toolCallsExecuted + idx + 1,
-                                                            timeoutMs = batchTimeout,
-                                                            verificationBudgetMs = if (reg.tool.trustRef.isLocalBinderTransport &&
-                                                                secureExecutor.liveToolExecutor.supportsTargetedDiscovery
-                                                            ) batchVerifyReserve else 0L,
-                                                            approvalTimeoutMs = limits.approvalTimeoutMs,
-                                                            allowDestructive = false,
-                                                            preDispatchAuthorize = ::liveDenial
-                                                        )
-                                                    )
-                                                }
-                                            }.awaitAll().toMap()
+                        // Prefetch only valid, independent reads. Reserve the turn's budget and ordered
+                        // slots before any child can dispatch, including when a sibling cancels early.
+                        val batch = if (modelResult.toolCalls.size in 2..4 && !awaitingResult &&
+                            liveDenial() == null && deadline.remainingMs() > 0L &&
+                            (!hasToolCallLimit || toolCallsExecuted + modelResult.toolCalls.size <= effectiveMaxToolCalls)
+                        ) independentReads(modelResult.toolCalls, seenToolCallIdsAcrossRun, registry, executionPolicy)
+                        else emptyList()
+                        if (batch.isNotEmpty()) {
+                            val firstSequence = toolCallsExecuted + 1
+                            toolCallsExecuted += batch.size
+                            batch.associateByTo(pendingReads) { it.call.id }
+                            withContext(deadline) {
+                                coroutineScope {
+                                    batch.mapIndexed { idx, read ->
+                                        async {
+                                            read.execute(secureExecutor, localCaller, runId, firstSequence + idx,
+                                                limits, deadline, ::liveDenial)
                                         }
-                                    }
-                                } else emptyMap()
-                            } else emptyMap()
+                                    }.awaitAll()
+                                }
+                            }
+                        }
 
-                        // Execute requested tool calls strictly SEQUENTIALLY (reusing any prefetched concurrent READ_ONLY outcomes)
+                        // Keep event publication, disclosure prompts and evidence acceptance in request order.
                         var sawUnregisteredToolInTurn = false
                         for (toolCall in modelResult.toolCalls) {
                             currentCoroutineContext().ensureActive()
@@ -1418,7 +1419,7 @@ class AgentRuntime(
                                 continue
                             }
 
-                            if (hasToolCallLimit && toolCallsExecuted >= effectiveMaxToolCalls) {
+                            if (batch.isEmpty() && hasToolCallLimit && toolCallsExecuted >= effectiveMaxToolCalls) {
                                 val limitMsg = "Maximum tool calls per run ($effectiveMaxToolCalls) exceeded."
                                 _status.value = AgentRunStatusSnapshot(
                                     runId = runId,
@@ -1446,7 +1447,7 @@ class AgentRuntime(
                                 return timedOut()
                             }
 
-                            toolCallsExecuted += 1
+                            if (batch.isEmpty()) toolCallsExecuted += 1
 
                             // 0. Built-in bounded read-only capability discovery meta-tool (never grants permissions)
                             if (toolCall.name == CapabilityDemand.DISCOVER_TOOL_NAME) {
@@ -1534,16 +1535,7 @@ class AgentRuntime(
 
                             // 2. Parse model JSON arguments before invoking SecureToolExecutor
                             // Phase 3.5 Section 2.1: NEVER auto-fill blank arguments as "{}"!
-                            val parsedArgs: JsonObject? = if (toolCall.argumentsJson.isBlank()) {
-                                null
-                            } else {
-                                try {
-                                    val elem = AapCodec.json.parseToJsonElement(toolCall.argumentsJson)
-                                    elem as? JsonObject
-                                } catch (_: Exception) {
-                                    null
-                                }
-                            }
+                            val parsedArgs = pendingReads[toolCall.id]?.args ?: toolCall.parseArguments()
 
                             if (parsedArgs == null) {
                                 toolRecords.add(
@@ -1857,7 +1849,21 @@ class AgentRuntime(
                                 it.businessOutcome?.verified == false && it.aapToolName == tool.aapToolName &&
                                     it.targetGrantScopeKey == tool.trustRef.grantScopeKey && it.canonicalArgsHash == canonicalArgsHash
                             }
-                            val outcome = prefetchedReadOutcomes[toolCall.id] ?: if (duplicate) SecureToolExecutionOutcome(
+                            val delivered = if (!isWriteOp) {
+                                val read = pendingReads.getOrPut(toolCall.id) { PendingRead(toolCall, tool, parsedArgs) }
+                                if (batch.isEmpty()) withContext(deadline) {
+                                    read.execute(secureExecutor, localCaller, runId, opSeq, limits, deadline, ::liveDenial) { _, msg ->
+                                        emitEvent { ts, seq -> AgentRunEvent.ToolExecutionStarted(
+                                            runId, ts, seq, toolCall.id, tool.trustRef.appId, tool.trustRef.appName, tool.aapToolName
+                                        ) }
+                                        _status.value = AgentRunStatusSnapshot(
+                                            runId = runId, state = RunState.EXECUTING_TOOL, activeToolName = tool.aapToolName,
+                                            hasUncertainWrite = hasUncertainWrite, statusMessage = msg
+                                        )
+                                    }
+                                }
+                                checkNotNull(read.outcome)
+                            } else if (duplicate) SecureToolExecutionOutcome(
                                 toolResult = AgentToolCallResult(ToolExecutionStatus.FAILED,
                                     safeErrorMessage = "Already saved. Do not repeat this operation."),
                                 blockedStatus = "DUPLICATE_WRITE_PREVENTED"
@@ -1941,6 +1947,15 @@ class AgentRuntime(
                             activeToolCallId = null
                             activeToolAlias = null
 
+                            val needsReadCheck = !isWriteOp && (delivered.isSuccess || delivered.toolResult.isBusinessRejected)
+                            suspend fun readCurrent() = liveDenial() == null && withContext(deadline) {
+                                secureExecutor.readCurrent(tool, delivered.toolResult.readRouteCurrent)
+                            }
+                            val outcome = if (needsReadCheck && !readCurrent()) SecureToolExecutionOutcome(
+                                toolResult = AgentToolCallResult(ToolExecutionStatus.DENIED_UNAVAILABLE,
+                                    safeErrorMessage = "Read source changed or is no longer authorized."),
+                                blockedStatus = "STALE_READ", executionDurationMs = delivered.executionDurationMs
+                            ) else delivered
                             TaskTrace.current()?.record(TraceStage.OUTCOME, 0, when {
                                 outcome.outcomeUncertain -> TraceResult.UNKNOWN
                                 outcome.toolResult.errorType == "EXECUTION_TIMEOUT" -> TraceResult.TIMEOUT
@@ -1958,6 +1973,7 @@ class AgentRuntime(
                             }
 
                             if (outcome.blockedStatus != null && !isWriteOp) {
+                                pendingReads.remove(toolCall.id)
                                 alarmEvidence.rejectRead(tool, parsedArgs)
                             }
                             // Handle pre-execution blocks (policy, schema, approval rejected/expired, unresolved write, etc.)
@@ -2160,6 +2176,13 @@ class AgentRuntime(
                                 }
                             }
 
+                            if (needsReadCheck && toolEgressDecision.allowed && !cloudEgressBlocked) {
+                                // Revalidate after an interactive prompt before any artifact/evidence is published.
+                                if (!isLocalOnDeviceModel && tool.outputDataClassification != DataClassification.PUBLIC &&
+                                    !readCurrent()) return staleRead()
+                                readPins += ReadPin(tool, parsedArgs, toolRecords.size, execResult.readRouteCurrent)
+                            }
+                            pendingReads.remove(toolCall.id)
                             committedLocalWritePendingEgress = null
                             val resolvedStatus = when {
                                 execResult.isBusinessRejected -> "BUSINESS_REJECTED"
@@ -2472,7 +2495,7 @@ class AgentRuntime(
                 runId = runId,
                 finalState = RunState.CANCELLED,
                 assistantMessage = null,
-                toolRecords = toolRecords.toList(),
+                toolRecords = interruptedRecords(),
                 errorMessage = cancelMsg,
                 hasUncertainWrite = uncertain,
                 pendingWriteRetry = pendingWriteRetry,

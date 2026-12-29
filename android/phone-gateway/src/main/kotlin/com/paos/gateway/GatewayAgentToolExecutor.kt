@@ -100,6 +100,11 @@ class GatewayAgentToolExecutor(
             onConfirmedNotDispatched = request.onConfirmedNotDispatched
         )
 
+        // A matching package and generation after reconnection do not identify the original route.
+        val readRoute: (suspend () -> Boolean)? = if (toolDescriptor.sideEffect == SideEffect.READ_ONLY) {
+            val scope = liveApp.identity.grantScopeKey
+            { gateway.connectedApp(liveApp.appId, scope) === liveApp }
+        } else null
         val env = callRes.envelope
         return if (env.isSuccess) {
             val resultObj = env.result
@@ -107,7 +112,7 @@ class GatewayAgentToolExecutor(
             val replayed = resultObj?.get("replayed")?.jsonPrimitive?.booleanOrNull ?: false
             AgentToolCallResult(
                 status = if (replayed) ToolExecutionStatus.REPLAYED else ToolExecutionStatus.SUCCESS,
-                output = outputObj,
+                output = outputObj, readRouteCurrent = readRoute,
                 durationMs = callRes.durationMs
             )
         } else {
@@ -139,7 +144,7 @@ class GatewayAgentToolExecutor(
                 else -> ToolExecutionStatus.FAILED
             }
             AgentToolCallResult(
-                status = mappedStatus,
+                status = mappedStatus, readRouteCurrent = readRoute,
                 errorCode = err?.code,
                 errorType = err?.data?.errorType,
                 errorDetails = if (mappedStatus == ToolExecutionStatus.BUSINESS_REJECTED) err?.data?.details else null,

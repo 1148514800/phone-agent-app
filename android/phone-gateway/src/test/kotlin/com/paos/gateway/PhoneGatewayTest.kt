@@ -951,6 +951,28 @@ class PhoneGatewayTest {
     }
 
     @Test
+    fun alreadyReturnedReadLosesItsLeaseAfterSameGenerationReconnect() = runTest {
+        val target = peer()
+        target.delegate = InMemoryAapTransport(sampleDispatcher("paos.future", "G1", readOnly = true))
+        val gateway = TestCatalog(target).gateway
+        val app = gateway.ensureAllApps().single()
+        gateway.permissionStore.grant(app.identity, "notes.read")
+        val adapter = GatewayAgentToolExecutor(gateway)
+        val tool = adapter.listAuthorizedTools().single()
+        val args = buildJsonObject { put("title", "t"); put("content", "c") }
+        val read = adapter.executeTool(AgentToolCallRequest(tool.trustRef, tool.aapToolName, args))
+        assertTrue(read.isSuccess)
+        val lease = checkNotNull(read.readRouteCurrent)
+        assertTrue(lease())
+        gateway.releaseIdleConnections()
+        gateway.ensureApps(setOf(app.appId))
+        assertEquals(tool, adapter.listAuthorizedTools().single())
+        assertFalse(lease())
+        assertEquals(1, target.calls)
+        gateway.shutdown()
+    }
+
+    @Test
     fun staleReadCannotAuthorizeEvidenceAndCompetingServiceBlocksPinnedPrincipal() = runTest {
         val target = peer()
         target.delegate = InMemoryAapTransport(sampleDispatcher("paos.future", "G1", readOnly = true))

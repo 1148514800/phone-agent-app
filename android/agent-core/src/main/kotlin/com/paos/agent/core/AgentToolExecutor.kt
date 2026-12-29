@@ -121,7 +121,9 @@ data class AgentToolCallResult(
     val durationMs: Long = 0L,
     /** True when the remote tool executed and succeeded, but return data was withheld by cross-device egress policy. */
     val remoteEgressDenied: Boolean = false,
-    val remoteEgressMessage: String? = null
+    val remoteEgressMessage: String? = null,
+    /** Ephemeral local read lease. Never carried in model input, records or recovery state. */
+    val readRouteCurrent: (suspend () -> Boolean)? = null
 ) {
     val isSuccess: Boolean get() = status == ToolExecutionStatus.SUCCESS || status == ToolExecutionStatus.REPLAYED
     val isBusinessRejected: Boolean get() = status == ToolExecutionStatus.BUSINESS_REJECTED
