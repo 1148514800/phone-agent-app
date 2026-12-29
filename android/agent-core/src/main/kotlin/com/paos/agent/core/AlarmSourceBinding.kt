@@ -15,7 +15,10 @@ internal fun AlarmEvidence.observeSource(
         return false
     }
     record(name, args, output)
-    if (name in sourceReads) sourceChecks.observe(tool, args, output)
+    if (name in sourceReads && tool.sideEffect == SideEffect.READ_ONLY) {
+        sourceChecks.observe(tool, args, output)
+        condition(goal)?.observe(tool, args, output)
+    }
     return name == "calendar.list" && noCalendarMatch(goal)
 }
 
@@ -24,6 +27,7 @@ private val sourceReads = setOf("calendar.list", "calendar.get", "notes.list", "
 internal fun AlarmEvidence.rejectRead(tool: AgentCallableTool, args: JsonObject) {
     if (tool.aapToolName !in sourceReads) return
     sourceChecks.observe(tool, args, null)
+    rejectConditionRead(tool, args)
     if (tool.aapToolName.startsWith("calendar.")) invalidateCalendar()
     else sourceTimes.record(tool.aapToolName, args, JsonObject(emptyMap()))
 }

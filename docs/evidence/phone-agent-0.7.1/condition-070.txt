@@ -1,0 +1,4 @@
+a070a54 + new branch probes
+BRANCH present=false attempt=true calls=[calendar.list, todo.create] rows=1 status=COMPLETED reason=null
+BRANCH present=true attempt=false calls=[calendar.list] rows=0 status=COMPLETED reason=null
+BRANCH present=true attempt=true calls=[calendar.list, todo.create] rows=1 status=COMPLETED reason=null

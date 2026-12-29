@@ -251,6 +251,192 @@ class Phase070AgentIntelligenceTest {
         assertTrue("Unauthorized expenses tool must never execute", deniedEnv.executedTools.isEmpty())
     }
 
+    private suspend fun branch(
+        present: Boolean, attempt: Boolean, wrongDay: Boolean = false, incomplete: Boolean = false,
+        revoked: Boolean = false, changed: Boolean = false, title: String = "客户会议",
+        goal: String = "如果明天有客户会议，就创建准备会议材料的待办",
+        target: String = "准备会议材料", planCondition: String = "model-supplied",
+        missing: Boolean = false, unrelated: Boolean = false, second: String? = null
+    ): Pair<GoalVerificationStatus, List<String>> {
+        val cal = tool("paos.calendar", "Calendar", "calendar.list", "List events")
+        val todo = tool("paos.todo", "Todo", "todo.create", "Create todo", SideEffect.WRITE, createNoteSchema)
+        val storage = mutableListOf<String>()
+        val day = java.time.LocalDate.now().plusDays(if (wrongDay) 2 else 1L)
+        val zone = java.time.ZoneId.systemDefault()
+        fun at(h: Int) = day.atStartOfDay(zone).plusHours(h.toLong()).toOffsetDateTime().toString()
+        val args = buildJsonObject { put("rangeStart", at(0)); put("rangeEnd", at(24)) }
+        var revision = 1
+        val unrelatedTool = tool("paos.todo", "Todo", "todo.list", "List todos")
+        val readAlias = if (unrelated) "todo__list" else "calendar__list"
+        val env = MultiAppEnv(listOf(cal, todo, unrelatedTool)) { call ->
+            AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject {
+                if (call.aapToolName.endsWith(".list")) {
+                    put("totalCount", if (incomplete) 2 else if (present) 1 else 0)
+                    put("hasMore", incomplete)
+                    if (incomplete) put("nextOffset", 1)
+                    put("items", buildJsonArray {
+                        if (present) add(buildJsonObject {
+                            put("eventId", "ev"); put("revision", revision); put("title", title)
+                            put("startAt", at(9)); put("endAt", at(10)); put("timeZone", zone.id)
+                        })
+                    })
+                } else {
+                    val value = call.arguments.getValue("title").jsonPrimitive.content
+                    storage += value
+                    put("id", "t1"); put("todoId","t1"); put("title", value); put("revision", 1)
+                }
+            })
+        }
+        val approval = object : ApprovalGate {
+            override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
+                if (changed) revision++
+                if (revoked) env.unauthorizedApps += "paos.calendar"
+                return request.approve()
+            }
+        }
+        val result = AutonomousTaskOrchestrator(AgentRuntime(env, approval, InMemoryCloudEgressStore())).execute(
+            userGoal = goal, priorMessages = emptyList(), enableSemanticVerification = false,
+            modelProvider = model { _, req ->
+                val user = req.messages.last().content.orEmpty()
+                val first = req.messages.none { it.role == ChatRole.TOOL }
+                when {
+                    "PAOS Autonomous Planning Engine" in req.messages.first().content.orEmpty() ->
+                        ModelResult.Success("""{"goal":"条件任务","steps":[
+                            {"stepId":"s1","stepGoal":"查询日历","dependencies":[],"suggestedTools":["$readAlias"]},
+                            {"stepId":"s2","stepGoal":"创建待办","dependencies":["s1"],"condition":"$planCondition","suggestedTools":["todo__create"]}
+                        ]}""", emptyList())
+                    "Execute step s1:" in user && first && !missing ->
+                        ModelResult.Success(null, listOf(ToolCallSpec("read", readAlias, args.toString())))
+                    "Execute step s2:" in user && first && attempt ->
+                        ModelResult.Success(null, listOfNotNull(target, second).mapIndexed { n, value ->
+                            ToolCallSpec("create$n", "todo__create", """{"title":"$value"}""")
+                        })
+                    "Execute step s2:" in user -> ModelResult.Success("CONDITION_NOT_MET", emptyList())
+                    else -> ModelResult.Success("核对完成", emptyList())
+                }
+            }
+        )
+        assertEquals(storage.size, env.executedTools.count { it == "todo.create" })
+        assertEquals(storage.size, result.evidenceRefs.count { it.writeCommitted })
+        if (result.verification.status == GoalVerificationStatus.COMPLETED) {
+            assertTrue(result.evidenceRefs.any { it.aapToolName == "calendar.list" && it.status == "SUCCESS" })
+            if (storage.isEmpty()) {
+                assertTrue(result.plan!!.steps.any { it.status == PlanStepStatus.SKIPPED })
+                assertEquals(2, env.executedTools.count { it == "calendar.list" })
+            }
+        }
+        println("BRANCH present=$present attempt=$attempt calls=${env.executedTools} rows=${storage.size} status=${result.verification.status} reason=${result.verification.unverifiedReasonCode}")
+        return result.verification.status to storage.toList()
+    }
+
+    @Test fun lyingSkip() = runBlocking {
+        val (status, rows) = branch(true, false)
+        assertTrue(rows.isEmpty())
+        assertNotEquals(GoalVerificationStatus.COMPLETED, status)
+    }
+
+    @Test fun falseWrite() = runBlocking {
+        val (status, rows) = branch(false, true)
+        assertTrue(rows.isEmpty())
+        assertEquals(GoalVerificationStatus.COMPLETED, status)
+    }
+
+    @Test fun trueWrite() = runBlocking {
+        val (status, rows) = branch(true, true)
+        assertEquals(listOf("准备会议材料"), rows)
+        assertEquals(GoalVerificationStatus.COMPLETED, status)
+    }
+
+    private fun checkBlocked(result: Pair<GoalVerificationStatus, List<String>>) {
+        assertEquals(emptyList<String>(), result.second)
+        assertNotEquals(GoalVerificationStatus.COMPLETED, result.first)
+    }
+
+    @Test fun noMeetingIsAnActiveDecision() = runBlocking {
+        val (status, rows) = branch(false, false)
+        assertTrue(rows.isEmpty())
+        assertEquals(GoalVerificationStatus.COMPLETED, status)
+    }
+
+    @Test fun withoutReadingNoWriteOrSkip() = runBlocking {
+        checkBlocked(branch(true, true, missing = true))
+        checkBlocked(branch(true, false, missing = true))
+    }
+
+    @Test fun foreignReadCannotReleaseCondition() = runBlocking {
+        checkBlocked(branch(true, true, unrelated = true))
+        checkBlocked(branch(true, false, unrelated = true))
+    }
+
+    @Test fun wrongRangeWrongObjectAndWrongTitle() = runBlocking {
+        checkBlocked(branch(true, true, wrongDay = true))
+        checkBlocked(branch(true, false, wrongDay = true))
+        checkBlocked(branch(true, true, target = "私人购物"))
+        val (status, rows) = branch(true, true, title = "部门会议")
+        assertTrue(rows.isEmpty())
+        assertEquals(GoalVerificationStatus.COMPLETED, status)
+    }
+
+    @Test fun missingLastPageProvesNeitherBranch() = runBlocking {
+        checkBlocked(branch(true, true, incomplete = true))
+        checkBlocked(branch(true, false, incomplete = true, title = "部门会议"))
+    }
+
+    @Test fun ambiguousOpenSemanticCondition() = runBlocking {
+        checkBlocked(branch(true, true, goal = "如果明天我的日程很忙，就创建准备会议材料的待办"))
+    }
+
+    @Test fun revokedDuringApproval() = runBlocking { checkBlocked(branch(true, true, revoked = true)) }
+    @Test fun changedDuringApproval() = runBlocking { checkBlocked(branch(true, true, changed = true)) }
+
+    private val alternate = "如果明天有客户会议，就创建准备会议材料的待办；否则创建整理资料的待办"
+
+    @Test fun cannotSkipBothAlternatives() = runBlocking {
+        checkBlocked(branch(false, false, goal = alternate))
+        checkBlocked(branch(true, false, goal = alternate))
+    }
+
+    @Test fun selectedAlternativeHasOwnTargetAndNoSecondWrite() = runBlocking {
+        checkBlocked(branch(false, true, goal = alternate))
+        val (status, rows) = branch(false, true, goal = alternate, target = "整理资料")
+        assertEquals(listOf("整理资料"), rows)
+        assertEquals(GoalVerificationStatus.COMPLETED, status)
+        val both = branch(true, true, goal = alternate, second = "整理资料")
+        assertEquals(listOf("准备会议材料"), both.second)
+    }
+
+    @Test fun oneReadDoesNotProveTwoPredicates() = runBlocking {
+        checkBlocked(branch(true, true, goal = "如果明天有客户会议，就创建准备会议材料的待办；如果后天有会议，就创建发邮件的待办"))
+    }
+
+    @Test fun droppingModelConditionDoesNotDropUserConstraint() = runBlocking {
+        checkBlocked(branch(true, false, planCondition = ""))
+        checkBlocked(branch(true, true, wrongDay = true, planCondition = ""))
+        checkBlocked(branch(false, false, goal = "查询明天的日历，并创建准备会议材料的待办"))
+    }
+
+    @Test fun personalTextRequiresModelDiscoveryWithoutPreconnectingPeers() = runBlocking {
+        val tools = listOf(tool("sample.fleet", "Delivery", "fleet.list", "List deliveries"))
+        for (goal in listOf("总结一下：我最近的快递情况。", "Summarize: my recent orders.", "分析一下我昨天的支出。")) {
+            val env = MultiAppEnv(tools) { AgentToolCallResult(ToolExecutionStatus.SUCCESS, emptySchema) }
+            AgentRuntime(env, autoApprove(), InMemoryCloudEgressStore()).executeRun(goal, emptyList(),
+                model { turn, req ->
+                    when (turn) {
+                        1 -> {
+                            assertTrue(env.connectedApps.isEmpty())
+                            assertTrue(req.messages.first().content.orEmpty().contains("sample.fleet"))
+                            ModelResult.Success(null, listOf(ToolCallSpec("select", CapabilityDemand.DISCOVER_TOOL_NAME,
+                                """{"appIds":["sample.fleet"]}""")))
+                        }
+                        2 -> ModelResult.Success(null, listOf(ToolCallSpec("read", "fleet__list", "{}")))
+                        else -> ModelResult.Success("查询完成", emptyList())
+                    }
+                })
+            assertEquals(setOf("sample.fleet"), env.connectedApps)
+            assertEquals(listOf("fleet.list"), env.executedTools.toList())
+        }
+    }
+
     @Test
     fun t02_slowPathRequestedDiscoveryAndGenericConditionalBranchSkipping() = runBlocking {
         // Brand-new unseen app sample.expenses + notes: conditional write ONLY if over budget!
@@ -299,9 +485,9 @@ class Phase070AgentIntelligenceTest {
             enableSemanticVerification = false
         )
         assertEquals(TaskExecutionPath.SLOW, result.executionPath)
-        assertEquals("Conditional skip backed by verified read must verify COMPLETED", GoalVerificationStatus.COMPLETED, result.verification.status)
+        assertNotEquals("An unknown provider cannot define the user's budget predicate", GoalVerificationStatus.COMPLETED, result.verification.status)
         assertEquals(listOf("expenses.summary"), env.executedTools.toList())
-        assertEquals(PlanStepStatus.SKIPPED, result.plan?.steps?.first { it.stepId == "s2" }?.status)
+        assertNotEquals(PlanStepStatus.SKIPPED, result.plan?.steps?.first { it.stepId == "s2" }?.status)
     }
 
     @Test

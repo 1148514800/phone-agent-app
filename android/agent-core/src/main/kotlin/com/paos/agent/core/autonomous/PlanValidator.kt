@@ -214,7 +214,7 @@ object PlanValidator {
                 .flatMap { it.suggestedTools }
                 .mapNotNull { catalog.resolveToolIdentifier(it)?.tool }
             for (req in originalRequirements.filter {
-                it.immutableFromUserGoal && !it.isConditional &&
+                it.immutableFromUserGoal &&
                     (it.expectedSideEffect == SideEffect.WRITE || it.expectedSideEffect == SideEffect.DESTRUCTIVE)
             }) {
                 val alreadySatisfied = preservedCommittedTools.any { ev ->

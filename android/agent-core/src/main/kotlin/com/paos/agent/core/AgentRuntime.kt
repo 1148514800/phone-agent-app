@@ -263,6 +263,7 @@ data class AgentRunExecutionPolicy(
     internal val discoveryPrepared: Boolean = false,
     internal val discoveryExpanded: Boolean = false,
     internal val candidateAppIds: Set<String>? = null,
+    internal val summaryDiscovery: Boolean = false,
     /** The host may reconcile pre-existing autonomous authority, never a model grant. */
     val afterLocalDiscovery: (suspend () -> Unit)? = null
 ) {
@@ -460,7 +461,8 @@ class AgentRuntime(
         val verificationGoal = executionPolicy.verificationGoal ?: userMessage
         val verifyBeforeDisplay = BusinessOutcomes.isAlarmRequest(verificationGoal)
         val alarmEvidence = executionPolicy.alarmEvidence ?: AlarmEvidence()
-        val adviceOnly = AlarmEvidence.adviceOnly(verificationGoal)
+        val condition = alarmEvidence.condition(verificationGoal)
+        val adviceOnly = AlarmEvidence.adviceOnly(verificationGoal) || CapabilityDemand.forbidsWrites(verificationGoal)
         val toolRecords = mutableListOf<ToolExecutionRecord>()
         var hasUncertainWrite = secureExecutor.hasUnresolvedWrite()
         var pendingWriteRetry: PendingWriteRetry? = secureExecutor.unresolvedWrite.value
@@ -633,12 +635,12 @@ class AgentRuntime(
             }
             fun currentUnselectedSummary(): String {
                 if (activePolicy.allowedToolBindings != null ||
-                    activePolicy.candidateAppIds.isNullOrEmpty() ||
+                    activePolicy.candidateAppIds.isNullOrEmpty() && !activePolicy.summaryDiscovery ||
                     !secureExecutor.liveToolExecutor.supportsTargetedDiscovery
                 ) return ""
                 return CapabilityDemand.renderUnselectedSummary(
                     hints = secureExecutor.liveToolExecutor.localCapabilityHints(),
-                    selectedAppIds = activePolicy.candidateAppIds
+                    selectedAppIds = activePolicy.candidateAppIds, goal = verificationGoal
                 )
             }
             var authorizedTools = filterAllowedTools(discoveredTools)
@@ -647,12 +649,12 @@ class AgentRuntime(
                 val base = currentRegistry.toModelDefinitions()
                 return if (allowDiscoverTool) base + DISCOVER_CAPABILITIES_TOOL_DEF else base
             }
-            val isCompoundGoalForDiscovery = com.paos.agent.core.autonomous.TaskRouter.compoundGoal(verificationGoal.trim().lowercase())
+            val isCompoundGoalForDiscovery = activePolicy.summaryDiscovery || com.paos.agent.core.autonomous.TaskRouter.compoundGoal(verificationGoal.trim().lowercase())
             var modelTools = buildModelTools(
                 registry,
                 allowDiscoverTool = modelProvider.capabilities.toolCallingSupport == ToolCallingSupport.NATIVE &&
                     isCompoundGoalForDiscovery &&
-                    authorizedTools.isNotEmpty() &&
+                    (activePolicy.summaryDiscovery || authorizedTools.isNotEmpty()) &&
                     currentUnselectedSummary().isNotBlank() &&
                     (executionPolicy.autonomousStepBinding == null || executionPolicy.autonomousStepBinding.stepId == "fast-prior") &&
                     executionPolicy.requiredDeferredHandoff == null &&
@@ -716,7 +718,7 @@ class AgentRuntime(
                         }
                         append("=== END_USER_CONFIRMED_CLARIFICATIONS ===")
                     }
-                    val unselectedBlock = if (isCompoundGoalForDiscovery && currentTools.isNotEmpty()) currentUnselectedSummary() else ""
+                    val unselectedBlock = if (isCompoundGoalForDiscovery && (activePolicy.summaryDiscovery || currentTools.isNotEmpty())) currentUnselectedSummary() else ""
                     if (unselectedBlock.isNotBlank() && discoveryToolCallsUsed < MAX_DISCOVERY_TOOL_CALLS) {
                         append("\n\n")
                         append(unselectedBlock)
@@ -808,7 +810,7 @@ class AgentRuntime(
             // Forbidden after any write, partial commit, or uncertain write; never trusts model-supplied names or grants.
             fun canModifyFastPathDiscovery(): Boolean =
                 activePolicy.allowedToolBindings == null &&
-                    activePolicy.candidateAppIds?.isNotEmpty() == true &&
+                    (activePolicy.summaryDiscovery || activePolicy.candidateAppIds?.isNotEmpty() == true) &&
                     (executionPolicy.autonomousStepBinding == null || executionPolicy.autonomousStepBinding.stepId == "fast-prior") &&
                     !awaitingResult &&
                     executionPolicy.requiredDeferredHandoff == null &&
@@ -834,7 +836,7 @@ class AgentRuntime(
                 registry = ToolRegistry.fromAuthorizedTools(refreshed)
                 val allowDiscover = modelProvider.capabilities.toolCallingSupport == ToolCallingSupport.NATIVE &&
                     isCompoundGoalForDiscovery &&
-                    refreshed.isNotEmpty() &&
+                    (activePolicy.summaryDiscovery || refreshed.isNotEmpty()) &&
                     canModifyFastPathDiscovery() &&
                     discoveryToolCallsUsed < MAX_DISCOVERY_TOOL_CALLS &&
                     currentUnselectedSummary().isNotBlank()
@@ -861,7 +863,7 @@ class AgentRuntime(
             }
 
             suspend fun handleDiscoverCapabilitiesToolCall(toolCall: ToolCallSpec): String {
-                if (!canModifyFastPathDiscovery() || discoveryToolCallsUsed >= MAX_DISCOVERY_TOOL_CALLS) {
+                if (DISCOVER_CAPABILITIES_TOOL_DEF !in modelTools || !canModifyFastPathDiscovery() || discoveryToolCallsUsed >= MAX_DISCOVERY_TOOL_CALLS) {
                     return buildToolErrorPayload(
                         status = "DISCOVERY_BLOCKED_OR_LIMIT_REACHED",
                         message = "Additional capability discovery is unavailable (limit reached or writes already started)."
@@ -1019,7 +1021,7 @@ class AgentRuntime(
                             if (useStreaming) {
                                 modelProvider.completeStream(checkedRequest) { delta ->
                                     if (delta.isNotEmpty()) {
-                                        if (verifyBeforeDisplay || hasUncertainWrite || toolRecords.any { it.businessOutcome != null || it.status.startsWith("DENIED_") || it.status == "BUSINESS_REJECTED" }) return@completeStream
+                                        if (condition != null || verifyBeforeDisplay || hasUncertainWrite || toolRecords.any { it.businessOutcome != null || it.status.startsWith("DENIED_") || it.status == "BUSINESS_REJECTED" }) return@completeStream
                                         producedVisibleOutput = true
                                         partialTurnText.append(delta)
                                         if (!executionPolicy.suppressStreamingDeltas) {
@@ -1231,11 +1233,12 @@ class AgentRuntime(
                             val missing = emitOuterEvents && verifyBeforeDisplay && receiptAnswer == null &&
                                 GoalRequirementExtractor.extract(verificationGoal).any { it.expectedAppIdHint == "paos.alarm" }
                             val incomplete = if (emitOuterEvents) BusinessOutcomes.missingAssociations(verificationGoal, alarmEvidence) else null
-                            val localAnswer = if (missing) BusinessOutcomes.missing(verificationGoal,
+                            val conditionUnverified = emitOuterEvents && condition != null && !hadSideEffects
+                            val localAnswer = if (conditionUnverified) "Condition or action not verified. Please confirm." else if (missing) BusinessOutcomes.missing(verificationGoal,
                                 authorizedTools.none { BusinessOutcomes.required(it.trustRef.appId, it.aapToolName) } ||
                                     toolRecords.any { it.status == "USER_REJECTED" || it.status == "DENIED_PERMISSION" }
                             ) else listOfNotNull(receiptAnswer, incomplete).takeIf { it.isNotEmpty() }?.joinToString(" ")
-                            val unverified = incomplete != null || toolRecords.any { it.businessOutcome?.verified == false }
+                            val unverified = conditionUnverified || incomplete != null || toolRecords.any { it.businessOutcome?.verified == false }
                             val failed = emitOuterEvents && (unverified || missing)
                             val terminal = if (failed) RunState.FAILED else RunState.COMPLETED
                             if (emitOuterEvents) {
@@ -1604,7 +1607,10 @@ class AgentRuntime(
                                         executionPolicy.userClarifications, currentTaskId,
                                         calendarEventMatched = alarmEvidence.hasMatchingCalendarEvent(verificationGoal)
                                     ) else null
-                                val dependencyError = sourceError ?: if (tool.trustRef.appId == "paos.alarm")
+                                val branchError = if (condition?.denies(tool, parsedArgs) == true)
+                                    "This write does not match a verified branch. Check the complete, authorized source or ask the user."
+                                else null
+                                val dependencyError = branchError ?: sourceError ?: if (tool.trustRef.appId == "paos.alarm")
                                     alarmEvidence.check(verificationGoal, tool.aapToolName, parsedArgs,
                                         initialActiveClarifications.activeEntries.any { it.boundSourceVersions.isEmpty() },
                                         authorizedVision = activeSourcesForWrite.any { !it.readOnlyEvidenceOnly },
@@ -1880,9 +1886,10 @@ class AgentRuntime(
                                         executionPolicy.forceExplicitApprovalForWrites || isAlbumMutation,
                                     preDispatchGuard = liveVisionPreDispatchGuard,
                                     preDispatchAuthorize = ::liveDenial,
-                                    verifySources = if (isWriteOp && tool.trustRef.appId == "paos.alarm") {
+                                    verifySources = if (isWriteOp && (condition != null || tool.trustRef.appId == "paos.alarm")) {
                                         alarmEvidence.sourceChecks.pin(
-                                            alarmEvidence.calendarReads() + alarmEvidence.sourceTimes.reads(),
+                                            (condition?.reads().orEmpty() + if (tool.trustRef.appId == "paos.alarm")
+                                                alarmEvidence.calendarReads() + alarmEvidence.sourceTimes.reads() else emptyList()).distinct(),
                                             secureExecutor, runId, effectiveToolTimeout,
                                             executionPolicy.livePolicyRecheck ?: if (memBlock.isNotEmpty()) {
                                                 { "MEMORY_POLICY_UNAVAILABLE" }
@@ -2196,6 +2203,9 @@ class AgentRuntime(
                             // Committed local receipts count even if the model cannot receive them.
                             val source = execResult.output?.takeIf {
                                 execResult.isSuccess && (!cloudEgressBlocked || businessOutcome != null)
+                            }
+                            if (isWriteOp && execResult.isSuccess) {
+                                condition?.committed(executionPolicy.autonomousStepBinding?.stepId ?: "direct")
                             }
                             val calendarProof = alarmEvidence.observeSource(tool, parsedArgs, source, verificationGoal)
                             toolRecords.add(

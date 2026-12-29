@@ -4,6 +4,7 @@ import com.paos.protocol.TraceStage
 import com.paos.protocol.traceStage
 import com.paos.agent.core.AgentRunResult
 import com.paos.agent.core.AlarmEvidence
+import com.paos.agent.core.ConditionEvidence
 import com.paos.agent.core.ChatRole
 import com.paos.agent.core.ModelMessage
 import com.paos.agent.core.ModelProvider
@@ -499,6 +500,7 @@ class GoalVerifier(
         budget: ExecutionBudgetTracker,
         livePolicyRecheck: (() -> String?)?,
         allowSemanticCheck: Boolean = true,
+        verifiedCondition: com.paos.agent.core.VerifiedCondition? = null,
         originalRequirements: List<GoalRequirement> = emptyList(),
         operationLedgerRecords: List<AutonomousOperationRecord> = emptyList(),
         catalog: CapabilityCatalog? = null,
@@ -578,11 +580,8 @@ class GoalVerifier(
             )
         }
 
-        if (BusinessOutcomes.conditionalAlarm(userGoal) && canonicalCommittedWrites.isEmpty() &&
-            failedOrBlockedSteps.isEmpty() && pendingSteps.isEmpty() &&
-            budgetExhaustedReason == null && livePolicyRecheck?.invoke() == null &&
-            evidenceRefs.all { it.egressGrantKeys.all(isEgressGrantAllowed) }
-        ) BusinessOutcomes.emptyCalendar(userGoal, evidenceRefs)?.let { return it }
+        val conditional = ConditionEvidence.applies(userGoal)
+        val proof = verifiedCondition?.evidence?.takeIf { it.goal == userGoal }
         val localReport = businessReport(userGoal, canonicalCommittedWrites, verifiedToolEvidence.size)
         if (localReport != null && localReport.status != GoalVerificationStatus.COMPLETED) return localReport
 
@@ -651,12 +650,19 @@ class GoalVerifier(
         }
 
         // 5. Anti-hallucination & tool/side-effect match on every tool-requiring step
-        val hasVerifiedReadEvidence = verifiedToolEvidence.any { it.sideEffect == SideEffect.READ_ONLY }
+        if (conditional && (proof == null || canonicalCommittedWrites.size != evidenceRefs.count { it.writeCommitted })) {
+            val count = canonicalCommittedWrites.size
+            return GoalVerificationReport(
+                status = if (count == 0) GoalVerificationStatus.UNVERIFIED else GoalVerificationStatus.PARTIALLY_COMPLETED,
+                summary = if (userGoal.any { it in '一'..'龥' }) "条件或对应操作尚未核实。已确认写入 $count 项，请确认条件和目标。"
+                    else "Condition or branch not verified. Confirm the condition and action. Confirmed writes: $count.",
+                verifiedEvidenceCount = verifiedToolEvidence.size, writeCommittedCount = count,
+                unverifiedReasonCode = "CONDITION_UNVERIFIED"
+            )
+        }
         for (st in plan.steps) {
+            if (st.status == PlanStepStatus.SKIPPED && proof?.skipped(st.stepId) == true) continue
             if (st.suggestedTools.isEmpty()) continue
-            if (st.status == PlanStepStatus.SKIPPED && hasVerifiedReadEvidence &&
-                (st.errorCode == "CONDITION_NOT_MET" || st.errorCode == "NO_MATCHING_EVENTS")
-            ) continue
             val stepSuccesses = byStep[st.stepId].orEmpty().filter { isVerifiedSuccess(it) }
             if (stepSuccesses.isEmpty()) {
                 return GoalVerificationReport(
@@ -697,10 +703,17 @@ class GoalVerifier(
         val effectiveReqs = originalRequirements.ifEmpty {
             GoalRequirementExtractor.extract(userGoal, initialPlan = plan, catalog = catalog)
         }
-        val hasConditionalSkip = plan.steps.any {
-            it.status == PlanStepStatus.SKIPPED && (it.errorCode == "CONDITION_NOT_MET" || it.errorCode == "NO_MATCHING_EVENTS")
+        if (proof != null && canonicalCommittedWrites.isEmpty()) {
+            BusinessOutcomes.emptyCalendar(userGoal, evidenceRefs)?.let { return it }
+            return GoalVerificationReport(
+                status = GoalVerificationStatus.COMPLETED,
+                summary = if (userGoal.any { it in '一'..'龥' }) "已核实条件不成立，未执行写入。"
+                    else "Condition verified false. No changes made.",
+                verifiedEvidenceCount = verifiedToolEvidence.size
+            )
         }
-        val reqViolation = evaluateRequirements(effectiveReqs, canonicalAll, verifiedToolEvidence.size, allowConditionalReadSkip = hasConditionalSkip)
+        val required = if (proof == null) effectiveReqs else effectiveReqs.filterNot { proof.inactiveRequirement(it) }
+        val reqViolation = evaluateRequirements(required, canonicalAll, verifiedToolEvidence.size)
         if (reqViolation != null) {
             return reqViolation
         }
@@ -860,8 +873,10 @@ class GoalVerifier(
                 unverifiedReasonCode = "CANCELLED"
             )
         }
-        if (result.finalState == RunState.COMPLETED && committedWrites.isEmpty()) {
-            BusinessOutcomes.emptyCalendar(userGoal, evidence)?.let { return it }
+        if (result.finalState == RunState.COMPLETED && committedWrites.isEmpty() && ConditionEvidence.applies(userGoal)) {
+            return GoalVerificationReport(status = GoalVerificationStatus.UNVERIFIED,
+                summary = "No verified conditional action. Confirm the condition and target.",
+                verifiedEvidenceCount = verified.size, unverifiedReasonCode = "CONDITION_UNVERIFIED")
         }
         val localReport = businessReport(userGoal, committedWrites, verified.size)
         if (localReport != null && localReport.status != GoalVerificationStatus.COMPLETED) return localReport
@@ -1014,11 +1029,9 @@ class GoalVerifier(
     private fun evaluateRequirements(
         requirements: List<GoalRequirement>,
         canonicalPool: List<CanonicalOpEvidence>,
-        verifiedEvidenceCount: Int,
-        allowConditionalReadSkip: Boolean = false
+        verifiedEvidenceCount: Int
     ): GoalVerificationReport? {
         val committedWrites = canonicalPool.filter { it.writeCommitted }
-        val hasVerifiedRead = canonicalPool.any { it.sideEffect == SideEffect.READ_ONLY }
         val userReqs = requirements.filter { it.immutableFromUserGoal }
         val planReqs = requirements.filter { !it.immutableFromUserGoal }
 
@@ -1045,12 +1058,6 @@ class GoalVerifier(
                         ev.dedupKey !in consumedKeys && matchesRequirement(req, ev)
                     }
                     if (structurallyMatching.isEmpty()) {
-                        // A conditional branch ("if ... then ... / otherwise ...") may legitimately omit
-                        // its write ONLY when verified read evidence evaluated the condition (or an explicit
-                        // condition-not-met step skip or alternative branch write occurred).
-                        if (req.isConditional && hasVerifiedRead && (allowConditionalReadSkip || committedWrites.isNotEmpty() || group.all { it.isConditional })) {
-                            continue
-                        }
                         val anyWrongActionOrApp = committedWrites.any { it.dedupKey !in consumedKeys }
                         val reason = when {
                             req.expectedActionKind == BusinessActionKind.DELETE || req.expectedSideEffect == SideEffect.DESTRUCTIVE ->

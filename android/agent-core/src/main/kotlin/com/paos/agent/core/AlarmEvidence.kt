@@ -15,7 +15,15 @@ import java.time.temporal.ChronoUnit
 class AlarmEvidence internal constructor(private val clock: Clock = Clock.systemDefaultZone()) {
     internal val sourceChecks = SourceReadChecks()
     internal val sourceTimes = SourceTimeEvidence(clock)
-    private val calendar = CalendarEvidence(clock)
+    internal val calendar = CalendarEvidence(clock)
+    private var branch: ConditionEvidence? = null
+    internal fun condition(goal: String): ConditionEvidence? {
+        if (branch?.goal != goal) branch = ConditionEvidence.forGoal(goal, this)
+        return branch
+    }
+    internal fun rejectConditionRead(tool: AgentCallableTool, args: JsonObject) {
+        branch?.observe(tool, args, null)
+    }
     internal fun calendarReads() = calendar.reads()
     internal fun noCalendarMatch(goal: String) = calendar.noMatch(goal)
     internal fun hasMatchingCalendarEvent(goal: String) = calendar.hasMatchingEvent(goal)

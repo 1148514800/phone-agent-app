@@ -128,6 +128,16 @@ internal class CalendarEvidence(private val clock: Clock) {
         return matches.takeUnless { events -> events.any { it.allDay } }
     }
 
+    fun condition(subject: String, titleCue: String?): Boolean? {
+        if (pages.any { page -> page.args.keys.any { it !in conditionKeys } }) return null
+        val request = CalendarRequest.parse(subject, clock) ?: return null
+        val events = eligible(request) ?: return null
+        return events.any { titleCue == null || titleCue in it.title.lowercase() }
+    }
+
+    private val conditionKeys = setOf("offset", "limit", "rangeStart", "rangeEnd")
+    fun conditionReads() = pages.map { it.name to it.args }
+
     fun noMatch(goal: String): Boolean {
         val request = CalendarRequest.parse(goal, clock) ?: return false
         return request.conditional && request.eventId == null && eligible(request)?.isEmpty() == true

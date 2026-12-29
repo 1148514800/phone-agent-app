@@ -113,6 +113,8 @@ class AgentRuntimeTest {
         execute: suspend (AgentToolCallRequest) -> AgentToolCallResult
     ) = object : AgentToolExecutor {
         override suspend fun listAuthorizedTools() = tools.toList()
+        override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef) =
+            tools.firstOrNull { it.trustRef == trustRef }?.appInstanceGeneration
         override suspend fun executeTool(request: AgentToolCallRequest) = execute(request)
     }
 
@@ -341,7 +343,7 @@ class AgentRuntimeTest {
     fun conditionalEmptyDaySkipsAlarmStepEvenWhenModelClaimsSuccess() = runBlocking {
         val calendar = alarmTool.copy(
             trustRef = notesTrust.copy(appId = "paos.calendar", appName = "Calendar", transportKind = "binder"),
-            aapToolName = "calendar.list", description = "List events",
+            aapToolName = "calendar.list", description = "List events", appInstanceGeneration = "calendar-1",
             requiredPermissions = listOf("calendar.read"), sideEffect = SideEffect.READ_ONLY, idempotencyRequired = false
         )
         val tomorrow = java.time.LocalDate.now().plusDays(1)
@@ -351,7 +353,9 @@ class AgentRuntimeTest {
             grant(calendar.trustRef.grantScopeKey, "fp-fake-cloud-1", CloudEgressDataScope.PRIVATE_CONTENT)
         }
         var reads = 0
-        val runtime = AgentRuntime(executorWith(calendar, alarmTool) { req ->
+        val runtime = AgentRuntime(executorWith(calendar, alarmTool.copy(
+            trustRef = alarmTrust.copy(transportKind = "binder")
+        )) { req ->
             assertEquals("calendar.list", req.aapToolName)
             reads++
             AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject {
@@ -368,7 +372,7 @@ class AgentRuntimeTest {
         val result = AutonomousTaskOrchestrator(runtime).execute(
             "如果明天有会议，就设置一个早上七点的闹钟", emptyList(), model, forcePath = TaskExecutionPath.SLOW
         )
-        assertEquals(1, reads)
+        assertEquals(2, reads) // Initial evidence and live recheck before certifying absence.
         assertEquals(3, model.requests.size)
         assertEquals(PlanStepStatus.SKIPPED, result.plan!!.steps.last().status)
         assertEquals(GoalVerificationStatus.COMPLETED, result.verification.status)

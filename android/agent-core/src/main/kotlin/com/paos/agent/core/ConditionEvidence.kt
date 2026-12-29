@@ -1,0 +1,199 @@
+package com.paos.agent.core
+
+import com.paos.agent.core.autonomous.*
+import com.paos.protocol.SideEffect
+import kotlinx.serialization.json.*
+
+/**
+ * One user predicate per run. The model may propose steps, never the predicate,
+ * the truth value or an exemption. Unsupported/multiple predicates stay UNKNOWN.
+ * Only the source digests in SourceReadChecks survive until the approval boundary.
+ */
+internal class ConditionEvidence private constructor(
+    val goal: String, private val source: AlarmEvidence
+) {
+    enum class Truth { TRUE, FALSE, UNKNOWN }
+    private data class Target(val name: String, val title: String? = null) {
+        fun accepts(tool: AgentCallableTool) = tool.trustRef.isLocalBinderTransport &&
+            tool.trustRef.appId == "paos." + name.substringBefore('.') &&
+            tool.sideEffect == SideEffect.WRITE && tool.aapToolName == name
+    }
+    private val text = goal.lowercase().trim()
+    private val single = marker.findAll(text.removeSuffix("如果已经有了就跳过")).take(2).count() == 1
+    private val parts: List<String> = fallback.split(text, limit = 2)
+    private val clauses: List<String> = delimiter.split(parts.first(), limit = 2)
+    private val subject = clauses.first().substringAfterLast("如果").substringAfterLast("若").trim()
+    private val missingTitle = absent.matchEntire(subject)?.groupValues?.get(1)
+    private val literal = mentions.matchEntire(subject)?.groupValues?.get(1)
+    private val schedule = when {
+        calendarZh.matches(subject) -> subject.replace("有没有", "有")
+        calendarEn.matches(subject) -> subject.removePrefix("if ").removePrefix("there is ")
+        interview.matches(subject) -> subject.substringBefore("有没有")
+        else -> null
+    }
+    private val yes = target(clauses.getOrNull(1).orEmpty())
+    private val other = parts.getOrNull(1)?.trim(' ', '，', ',', '。', '.')?.takeUnless { noAction.matches(it) }
+    private val no = other?.let(::target)
+    private val understood = single && yes != null && (other == null || no != null) &&
+        !additional.containsMatchIn(text) && (schedule != null || missingTitle != null && "待办" in text ||
+            literal != null && "笔记" in text)
+    private val sourceTool = when {
+        missingTitle != null -> "todo.list"
+        literal != null -> "notes.list"
+        else -> "calendar.list"
+    }
+    private val coverage = ReadCoverage(if (missingTitle != null) "todoId" else "noteId", 400)
+    private val pages = mutableListOf<Pair<String, JsonObject>>()
+    private var found = false
+    private var committedStep: String? = null
+    private var committedTarget: Target? = null
+    private val inactive = mutableSetOf<String>()
+    private var writeSteps: Set<String>? = null
+    private var allowed = true
+
+    private fun target(raw: String): Target? {
+        val action = raw.trim(' ', '；', ';', '，', ',', '。', '.').removePrefix("就").trim()
+        if (negative.containsMatchIn(action)) return null
+        val zh = todo.matchEntire(action)
+        if (zh != null) {
+            val title = zh.groupValues.drop(1).joinToString("").trim(' ', '的', '“', '”', '"', '\'')
+            return Target("todo.create", title.ifEmpty { null })
+        }
+        createEnglish.matchEntire(action)?.let { return Target("todo.create", it.groupValues[1].trim().ifEmpty { null }) }
+        if (missingTitle != null && action == "创建一条") return Target("todo.create", missingTitle)
+        if (alarm.containsMatchIn(action)) return Target("alarm.create")
+        if (note.containsMatchIn(action)) return Target("notes.create", quoted.find(action)?.groupValues?.get(1))
+        return null
+    }
+
+    // No raw notes retained. Partial summaries cannot prove that a literal is absent.
+    fun observe(tool: AgentCallableTool, args: JsonObject, output: JsonObject?) {
+        if (sourceTool != tool.aapToolName || schedule != null) return
+        fun clear() { pages.clear(); coverage.reset(); found = false }
+        if ("offset" !in args || args["offset"] == JsonPrimitive(0)) clear()
+        if (output == null || args.keys.any { it !in setOf("offset", "limit") } ||
+            pages.size >= 8 || !coverage.add(args, output)) return clear()
+        for (item in output.getValue("items").jsonArray) {
+            val row = item.jsonObject
+            if ((row["revision"] as? JsonPrimitive)?.longOrNull?.let { it > 0 } != true) return clear()
+            val value = (row[if (missingTitle != null) "title" else "content"] as? JsonPrimitive)
+                ?.takeIf { it.isString }?.content?.lowercase() ?: return clear()
+            if (missingTitle != null && value == missingTitle || literal != null && literal in value) found = true
+        }
+        pages += sourceTool to args
+    }
+
+    val truth: Truth get() {
+        if (!understood) return Truth.UNKNOWN
+        val matches = if (schedule != null) {
+            val cue = when {
+                "call" in schedule -> schedule.substringBefore(" tomorrow").substringBefore(" today")
+                    .substringAfter("have ").removePrefix("a ").removePrefix("any ")
+                "面试" in subject -> "面试"
+                else -> null
+            }
+            source.calendar.condition(schedule, cue) ?: return Truth.UNKNOWN
+        } else {
+            if (!coverage.complete) return Truth.UNKNOWN
+            if (missingTitle != null) !found else found
+        }
+        return if (matches) Truth.TRUE else Truth.FALSE
+    }
+
+    private fun selected() = when (truth) {
+        Truth.TRUE -> yes
+        Truth.FALSE -> no
+        Truth.UNKNOWN -> null
+    }
+    fun reads() = if (schedule != null) source.calendar.conditionReads() else pages.toList()
+
+    fun prepareStep(step: PlanStep, catalog: CapabilityCatalog, alreadyCommitted: Boolean): Boolean {
+        val declared = step.suggestedTools.mapNotNull { catalog.resolveToolIdentifier(it)?.tool }
+        val mutations = declared.filter { it.sideEffect != SideEffect.READ_ONLY }
+        writeSteps = mutations.mapTo(mutableSetOf()) { it.aapToolName }
+        allowed = !alreadyCommitted && committedStep == null
+        if (truth == Truth.UNKNOWN || mutations.isEmpty() || declared.size != step.suggestedTools.size) return false
+        val unused = if (truth == Truth.FALSE) yes else no
+        if (unused == null || mutations.any { !unused.accepts(it) || selected()?.accepts(it) == true } ||
+            declared.any { it.trustRef.appId != mutations.first().trustRef.appId }) return false
+        inactive += step.stepId
+        return true
+    }
+
+    fun denies(tool: AgentCallableTool, args: JsonObject): Boolean {
+        val target = selected() ?: return true
+        if (!allowed || committedStep != null || !target.accepts(tool) ||
+            writeSteps?.contains(target.name) == false || reads().isEmpty()) return true
+        val title = (args["title"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+        return target.title != null && target.title != title
+    }
+
+    fun committed(step: String) {
+        committedStep = step
+        committedTarget = selected()
+    }
+
+    fun inactiveRequirement(req: GoalRequirement): Boolean {
+        if (inactive.any { req.requirementId.startsWith("req-plan-$it-") }) return true
+        val inactiveTarget = (if (truth == Truth.TRUE) no else yes) ?: return false
+        if (!req.immutableFromUserGoal || !req.isConditional) return false
+        val app = "paos." + inactiveTarget.name.substringBefore('.')
+        // Two alternatives can use the same operation. Match the immutable
+        // clause ordinal, never exempt every requirement for that tool.
+        val index = if (truth == Truth.TRUE) 2 else 1
+        return req.requirementId == "req-user-clause-$index" &&
+            (req.expectedAppIdHint == null || req.expectedAppIdHint == app)
+    }
+
+    fun skipped(step: String) = step in inactive
+
+    suspend fun validated(
+        userGoal: String, evidence: List<TaskEvidenceRef>, count: Int, secure: SecureToolExecutor,
+        runId: String, timeout: Long, recheck: () -> String?
+    ): Boolean {
+        if (userGoal != goal || truth == Truth.UNKNOWN || recheck() != null ||
+            evidence.none { it.aapToolName == sourceTool && it.appId == "paos." + sourceTool.substringBefore('.') &&
+                it.status == "SUCCESS" && !it.cloudEgressBlocked && it.sideEffect == SideEffect.READ_ONLY }) return false
+        val target = selected()
+        if (target == null) {
+            val keys = reads()
+            return inactive.isNotEmpty() && keys.isNotEmpty() && count == 0 && committedStep == null &&
+                source.sourceChecks.pin(keys, secure, runId, timeout, recheck)?.invoke() == true
+        }
+        return count == 1 && target == committedTarget && evidence.any {
+            it.stepId == committedStep && it.writeCommitted && it.aapToolName == target.name &&
+                it.appId == "paos." + target.name.substringBefore('.')
+        }
+    }
+
+    companion object {
+        private val flexibleSlot = Regex("""(?:如果|若)冲突(?:就)?(?:调整|顺延|改到|改期)[^，。；;]*$|\bif (?:it )?conflicts? (?:then )?(?:move|adjust|reschedule) (?:it )?to \d\d?:\d\d[.]?$""")
+        private val marker = Regex("""如果|若|假如|要是|只要|\b(?:if|unless|provided that|in case)\b""")
+        private val fallback = Regex("""[；;，, ]*(?:否则|不然|如果已经有了就|没有就|\b(?:otherwise|else)\b)""")
+        private val delimiter = Regex("""[，,]\s*(?:就|如果有就)?|就(?=设置|设|创建|添加)|\s+then\s+""")
+        private val absent = Regex("""还?没有['“"]([^'”"]{1,100})['”"]""")
+        private val mentions = Regex("""里面提到(?:了)?([^，,。；;]{2,64})""")
+        private val calendarZh = Regex("""(?:明天|今天|后天|明早|\d{4}-\d\d-\d\d)(?:上午|下午|晚上|早上)?有(?:客户|团队|项目|部门|标题为「[^」]+」的)?(?:会议|早会|例会|周会|航班|日程|面试)""")
+        private val calendarEn = Regex("""if (?:there (?:is|are) |i have )?(?:an? |any )?(?:client |team )?(?:meetings?|call|events?|flights?) (?:today|tomorrow)(?: morning| afternoon)?""")
+        private val interview = Regex("""(?:看看|查一下)?(?:明天|今天)(?:上午|下午)?有没有面试日程""")
+        private val todo = Regex("""(?:创建|新建|添加)(?:一条|一个)?(?:紧急)?([^，。；;]{0,80}?)待办(?:事项)?[：: ]*([^，。；;]{0,80})""")
+        private val createEnglish = Regex("""(?:create|add) (?:a |an )?([a-z0-9 -]*?)\s*todo""")
+        private val note = Regex("""(?:创建|新建|添加|写入).{0,32}笔记|\b(?:create|add|write) (?:a )?note\b""")
+        private val quoted = Regex("""[「“"']([^」”"']+)[」”"']""")
+        private val alarm = Regex("""(?:设|创建|添加|定).{0,30}闹钟|起床|叫醒我|\b(?:set|create).{0,30}\balarm\b""")
+        private val noAction = Regex("""(?:不用|无需|不要|不|什么都不用)(?:设闹钟|设置闹钟|创建待办|操作|创建|建|做|执行)?|跳过|do nothing|skip|(?:do not|don't) (?:add|create|set)(?: any)?(?: todo| alarm)?""")
+        private val negative = Regex("""不要|不许|不用|无需|\b(?:not|never|don't)\b""")
+        private val additional = Regex("""(?:并且?|然后|同时|还要|另外|以及|\band\b).{0,16}(?:添加|创建|新建|设置|写入|设个|删除|create|set|add|delete)""")
+        fun applies(goal: String): Boolean {
+            val text = goal.lowercase()
+            return marker.containsMatchIn(text) && !text.startsWith("translate:") &&
+                !text.startsWith("翻译：") && !text.startsWith("翻译:") &&
+                !(flexibleSlot.containsMatchIn(text) && marker.findAll(text).count() == 1 &&
+                    Regex("""日程|会议|calendar|meeting""").containsMatchIn(text.substringBefore(marker.find(text)!!.value)))
+        }
+        fun forGoal(goal: String, source: AlarmEvidence) = if (applies(goal)) ConditionEvidence(goal, source) else null
+    }
+}
+
+/** Created only after live source or committed receipt verification. */
+class VerifiedCondition internal constructor(internal val evidence: ConditionEvidence)

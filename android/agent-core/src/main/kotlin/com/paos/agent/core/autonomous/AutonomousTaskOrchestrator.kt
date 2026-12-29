@@ -1063,6 +1063,7 @@ class AutonomousTaskOrchestrator(
         onAfterLedgerConfirmedBeforeJournalClear: (suspend (AutonomousOperationRecord) -> Unit)?
     ): AutonomousExecutionResult {
         val alarmEvidence = com.paos.agent.core.AlarmEvidence()
+        val condition = alarmEvidence.condition(userGoal)
         val allToolRecords = priorToolRecords.toMutableList()
         val allEvidenceRefs = priorEvidenceRefs.toMutableList()
         val allArtifacts = priorArtifacts.toMutableList()
@@ -1700,15 +1701,10 @@ class AutonomousTaskOrchestrator(
 
                 // Refresh live capabilities before each step to detect mid-task permission revocations or APP drift!
                 liveCatalog = discoverLiveCatalog(catalogPolicy, modelProvider, budget)
-                if (step.suggestedTools.isNotEmpty() && BusinessOutcomes.conditionalAlarm(userGoal) &&
-                    step.suggestedTools.all { ref ->
-                        val tool = liveCatalog.resolveToolIdentifier(ref)?.tool
-                        tool?.trustRef?.appId == "paos.alarm" &&
-                            (tool.aapToolName == "alarm.create" || tool.sideEffect == SideEffect.READ_ONLY)
-                    } && BusinessOutcomes.emptyCalendar(userGoal, allEvidenceRefs) != null
-                ) {
+                if (condition?.prepareStep(step, liveCatalog,
+                        hadSideEffects || allEvidenceRefs.any { it.writeCommitted }) == true) {
                     currentPlan = updateStepInPlan(plan, step.stepId) {
-                        it.copy(status = PlanStepStatus.SKIPPED, errorCode = "NO_MATCHING_EVENTS")
+                        it.copy(status = PlanStepStatus.SKIPPED, errorCode = "INACTIVE_BRANCH")
                     }
                     runtime.publishEvent { ts, seq ->
                         AgentRunEvent.PlanStepCompleted(
@@ -2183,46 +2179,7 @@ class AutonomousTaskOrchestrator(
                 val hadUnrecoveredPermDeny = hadPermDenied && !hadVerifiedSuccessInStep
                 val stepFailed = hadLedgerUnavailable || hadLedgerWriteFailure || stepResult.finalState != RunState.COMPLETED || hadUnrecoveredReject || hadUnrecoveredPermDeny
 
-                val conditionalSkipObserved = !stepFailed &&
-                    !step.condition.isNullOrBlank() &&
-                    stepEvidence.none { it.writeCommitted } &&
-                    allEvidenceRefs.any { it.sideEffect == SideEffect.READ_ONLY && (it.status == "SUCCESS" || it.status == "REPLAYED") } &&
-                    CONDITION_NOT_MET_REGEX.containsMatchIn(stepResult.assistantMessage.orEmpty())
-
-                if (conditionalSkipObserved) {
-                    currentPlan = updateStepInPlan(currentPlan!!, step.stepId) {
-                        it.copy(
-                            status = PlanStepStatus.SKIPPED,
-                            errorCode = "CONDITION_NOT_MET",
-                            summary = stepResult.assistantMessage?.trim()?.take(300) ?: "Condition not met; skipped.",
-                            evidenceRefs = (it.evidenceRefs + stepEvidence).distinctBy { ev -> ev.logicalOperationId ?: "${ev.stepId}:${ev.toolCallId}" },
-                            durationMs = it.durationMs + stepActiveDurationMs
-                        )
-                    }
-                    if (!stepResult.assistantMessage.isNullOrBlank()) {
-                        lastSuccessfulStepText = stepResult.assistantMessage.trim()
-                    }
-                    budget.recordStepProgress(madeProgress = true, failed = false)
-                    runtime.publishEvent { ts, seq ->
-                        AgentRunEvent.PlanStepCompleted(
-                            runId = logicalRunId,
-                            timestampMs = ts,
-                            sequence = seq,
-                            taskId = taskId,
-                            planId = currentPlan!!.planId,
-                            stepId = step.stepId,
-                            stepIndex = stepIndex,
-                            totalSteps = currentPlan!!.steps.size,
-                            status = PlanStepStatus.SKIPPED.name,
-                            durationMs = stepActiveDurationMs
-                        )
-                    }
-                    val (_, savedSkip) = persistCheckpoint(GoalVerificationStatus.INTERRUPTED)
-                    if (!savedSkip) {
-                        checkpointSaveFailedError = "CHECKPOINT_SAVE_FAILED: Failed to durably persist checkpoint after skipped step '${step.stepId}'."
-                        break@loop
-                    }
-                } else if (!stepFailed) {
+                if (!stepFailed) {
                     val anyEgressBlocked = stepEvidence.any { it.cloudEgressBlocked }
                     val anySensitiveInStep = stepResult.consumedVisionSources.isNotEmpty() ||
                         stepEvidence.any { it.dataClassification == com.paos.protocol.DataClassification.SENSITIVE }
@@ -2554,7 +2511,12 @@ class AutonomousTaskOrchestrator(
                 is LedgerReadResult.Failure -> emptyList()
             }
             val verifyLedgerError = (verifyLedgerRead as? LedgerReadResult.Failure)?.let { "${it.kind}: ${it.message}" }
+            val proof = condition?.takeIf {
+                it.validated(userGoal, allEvidenceRefs, allEvidenceRefs.count { e -> e.writeCommitted },
+                    runtime.secureExecutor, logicalRunId, minOf(5000L, budget.remainingActiveDurationMs()), unifiedCloudSendRecheck)
+            }
             val verification = goalVerifier.verify(
+                verifiedCondition = proof?.let { com.paos.agent.core.VerifiedCondition(it) },
                 userGoal = userGoal,
                 plan = finalPlan,
                 evidenceRefs = allEvidenceRefs,
@@ -2599,7 +2561,7 @@ class AutonomousTaskOrchestrator(
                     "Task paused awaiting foreground app handoff in ${activePendingHandoff!!.appName} (taskId=${activePendingHandoff!!.handoffTaskId})."
                 verification.status == GoalVerificationStatus.WAITING_USER && activePendingClarification != null ->
                     activePendingClarification!!.question
-                hasLocalOutcome || BusinessOutcomes.conditionalAlarm(userGoal) ||
+                condition != null || hasLocalOutcome || BusinessOutcomes.conditionalAlarm(userGoal) ||
                     (verification.status != GoalVerificationStatus.COMPLETED && BusinessOutcomes.isAlarmRequest(userGoal)) ->
                     verification.summary
                 else -> buildFinalUserResponse(
@@ -2983,7 +2945,7 @@ class AutonomousTaskOrchestrator(
             appendLine("Expected Outcome: ${step.expectedOutcome}")
         }
         if (!step.condition.isNullOrBlank()) {
-            appendLine("Step Condition (if prior verified read proves this condition is FALSE, do NOT execute writes and explicitly report CONDITION_NOT_MET): ${step.condition}")
+            appendLine("Proposed condition (verify against the original goal and complete source before acting): ${step.condition}")
         }
         if (step.suggestedTools.isNotEmpty()) {
             appendLine("Suggested Tool Aliases (advisory only): ${step.suggestedTools.joinToString(", ")}")
@@ -3046,7 +3008,7 @@ class AutonomousTaskOrchestrator(
     ): AgentRunResult {
         // Do not append untrusted model prose to a locally verified receipt or a rejection.
         val local = fastResult.toolRecords.any { it.businessOutcome != null }
-        val requiresCheck = local || BusinessOutcomes.isAlarmRequest(userGoal)
+        val requiresCheck = local || BusinessOutcomes.isAlarmRequest(userGoal) || com.paos.agent.core.ConditionEvidence.applies(userGoal)
         val honestFastMessage = when {
             fastResult.hasUncertainWrite || (verification.status != GoalVerificationStatus.COMPLETED &&
                 fastResult.toolRecords.any { it.status in setOf("BUSINESS_REJECTED", "DENIED_PERMISSION", "USER_REJECTED", "DENIED_UNAVAILABLE") }) ->
@@ -3165,12 +3127,5 @@ class AutonomousTaskOrchestrator(
                 )
             }
         }
-    }
-
-    companion object {
-        private val CONDITION_NOT_MET_REGEX = Regex(
-            """(?:CONDITION_NOT_MET|条件不满足|条件未满足|不需要(?:创建|设置|添加|修改)|无需(?:创建|设置|添加|修改)|没有(?:会议|符合|超标|超过|触发)|\b(?:condition\s+not\s+met|not\s+needed|no\s+matching|no\s+meeting|skipped)\b)""",
-            RegexOption.IGNORE_CASE
-        )
     }
 }
