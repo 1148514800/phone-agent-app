@@ -24,6 +24,7 @@ internal class ConditionEvidence private constructor(
     private val instruction = parts.first().replaceFirst(sourcePrefix, "")
     private val clauses: List<String> = delimiter.split(instruction, limit = 2)
     private val subject = clauses.first().removePrefix("如果").removePrefix("若").trim()
+        .replace(Regex("""(?:日历|日程)(?:中|里)(?=有)"""), "")
     private val missingTitle = absent.matchEntire(subject)?.groupValues?.get(1)
     private val literal = mentions.matchEntire(subject)?.groupValues?.get(1)
     private val threshold = noteThreshold.matchEntire(subject)?.groupValues
@@ -59,7 +60,7 @@ internal class ConditionEvidence private constructor(
         if (negative.containsMatchIn(action)) return null
         val zh = todo.matchEntire(action)
         if (zh != null) {
-            val title = zh.groupValues.drop(1).joinToString("").trim(' ', '的', '“', '”', '"', '\'')
+            val title = zh.groupValues.drop(1).joinToString("").trim(' ', '的', '《', '》', '「', '」', '“', '”', '"', '\'')
             return Target("todo.create", title.ifEmpty { null })
         }
         createEnglish.matchEntire(action)?.let { return Target("todo.create", it.groupValues[1].trim().ifEmpty { null }) }
@@ -204,7 +205,7 @@ internal class ConditionEvidence private constructor(
         private val todo = Regex("""(?:创建|新建|添加)(?:一条|一个)?(?:紧急)?([^，。；;]{0,80}?)待办(?:事项)?[：: ]*([^，。；;]{0,80})""")
         private val createEnglish = Regex("""(?:create|add) (?:a |an )?([a-z0-9 -]*?)\s*todo""")
         private val note = Regex("""(?:创建|新建|添加|写入).{0,32}笔记|\b(?:create|add|write) (?:a )?note\b""")
-        private val quoted = Regex("""[「“"']([^」”"']+)[」”"']""")
+        private val quoted = Regex("""[《「“"']([^》」”"']+)[》」”"']""")
         private val alarm = Regex("""(?:设|创建|添加|定).{0,30}闹钟|起床|叫醒我|\b(?:set|create).{0,30}\balarm\b""")
         private val noAction = Regex("""(?:不用|无需|不要|不|什么都不用)(?:设闹钟|设置闹钟|创建待办|操作|创建|建|做|执行)?|跳过|do nothing|skip|(?:do not|don't) (?:add|create|set)(?: any)?(?: todo| alarm)?""")
         private val negative = Regex("""不要|不许|不用|无需|\b(?:not|never|don't)\b""")

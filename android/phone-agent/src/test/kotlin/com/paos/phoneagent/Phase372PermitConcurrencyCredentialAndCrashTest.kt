@@ -87,7 +87,7 @@ class Phase372PermitConcurrencyCredentialAndCrashTest {
                     } catch (_: Exception) {
                         break
                     }
-                    pool.execute {
+                    val handle = Runnable {
                         client.use { sock ->
                             runCatching {
                                 val input = BufferedInputStream(sock.getInputStream())
@@ -116,6 +116,14 @@ class Phase372PermitConcurrencyCredentialAndCrashTest {
                                 responder(headersStr, String(bodyBuf, 0, readTotal, Charsets.UTF_8), sock.getOutputStream())
                             }
                         }
+                    }
+                    // A client may arrive between accept() and close() shutting down the executor.
+                    try {
+                        pool.execute(handle)
+                    } catch (failure: java.util.concurrent.RejectedExecutionException) {
+                        client.close()
+                        if (running.get()) throw failure
+                        break
                     }
                 }
             }

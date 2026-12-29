@@ -108,7 +108,18 @@ internal object CapabilityDemand {
             (inline.containsMatchIn(text) || adviceOnly.containsMatchIn(text) || text.startsWith("分析")))
     }
 
-    fun forbidsWrites(goal: String) = adviceOnly.containsMatchIn(goal.lowercase())
+    private val readDirective = Regex(
+        """(?:只|仅)(?:需|要|允许)?(?:查询|查看|读取|读(?=$|[，,。；; ])|报告|列出|分析|汇总)|(?:不要|不得|禁止|请勿|切勿|不允许|不做|无需)(?:任何)?(?:写入|写操作|更改|改动|修改|保存|删除|新增|创建)|""" +
+            """\b(?:read[ -]only|(?:only (?:read|list|report|show|query))|no (?:changes|writes)|(?:do not|don't|never) (?:write|save|modify|change|create|delete|add))\b"""
+    )
+
+    fun forbidsWrites(goal: String): Boolean {
+        val lower = goal.lowercase()
+        // A no-op alternative belongs to the condition, not the active arm.
+        val scope = if (ConditionEvidence.applies(lower))
+            lower.split(Regex("""否则|不然|\b(?:else|otherwise)\b"""), limit = 2).first() else lower
+        return adviceOnly.containsMatchIn(scope) || readDirective.containsMatchIn(scope)
+    }
 
     private val sourceIntro = Regex("""^(?:请|帮我)?(?:查看|查询|读取|综合|结合|根据|查一下|检查|阅读|read |check |combine |list |based on )""")
     private val creation = Regex("""创建|新建|生成|补齐|添加|写入|记录一|保存到|设置|设好|\b(?:add|create|save|write|set|into)\b""")
@@ -129,13 +140,23 @@ internal object CapabilityDemand {
         return targets.ifEmpty { null }
     }
 
+    private val listSeparator = Regex("""、|以及|和|\s+and\s+""")
+    fun listedQuery(text: String) = query.containsMatchIn(text) && listSeparator.containsMatchIn(text)
+
     fun missingRead(goal: String, observed: Set<String>): Boolean {
         val text = goal.trim().lowercase()
         if (!personalQuery(text) && !query.containsMatchIn(text)) return false
         if (creation.containsMatchIn(text) && !forbidsWrites(text) || ConditionEvidence.applies(goal)) return false
         val expected = TaskRouter.namespaceHints(text).filter { it !in setOf("camera", "gallery") }
-        return if (expected.isEmpty()) personalQuery(text) && observed.isEmpty()
-        else expected.any { "paos.$it" !in observed }
+        val ids = explicitId.findAll(text).map { it.value }.toSet()
+        if (ids.any { it !in observed } || expected.any { "paos.$it" !in observed }) return true
+        if (listedQuery(text)) {
+            // One app may supply many fields. Never equate an app count or
+            // a description match with proof of coverage for a list of items.
+            val items = listSeparator.split(text.substringBefore('，').substringBefore('。'), limit = 16)
+            if (items.any { TaskRouter.namespaceHints(it).isEmpty() && !explicitId.containsMatchIn(it) }) return true
+        }
+        return (personalQuery(text) || forbidsWrites(text) && query.containsMatchIn(text)) && observed.isEmpty()
     }
 
     fun select(goal: String, recentIds: Set<String> = emptySet()): Set<String>? {
@@ -194,7 +215,7 @@ internal object CapabilityDemand {
         if (policy.discoveryPrepared || policy.allowedToolBindings != null) return policy
         val scoped = policy.copy(readOnlyOnly = policy.readOnlyOnly || forbidsWrites(goal), createTargets = createTargets(goal))
         if (!executor.supportsTargetedDiscovery) return scoped
-        fun blocked() = policy.copy(discoveryPrepared = true, candidateAppIds = emptySet())
+        fun blocked() = scoped.copy(discoveryPrepared = true, candidateAppIds = emptySet())
         val resume = recovery || policy.deferredReceipt != null || policy.requiredDeferredHandoff != null
         val lower = goal.trim().lowercase()
         val base = if (resume) null else traceStage(TraceStage.CANDIDATES) { select(lower, recentIds) }

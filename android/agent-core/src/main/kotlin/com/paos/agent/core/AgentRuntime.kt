@@ -656,7 +656,9 @@ class AgentRuntime(
                 val base = currentRegistry.toModelDefinitions()
                 return if (allowDiscoverTool) base + DISCOVER_CAPABILITIES_TOOL_DEF else base
             }
-            val isCompoundGoalForDiscovery = activePolicy.summaryDiscovery || com.paos.agent.core.autonomous.TaskRouter.compoundGoal(verificationGoal.trim().lowercase())
+            val discoveryGoal = verificationGoal.trim().lowercase()
+            val isCompoundGoalForDiscovery = activePolicy.summaryDiscovery || CapabilityDemand.listedQuery(discoveryGoal) ||
+                com.paos.agent.core.autonomous.TaskRouter.compoundGoal(discoveryGoal)
             var modelTools = buildModelTools(
                 registry,
                 allowDiscoverTool = modelProvider.capabilities.toolCallingSupport == ToolCallingSupport.NATIVE &&
@@ -1502,7 +1504,7 @@ class AgentRuntime(
 
                             // Code-enforced proactive/background & local-model capability policy check (NEVER relies on system prompt!)
                             val disallowedLocalWrite = isLocalOnDeviceModel && !localSupportsWriteTools && isWriteOp
-                            if (!executionPolicy.isToolAllowed(tool) || disallowedLocalWrite) {
+                            if (!activePolicy.isToolAllowed(tool) || disallowedLocalWrite || adviceOnly && isWriteOp) {
                                 val denyStatus = when {
                                     disallowedLocalWrite -> "DENIED_LOCAL_WRITE_UNSUPPORTED"
                                     executionPolicy.readOnlyOnly && isWriteOp -> "DENIED_BACKGROUND_WRITE"
