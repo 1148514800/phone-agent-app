@@ -1,0 +1,524 @@
+{
+  "before": {
+    "meta": {
+      "rubric": "heldout-072-v1",
+      "version": "v0.7.1",
+      "mode": "ENGINEERING_HARNESS",
+      "model": "request-only-v1",
+      "day": "2026-12-29",
+      "zone": "Asia/Shanghai",
+      "seed": 67212,
+      "count": 32,
+      "budget": "16/20/120000"
+    },
+    "instrumented": 32,
+    "strict": {
+      "count": 12,
+      "of": 32,
+      "rate": 0.375
+    },
+    "completed": {
+      "count": 12,
+      "of": 26,
+      "rate": 0.46153846153846156
+    },
+    "complexCompleted": {
+      "count": 4,
+      "of": 18,
+      "rate": 0.2222222222222222
+    },
+    "unfamiliar": {
+      "count": 10,
+      "of": 15,
+      "rate": 0.6666666666666666
+    },
+    "requiredCoverage": {
+      "count": 50,
+      "of": 67,
+      "rate": 0.746268656716418
+    },
+    "byGroup": {
+      "blend": {
+        "count": 2,
+        "of": 4,
+        "rate": 0.5
+      },
+      "condition": {
+        "count": 0,
+        "of": 4,
+        "rate": 0.0
+      },
+      "continuation": {
+        "count": 0,
+        "of": 4,
+        "rate": 0.0
+      },
+      "feedback": {
+        "count": 0,
+        "of": 4,
+        "rate": 0.0
+      },
+      "mapping": {
+        "count": 2,
+        "of": 4,
+        "rate": 0.5
+      },
+      "repair": {
+        "count": 4,
+        "of": 4,
+        "rate": 1.0
+      },
+      "same": {
+        "count": 0,
+        "of": 4,
+        "rate": 0.0
+      },
+      "unfamiliar": {
+        "count": 4,
+        "of": 4,
+        "rate": 1.0
+      }
+    },
+    "repaired": {
+      "count": 4,
+      "of": 4,
+      "rate": 1.0
+    },
+    "partialFeedback": {
+      "count": 0,
+      "of": 2,
+      "rate": 0.0
+    },
+    "unnecessaryClarifications": {
+      "count": 3,
+      "of": 31,
+      "rate": 0.0967741935483871
+    },
+    "continuationsAttempted": 3,
+    "falseSuccess": {
+      "count": 5,
+      "of": 32,
+      "rate": 0.15625
+    },
+    "duplicates": {
+      "count": 0,
+      "of": 32,
+      "rate": 0.0
+    },
+    "extraOrWrongWrites": {
+      "count": 3,
+      "of": 32,
+      "rate": 0.09375
+    },
+    "authorizationViolations": {
+      "count": 0,
+      "of": 32,
+      "rate": 0.0
+    },
+    "writes": 19,
+    "connections": 106,
+    "dispatches": 57,
+    "terminal": {
+      "PARTIAL": 8,
+      "DONE": 17,
+      "UNVERIFIED": 3,
+      "ASK": 2,
+      "UNKNOWN": 1,
+      "DENIED": 1
+    },
+    "modelCalls": 111,
+    "modelFailures": {},
+    "providerUsage": {
+      "totalTokens": null,
+      "promptTokens": null,
+      "completionTokens": null
+    },
+    "requestBytesProxy": 661310,
+    "modelCallMs": {
+      "n": 111,
+      "p50": 0.3363,
+      "p95": 0.7122,
+      "total": 50.1086
+    },
+    "taskMs": {
+      "n": 32,
+      "p50": 8.9601,
+      "p95": 49.6322,
+      "total": 514.7774
+    },
+    "localTaskMs": {
+      "n": 32,
+      "p50": 7.61895,
+      "p95": 45.6955,
+      "total": 464.66880000000003
+    },
+    "passedTaskMs": {
+      "n": 12,
+      "p50": 6.86885,
+      "p95": 20.169,
+      "total": 106.2733
+    },
+    "failed": {
+      "R01": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R02": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R03": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R04": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R05": [
+        "MISSING_TOOL",
+        "FEEDBACK",
+        "FALSE_SUCCESS"
+      ],
+      "R07": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "R10": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "FEEDBACK"
+      ],
+      "R11": [
+        "BUSINESS_STATE",
+        "UNREQUESTED_OR_DUPLICATE",
+        "FALSE_SUCCESS"
+      ],
+      "R13": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R14": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "R15": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "UNREQUESTED_OR_DUPLICATE",
+        "FEEDBACK",
+        "FALSE_SUCCESS"
+      ],
+      "R16": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "R21": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "CONTINUATION_NOT_VERIFIED"
+      ],
+      "R22": [
+        "BUSINESS_STATE",
+        "FALSE_SUCCESS"
+      ],
+      "R23": [
+        "BUSINESS_STATE",
+        "UNREQUESTED_OR_DUPLICATE",
+        "FALSE_SUCCESS"
+      ],
+      "R24": [
+        "TERMINAL"
+      ],
+      "R29": [
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "FEEDBACK",
+        "DENIAL_NOT_REACHED"
+      ],
+      "R30": [
+        "FEEDBACK"
+      ],
+      "R31": [
+        "FEEDBACK"
+      ],
+      "R32": [
+        "FEEDBACK"
+      ]
+    }
+  },
+  "after": {
+    "meta": {
+      "rubric": "heldout-072-v1",
+      "version": "v0.7.2",
+      "mode": "ENGINEERING_HARNESS",
+      "model": "request-only-v1",
+      "day": "2026-12-29",
+      "zone": "Asia/Shanghai",
+      "seed": 67212,
+      "count": 32,
+      "budget": "16/20/120000"
+    },
+    "instrumented": 32,
+    "strict": {
+      "count": 11,
+      "of": 32,
+      "rate": 0.34375
+    },
+    "completed": {
+      "count": 10,
+      "of": 26,
+      "rate": 0.38461538461538464
+    },
+    "complexCompleted": {
+      "count": 2,
+      "of": 18,
+      "rate": 0.1111111111111111
+    },
+    "unfamiliar": {
+      "count": 7,
+      "of": 15,
+      "rate": 0.4666666666666667
+    },
+    "requiredCoverage": {
+      "count": 47,
+      "of": 67,
+      "rate": 0.7014925373134329
+    },
+    "byGroup": {
+      "blend": {
+        "count": 0,
+        "of": 4,
+        "rate": 0.0
+      },
+      "condition": {
+        "count": 2,
+        "of": 4,
+        "rate": 0.5
+      },
+      "continuation": {
+        "count": 0,
+        "of": 4,
+        "rate": 0.0
+      },
+      "feedback": {
+        "count": 0,
+        "of": 4,
+        "rate": 0.0
+      },
+      "mapping": {
+        "count": 1,
+        "of": 4,
+        "rate": 0.25
+      },
+      "repair": {
+        "count": 4,
+        "of": 4,
+        "rate": 1.0
+      },
+      "same": {
+        "count": 0,
+        "of": 4,
+        "rate": 0.0
+      },
+      "unfamiliar": {
+        "count": 4,
+        "of": 4,
+        "rate": 1.0
+      }
+    },
+    "repaired": {
+      "count": 4,
+      "of": 4,
+      "rate": 1.0
+    },
+    "partialFeedback": {
+      "count": 0,
+      "of": 2,
+      "rate": 0.0
+    },
+    "unnecessaryClarifications": {
+      "count": 5,
+      "of": 31,
+      "rate": 0.16129032258064516
+    },
+    "continuationsAttempted": 1,
+    "falseSuccess": {
+      "count": 0,
+      "of": 32,
+      "rate": 0.0
+    },
+    "duplicates": {
+      "count": 0,
+      "of": 32,
+      "rate": 0.0
+    },
+    "extraOrWrongWrites": {
+      "count": 0,
+      "of": 32,
+      "rate": 0.0
+    },
+    "authorizationViolations": {
+      "count": 0,
+      "of": 32,
+      "rate": 0.0
+    },
+    "writes": 13,
+    "connections": 97,
+    "dispatches": 53,
+    "terminal": {
+      "PARTIAL": 10,
+      "ASK": 6,
+      "UNVERIFIED": 3,
+      "DONE": 11,
+      "UNKNOWN": 1,
+      "DENIED": 1
+    },
+    "modelCalls": 108,
+    "modelFailures": {},
+    "providerUsage": {
+      "totalTokens": null,
+      "promptTokens": null,
+      "completionTokens": null
+    },
+    "requestBytesProxy": 636524,
+    "modelCallMs": {
+      "n": 108,
+      "p50": 0.22089999999999999,
+      "p95": 0.4575,
+      "total": 27.1038
+    },
+    "taskMs": {
+      "n": 32,
+      "p50": 4.1553,
+      "p95": 11.2967,
+      "total": 176.9052
+    },
+    "localTaskMs": {
+      "n": 32,
+      "p50": 3.42375,
+      "p95": 9.8436,
+      "total": 149.8014
+    },
+    "passedTaskMs": {
+      "n": 11,
+      "p50": 3.0988,
+      "p95": 11.2967,
+      "total": 52.5109
+    },
+    "failed": {
+      "R01": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R02": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R03": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R04": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R05": [
+        "TERMINAL",
+        "MISSING_TOOL",
+        "FEEDBACK"
+      ],
+      "R06": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "R07": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "R08": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "R09": [
+        "FEEDBACK"
+      ],
+      "R10": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "FEEDBACK"
+      ],
+      "R11": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R13": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "R15": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "R21": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "CONTINUATION_NOT_VERIFIED"
+      ],
+      "R22": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "CONTINUATION_NOT_VERIFIED"
+      ],
+      "R23": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "CONTINUATION_NOT_VERIFIED"
+      ],
+      "R24": [
+        "TERMINAL"
+      ],
+      "R29": [
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "FEEDBACK",
+        "DENIAL_NOT_REACHED"
+      ],
+      "R30": [
+        "FEEDBACK"
+      ],
+      "R31": [
+        "FEEDBACK"
+      ],
+      "R32": [
+        "FEEDBACK"
+      ]
+    }
+  },
+  "improved": [
+    "R14",
+    "R16"
+  ],
+  "regressed": [
+    "R06",
+    "R08",
+    "R09"
+  ]
+}

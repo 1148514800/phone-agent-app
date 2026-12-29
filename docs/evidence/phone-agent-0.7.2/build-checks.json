@@ -1,0 +1,92 @@
+{
+  "source": "3c39af88ad32d25c9b0a954a16d608dd7ed49491",
+  "gradleVersion": "8.9",
+  "jdk": "17.0.21",
+  "flags": "--offline --max-workers=2 --console=plain --build-cache --continue",
+  "runs": {
+    "delivery": {
+      "tasks": ":android:protocol-core:test --rerun :android:memory-core:test --rerun :android:agent-core:test --rerun :android:model-openai-compatible:test --rerun :network-core:test --rerun :desktop-cli:test --rerun :desktop-gateway:test --rerun :transport-https:test --rerun :android:agent-sdk:testDebugUnitTest --rerun :android:app-locale:testDebugUnitTest --rerun :android:transport-binder:testDebugUnitTest --rerun :android:phone-gateway:testDebugUnitTest --rerun :android:phone-agent:testDebugUnitTest --rerun :android:apps:alarm:testDebugUnitTest --rerun :android:apps:calendar:testDebugUnitTest --rerun :android:apps:camera:testDebugUnitTest --rerun :android:apps:gallery:testDebugUnitTest --rerun :android:apps:notes:testDebugUnitTest --rerun :android:apps:todo:testDebugUnitTest --rerun assembleDebug assembleDebugAndroidTest :android:phone-agent:lintDebug :android:phone-gateway:lintDebug :android:transport-binder:lintDebug",
+      "lastBuildLine": [
+        "BUILD FAILED in 5m 4s"
+      ],
+      "failed": [
+        "Phase070IntelligenceEvaluationTest > engineeringHarness86TaskIntelligenceEvaluation FAILED",
+        "> Task :android:model-openai-compatible:test FAILED"
+      ]
+    },
+    "mobdelivery": {
+      "tasks": "-I android/transport-binder/ipc-host.gradle -I scripts/motion-host.gradle -I scripts/alarm-host.gradle :android:transport-binder:testDebugUnitTest --rerun :android:phone-gateway:testDebugUnitTest --rerun :android:phone-agent:testDebugUnitTest --rerun :android:apps:alarm:testDebugUnitTest --rerun :android:apps:calendar:testDebugUnitTest --rerun",
+      "lastBuildLine": [
+        "BUILD SUCCESSFUL in 8m 19s"
+      ],
+      "failed": []
+    },
+    "buildonly": {
+      "tasks": "assembleDebug assembleDebugAndroidTest :android:phone-agent:lintDebug :android:phone-gateway:lintDebug :android:transport-binder:lintDebug",
+      "lastBuildLine": [
+        "BUILD SUCCESSFUL in 3s"
+      ],
+      "failed": []
+    }
+  },
+  "lint": {
+    "android/phone-agent": {
+      "severity": {
+        "Warning": 84
+      },
+      "issues": {
+        "ApplySharedPref": 7,
+        "UnusedAttribute": 1,
+        "AppBundleLocaleChanges": 1,
+        "ModifierParameter": 3,
+        "PrivateResource": 4,
+        "PluralsCandidate": 21,
+        "StringFormatCount": 1,
+        "ExportedContentProvider": 1,
+        "DataExtractionRules": 1,
+        "ObsoleteSdkInt": 4,
+        "UnusedResources": 38,
+        "TypographyEllipsis": 1,
+        "MonochromeLauncherIcon": 1
+      }
+    },
+    "android/phone-gateway": {
+      "severity": {
+        "Warning": 3
+      },
+      "issues": {
+        "ApplySharedPref": 3
+      }
+    },
+    "android/transport-binder": {
+      "severity": {},
+      "issues": {}
+    }
+  },
+  "androidTestPackages": [
+    "android/agent-sdk",
+    "android/app-locale",
+    "android/apps/alarm",
+    "android/apps/calendar",
+    "android/apps/camera",
+    "android/apps/gallery",
+    "android/apps/notes",
+    "android/apps/test-fixtures",
+    "android/apps/todo",
+    "android/apps/untrusted-caller",
+    "android/phone-agent",
+    "android/phone-gateway",
+    "android/transport-binder"
+  ],
+  "ipc": [
+    "PAOS_IPC_IDLE cycles=50 permits=4 before=4 waitedMs=35000 after=0",
+    "PAOS_IPC_STALL blocked=2 permits=2 healthy=20/20 1671:1,417:1,151:1,79:1,94:1,85:1,104:1,95:1,100:1,92:1,89:1,97:1,135:1,102:1,60:1,56:1,62:1,61:1,78:1,56:1",
+    "PAOS_HOST IPC_QUEUE us n=40 p50=36 p95=72 max=166 request=0 response=0",
+    "PAOS_HOST PACKAGE_VERIFY us n=40 p50=59 p95=94 max=153 request=0 response=0",
+    "PAOS_HOST IPC us n=40 p50=143 p95=276 max=311 request=6360 response=10080",
+    "Sim + Room (us) 32 writes p50/p95 21894/40593, 32-row reconcile median 4198, next p50/p95 1076/1607"
+  ],
+  "unitPython": "30 passed",
+  "emulatorAcceleration": "6 - Android Emulator hypervisor driver is not installed on this machine",
+  "apkCount": 13
+}

@@ -1,0 +1,207 @@
+{
+  "baseCommit": "56931675b4b98ba528a2ae757bdd468435e01822",
+  "scope": "Isolated JVM worktrees, synthetic AAP and loopback HTTP only. Includes development probe history. Do not sum with integrated release totals.",
+  "initialGatewayProbe": {
+    "tests": 33,
+    "failed": [
+      "revokedReadLeaseDoesNotReviveEvenWithSameConnectionSchemaAndGeneration",
+      "revocationInsideProviderCannotBeHiddenByRegrantBeforeReceipt"
+    ],
+    "correctedProbe": "The provider-time revoke was already rejected by postReadAuth. Corrected both sides to assert DENIED_PERMISSION and null output."
+  },
+  "baselineWithCorrectedProbes": {
+    "android/phone-agent": {
+      "testsFailuresErrorsSkipped": [
+        11,
+        0,
+        0,
+        0
+      ],
+      "selectedClasses": {
+        "Phase383AuthorityHttpTrapTest": {
+          "revokingMemoryAfterStreamPermit_blocksFirstByteAndAnyFallback": "passed",
+          "regrantAtLastCloudSendGateDoesNotReviveAPreparedBody": "passed",
+          "newRunDuringCloudRevocation_rejectedWhileRawGrantIsStillReadable": "passed",
+          "tenPersistenceFailures_stopPreparedRequestAndRejectNewRunBeforeToolDiscovery": "passed",
+          "cloudRevocationAfterPermit_cannotWritePreparedToolOutputToSocket": "passed",
+          "localRegrantWhileWaitingForCloudApprovalVetoesTheOldDialog": "passed",
+          "earlierLedgerConsent_doesNotCoverNewRevisionEvenWithMatchingRawGrant": "passed",
+          "revocationWhileBuildingHistory_dropsDerivedReply_evenIfSameRevisionIsRegranted": "passed",
+          "legacyForegroundGrants_requireFreshConsentPerProviderAndRevision_backgroundGrantSurvives": "passed",
+          "disablingFullAutonomousWhileBackgroundRequestWaits_forbidsDispatch": "passed",
+          "revokedButStillEnabledGrants_blockContentAndDerivedHistory_evenInFullAutonomous": "passed"
+        }
+      }
+    },
+    "android/phone-gateway": {
+      "testsFailuresErrorsSkipped": [
+        33,
+        1,
+        0,
+        0
+      ],
+      "selectedClasses": {
+        "PhoneGatewayTest": {
+          "revocationInsideProviderCannotBeHiddenByRegrantBeforeReceipt": "passed",
+          "cancelledScanAndShutdownClearCachedTools": "passed",
+          "concurrentDashboardCallsKeepEveryHistoryEntry": "passed",
+          "secureWriteRechecksVetoAfterApprovalAndBeforeRetryOfUncertainWrite": "passed",
+          "duplicateComponentKeysAndDeadPreDispatchRouteAreRefused": "passed",
+          "readRebindsBeforeDispatchOnlyForLiveGrantAndUnchangedDescriptor": "passed",
+          "liveGenerationCanRecoverOnceButNeverUseTheDiscoveryValueOnFailure": "passed",
+          "changedRouteBeforeDispatchDoesNotReachEitherProvider": "passed",
+          "revokedReadLeaseDoesNotReviveEvenWithSameConnectionSchemaAndGeneration": "failure",
+          "defaultDenyRevocationAndPrivacySafeCallHistory": "passed",
+          "delayedUnavailableDoesNotInvalidateReplacementRoute": "passed",
+          "boundedWaitAndCancellationNeverPublishDetachedProbe": "passed",
+          "noSecondProbeOnDeniedIdentitySecurityFailureOrExhaustedBudget": "passed",
+          "liveVetoOverridesStaleGrantsForDiscoveryCachedCallsAndFinalDispatch": "passed",
+          "liveVerificationCannotLendItsTimeToBusinessIpc": "passed",
+          "alreadyReturnedReadLosesItsLeaseAfterSameGenerationReconnect": "passed",
+          "staleReadCannotAuthorizeEvidenceAndCompetingServiceBlocksPinnedPrincipal": "passed",
+          "duplicateAppIdNeverOverwritesPinnedRouteOrInheritsPermissions": "passed",
+          "aSeparateReadAfterAnUnavailableReplyCanReverifyWithoutResendingTheOriginalCall": "passed",
+          "backgroundReleaseHonorsActiveCallsAndDoesNotAuthorizeHistory": "passed",
+          "recoveryRechecksTrustAndSharesTheBudgetOnlyForReadOnlyDiscovery": "passed",
+          "failedDiagnosticHistoryCannotTurnCommitIntoUnknownOrEraseDenial": "passed",
+          "expiredVerificationReserveNeverDispatchesOrBorrowsTheBusinessWindow": "passed",
+          "mismatchedDescribeAndToolsListAppIdIsRejected": "passed",
+          "changedInstallationDeathAndRemovalInvalidateRoutes": "passed",
+          "definitionDriftDuringApprovalBlocksBeforeDispatch": "passed",
+          "inventoryHasNoTransportIoAndBlockedBindDoesNotStallAnotherTask": "passed",
+          "unpinnedSimultaneousDuplicateAppIdQuarantinesBoth": "passed",
+          "gatewayAgentToolExecutorExposesOnlyAuthorizedToolsAndRejectsOutputSchemaViolation": "passed",
+          "handlesUnavailableAppGracefullyWithoutCrash": "passed",
+          "overlappingInventoryWaitersShareOnlyTheirActiveScan": "passed",
+          "targetedDiscoveryCannotBypassDuplicateClaimOrMetadataMismatch": "passed",
+          "exactTemplateStillRequiresFreshListAndRejectsDriftOrMismatchedEnvelope": "passed"
+        }
+      }
+    }
+  },
+  "patchOnlyAfterExtraTerminalRace": {
+    "android/agent-core": {
+      "testsFailuresErrorsSkipped": [
+        302,
+        0,
+        0,
+        0
+      ],
+      "selectedClasses": {
+        "ParallelReadSafetyTest": {
+          "blankArgumentsNeverReachExecutor": "passed",
+          "oneFailedChildDoesNotEraseItsSiblingOrClaimItsSuccess": "passed",
+          "finishedReadLosesAuthorityWhileWaitingForSibling": "passed",
+          "firstGrantMayExpireWhileFinalRouteOfSiblingIsBeingChecked": "passed",
+          "taskScopeAndCallBudgetCannotBeBypassedBySecondChild": "passed",
+          "regrantDuringFirstOrSiblingDisclosureCannotRestoreOriginalRead": "passed",
+          "earlierStepRevokedThenRegrantedBlocksLaterModelUse": "passed",
+          "cancellationRetainsReturnedAndInterruptedCallsWithoutEvidence": "passed",
+          "revokedDuringDisclosureIsNotConsumedOrSent": "passed",
+          "lateReadTimeoutDoesNotLeakResultsIntoCurrentOrNextRun": "passed",
+          "orderedDisclosureRejectsOnlyDeniedPayload": "passed",
+          "reusedIdAcrossTurnsIsNeverExecutedTwice": "passed",
+          "duplicateIdNeverDispatchesSecondToolOrMixesReceipts": "passed",
+          "firstRouteDiesDuringSecondPromptNoBatchDataIsSent": "passed",
+          "malformedJsonAndInvalidSchemaNeverReachExecutor": "passed",
+          "modelCannotPublishAnAnswerAfterAppConsentOrConnectionChangedInFlight": "passed"
+        },
+        "SourceReadChecksTest": {
+          "regrantDoesNotEnableSameKeyRecoveryOnExpiredSources": "passed",
+          "replacedOrUnreachableTargetIsRejectedBeforeApproval": "passed",
+          "lostSourcePermissionBeforeOrDuringRecheckCancelsDispatch": "passed",
+          "scopeAndSchemaArePartOfTheApprovedRead": "passed",
+          "staleSourceNeverRedeliversAnUnconfirmedWrite": "passed",
+          "missingArgumentsMissingGenerationAndClearedEvidenceNeverAuthorize": "passed",
+          "revocationDuringIdenticalPageRecheckDoesNotDispatchTheWrite": "passed",
+          "unchangedSnapshotReadsEachPageOnceBeforeTheOnlyWrite": "passed",
+          "insertedEarlierEventOrDeletedPageInvalidatesOrder": "passed",
+          "unconfirmedWriteKeepsSameKeyAndRechecksAfterLostReply": "passed",
+          "providerAndDiscoveryGenerationChangesAreBothFailClosed": "passed",
+          "newRevisionDuringApprovalCannotRewriteThePinnedEvidence": "passed",
+          "retryCannotSubstituteOrDiscardTheOriginalLiveChecks": "passed",
+          "sameAppAndObjectsButDifferentGrantCannotBeApprovedAsTheOriginalSnapshot": "passed",
+          "memoryRevokedWhileReadingCalendarStopsTheWrite": "passed",
+          "targetPermissionRevokedDuringSourceReadStopsWrite": "passed"
+        }
+      }
+    },
+    "android/phone-agent": {
+      "testsFailuresErrorsSkipped": [
+        11,
+        0,
+        0,
+        0
+      ],
+      "selectedClasses": {
+        "Phase383AuthorityHttpTrapTest": {
+          "revokingMemoryAfterStreamPermit_blocksFirstByteAndAnyFallback": "passed",
+          "regrantAtLastCloudSendGateDoesNotReviveAPreparedBody": "passed",
+          "newRunDuringCloudRevocation_rejectedWhileRawGrantIsStillReadable": "passed",
+          "tenPersistenceFailures_stopPreparedRequestAndRejectNewRunBeforeToolDiscovery": "passed",
+          "cloudRevocationAfterPermit_cannotWritePreparedToolOutputToSocket": "passed",
+          "localRegrantWhileWaitingForCloudApprovalVetoesTheOldDialog": "passed",
+          "earlierLedgerConsent_doesNotCoverNewRevisionEvenWithMatchingRawGrant": "passed",
+          "revocationWhileBuildingHistory_dropsDerivedReply_evenIfSameRevisionIsRegranted": "passed",
+          "legacyForegroundGrants_requireFreshConsentPerProviderAndRevision_backgroundGrantSurvives": "passed",
+          "disablingFullAutonomousWhileBackgroundRequestWaits_forbidsDispatch": "passed",
+          "revokedButStillEnabledGrants_blockContentAndDerivedHistory_evenInFullAutonomous": "passed"
+        }
+      }
+    },
+    "android/phone-gateway": {
+      "testsFailuresErrorsSkipped": [
+        43,
+        0,
+        0,
+        0
+      ],
+      "selectedClasses": {
+        "PhoneGatewayTest": {
+          "revocationInsideProviderCannotBeHiddenByRegrantBeforeReceipt": "passed",
+          "cancelledScanAndShutdownClearCachedTools": "passed",
+          "concurrentDashboardCallsKeepEveryHistoryEntry": "passed",
+          "secureWriteRechecksVetoAfterApprovalAndBeforeRetryOfUncertainWrite": "passed",
+          "duplicateComponentKeysAndDeadPreDispatchRouteAreRefused": "passed",
+          "readRebindsBeforeDispatchOnlyForLiveGrantAndUnchangedDescriptor": "passed",
+          "liveGenerationCanRecoverOnceButNeverUseTheDiscoveryValueOnFailure": "passed",
+          "changedRouteBeforeDispatchDoesNotReachEitherProvider": "passed",
+          "revokedReadLeaseDoesNotReviveEvenWithSameConnectionSchemaAndGeneration": "passed",
+          "defaultDenyRevocationAndPrivacySafeCallHistory": "passed",
+          "delayedUnavailableDoesNotInvalidateReplacementRoute": "passed",
+          "boundedWaitAndCancellationNeverPublishDetachedProbe": "passed",
+          "noSecondProbeOnDeniedIdentitySecurityFailureOrExhaustedBudget": "passed",
+          "liveVetoOverridesStaleGrantsForDiscoveryCachedCallsAndFinalDispatch": "passed",
+          "liveVerificationCannotLendItsTimeToBusinessIpc": "passed",
+          "alreadyReturnedReadLosesItsLeaseAfterSameGenerationReconnect": "passed",
+          "staleReadCannotAuthorizeEvidenceAndCompetingServiceBlocksPinnedPrincipal": "passed",
+          "duplicateAppIdNeverOverwritesPinnedRouteOrInheritsPermissions": "passed",
+          "aSeparateReadAfterAnUnavailableReplyCanReverifyWithoutResendingTheOriginalCall": "passed",
+          "backgroundReleaseHonorsActiveCallsAndDoesNotAuthorizeHistory": "passed",
+          "recoveryRechecksTrustAndSharesTheBudgetOnlyForReadOnlyDiscovery": "passed",
+          "failedDiagnosticHistoryCannotTurnCommitIntoUnknownOrEraseDenial": "passed",
+          "expiredVerificationReserveNeverDispatchesOrBorrowsTheBusinessWindow": "passed",
+          "mismatchedDescribeAndToolsListAppIdIsRejected": "passed",
+          "changedInstallationDeathAndRemovalInvalidateRoutes": "passed",
+          "definitionDriftDuringApprovalBlocksBeforeDispatch": "passed",
+          "inventoryHasNoTransportIoAndBlockedBindDoesNotStallAnotherTask": "passed",
+          "unpinnedSimultaneousDuplicateAppIdQuarantinesBoth": "passed",
+          "gatewayAgentToolExecutorExposesOnlyAuthorizedToolsAndRejectsOutputSchemaViolation": "passed",
+          "handlesUnavailableAppGracefullyWithoutCrash": "passed",
+          "overlappingInventoryWaitersShareOnlyTheirActiveScan": "passed",
+          "targetedDiscoveryCannotBypassDuplicateClaimOrMetadataMismatch": "passed",
+          "exactTemplateStillRequiresFreshListAndRejectsDriftOrMismatchedEnvelope": "passed"
+        }
+      }
+    },
+    "transport-https": {
+      "testsFailuresErrorsSkipped": [
+        20,
+        0,
+        0,
+        0
+      ],
+      "selectedClasses": {}
+    }
+  }
+}

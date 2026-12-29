@@ -1,0 +1,34 @@
+{
+  "56931675b4b98ba528a2ae757bdd468435e01822": {
+    "agent-core": 20076,
+    "phone-agent": 24903,
+    "phone-gateway": 2090,
+    "protocol-core": 1873,
+    "transport-binder": 884,
+    "total": 49826
+  },
+  "34f52a4bbe5df27ba5d84864c2af457a6ee067d2": {
+    "agent-core": 20671,
+    "phone-agent": 24903,
+    "phone-gateway": 2100,
+    "protocol-core": 1873,
+    "transport-binder": 884,
+    "total": 50431
+  },
+  "98bb3e01e99d36d7ff025647c89407dde44b09be": {
+    "agent-core": 20717,
+    "phone-agent": 24903,
+    "phone-gateway": 2100,
+    "protocol-core": 1873,
+    "transport-binder": 884,
+    "total": 50477
+  },
+  "3c39af88ad32d25c9b0a954a16d608dd7ed49491": {
+    "agent-core": 20720,
+    "phone-agent": 24903,
+    "phone-gateway": 2100,
+    "protocol-core": 1873,
+    "transport-binder": 884,
+    "total": 50480
+  }
+}

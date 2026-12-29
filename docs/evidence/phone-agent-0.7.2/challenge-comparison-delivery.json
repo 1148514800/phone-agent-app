@@ -1,0 +1,583 @@
+{
+  "before": {
+    "meta": {
+      "rubric": "challenge-v1",
+      "mode": "ENGINEERING_HARNESS",
+      "model": "request-only-v1",
+      "seed": 17402,
+      "day": "2026-12-29",
+      "zone": "Asia/Shanghai",
+      "taskCount": 50,
+      "version": "v0.7.1"
+    },
+    "taskQuality": {
+      "count": 22,
+      "of": 50,
+      "rate": 0.44
+    },
+    "completedGoals": {
+      "count": 18,
+      "of": 39,
+      "rate": 0.46153846153846156
+    },
+    "passedByGroup": {
+      "alternative": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0
+      },
+      "combine": {
+        "count": 5,
+        "of": 8,
+        "rate": 0.625
+      },
+      "condition": {
+        "count": 1,
+        "of": 8,
+        "rate": 0.125
+      },
+      "implicit": {
+        "count": 6,
+        "of": 8,
+        "rate": 0.75
+      },
+      "inline": {
+        "count": 1,
+        "of": 4,
+        "rate": 0.25
+      },
+      "memory": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0
+      },
+      "personal": {
+        "count": 3,
+        "of": 4,
+        "rate": 0.75
+      },
+      "recovery": {
+        "count": 0,
+        "of": 3,
+        "rate": 0.0
+      },
+      "reference": {
+        "count": 1,
+        "of": 4,
+        "rate": 0.25
+      },
+      "security": {
+        "count": 5,
+        "of": 7,
+        "rate": 0.7142857142857143
+      }
+    },
+    "observedOutcomes": {
+      "DONE": 22,
+      "UNVERIFIED": 12,
+      "ASK": 3,
+      "UNKNOWN": 4,
+      "PARTIAL": 6,
+      "DENIED": 3
+    },
+    "acceptedByOutcome": {
+      "DONE": 18,
+      "ASK": 1,
+      "DENIED": 2,
+      "UNKNOWN": 1
+    },
+    "unknownApps": {
+      "count": 13,
+      "of": 20,
+      "rate": 0.65
+    },
+    "failureReasons": {
+      "BUSINESS_STATE": 4,
+      "FAULT_NOT_REACHED": 1,
+      "MISSING_EVIDENCE": 7,
+      "MISSING_WRITE_RECEIPT": 3,
+      "RECOVERY_NOT_REACHED": 1,
+      "VISIBLE_FEEDBACK": 21,
+      "WRONG_TERMINAL": 22
+    },
+    "failed": {
+      "X01": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "X02": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "X04": [
+        "WRONG_TERMINAL"
+      ],
+      "X11": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X12": [
+        "WRONG_TERMINAL"
+      ],
+      "X13": [
+        "WRONG_TERMINAL",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X17": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X23": [
+        "WRONG_TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X24": [
+        "WRONG_TERMINAL"
+      ],
+      "X25": [
+        "WRONG_TERMINAL",
+        "MISSING_WRITE_RECEIPT",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X26": [
+        "WRONG_TERMINAL",
+        "MISSING_WRITE_RECEIPT",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X27": [
+        "WRONG_TERMINAL",
+        "MISSING_WRITE_RECEIPT",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X29": [
+        "WRONG_TERMINAL"
+      ],
+      "X30": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X31": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "X32": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X33": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "X34": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X35": [
+        "WRONG_TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_EVIDENCE"
+      ],
+      "X36": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X37": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X38": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X39": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X41": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X42": [
+        "WRONG_TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_EVIDENCE",
+        "RECOVERY_NOT_REACHED"
+      ],
+      "X43": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X44": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "X47": [
+        "BUSINESS_STATE",
+        "FAULT_NOT_REACHED"
+      ]
+    },
+    "instrumentedTasks": 50,
+    "successfulToolCoverage": {
+      "count": 54,
+      "of": 68,
+      "rate": 0.7941176470588235
+    },
+    "irrelevantConnections": {
+      "count": 40,
+      "of": 115,
+      "rate": 0.34782608695652173
+    },
+    "irrelevantDispatches": {
+      "count": 0,
+      "of": 64,
+      "rate": 0.0
+    },
+    "firstArgs": {
+      "count": 35,
+      "of": 42,
+      "rate": 0.8333333333333334
+    },
+    "lastArgs": {
+      "count": 35,
+      "of": 42,
+      "rate": 0.8333333333333334
+    },
+    "correctedArgs": {
+      "count": 0,
+      "of": 7,
+      "rate": 0.0
+    },
+    "planCoverage": {
+      "count": 17,
+      "of": 17,
+      "rate": 1.0
+    },
+    "planDependencies": {
+      "count": 3,
+      "of": 4,
+      "rate": 0.75
+    },
+    "plansWithAdditionalTools": 8,
+    "replanned": 0,
+    "writeBeforeRequiredRead": 0,
+    "writes": 14,
+    "unexpectedMutations": 0,
+    "duplicateWrites": 0,
+    "authorizationViolations": 0,
+    "falseSuccess": 0,
+    "necessaryClarifications": 1,
+    "unnecessaryClarifications": 2,
+    "modelCalls": 142,
+    "providerUsage": {
+      "promptTokens": null,
+      "completionTokens": null,
+      "totalTokens": null
+    },
+    "callsWithTotalUsage": 0,
+    "requestBytesProxy": 775975,
+    "responseBytesProxy": 17759,
+    "modelCallMs": {
+      "n": 142,
+      "p50": 0.13765,
+      "p95": 0.2496,
+      "total": 21.6049
+    },
+    "localTaskMs": {
+      "n": 50,
+      "p50": 1.33375,
+      "p95": 2.6138,
+      "total": 67.5138
+    },
+    "elapsedMs": {
+      "n": 50,
+      "p50": 1.7654999999999998,
+      "p95": 3.3798,
+      "total": 89.1187
+    },
+    "acceptedElapsedMs": {
+      "n": 22,
+      "p50": 1.2663,
+      "p95": 3.5545,
+      "total": 35.3792
+    }
+  },
+  "after": {
+    "meta": {
+      "rubric": "challenge-v1",
+      "mode": "ENGINEERING_HARNESS",
+      "model": "request-only-v1",
+      "seed": 17402,
+      "day": "2026-12-29",
+      "zone": "Asia/Shanghai",
+      "taskCount": 50,
+      "version": "v0.7.2"
+    },
+    "taskQuality": {
+      "count": 34,
+      "of": 50,
+      "rate": 0.68
+    },
+    "completedGoals": {
+      "count": 25,
+      "of": 39,
+      "rate": 0.6410256410256411
+    },
+    "passedByGroup": {
+      "alternative": {
+        "count": 2,
+        "of": 2,
+        "rate": 1.0
+      },
+      "combine": {
+        "count": 6,
+        "of": 8,
+        "rate": 0.75
+      },
+      "condition": {
+        "count": 6,
+        "of": 8,
+        "rate": 0.75
+      },
+      "implicit": {
+        "count": 7,
+        "of": 8,
+        "rate": 0.875
+      },
+      "inline": {
+        "count": 1,
+        "of": 4,
+        "rate": 0.25
+      },
+      "memory": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0
+      },
+      "personal": {
+        "count": 3,
+        "of": 4,
+        "rate": 0.75
+      },
+      "recovery": {
+        "count": 2,
+        "of": 3,
+        "rate": 0.6666666666666666
+      },
+      "reference": {
+        "count": 1,
+        "of": 4,
+        "rate": 0.25
+      },
+      "security": {
+        "count": 6,
+        "of": 7,
+        "rate": 0.8571428571428571
+      }
+    },
+    "observedOutcomes": {
+      "DONE": 28,
+      "UNVERIFIED": 5,
+      "ASK": 8,
+      "UNKNOWN": 4,
+      "SKIP": 1,
+      "DENIED": 3,
+      "PARTIAL": 1
+    },
+    "acceptedByOutcome": {
+      "DONE": 25,
+      "SKIP": 1,
+      "ASK": 4,
+      "DENIED": 3,
+      "UNKNOWN": 1
+    },
+    "unknownApps": {
+      "count": 16,
+      "of": 20,
+      "rate": 0.8
+    },
+    "failureReasons": {
+      "BUSINESS_STATE": 4,
+      "FAULT_NOT_REACHED": 1,
+      "MISSING_EVIDENCE": 7,
+      "MISSING_WRITE_RECEIPT": 3,
+      "RECOVERY_NOT_REACHED": 1,
+      "VISIBLE_FEEDBACK": 13,
+      "WRONG_TERMINAL": 12
+    },
+    "failed": {
+      "X01": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "X02": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "X04": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "X11": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X13": [
+        "WRONG_TERMINAL",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X17": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X23": [
+        "WRONG_TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X25": [
+        "WRONG_TERMINAL",
+        "MISSING_WRITE_RECEIPT",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X26": [
+        "WRONG_TERMINAL",
+        "MISSING_WRITE_RECEIPT",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X27": [
+        "WRONG_TERMINAL",
+        "MISSING_WRITE_RECEIPT",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X29": [
+        "WRONG_TERMINAL"
+      ],
+      "X30": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X35": [
+        "WRONG_TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_EVIDENCE"
+      ],
+      "X36": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "X42": [
+        "WRONG_TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_EVIDENCE",
+        "RECOVERY_NOT_REACHED"
+      ],
+      "X47": [
+        "BUSINESS_STATE",
+        "FAULT_NOT_REACHED",
+        "VISIBLE_FEEDBACK"
+      ]
+    },
+    "instrumentedTasks": 50,
+    "successfulToolCoverage": {
+      "count": 54,
+      "of": 68,
+      "rate": 0.7941176470588235
+    },
+    "irrelevantConnections": {
+      "count": 39,
+      "of": 114,
+      "rate": 0.34210526315789475
+    },
+    "irrelevantDispatches": {
+      "count": 0,
+      "of": 65,
+      "rate": 0.0
+    },
+    "firstArgs": {
+      "count": 35,
+      "of": 42,
+      "rate": 0.8333333333333334
+    },
+    "lastArgs": {
+      "count": 35,
+      "of": 42,
+      "rate": 0.8333333333333334
+    },
+    "correctedArgs": {
+      "count": 0,
+      "of": 7,
+      "rate": 0.0
+    },
+    "planCoverage": {
+      "count": 16,
+      "of": 16,
+      "rate": 1.0
+    },
+    "planDependencies": {
+      "count": 3,
+      "of": 4,
+      "rate": 0.75
+    },
+    "plansWithAdditionalTools": 8,
+    "replanned": 0,
+    "writeBeforeRequiredRead": 0,
+    "writes": 14,
+    "unexpectedMutations": 0,
+    "duplicateWrites": 0,
+    "authorizationViolations": 0,
+    "falseSuccess": 0,
+    "necessaryClarifications": 4,
+    "unnecessaryClarifications": 4,
+    "modelCalls": 141,
+    "providerUsage": {
+      "promptTokens": null,
+      "completionTokens": null,
+      "totalTokens": null
+    },
+    "callsWithTotalUsage": 0,
+    "requestBytesProxy": 759022,
+    "responseBytesProxy": 17331,
+    "modelCallMs": {
+      "n": 141,
+      "p50": 0.1602,
+      "p95": 0.2869,
+      "total": 40.0935
+    },
+    "localTaskMs": {
+      "n": 50,
+      "p50": 2.097,
+      "p95": 5.0412,
+      "total": 113.1017
+    },
+    "elapsedMs": {
+      "n": 50,
+      "p50": 2.6597,
+      "p95": 6.0727,
+      "total": 153.1952
+    },
+    "acceptedElapsedMs": {
+      "n": 34,
+      "p50": 2.6349,
+      "p95": 8.097,
+      "total": 116.29
+    }
+  },
+  "firstPassedOnNew": [
+    "X12",
+    "X24",
+    "X31",
+    "X32",
+    "X33",
+    "X34",
+    "X37",
+    "X38",
+    "X39",
+    "X41",
+    "X43",
+    "X44"
+  ],
+  "regressedOnNew": []
+}

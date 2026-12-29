@@ -1,0 +1,25 @@
+{
+  "status": "VERIFIED",
+  "actualCertSha256": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+  "declaredCertSha256": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+  "expectedCertSha256": null,
+  "inPlaceUpgradeStatus": "COMPATIBLE",
+  "references": {
+    "windows061": {
+      "certSha256": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "compatible": true,
+      "inPlaceUpgradeStatus": "COMPATIBLE"
+    },
+    "mac070": {
+      "certSha256": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+      "compatible": false,
+      "inPlaceUpgradeStatus": "CROSS_SIGNED_UPGRADE_BLOCKED"
+    },
+    "windows071": {
+      "certSha256": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "compatible": true,
+      "inPlaceUpgradeStatus": "COMPATIBLE"
+    }
+  },
+  "reason": "Keystore certificate matches signing.properties."
+}

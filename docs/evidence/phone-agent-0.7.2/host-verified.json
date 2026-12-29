@@ -1,0 +1,128 @@
+{
+  "modules": {
+    "android/phone-gateway": [
+      22,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "android/apps/calendar": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm": [
+      28,
+      0,
+      0,
+      1
+    ]
+  },
+  "failures": [],
+  "skipped": [
+    [
+      "android/apps/alarm",
+      "AlarmDeliveryTest",
+      "systemDeliversBothAlarmsThenNotificationActionsAdvanceAndRelease"
+    ]
+  ],
+  "classes": {
+    "android/phone-gateway:BinderQueuedRevocationHostTest": [
+      12,
+      0,
+      0,
+      0
+    ],
+    "android/phone-gateway:IpcIdentityHostTest": [
+      10,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:ChatMotionHostTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:DisclosureMotionHostTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/phone-agent:MotionHostTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/apps/calendar:CalendarAlarmShortcutTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:ChineseAlarmScreensTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:AlarmHostTest": [
+      15,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:EnglishAlarmScreensTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:AlarmDeliveryTest": [
+      1,
+      0,
+      0,
+      1
+    ],
+    "android/apps/alarm:RingAudioFaultTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:RingNotificationTest": [
+      2,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:AlarmHandoffUiTest": [
+      1,
+      0,
+      0,
+      0
+    ],
+    "android/apps/alarm:AlarmUiTest": [
+      5,
+      0,
+      0,
+      0
+    ]
+  },
+  "totalTestsFailuresErrorsSkipped": [
+    54,
+    0,
+    0,
+    1
+  ]
+}
