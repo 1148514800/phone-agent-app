@@ -355,8 +355,11 @@ internal object BusinessOutcomes {
         val kind = titleFields[name]
         if (kind != null && app == "paos." + name.substringBefore('.') &&
             !com.paos.agent.core.ConditionEvidence.applies(goal)) {
-            val requested = namedCreation.findAll(goal).filter { it.groupValues[1].lowercase() in kind }.singleOrNull()
-            if (requested != null && requested.groupValues[2].trim() != args.text("title")?.trim()) return true
+            // This fallback only runs when there is no bound operation slot.
+            // Multiple named targets are ambiguous here, not a free choice.
+            val matches = namedCreation.findAll(goal).filter { it.groupValues[1].lowercase() in kind }.take(2).toList()
+            if (matches.size > 1) return true
+            if (matches.isNotEmpty() && matches.first().groupValues[2].trim() != args.text("title")?.trim()) return true
         }
         if (app == "paos.notes" && name == "notes.create") {
             val match = dictated.findAll(goal).singleOrNull() ?: return false

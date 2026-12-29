@@ -119,6 +119,16 @@ class OperationResumeTest {
         assertEquals(GoalVerificationStatus.COMPLETED, result.verification.status)
     }
 
+    @Test fun ambiguousUnboundNamesDoNotAuthorizeAnArbitraryDestination() = runBlocking {
+        val goal = "创建笔记《行程》，核对资料以后再创建笔记《清单》。"
+        assertTrue(OperationGoals.parse(goal).isEmpty())
+        val db = Store()
+        val result = db.execute(goal, action(second, first))
+        assertTrue(db.rows.isEmpty())
+        assertEquals(0, db.approvals)
+        assertNotEquals(GoalVerificationStatus.COMPLETED, result.verification.status)
+    }
+
     @Test fun explicitOrderCannotBeReversedOrSatisfiedByAnAttempt() = runBlocking {
         val db = Store()
         val result = db.execute(dual, action(second, first))
