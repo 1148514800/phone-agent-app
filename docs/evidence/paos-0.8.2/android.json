@@ -1,0 +1,270 @@
+{
+  "build": "f8cc05639fac0dc11be3e00be8cfb4091bfeb068",
+  "environment": "API 35 arm64 Ranchu, synthetic fixtures only",
+  "model": "scripted, no external calls",
+  "instrumentation": {
+    "baseline081": {
+      "ledger": {
+        "tests": 1,
+        "instrumentationSeconds": 6.046,
+        "classes": [
+          "com.paos.expense.ExpenseTest"
+        ]
+      },
+      "old": {
+        "tests": 1,
+        "instrumentationSeconds": 3.635,
+        "classes": [
+          "com.paos.phoneagent.ExpensePilotTest"
+        ]
+      }
+    },
+    "pilotOptIn": {
+      "durable": {
+        "tests": 1,
+        "instrumentationSeconds": 1.364,
+        "classes": [
+          "com.paos.expense.ExpenseTest"
+        ]
+      },
+      "unknown": {
+        "tests": 1,
+        "instrumentationSeconds": 1.412,
+        "classes": [
+          "com.paos.phoneagent.ExpensePilotTest"
+        ]
+      }
+    },
+    "default082": {
+      "upgrade-new": {
+        "tests": 1,
+        "instrumentationSeconds": 2.483,
+        "classes": [
+          "com.paos.phoneagent.ExpensePilotTest"
+        ]
+      },
+      "replayFinal": {
+        "tests": 1,
+        "instrumentationSeconds": 15.326,
+        "classes": [
+          "com.paos.phoneagent.ExpensePilotTest"
+        ]
+      },
+      "offline": {
+        "tests": 1,
+        "instrumentationSeconds": 1.027,
+        "classes": [
+          "com.paos.phoneagent.ExpensePilotTest"
+        ]
+      },
+      "phaseFinal": {
+        "tests": 1,
+        "instrumentationSeconds": 14.526,
+        "classes": [
+          "com.paos.phoneagent.Phase2MultiAppE2eTest"
+        ]
+      },
+      "binder": {
+        "tests": 6,
+        "instrumentationSeconds": 3.104,
+        "classes": [
+          "com.paos.phoneagent.PhoneAgentE2eBinderTest",
+          "com.paos.phoneagent.Phase383AuthorityRecoveryE2eTest",
+          "com.paos.phoneagent.Phase33CalendarAndTriAppE2eTest"
+        ]
+      },
+      "scale": {
+        "tests": 1,
+        "instrumentationSeconds": 5.591,
+        "classes": [
+          "com.paos.expense.ExpenseTest"
+        ]
+      },
+      "todoui": {
+        "tests": 1,
+        "instrumentationSeconds": 16.172,
+        "classes": [
+          "com.paos.todo.TodoUiComposeTest"
+        ]
+      },
+      "multi": {
+        "tests": 1,
+        "instrumentationSeconds": 9.331,
+        "classes": [
+          "com.paos.phoneagent.Phase2MultiAppE2eTest"
+        ]
+      },
+      "change": {
+        "tests": 1,
+        "instrumentationSeconds": 1.39,
+        "classes": [
+          "com.paos.expense.ExpenseTest"
+        ]
+      },
+      "changed": {
+        "tests": 1,
+        "instrumentationSeconds": 0.574,
+        "classes": [
+          "com.paos.phoneagent.ExpensePilotTest"
+        ]
+      },
+      "during": {
+        "tests": 1,
+        "instrumentationSeconds": 1.1,
+        "classes": [
+          "com.paos.expense.ExpenseTest"
+        ]
+      },
+      "drift": {
+        "tests": 1,
+        "instrumentationSeconds": 3.298,
+        "classes": [
+          "com.paos.phoneagent.ExpensePilotTest"
+        ]
+      }
+    }
+  },
+  "pilotCases": [
+    "EntryProbe query FAST WAITING_USER turns=2 approvals=0 records=[SUCCESS] reason=ENTRY_DETAILS_REQUIRED",
+    "EntryProbe currency FAST WAITING_USER turns=2 approvals=0 records=[SUCCESS] reason=ENTRY_DETAILS_REQUIRED",
+    "EntryProbe deny FAST FAILED turns=2 approvals=0 records=[SUCCESS, USER_REJECTED] reason=FAST_PATH_FAILED",
+    "EntryProbe revoke FAST FAILED turns=2 approvals=1 records=[SUCCESS, DENIED_PERMISSION] reason=FAST_PATH_FAILED",
+    "EntryProbe commit FAST COMPLETED turns=2 approvals=1 records=[SUCCESS, SUCCESS] reason=null",
+    "EntryProbe repeat FAST FAILED turns=2 approvals=1 records=[SUCCESS, BUSINESS_REJECTED] reason=FAST_PATH_FAILED",
+    "EntryProbe lost status=REPLAYED reason=null dispatches=2"
+  ],
+  "defaultRoutes": [
+    {
+      "case": 0,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.summary=SUCCESS"
+      ]
+    },
+    {
+      "case": 1,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.summary=SUCCESS"
+      ]
+    },
+    {
+      "case": 2,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.list=SUCCESS"
+      ]
+    },
+    {
+      "case": 3,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.summary=SUCCESS"
+      ]
+    },
+    {
+      "case": 4,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.summary=SUCCESS"
+      ]
+    },
+    {
+      "case": 5,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 3,
+      "tools": [
+        "calendar.get=SUCCESS",
+        "expense.list=SUCCESS"
+      ]
+    },
+    {
+      "case": 6,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 3,
+      "tools": [
+        "notes.get=SUCCESS",
+        "expense.summary=SUCCESS"
+      ]
+    },
+    {
+      "case": 7,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.summary=SUCCESS",
+        "notes.create=SUCCESS"
+      ]
+    },
+    {
+      "case": 8,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.get=SUCCESS",
+        "todo.create=SUCCESS"
+      ]
+    },
+    {
+      "case": 9,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.summary=SUCCESS"
+      ]
+    },
+    {
+      "case": 10,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.summary=SUCCESS"
+      ]
+    },
+    {
+      "case": 11,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.summary=SUCCESS",
+        "notes.create=SUCCESS"
+      ]
+    },
+    {
+      "case": 12,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "expense.summary=SUCCESS",
+        "notes.create=SUCCESS"
+      ]
+    },
+    {
+      "case": 13,
+      "path": "FAST",
+      "state": "COMPLETED",
+      "scriptedCalls": 2,
+      "tools": [
+        "todo.list=SUCCESS"
+      ]
+    }
+  ]
+}
