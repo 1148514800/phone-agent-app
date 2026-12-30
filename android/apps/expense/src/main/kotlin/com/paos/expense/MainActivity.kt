@@ -2,6 +2,7 @@ package com.paos.expense
 
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -30,6 +31,7 @@ import kotlinx.coroutines.*
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val db = (application as ExpenseApplication).db
         setContent { PaosDesign { Surface(Modifier.fillMaxSize()) { Home(db) } } }
     }
@@ -59,7 +61,7 @@ class MainActivity : AppCompatActivity() {
     val b = book
     if (b == null) {
         var busy by remember { mutableStateOf(false) }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
             Text(tr("设置账本","Set up your ledger"), style = MaterialTheme.typography.headlineMedium)
             Text(tr("选择固定币种。账本时区为","Choose a permanent currency. Ledger time zone") + " · " + ZoneId.systemDefault().id)
