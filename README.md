@@ -1,10 +1,12 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phone Agent v0.7.2 · versionCode 33 · AAP v0.1**
+**Phone Agent v0.8.0 · versionCode 34 · AAP v0.1**
 
-Phone Agent coordinates six independent Android apps. At startup it checks installed service identities. A greeting or a self-contained translation can run without binding a business app. Asking for the next alarm prepares Alarm. A request involving a meeting, an alarm and a to-do can prepare Calendar, Alarm and Todo together. Ambiguous requests, older components without an app ID constraint and explicit full refreshes may need broader discovery.
+Phone Agent coordinates seven independent Android apps. At startup it checks installed service identities. A greeting or a self-contained translation can run without binding a business app. Asking for the next alarm prepares Alarm. A request involving a meeting, an alarm and a to-do can prepare Calendar, Alarm and Todo together. Ambiguous requests, older components without an app ID constraint and explicit full refreshes may need broader discovery.
 
 A saved record, an external action and a verified user goal have separate outcomes. If a write loses its receipt, check the original operation in the owning app before trying again. Local app access and cloud sharing remain independent.
+
+[PAOS Expense 0.1.0](docs/EXPENSE.md) stores one offline ledger. Choose its currency before the first query. In Apps, grant `expense.read` for local access. Cloud sharing requires separate consent. Expense exposes only list, get and summary. See the [0.8.0 delivery and regression report](docs/PAOS_0_8_0_REPORT.md).
 
 Version 0.7.2 improves task continuation, source checks and local feedback. See the [0.7.2 report](docs/PHONE_AGENT_0_7_2_REPORT.md) for measured results and limitations.
 
@@ -53,8 +55,9 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.7.2, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.8.0, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
+│       ├── expense/                 # PAOS Expense (com.paos.expense, v0.1.0, offline, read-only AAP)
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
 │       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.4, zero INTERNET / system calendar perms)
@@ -92,7 +95,8 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.7.2`, `versionCode=33`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Phone Agent (`v0.8.0`, `versionCode=34`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Expense (`v0.1.0`, `versionCode=1`, offline)**: `android/apps/expense/build/outputs/apk/debug/expense-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`
@@ -110,13 +114,13 @@ AI Camera works standalone. For assistant handoff, update both APKs and allow `c
 
 For **visual understanding & multi-step autonomous execution (0.8 / 0.8.1)**, select the vision mode in Camera or grant the additional `camera.vision` permission and ask the assistant a single-step or multi-step visual goal (for example, “阅读会议记录，生成笔记，将行动事项添加到待办，并创建下次会议日程” or multi-page document summaries). The agent plans across authorized APPs, pauses the task in `WAITING_HANDOFF` (even in Full Autonomous mode) when a visual capture is needed, and saves an encrypted checkpoint without storing raw or derived sensitive vision text (across step summaries, clarification questions, artifacts, and replans). Open the task in Camera, frame the document and confirm single-frame upload, then return and tap **Read result and continue** in Chat or Task Center to resume the exact same task and operation ledger (repeated clicks never duplicate writes). Task-level structural uncertainty persists across steps, replans, and restarts without requiring model re-reads; missing required fields pause in `WAITING_CLARIFICATION` with precise per-field/per-version clarification binding (`ClarificationMatcher` distinguishes partial answers, task cancellation, new tasks, and unrelated chat, and validates final write arguments against user-confirmed values), while date-only Todos and plain Notes are not over-restricted. Re-analyzing in Camera (`sourceId`/`version` change) programmatically purges stale ephemeral vision context, supersedes old clarifications, and blocks duplicate creation or unauthorized overwrites of committed historical records. Sending extracted text to the assistant cloud model always requires fresh one-time consent, and all writes after vision data always require explicit user approval. See [`docs/AI_CAMERA_0_8_1_REPORT.md`](docs/AI_CAMERA_0_8_1_REPORT.md) and [`docs/AI_CAMERA_0_8_REPORT.md`](docs/AI_CAMERA_0_8_REPORT.md).
 
-#### Upgrading from Phone Agent 0.5.5
+#### Upgrading from Phone Agent 0.7.2
 
-The package remains `com.paos.phoneagent`. Use the existing PAOS signer to update code 27 to 28 in place. The six business apps retain their versions and AAP v0.1 contracts. Existing local alarm schedules are owned by Alarm. Updating Phone Agent requires no changes to them.
+The package remains `com.paos.phoneagent`. Use the existing PAOS signer to update code 33 to 34 in place. The six existing business apps retain their versions and AAP v0.1 contracts. Existing local alarm schedules are owned by Alarm. Updating Phone Agent requires no changes to them.
 
 Check the installed signer first. If it differs, keep the installation and data intact until the original signing key or a valid signing lineage is available. In particular, the historical v0.5.2 certificate differs from the current development certificate. An older remote operation can also return `TOOL_DEFINITION_CHANGED` after the stricter definition check. Verify the original operation in its app before proceeding.
 
-The install helper uses `adb install -r` for Phone Agent, Notes, Todo, Calendar and Alarm in that order. For a seven-app installation, include the two visual APKs shown below. Select the intended device explicitly.
+The install helper uses `adb install -r` for Phone Agent, Notes, Todo, Calendar and Alarm in that order. For all eight apps, also install Expense, Camera and Gallery from the same build. Select the intended device explicitly.
 
 ```bash
 ./scripts/emulator.sh start --headless

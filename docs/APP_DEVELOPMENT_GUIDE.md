@@ -1,10 +1,16 @@
 # PAOS Agent-Native APP Development Guide
 
-Use `android/agent-sdk`, `android/app-locale` and [AAP v0.1](../protocol/SPEC.md) to expose a standalone app to **Phone Agent v0.6.0** (`versionCode=28`). Start with [Todo](../android/apps/todo) for a local write, [Calendar](../android/apps/calendar) for revision checks and [Alarm](../android/apps/alarm) for a separately verifiable system action. The existing [AI Camera](../android/apps/camera) and [AI Gallery](../android/apps/gallery) handoffs illustrate foreground work.
+Use `android/agent-sdk`, `android/app-locale` and [AAP v0.1](../protocol/SPEC.md) to expose a standalone app to **Phone Agent v0.8.0** (`versionCode=34`). Start with [Todo](../android/apps/todo) for a local write, [Calendar](../android/apps/calendar) for revision checks and [Alarm](../android/apps/alarm) for a separately verifiable system action. The existing [AI Camera](../android/apps/camera) and [AI Gallery](../android/apps/gallery) handoffs illustrate foreground work.
 
 Ordinary AAP discovery, consent, invocation and schema validation need no new Agent Runtime branch, model provider or package-specific Phone Agent manifest entry. If task completion depends on an external effect, define how to verify that effect independently. See the [release report](PHONE_AGENT_0_6_0_REPORT.md), [Binder design](PHONE_AGENT_BINDER.md), [receipt checks](PHONE_AGENT_RECEIPTS.md) and [synthetic new-app test](PHONE_AGENT_SCALE.md).
 
 ---
+
+## Read-only pilot in 0.8.0
+
+[Expense](EXPENSE.md) shows a standalone ledger with three read tools. See [integration and discovery tests](PAOS_0_8_0_DISCOVERY.md). Register only the operations the assistant may call. Put filters, time zones, units, page limits, revision rules and private classifications in the owning APK. Keep first-party identity, instance generation, local grants, egress and receipts in the existing SDK and gateway. Test both initial package discovery without a bind and a targeted connection.
+
+A local first-party reader may offer a `version` and an exact `sourceFact` string in its output schema. The producing app should derive the quote deterministically and exclude untrusted free text. Return an empty quote for pages. When a user requests a downstream creation, the model may use the literal `@sourceFact` as the entire content or description. The runtime substitutes the value before validation and explicit approval, then checks the read set again before dispatch. This is a conservative local convention within AAP 0.1. It cannot prove the meaning of arbitrary text, predicates or category choices. Avoid these field names for unrelated outputs. Test read denial, data changes, withdrawn grants and unsupported writes before enabling collaboration.
 
 ## 1. Create an Independent Android Application Module
 
