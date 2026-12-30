@@ -555,9 +555,9 @@ class ExpensePilotTest {
             val after = if (writes) checkNotNull(call("expense.summary")) else null
             val trace = buildJsonObject {
                 if (writes) {
-                    put("approval",approval); put("dispatch",keys.size); put("distinctKeys",keys.distinct().size)
-                    put("replay",replay?.status?.name); put("before",before?.get("total")); put("after",after?.get("total"))
-                    put("version",after?.get("version"))
+                    put("approval",approval ?: JsonNull); put("dispatch",keys.size); put("distinctKeys",keys.distinct().size)
+                    put("replay",replay?.status?.name); put("before",before!!.getValue("total")); put("after",after!!.getValue("total"))
+                    put("version",after!!.getValue("version"))
                 }
                 put("case",i); put("goal",prompt); put("totalCalls",calls); put("modelMs",modelNs/1000000)
                 put("localMs",(total-modelNs)/1000000); put("turns",JsonArray(turns))

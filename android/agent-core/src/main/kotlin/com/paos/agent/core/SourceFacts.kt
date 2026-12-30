@@ -78,7 +78,10 @@ internal class SourceFacts {
         if (rows.any { it.str("currency") == null || it.str("count") == null || "from" !in it }) return null
         val zh = goal.any { it in '一'..'鿿' }
         val verified = rows.joinToString("\n") { format(it,zh) }
-        return SummaryAnswer.compose(goal,verified,rows,answer,mixed,budgets,zh)
+        val aligned = mixed && calendarId != null && calendarId?.let { it in goal } == true &&
+            rows.size == 1 && overlapsExactly(rows.single()) && !invalidCalendarClaim(answer)
+        val facts = if (!aligned) verified else (if (zh) "日程同期支出（用途未核实）" else "Same dates only; purpose unverified") + "\n" + verified
+        return SummaryAnswer.compose(goal,facts,rows,answer,mixed && !aligned,budgets,zh)
     }
 
     private fun format(data: JsonObject, zh: Boolean): String {

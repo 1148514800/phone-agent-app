@@ -55,6 +55,9 @@ internal object TaskFeedback {
             return if (zh) "已确认提交 ${done.size} 项操作。权限或来源已变化，无法继续核对。"
                 else "${done.size} action(s) confirmed. Access or source changed. Further verification is unavailable."
         if (done.any { it.businessOutcome != null } && !unknown && question == null) return report.summary
+        if (!complete && !unknown && done.isEmpty() && reason == "FAST_PATH_FAILED" &&
+            fallback != null && com.paos.agent.core.SummaryAnswer.incomplete(fallback) &&
+            evidence.all { it.sideEffect == SideEffect.READ_ONLY && !it.cloudEgressBlocked }) return fallback
         if (complete && done.isEmpty()) return if (condition) report.summary else fallback.orEmpty()
         val lines = mutableListOf<String>()
         for ((kind, items) in done.groupBy { it.appId to it.aapToolName }) {
