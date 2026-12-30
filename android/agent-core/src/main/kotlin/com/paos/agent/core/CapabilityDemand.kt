@@ -96,6 +96,16 @@ internal object CapabilityDemand {
     private val action = Regex("""查询|创建|添加|记录|设置|删除|发送|找出|打开|写入|保存|读取|安排|准备|整理|取消|\b(?:create|save|open|set|send|delete|look up|search|find|plan|prepare|organize|cancel|move|reschedule)\b""")
     private val explicitId = Regex("""\bpaos\.[a-z][a-z0-9_.-]{0,80}\b""")
 
+    // A displayed first-party name can accompany a familiar destination even
+    // when there is no conjunction. This only requests discovery, never grants.
+    private val displayName = Regex("""(?<![a-z0-9_])paos\s+([a-z][a-z0-9_-]{1,48})(?![a-z0-9_-])""")
+    fun namedExtensions(goal: String): Set<String> {
+        val lower = goal.lowercase()
+        val names = displayName.findAll(lower).map { "paos." + it.groupValues[1] } +
+            explicitId.findAll(lower).map { it.value }
+        return names.filterNot { TaskRouter.knownAppId(it) || it == "paos.ai" }.toSet()
+    }
+
     private val personalPayload = Regex("""(?:我|我们)(?:的|最近|昨天|今天|明天|本周|上周|本月|上月|过去)|\b(?:my|our)\s+""")
     private val explicitInput = Regex("""^(?:请|帮我)?(?:翻译|改写|润色|translate|paraphrase|rewrite)|[“「"']""")
     private val suppliedSentence = Regex("""\b(?:is|are|was|were|has|have|will|had)\b|[已正]在|已经|完成了""")
@@ -203,6 +213,7 @@ internal object CapabilityDemand {
         val hints = TaskRouter.namespaceHints(text).mapTo(linkedSetOf()) { "paos.$it" }
         explicitId.findAll(text).forEach { hints.add(it.value) }
         if (reference.containsMatchIn(text) && recentIds.isNotEmpty()) hints.addAll(recentIds)
+        hints += namedExtensions(text)
         if (hints.isNotEmpty()) return hints
         if (personal) return null
         if (!action.containsMatchIn(text) && (inline.containsMatchIn(text) || general.containsMatchIn(text))) return emptySet()

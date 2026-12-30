@@ -678,6 +678,8 @@ class AgentRuntime(
                 return if (allowDiscoverTool) base + DISCOVER_CAPABILITIES_TOOL_DEF else base
             }
             val discoveryGoal = verificationGoal.trim().lowercase()
+            val requestedExtensions = CapabilityDemand.namedExtensions(verificationGoal)
+            val namedSources = requestedExtensions.filterTo(mutableSetOf()) { id -> authorizedTools.any { it.trustRef.appId == id && it.suppliesFact() } }
             val isCompoundGoalForDiscovery = activePolicy.summaryDiscovery || CapabilityDemand.listedQuery(discoveryGoal) ||
                 com.paos.agent.core.autonomous.TaskRouter.compoundGoal(discoveryGoal)
             var modelTools = buildModelTools(
@@ -735,6 +737,9 @@ class AgentRuntime(
                 )
                 return buildString(baseSystemPrompt.length + 512 + extraDirective.length + memBlock.length) {
                     append(baseSystemPrompt)
+                    if (currentTools.any { it.suppliesFact() }) {
+                        append("\nFor downstream writes based on sourceFact, first read the matching summary or exact record. Use the literal @sourceFact as the entire note content or task description. It is expanded locally before approval. Do not infer purpose or eligibility from dates.")
+                    }
                     if (verifyBeforeDisplay && currentTools.any { it.aapToolName.startsWith("alarm.") }) {
                         appendLine()
                         append(AlarmEvidence.GUIDANCE)
@@ -1203,7 +1208,7 @@ class AgentRuntime(
                                 (!hasToolCallLimit || toolCallsExecuted < effectiveMaxToolCalls) &&
                                 toolRecords.all { it.sideEffect == SideEffect.READ_ONLY && it.status == "SUCCESS" && !it.cloudEgressBlocked }) {
                                 val observed = toolRecords.mapTo(mutableSetOf()) { it.appId }
-                                val missing = CapabilityDemand.missingApps(verificationGoal, observed)
+                                val missing = CapabilityDemand.missingApps(verificationGoal, observed) + (namedSources - observed)
                                 val available = authorizedTools.filter {
                                     it.sideEffect == SideEffect.READ_ONLY && it.trustRef.appId in missing
                                 }.map { it.trustRef.appId }.distinct()
@@ -1219,6 +1224,8 @@ class AgentRuntime(
                                     continue
                                 }
                             }
+                            if (emitOuterEvents && namedSources.isNotEmpty() && !alarmEvidence.facts.active)
+                                return failure("缺少所请求的来源数据。 / The requested source has not been read.")
                             val activeVisionSourcesNow = effectiveVisionSources()
                             val mergedClarNow = ClarificationMatcher.activeConfirmationsForSources(
                                 entries = executionPolicy.userClarifications,
@@ -1628,7 +1635,8 @@ class AgentRuntime(
                             // 2. Parse model JSON arguments before invoking SecureToolExecutor
                             // Phase 3.5 Section 2.1: NEVER auto-fill blank arguments as "{}"!
                             val parsedArgs = pendingReads[toolCall.id]?.args ?: toolCall.parseArguments()?.let { args ->
-                                if (tool.aapToolName == "notes.create" && isWriteOp && tool.trustRef.isLocalBinderTransport &&
+                                if (isWriteOp && alarmEvidence.facts.active) alarmEvidence.facts.bind(args)
+                                else if (tool.aapToolName == "notes.create" && isWriteOp && tool.trustRef.isLocalBinderTransport &&
                                     tool.trustRef.appId == "paos.notes" && effectiveVisionSources().isEmpty() &&
                                     executionPolicy.userClarifications.isEmpty() && condition == null)
                                     BusinessOutcomes.bindDictation(verificationGoal, args) else args
@@ -1670,7 +1678,11 @@ class AgentRuntime(
                             val goalSlot = if (isWriteOp) OperationGoals.slot(executionPolicy.operationGoals, tool, parsedArgs) else null
                             if (isWriteOp) {
                                 val facts = alarmEvidence.facts
-                                if ((facts.active || authorizedTools.any { it.mentionsFactSource(verificationGoal) }) && !facts.permits(verificationGoal, parsedArgs))
+                                val unavailable = requestedExtensions.any { id -> authorizedTools.none { it.trustRef.appId == id } }
+                                val needsFact = facts.active || authorizedTools.any { it.mentionsFactSource(verificationGoal) } ||
+                                    parsedArgs.values.any { it == JsonPrimitive("@sourceFact") }
+                                if (unavailable || needsFact && (!tool.trustRef.isLocalBinderTransport ||
+                                        !tool.aapToolName.endsWith(".create") || !facts.permits(verificationGoal, parsedArgs)))
                                     return failure("请先核对来源，并原样引用已确认的记录或统计。 / Read and quote the exact sourceFact before writing.")
                                 val activeSourcesForWrite = effectiveVisionSources()
                                 val targetIdForGuard = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(parsedArgs).businessObjectId

@@ -40,7 +40,7 @@ object ExpenseTools {
         "title" to text, "revision" to number)
     private const val rangeHelp = " Use period (all by default, Monday week) OR both from/to inclusive YYYY-MM-DD in ledger time zone. Optional category. Decimal strings in currency units. Pass returned version for consistent follow-up reads."
     private fun tool(name: String, description: String, input: JsonObject, output: Map<String, JsonObject>) =
-        ToolDescriptor("expense.$name", description + " For downstream writes copy sourceFact exactly as the entire body or description. Use summary for totals, get for one item.", input, obj(output), listOf("expense.read"), SideEffect.READ_ONLY,
+        ToolDescriptor("expense.$name", description + " For downstream writes use literal @sourceFact as the entire body or description. Use summary for totals, get for one item.", input, obj(output), listOf("expense.read"), SideEffect.READ_ONLY,
             IdempotencySpec(false, "none"), DataClassification.PRIVATE_CONTENT)
 
     private fun reject(): Nothing = throw AapException(AapErrorType.INVALID_ARGUMENTS, "Invalid date range or identifier")
@@ -111,7 +111,7 @@ object ExpenseTools {
                         } else {
                             val stats = dao.stats(period, cat)
                             val parts = stats.categories.entries.sortedBy { it.key.name }.joinToString(", ") { (c,v) -> "$c ${b.currency.show(v)}" }
-                            put("sourceFact", "${period.from} – ${period.to} ($zone) · ${cat?.name ?: "all"} · ${stats.count} · ${b.currency} ${b.currency.show(stats.total)} · $parts")
+                            put("sourceFact", "${period.from} – ${period.to} ($zone) · ${cat?.name ?: "all"} · ${stats.count} · ${b.currency} ${b.currency.show(stats.total)} · ${parts.ifEmpty { "—" }}")
                             put("count",stats.count); put("total",b.currency.show(stats.total))
                             put("categories", JsonArray(stats.categories.map { (c, amount) -> buildJsonObject {
                                 put("category",c.name); put("total",b.currency.show(amount))

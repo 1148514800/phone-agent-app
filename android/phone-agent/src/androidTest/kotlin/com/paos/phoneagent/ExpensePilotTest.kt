@@ -41,9 +41,11 @@ class ExpensePilotTest {
     })
 
     @Test fun pilot(): Unit = runBlocking {
-        val mode = InstrumentationRegistry.getArguments().getString("expensePilot")
-        assumeTrue(Build.HARDWARE == "ranchu" && mode in setOf("offline","cloud","absent"))
+        val options = InstrumentationRegistry.getArguments()
+        val mode = options.getString("expensePilot")
+        assumeTrue(Build.HARDWARE == "ranchu" && mode in setOf("offline","cloud","absent","changed"))
         if (mode == "absent") {
+            check(gateway.discoverApps().none { it.appId == "paos.expense" })
             check(call("expense.list") == null)
             return@runBlocking
         }
@@ -68,6 +70,12 @@ class ExpensePilotTest {
         val row = call("expense.list",buildJsonObject { put("category","transport") })!!.getValue("items").jsonArray.single().jsonObject
         val detail = call("expense.get",buildJsonObject { put("id",row.getValue("id")) })!!
         check(detail["amount"] == JsonPrimitive("7.50") && detail["revision"] == row["revision"])
+        if (mode == "changed") {
+            check(call("expense.list",buildJsonObject { put("version",7) }) == null)
+            check(detail["version"] == JsonPrimitive(8) && detail["revision"] == JsonPrimitive(2))
+            check(detail["note"] == JsonPrimitive("Updated"))
+            return@runBlocking
+        }
         grants.revoke(target.identity,"expense.read")
         check(call("expense.summary") == null && call("notes.list") != null)
         grants.grant(target.identity,"expense.read")
@@ -112,23 +120,57 @@ class ExpensePilotTest {
                 val result = runtime.executeRun(prompts.first(),emptyList(),provider)
                 check(result.toolRecords.single().cloudEgressBlocked == !allow && step == 2)
             }
+            for (i in 7..8) {
+                val dest = if (i == 7) "notes.create" else "todo.create"
+                val read = if (i == 7) "expense.summary" else "expense.get"
+                val query = if (i == 7) range else buildJsonObject { put("id",row.getValue("id")) }
+                for (scenario in listOf("missing","wrong","bound")) {
+                    destination = dest
+                    var turn = if (scenario == "missing") 1 else 0
+                    val script = object : ModelProvider by provider {
+                        override suspend fun complete(request: ModelRequest): ModelResult {
+                            val names = request.tools.map { it.name }
+                            check(read.replace(".","__") in names && dest.replace(".","__") in names) { names.toString() }
+                            val action = when (turn++) {
+                                0 -> ToolCallSpec(key(),read.replace(".","__"),query.toString())
+                                1 -> ToolCallSpec(key(),dest.replace(".","__"),buildJsonObject {
+                                    put("title",if (i == 7) "Ledger summary" else "Prepare receipts")
+                                    put(if (i == 7) "content" else "description",if (scenario == "wrong") "CNY 1984" else "@sourceFact")
+                                }.toString())
+                                else -> return ModelResult.Success("Done",emptyList())
+                            }
+                            return ModelResult.Success(null,listOf(action))
+                        }
+                    }
+                    val result = runtime.executeRun(prompts[i],emptyList(),script)
+                    val writes = result.toolRecords.filter { it.aapToolName == dest }
+                    check(if (scenario == "bound") writes.singleOrNull()?.status == "SUCCESS" && destination.isEmpty()
+                        else writes.isEmpty() && destination == dest) {
+                        "$dest $scenario ${result.errorMessage} ${result.toolRecords.map { it.aapToolName + it.status }}"
+                    }
+                }
+            }
             return@runBlocking
         }
         val pipe = java.io.File(app.cacheDir,"pilot.fifo")
         check(android.system.OsConstants.S_ISFIFO(android.system.Os.lstat(pipe.path).st_mode))
         val config = pipe.bufferedReader().useLines { it.take(3).toList() }
         val cloud = OpenAiCompatibleModelProvider(ModelProviderConfig("Pilot",config[0],config[1],streamingEnabled=false),{config[2]})
+        val cap = options.getString("cap")?.toInt() ?: 35
+        require(cap in 1..35)
         var calls = 0
         val model = object : ModelProvider by cloud {
             override suspend fun complete(request: ModelRequest): ModelResult {
-                check(++calls <= 35)
+                check(++calls <= cap)
+                println("PilotSurface turn=$calls apps=" + request.tools.map { it.name.substringBefore("__") }.distinct())
                 return cloud.complete(request)
             }
         }
         allow = true
         for ((i,prompt) in prompts.withIndex()) {
+            if (i < (options.getString("first")?.toInt() ?: 0) || calls >= cap) continue
             destination = when (i) { 7 -> "notes.create"; 8 -> "todo.create"; else -> "" }
-            val result = runtime.executeRun(prompt,emptyList(),model,executionPolicy = AgentRunExecutionPolicy(maxModelTurnsOverride=if (i<5) 3 else 5))
+            val result = runtime.executeRun(prompt,emptyList(),model,executionPolicy = AgentRunExecutionPolicy(maxModelTurnsOverride=minOf(cap-calls, if (i in 5..6) 4 else 3)))
             val answer = result.assistantMessage.orEmpty()
             val markers = listOf("19.84","15.34","7.5","8.00","50","30.16","没有","无记录","0.00","同期")
             println("ExpensePilot case=$i calls=$calls state=${result.finalState} tools=" +

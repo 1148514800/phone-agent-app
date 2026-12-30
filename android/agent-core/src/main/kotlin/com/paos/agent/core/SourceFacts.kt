@@ -13,6 +13,8 @@ internal class SourceFacts {
     private var incomplete = false
     private var version: JsonElement? = null
     private var drift = false
+    private var aggregate = false
+    private val totals = Regex("""统计|总计|合计|总支出|共花|汇总|\b(?:total|summary|all records|all expenses)\b""", RegexOption.IGNORE_CASE)
     private var source: String? = null
     private val dates = Regex("""[0-9]{4}-[0-9]{2}-[0-9]{2}""")
     private val ids = Regex("""[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}""")
@@ -23,7 +25,8 @@ internal class SourceFacts {
         if (source != null && source != scope || version != null && result?.get("version") != version) drift = true
         source = scope
         version = result?.get("version")
-        rangeMatches = result == null || "from" !in result || matchesRange(goal, result)
+        aggregate = result != null && "from" in result && "to" in result && "hasMore" !in result
+        rangeMatches = result != null && ("from" !in result || matchesRange(goal, result))
         current = (result?.get("sourceFact") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         incomplete = result?.get("hasMore") == JsonPrimitive(true) || result?.get("offset")?.jsonPrimitive?.intOrNull?.let { it > 0 } == true
         pages += name to args
@@ -43,16 +46,23 @@ internal class SourceFacts {
         data["from"] == JsonPrimitive(bounds.first.toString()) && data["to"] == JsonPrimitive(bounds.second.toString())
     }.getOrDefault(false)
 
+    // Substitute only an explicit whole-field reference, before validation and approval.
+    fun bind(args: JsonObject): JsonObject {
+        val field = listOf("content","description").singleOrNull { args[it] == JsonPrimitive("@sourceFact") }
+            ?: return args
+        return current?.let { JsonObject(args + (field to JsonPrimitive(it))) } ?: args
+    }
+
     fun permits(goal: String, args: JsonObject): Boolean {
         val fact = current ?: return false
-        if (drift || incomplete || version == null || !rangeMatches) return false
+        if (drift || incomplete || version == null || !rangeMatches || !aggregate && totals.containsMatchIn(goal)) return false
         if ((dates.findAll(goal) + ids.findAll(goal)).any { it.value !in fact }) return false
         val body = (args["content"] ?: args["description"]) as? JsonPrimitive ?: return false
         return body.content.trim() == fact
     }
 
-    fun partialClaim(answer: String) = incomplete &&
-        Regex("""全部|总计|合计|总支出|共花|\b(?:total|all records|all expenses)\b""",RegexOption.IGNORE_CASE).containsMatchIn(answer)
+    fun partialClaim(answer: String) = incomplete && ("全部" in answer || totals.containsMatchIn(answer))
+
 }
 
 internal fun AgentCallableTool.suppliesFact(): Boolean {

@@ -13,6 +13,14 @@ class ExpenseTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
     private val dao get() = ApplicationProvider.getApplicationContext<ExpenseApplication>().db.ledger()
 
+    @Test fun change(): Unit = runBlocking {
+        Assume.assumeTrue(Build.HARDWARE == "ranchu" && InstrumentationRegistry.getArguments().getString("synthetic") == "change")
+        val old = dao.list(0, Long.MAX_VALUE, Category.transport, 1, 0).single()
+        check(old.note == "Synthetic" && old.minor == 750L && dao.book()?.version == 7L)
+        dao.save(old,old.minor,old.category,old.time,old.title,"Updated")
+        check(dao.book()?.version == 8L)
+    }
+
     @Test fun ledger(): Unit = runBlocking {
         Assume.assumeTrue(Build.HARDWARE == "ranchu" && InstrumentationRegistry.getArguments().getString("synthetic") == "yes")
         val ledger = dao
