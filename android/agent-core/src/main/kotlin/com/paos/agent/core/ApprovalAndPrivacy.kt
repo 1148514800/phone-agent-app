@@ -72,6 +72,8 @@ data class ApprovalReceipt(
 
 interface ApprovalGate {
     /** Opt-in host preflight for an intent-bound, interactive write. Default deny. */
+    fun canReviewEntry(arguments: JsonObject): Boolean = acceptsEntry(arguments)
+    suspend fun reviewEntry(runId: String, tool: AgentCallableTool, arguments: JsonObject): JsonObject? = arguments
     fun acceptsEntry(arguments: JsonObject): Boolean = false
     suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt
 }
@@ -197,7 +199,10 @@ data class PersistedPendingWriteSummary(
     val timestampIso: String = Instant.now().toString(),
     val deviceId: String = "local-android",
     val deviceName: String = "Android",
-    val callerNamespace: String = "local:agent"
+    val callerNamespace: String = "local:agent",
+    val entryHash: String? = null,
+    val entryScope: String? = null,
+    val entryGeneration: String? = null
 )
 
 interface PendingWriteJournal {

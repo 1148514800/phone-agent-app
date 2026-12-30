@@ -5,7 +5,6 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.paos.protocol.*
 import java.time.*
-import java.util.UUID
 import kotlinx.serialization.json.*
 
 /** One local transaction per caller + expense.create key. Never part of a portable ledger. */
@@ -33,7 +32,7 @@ internal suspend fun ExpenseDatabase.createEntry(ctx: ToolExecutionContext): Too
     if (args["ledgerVersion"] != JsonPrimitive(b.version) || args["currency"] != JsonPrimitive(b.currency.name) ||
         args["timeZone"] != JsonPrimitive(b.zone)) reject()
     val fields = args.mapValues { it.value.jsonPrimitive.content }
-    if (!EntryIntent.valid(fields)) reject()
+    if (!EntryReview.verified(args)) reject()
     val minor = runCatching { b.currency.parse(fields.getValue("amount")) }.getOrElse { reject() }
     val category = Category.valueOf(fields.getValue("category"))
     val zone = ZoneId.of(b.zone)
@@ -43,7 +42,7 @@ internal suspend fun ExpenseDatabase.createEntry(ctx: ToolExecutionContext): Too
     val range = Period(day,day,zone)
     // A second real purchase is possible. Require a new, explicit statement and approval.
     if (dao.similar(minor,range.start,range.end) && !EntryIntent.separate(fields.getValue("originalRequest"))) reject()
-    val id = UUID.randomUUID().toString()
+    val id = EntryReview.entryId(key,ctx.canonicalArgsHash)
     dao.save(null,minor,category,time,fields["title"].orEmpty(),fields["note"].orEmpty(),id)
     val output = buildJsonObject {
         put("id",id); put("revision",1); put("version",b.version+1)

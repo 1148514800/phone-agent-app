@@ -21,7 +21,8 @@ internal fun AlarmEvidence.observeSource(
     if (name == "calendar.get" && tool.sideEffect == SideEffect.READ_ONLY)
         facts.event(args,output)
     if (name == "notes.get" && tool.sideEffect == SideEffect.READ_ONLY && args["noteId"] == output["noteId"])
-        facts.externalObject((output["noteId"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+        facts.note((output["noteId"] as? kotlinx.serialization.json.JsonPrimitive)?.content,
+            (output["content"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
     record(name, args, output)
     if (name in sourceReads && tool.sideEffect == SideEffect.READ_ONLY) {
         sourceChecks.observe(tool, args, output)

@@ -42,22 +42,46 @@ internal class SourceFacts {
 
     fun externalObject(id: String?) { if (id != null) externalIds += id }
 
+    private fun requested(goal: String): List<Pair<LocalDate,LocalDate>>? {
+        val sample = candidates.values.firstOrNull() ?: return null
+        val zone = sample.str("timeZone") ?: return null
+        return runCatching { LedgerDates.ranges(goal,LocalDate.now(ZoneId.of(zone))) }.getOrNull()
+    }
+
     fun validRead(goal: String): Boolean {
         if (!active) return true
-        if (drift || !listScopeOK || (sawAggregate || sawDetail) && current == null) return false
+        if (drift || !listScopeOK) return false
+        if (sawAggregate && requested(goal)?.size == 2) {
+            if (ids.findAll(goal).any { it.value != calendarId && it.value !in externalIds }) return false
+            val first = candidates.values.first()
+            return !sawDetail && candidates.size == 2 && candidates.values.all {
+                it["currency"] == first["currency"] && it["timeZone"] == first["timeZone"] &&
+                    it["categoryFilter"] == first["categoryFilter"] && matches(goal,it,false)
+            } && candidates.values.map { it["from"] to it["to"] }.distinct().size == 2
+        }
+        if ((sawAggregate || sawDetail) && current == null) return false
         val source = current
         if (ids.findAll(goal).any { it.value != calendarId && it.value !in externalIds &&
                 it.value !in source.orEmpty() && it.value !in revisions }) return false
         return !(sawAggregate || sawDetail) || source != null && matches(goal,candidates.getValue(source),false)
     }
 
-    /** Only replace a pure one-source total, never a comparison, a write or an answer combining sources. */
-    fun summaryReply(goal: String): String? {
-        if (!sawAggregate || !validRead(goal) || !totals.containsMatchIn(goal) &&
-            !Regex("花了多少|支出是多少|消费多少|how much",RegexOption.IGNORE_CASE).containsMatchIn(goal)) return null
-        val data = candidates.getValue(current ?: return null)
-        if (data.str("currency") == null || data.str("count") == null || "from" !in data) return null
+    private val budgets = mutableMapOf<String,String>()
+    fun note(id: String?, body: String?) {
+        externalObject(id)
+        if (id != null && body != null) budgets[id] = body
+    }
+
+    fun summaryReply(goal: String, answer: String = "", mixed: Boolean = false): String? {
+        if (!sawAggregate || !validRead(goal)) return null
+        val rows = candidates.values.toList()
+        if (rows.any { it.str("currency") == null || it.str("count") == null || "from" !in it }) return null
         val zh = goal.any { it in '一'..'鿿' }
+        val verified = rows.joinToString("\n") { format(it,zh) }
+        return SummaryAnswer.compose(goal,verified,rows,answer,mixed,budgets,zh)
+    }
+
+    private fun format(data: JsonObject, zh: Boolean): String {
         val label = if (zh) "合计" else "Total"
         val count = data.str("count") + if (zh) " 笔" else " entries"
         val terms = data.str("categoryTerms").orEmpty().split(';').associate {
@@ -122,8 +146,25 @@ internal class SourceFacts {
         }
         remember(result)
         (result["items"] as? JsonArray)?.forEach { if (it is JsonObject) remember(it) }
+        if ("from" in result && "currency" in result) {
+            if (result.str("timeZone")?.let { runCatching { ZoneId.of(it) }.isSuccess } != true) {
+                drift = true
+                return
+            }
+            val all = args.str("period") == "all" || name.startsWith("expense.") &&
+                "period" !in args && "from" !in args && "to" !in args
+            if (all && (result.str("from") != "0001-01-01" || result.str("to") != "9999-12-31") ||
+                "from" in args && (args["from"] != result["from"] || args["to"] != result["to"]) ||
+                args.str("period")?.let { it != "all" && !matches(it,result,false,true) } == true) {
+                drift = true
+                return
+            }
+        }
         if ("hasMore" in result) {
-            if ("currency" in result && (!matches(goal,result,false) ||
+            if ("currency" in result && (result["offset"] != (args["offset"] ?: JsonPrimitive(0)) ||
+                result.str("unit") != "major" || result.str("hasMore") !in setOf("true","false"))) listScopeOK = false
+            if ("currency" in result && (LedgerDates.ranges(goal,LocalDate.now(ZoneId.of(result.str("timeZone"))))?.size == 2 ||
+                    !matches(goal,result,false) ||
                     result.str("categoryFilter") != (args.str("category") ?: "all"))) listScopeOK = false
             if (coverage == null) coverage = JsonObject(result.filterKeys { it in setOf("from","to","timeZone") })
             if (result.str("hasMore") != "false" || result.str("offset") != "0") incomplete = true
@@ -161,24 +202,13 @@ internal class SourceFacts {
         val lower = text.lowercase()
         val aggregate = "from" in data
         val day = LocalDate.now(ZoneId.of(data.str("timeZone") ?: return false))
-        val monday = day.minusDays(day.dayOfWeek.value - 1L)
-        val explicit = dates.findAll(text).map { LocalDate.parse(it.value) }.toList()
-        val ranges = buildList {
-            if (explicit.isNotEmpty()) add(explicit.first() to explicit.last())
-            if ("今天" in lower || "今日" in lower || "today" in lower) add(day to day)
-            if ("昨天" in lower || "昨日" in lower || "yesterday" in lower) add(day.minusDays(1) to day.minusDays(1))
-            if ("本月" in lower || "这个月" in lower || "this month" in lower || period && lower == "month")
-                add(day.withDayOfMonth(1) to day.withDayOfMonth(day.lengthOfMonth()))
-            if ("上月" in lower || "上个月" in lower || "last month" in lower)
-                add(day.minusMonths(1).withDayOfMonth(1) to day.withDayOfMonth(1).minusDays(1))
-            if ("上周" in lower || "last week" in lower || period && lower == "lastweek") add(monday.minusWeeks(1) to monday.minusDays(1))
-            if ("本周" in lower || "这周" in lower || "this week" in lower || period && lower == "week") add(monday to monday.plusDays(6))
-        }
-        if (ranges.any { (from,to) ->
-                if (aggregate) data.str("from") != from.toString() || data.str("to") != to.toString()
-                else LocalDate.parse(data.str("spentAt")!!.take(10)) !in from..to
+        val ranges = LedgerDates.ranges(text,day,period) ?: return false
+        if (ranges.size > 1 && (!aggregate || title || period)) return false
+        if (ranges.isNotEmpty() && ranges.none { (from,to) ->
+                if (aggregate) data.str("from") == from.toString() && data.str("to") == to.toString()
+                else LocalDate.parse(data.str("spentAt")!!.take(10)) in from..to
             }) return false
-        if (period) return ranges.isNotEmpty()
+        if (period) return ranges.size == 1
         val terms = data.str("categoryTerms") ?: return false
         val tags = terms.split(';').mapNotNull { entry ->
             val key = entry.substringBefore('=')
@@ -209,7 +239,7 @@ internal class SourceFacts {
 
     fun permits(goal: String, args: JsonObject): Boolean {
         val fact = current ?: return false
-        if (drift || version == null) return false
+        if (drift || version == null || requested(goal)?.size == 2) return false
         val data = candidates.getValue(fact)
         if (if ("from" in data) item.containsMatchIn(goal) else totals.containsMatchIn(goal)) return false
         val title = args.str("title").orEmpty()

@@ -269,7 +269,7 @@ class PhoneAgentApplication : Application() {
 
     val interactionCoordinator: SharedUiInteractionCoordinator by lazy {
         SharedUiInteractionCoordinator(
-            authorityLevelProvider = ::effectiveAuthority
+            authorityLevelProvider = ::effectiveAuthority, entryGateway = gateway
         )
     }
 

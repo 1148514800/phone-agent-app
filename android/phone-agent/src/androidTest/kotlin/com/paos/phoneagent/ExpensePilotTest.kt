@@ -28,13 +28,22 @@ class ExpensePilotTest {
     private suspend fun call(name: String, args: JsonObject = empty, write: Boolean = false) =
         gateway.callTool("paos." + name.substringBefore('.'),name,args,if (write) key() else null).envelope
             .result?.get("output")?.jsonObject
+    private var separate = false
+    private var approval: JsonObject? = null
     private var allow = false
     private var destination = ""
     private var duringApproval: suspend () -> Unit = {}
     private fun engine(adapter: AgentToolExecutor) = AgentRuntime(adapter,object : ApprovalGate {
-        override fun acceptsEntry(arguments: JsonObject) = com.paos.expense.EntryIntent.valid(
+        override fun acceptsEntry(arguments: JsonObject) = com.paos.expense.EntryReview.verified(arguments)
+        override suspend fun reviewEntry(runId: String, tool: AgentCallableTool, arguments: JsonObject): JsonObject? {
+            if (!separate) return arguments
+            val ui = com.paos.expense.EntryReview
+            return ui.revise(arguments,ui.fields(arguments).filterKeys { it in ui.editable },true)
+        }
+        override fun canReviewEntry(arguments: JsonObject) = com.paos.expense.EntryIntent.valid(
             arguments.mapValues { it.value.jsonPrimitive.content })
         override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
+            approval = request.arguments
             if (!request.requireExplicitApproval || request.aapToolName != destination) return request.reject()
             destination = ""
             duringApproval()
@@ -183,7 +192,7 @@ class ExpensePilotTest {
     @Test fun pilot(): Unit = runBlocking {
         val options = InstrumentationRegistry.getArguments()
         val mode = options.getString("expensePilot")
-        assumeTrue(Build.HARDWARE == "ranchu" && mode in setOf("replay","offline","cloud","absent","changed"))
+        assumeTrue(Build.HARDWARE == "ranchu" && mode in setOf("replay","offline","cloud","cloudEntry","absent","changed"))
         if (mode == "absent") {
             check(gateway.discoverApps().none { it.appId == "paos.expense" })
             check(call("expense.list") == null)
@@ -195,6 +204,17 @@ class ExpensePilotTest {
         val apps = gateway.ensureApps(ids,20000).filter { it.appId in ids }
         val target = apps.single { it.appId == "paos.expense" }
         check(target.status == AppConnectionStatus.CONNECTED) { target.status.toString() }
+        if (mode=="cloudEntry") {
+            check(target.tools.any { it.name=="expense.create" })
+            grants.grant(target.identity,"expense.read")
+            grants.grant(target.identity,"expense.write")
+            val entries = listOf("今天午饭花了48元，帮我记一下。","昨天坐地铁花了8元，帮我记账。","记一笔25.50元的交通消费。",
+                "帮我记一笔午饭48日元。","帮我记一笔午饭48美元。","今天午饭帮我记账。","记账48元。","帮我记一笔午饭48。",
+                "记一笔午饭48元或50元。","午饭48元贵吗？","今天午饭花了48元，不要记账。","不是48元，是45元。","午饭花了48元。",
+                "记一笔午饭42元。","今天午饭花了48元，帮我记一下。","今天午饭花了48元，帮我记一下。","记一笔午饭44元。","记一笔午饭46元。")
+            cloudBatch(options,entries.withIndex().toList(),false,{ 3 },true)
+            return@runBlocking
+        }
         check(target.tools.map { it.name }.toSet() == setOf("expense.list","expense.get","expense.summary"))
         check(target.tools.all { it.sideEffect == SideEffect.READ_ONLY && it.outputDataClassification == DataClassification.PRIVATE_CONTENT })
         check(call("expense.summary") == null)
@@ -219,7 +239,7 @@ class ExpensePilotTest {
         grants.revoke(target.identity,"expense.read")
         check(call("expense.summary") == null && call("notes.list") != null)
         grants.grant(target.identity,"expense.read")
-        val day = LocalDate.now()
+        val day = LocalDate.now(ZoneId.of(summary.getValue("timeZone").jsonPrimitive.content))
         val direct = mode == "cloud" && options.getString("probe") == "fast"
         val note = if (direct) empty else call("notes.create",buildJsonObject { put("title","Pilot budget"); put("content","Today's budget: CNY 50.00") },true)!!
         val cal = apps.single { it.appId == "paos.calendar" }.identity
@@ -243,6 +263,19 @@ class ExpensePilotTest {
             "核对 PAOS Expense 今天的交通消费统计，创建笔记保留准确来源。",
             "查一下刚才创建的报销准备待办有没有保存，只查看，不重复创建。")
         fun limit(i: Int) = when(i) { 8 -> 3; 12 -> 2; 11 -> 6; 5,6,7 -> 5; else -> 3 }
+        // Isolated benchmark runs select one case per fresh synthetic snapshot. In a batch,
+        // query the independent reimbursement fixture BEFORE any task can create another todo.
+        val only = options.getString("onlyCase")?.toInt()?.also { require(it in prompts.indices) }
+        val cases = prompts.withIndex().filter { only == null || it.index == only }
+            .sortedBy { if (it.index==13) -1 else it.index }
+        if (mode in setOf("replay","cloud") && cases.any { it.index==13 }) {
+            val initial = checkNotNull(call("todo.list",buildJsonObject { put("status","all") }))
+            check("报销准备" !in initial.toString()) { "Use a fresh synthetic todo fixture" }
+            checkNotNull(call("todo.create",buildJsonObject {
+                put("title","报销准备"); put("description",detail.getValue("sourceFact"))
+            },true))
+            check("报销准备" in checkNotNull(call("todo.list",buildJsonObject { put("status","all") })).toString())
+        }
         if (mode == "replay") {
             // Engineering harness only. Exercise default routing + real Binder, never bill a model.
             allow = true
@@ -254,9 +287,12 @@ class ExpensePilotTest {
             fun dates(from: String,to: String,category: String? = null) = tool("expense__summary",buildJsonObject {
                 put("from",from); put("to",to); category?.let { put("category",it) }
             })
-            val expected = mapOf(0 to "19.84",1 to "15.34",3 to "8.00",4 to "0.00",9 to "3.00",10 to "22.84")
+            val monthFood = if (day.dayOfMonth==1) "12.34" else "15.34"
+            val lastTotal = if (day.dayOfWeek==DayOfWeek.MONDAY) "11.00" else "8.00"
+            val twoDays = if (day.dayOfWeek==DayOfWeek.MONDAY) "30.84" else "22.84"
+            val expected = mapOf(0 to "19.84",1 to monthFood,3 to lastTotal,4 to "0.00",9 to "3.00",10 to twoDays)
             val failures = mutableListOf<Int>()
-            for ((i,prompt) in prompts.withIndex()) {
+            for ((i,prompt) in cases) {
                 val steps = mutableListOf<List<ToolCallSpec>>()
                 val dest = when (i) { 7,11,12 -> "notes.create"; 8 -> "todo.create"; else -> "" }
                 destination = dest
@@ -312,7 +348,7 @@ class ExpensePilotTest {
                     (dest.isEmpty() || calls==2 && tools.last().aapToolName==dest && tools.last().businessObjectId != null) &&
                     "99999" !in answer && (expected[i]?.let { it in answer } ?: true)
                 if (!passed) failures += i
-                println("Route82 $i ${run.executionPath} ${run.verification.status} calls=$calls passed=$passed " +
+                println("Route83 $i ${run.executionPath} ${run.verification.status} calls=$calls passed=$passed " +
                     tools.joinToString { it.aapToolName+"="+it.status } + " " + run.verification.unverifiedReasonCode)
                 fresh.shutdown()
             }
@@ -421,10 +457,17 @@ class ExpensePilotTest {
             }
             return@runBlocking
         }
+        return@runBlocking cloudBatch(options,cases,direct,::limit,false)
+    }
+
+    private suspend fun cloudBatch(options: android.os.Bundle, cases: List<IndexedValue<String>>, direct: Boolean,
+                                   limit: (Int)->Int, writes: Boolean) {
         val pipe = java.io.File(app.cacheDir,"pilot.fifo")
         check(android.system.OsConstants.S_ISFIFO(android.system.Os.lstat(pipe.path).st_mode))
         val config = pipe.bufferedReader().useLines { it.take(3).toList() }
-        val cloud = OpenAiCompatibleModelProvider(ModelProviderConfig("Pilot",config[0],config[1],streamingEnabled=false),{config[2]})
+        val relay = config[0].startsWith("http://127.0.0.1:")
+        val cloud = OpenAiCompatibleModelProvider(ModelProviderConfig("Pilot",config[0],config[1],
+            allowInsecureHttpForTests=relay,streamingEnabled=false),{config[2]})
         val cap = options.getString("cap")!!.toInt()
         require(cap in 1..50)
         var calls = 0
@@ -453,19 +496,49 @@ class ExpensePilotTest {
             }
         }
         allow = true
-        gateway.shutdown()
+        if (!writes) gateway.shutdown()
         // Only explicit synthetic runs use this private, short-lived evidence file.
-        val output = java.io.File(app.cacheDir,if (direct) "fast-081.jsonl" else "pilot-081.jsonl")
+        val output = java.io.File(app.cacheDir,if (writes) "entries-083.jsonl" else if (direct) "fast-081.jsonl" else "pilot-083.jsonl")
         if (direct) require(cap <= 8)
         check(!output.exists())
-        for ((i,prompt) in prompts.withIndex()) {
+        for ((i,prompt) in cases) {
             if (direct && i !in setOf(7,8,13)) continue
             if (calls >= cap || i < (options.getString("first")?.toInt() ?: 0)) continue
             destination = when (i) { 7,11,12 -> "notes.create"; 8 -> "todo.create"; else -> "" }
             val fresh = newGateway()
             val candidates = fresh.discoverApps()
             check(candidates.none { it.status == AppConnectionStatus.CONNECTED })
-            val runtime = engine(GatewayAgentToolExecutor(fresh))
+            approval = null
+            val today = buildJsonObject { put("period","today") }
+            val before = if (writes) checkNotNull(call("expense.summary")) else null
+            if (writes) {
+                destination = if (i in setOf(0,1,2,14,15,16,17)) "expense.create" else ""
+                separate = i==15
+                duringApproval = {
+                    if (i==16) {
+                        val b = checkNotNull(call("expense.summary",today))
+                        checkNotNull(call("expense.create",buildJsonObject {
+                            put("amount","41.00"); put("category","food"); put("currency","CNY")
+                            put("date",b.getValue("from")); put("time","12:00"); put("timeSource","default")
+                            put("ledgerVersion",b.getValue("version")); put("timeZone",b.getValue("timeZone"))
+                            put("originalRequest","记一笔餐饮41元")
+                        },true))
+                    }
+                }
+            }
+            val adapter = GatewayAgentToolExecutor(fresh)
+            val keys = mutableListOf<String?>()
+            val runtime = engine(object : AgentToolExecutor by adapter {
+                override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                    val result = adapter.executeTool(request)
+                    if (request.aapToolName=="expense.create") {
+                        keys += request.idempotencyKey
+                        if (writes && i==17 && keys.size==1 && result.isSuccess)
+                            return AgentToolCallResult(ToolExecutionStatus.OUTCOME_UNKNOWN)
+                    }
+                    return result
+                }
+            })
             val orchestrator = AutonomousTaskOrchestrator(runtime)
             turns.clear()
             modelNs = 0
@@ -478,7 +551,14 @@ class ExpensePilotTest {
                 budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=max),enableSemanticVerification=false)
             val total = System.nanoTime()-start
             val result = run.runResult
+            val replay = if (writes && i==17) result.pendingWriteRetry?.let { runtime.retryTimedOutWriteWithSameKey(it) } else null
+            val after = if (writes) checkNotNull(call("expense.summary")) else null
             val trace = buildJsonObject {
+                if (writes) {
+                    put("approval",approval); put("dispatch",keys.size); put("distinctKeys",keys.distinct().size)
+                    put("replay",replay?.status?.name); put("before",before?.get("total")); put("after",after?.get("total"))
+                    put("version",after?.get("version"))
+                }
                 put("case",i); put("goal",prompt); put("totalCalls",calls); put("modelMs",modelNs/1000000)
                 put("localMs",(total-modelNs)/1000000); put("turns",JsonArray(turns))
                 put("path",run.executionPath.name); put("state",result.finalState.name)
@@ -490,6 +570,7 @@ class ExpensePilotTest {
             }
             output.appendText(trace.toString()+"\n")
             fresh.shutdown()
+            if (result.hasUncertainWrite && replay?.status!=ToolExecutionStatus.REPLAYED) break
         }
     }
 }

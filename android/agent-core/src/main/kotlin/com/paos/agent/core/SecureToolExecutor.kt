@@ -301,6 +301,16 @@ class SecureToolExecutor(
     /** Active undispatched remote approval waiters indexed by handleId for targeted revocation cancellation. */
     private val pendingRemoteApprovals = ConcurrentHashMap<String, PendingRemoteWaitHandle>()
 
+    internal fun canReviewEntry(args: JsonObject) = approvalGate.canReviewEntry(args)
+
+    internal suspend fun reviewed(run: String, tool: AgentCallableTool, args: JsonObject, deadline: ActiveDeadline): JsonObject? {
+        val trust = tool.trustRef
+        if (hasUnresolvedWrite() || !trust.isLocalBinderTransport || trust.appId != "paos.expense") return null
+        val result = deadline.awaitingUser { approvalGate.reviewEntry(run,tool,args) } ?: return null
+        return result.takeIf { approvalGate.acceptsEntry(it) &&
+            listOf("ledgerVersion","currency","timeZone").all { k -> it[k] == args[k] } }
+    }
+
     internal fun acceptsEntry(args: JsonObject) = approvalGate.acceptsEntry(args)
 
     suspend fun listAuthorizedTools(): List<AgentCallableTool> = toolExecutor.listAuthorizedTools()

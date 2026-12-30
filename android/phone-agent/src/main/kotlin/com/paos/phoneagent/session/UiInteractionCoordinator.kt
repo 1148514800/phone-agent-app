@@ -1,5 +1,8 @@
 package com.paos.phoneagent.session
 
+import com.paos.agent.core.AgentCallableTool
+import com.paos.expense.EntryReview
+import kotlinx.serialization.json.JsonObject
 import com.paos.agent.core.ApprovalGate
 import com.paos.agent.core.ApprovalReceipt
 import com.paos.agent.core.ApprovalRequest
@@ -34,6 +37,7 @@ data class PendingCrossDeviceEgressUi(
  * Serializes modal prompts cleanly and dismisses immediately on coroutine cancellation or timeout.
  */
 class SharedUiInteractionCoordinator(
+    entryGateway: com.paos.gateway.PhoneGateway? = null,
     private val authorityLevelProvider: () -> ExecutionAuthorityLevel = { ExecutionAuthorityLevel.STANDARD }
 ) : ApprovalGate, CrossDeviceEgressPrompt {
     private val approvalPromptMutex = Mutex()
@@ -45,8 +49,11 @@ class SharedUiInteractionCoordinator(
     private val _pendingCrossDeviceEgress = MutableStateFlow<PendingCrossDeviceEgressUi?>(null)
     val pendingCrossDeviceEgress: StateFlow<PendingCrossDeviceEgressUi?> = _pendingCrossDeviceEgress.asStateFlow()
 
-    override fun acceptsEntry(arguments: kotlinx.serialization.json.JsonObject) =
-        com.paos.expense.EntryIntent.valid(arguments.mapValues { (it.value as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty() })
+    val entryEditor = EntryEditor(entryGateway)
+    override fun acceptsEntry(arguments: JsonObject) = EntryReview.verified(arguments)
+    override fun canReviewEntry(arguments: JsonObject) = entryEditor.eligible(arguments)
+    override suspend fun reviewEntry(runId: String, tool: AgentCallableTool, arguments: JsonObject) =
+        approvalPromptMutex.withLock { entryEditor.review(runId,tool,arguments) }
 
     override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
         val isLocalAgent = request.callerNamespace == "local:agent" ||
@@ -113,6 +120,7 @@ class SharedUiInteractionCoordinator(
     }
 
     fun rejectActiveApprovalForRun(runId: String? = null) {
+        entryEditor.cancel(runId)
         val pending = _pendingApproval.value ?: return
         if (runId == null || pending.request.runId == runId) {
             _pendingApproval.value = null

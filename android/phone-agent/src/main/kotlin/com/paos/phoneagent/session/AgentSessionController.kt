@@ -344,6 +344,7 @@ class AgentSessionController(
     private val _lastAutonomousResult = MutableStateFlow<AutonomousExecutionResult?>(null)
     val lastAutonomousResult: StateFlow<AutonomousExecutionResult?> = _lastAutonomousResult.asStateFlow()
 
+    val entryEditor get() = interactionCoordinator.entryEditor
     val pendingApproval: StateFlow<PendingApprovalUi?> = interactionCoordinator.pendingApproval
     val pendingCrossDeviceEgress: StateFlow<PendingCrossDeviceEgressUi?> = interactionCoordinator.pendingCrossDeviceEgress
 
@@ -2727,7 +2728,7 @@ class AgentSessionController(
         if (id != null && id != req.approvalId) return
         if (!approved && req.aapToolName == "expense.create") {
             val goal = (req.arguments["originalRequest"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-            if (goal != null) rejectedEntry = sessionGeneration.get() to goal
+            if (goal != null && !goal.startsWith("ui1|")) rejectedEntry = sessionGeneration.get() to goal
         }
         interactionCoordinator.resolveApproval(approved,req.approvalId)
     }
@@ -2831,7 +2832,21 @@ class AgentSessionController(
         }
     }
 
+    fun checkEntry(summary: PersistedPendingWriteSummary) {
+        if (activeJob?.isActive == true || restoredPendingWrite.value != summary) return
+        scope.launch {
+            val verified = try { entryEditor.confirmed(summary) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { false }
+            if (restoredPendingWrite.value != summary) return@launch
+            if (verified && secureToolExecutor.dismissUnresolvedWrite(summary.operationId))
+                _lastError.value = null
+            else _lastError.value = "尚未核实，请检查读取授权和本机账本。 / Entry still unverified. Check read permission and ledger."
+        }
+    }
+
     fun dismissPendingWrite(): Boolean {
+        if (restoredPendingWrite.value?.aapToolName == "expense.create") return false
         if (activeJob?.isActive == true) {
             _lastError.value = "Cannot dismiss unresolved write while a task is running."
             _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.CANNOT_DISMISS_WHILE_RUNNING)

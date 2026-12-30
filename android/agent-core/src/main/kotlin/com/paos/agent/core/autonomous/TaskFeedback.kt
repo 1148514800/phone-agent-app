@@ -104,8 +104,8 @@ internal object TaskFeedback {
             reason == "MISSING_REQUESTED_READ" -> report.summary
             rejection?.status == "USER_REJECTED" -> if (zh) "已拒绝后续操作，未执行该请求。" else "Approval denied. That action was not performed."
             rejection?.aapToolName == "expense.create" && rejection.businessRejected ->
-                if (zh) "记账被拒绝。请检查账本是否已变化或当天已有同金额记录。确为另一笔时，请明确写“确认另记一笔”并重新确认。"
-                else "Entry rejected. Check the ledger for changes or the same amount that day. Use 'confirm separate entry' only for a distinct purchase."
+                if (zh) "记账被拒绝。请检查账本是否已变化或当天已有同金额记录。若确为另一笔，请在重复提醒中选择另记并重新审批。"
+                else "Entry rejected. Check the ledger for changes or the same amount that day. Choose a separate purchase only if appropriate, then approve again."
             rejection?.businessRejected == true -> if (zh) "应用拒绝了操作，请核对目标和内容。" else "The app rejected the action. Check the item and details."
             rejection?.status == "DENIED_UNAVAILABLE" -> {
                 val app = when (rejection.appId) {

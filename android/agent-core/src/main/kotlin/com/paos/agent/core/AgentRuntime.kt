@@ -173,7 +173,10 @@ data class PendingWriteRetry(
         timestampIso = timestampIso,
         deviceId = trustRef.deviceId,
         deviceName = trustRef.deviceName,
-        callerNamespace = callerNamespace
+        callerNamespace = callerNamespace,
+        entryHash = canonicalArgsHash.takeIf { aapToolName == "expense.create" },
+        entryScope = trustRef.grantScopeKey.takeIf { aapToolName == "expense.create" },
+        entryGeneration = appInstanceGeneration.takeIf { aapToolName == "expense.create" }
     )
 }
 
@@ -741,7 +744,7 @@ class AgentRuntime(
                 return buildString(baseSystemPrompt.length + 512 + extraDirective.length + memBlock.length) {
                     append(baseSystemPrompt)
                     if (currentTools.any { it.suppliesFact() }) {
-                        append("\nRead each needed source once. One summary includes every category. For a single requested downstream create, read summary or get, then directly create using literal @sourceFact as the entire content or description. No destination search unless requested. Dates never prove purpose or eligibility.")
+                        append("\nRead each needed source once. One summary includes every category. For a single requested downstream create, read summary or get, then directly create using literal @sourceFact as the entire content or description. No destination search unless requested. Dates never prove purpose or eligibility. Use inclusive ledger dates: 最近三天 includes today, 过去七天 excludes today, 上个周末 is previous Saturday and Sunday of the previous Monday week. Compare periods with one summary per period. Give requested advice as separate actionable lines without restating amounts or inventing history.")
                     }
                     if (verifyBeforeDisplay && currentTools.any { it.aapToolName.startsWith("alarm.") }) {
                         appendLine()
@@ -1005,7 +1008,7 @@ class AgentRuntime(
                     batchSize != 1 || toolRecords.any { it.sideEffect != SideEffect.READ_ONLY } ||
                     executionPolicy.priorReceiptRecords.any { it.sideEffect != SideEffect.READ_ONLY } ||
                     !alarmEvidence.facts.currentLedger(scope,parsedArgs) ||
-                    !secureExecutor.acceptsEntry(parsedArgs))
+                    !secureExecutor.canReviewEntry(parsedArgs))
                 if (!invalid) return null
                 val question = if (verificationGoal.any { it in '一'..'鿿' })
                     "请明确要记账，并核对一笔消费的准确金额、币种、日期和分类。"
@@ -1256,9 +1259,9 @@ class AgentRuntime(
                             val readOnly = finalRead && !hadSideEffects && facts.active && toolRecords.all {
                                 it.status == "SUCCESS" && !it.cloudEgressBlocked && it.sideEffect == SideEffect.READ_ONLY
                             }
-                            val localSummary = if (readOnly && toolRecords.map { it.appId }.distinct().size == 1 &&
+                            val localSummary = if (readOnly &&
                                 TaskRouter.namespaceHints(verificationGoal.lowercase()).isEmpty() && !GoalRequirementExtractor.isExternalWriteIntent(verificationGoal))
-                                facts.summaryReply(verificationGoal) else null
+                                facts.summaryReply(verificationGoal,modelResult.assistantText.orEmpty(),toolRecords.any { it.appId != "paos.expense" }) else null
                             val baseAnswer = localSummary ?: modelResult.assistantText?.trim().orEmpty()
                             if (alarmEvidence.facts.invalidCalendarClaim(baseAnswer))
                                 return failure("Only the same dates are known. A matching time does not establish purpose.")
@@ -1301,6 +1304,9 @@ class AgentRuntime(
                             if (readOnly && (!facts.validRead(verificationGoal) || CapabilityDemand.missingApps(verificationGoal,
                                     toolRecords.mapTo(mutableSetOf()) { it.appId }).isNotEmpty()))
                                 return failure("SOURCE_MISMATCH: Check the selected category, dates and objects.")
+                                    .copy(assistantMessage = "请确认查询范围、类别和来源。请提供起止日期（含首尾日）。 / Confirm sources, category and inclusive dates.")
+                            if (localSummary != null && SummaryAnswer.incomplete(localSummary))
+                                return failure("INCOMPLETE_ANALYSIS").copy(assistantMessage = localSummary)
                             if (finalRead && namedSources.isNotEmpty() && !facts.active)
                                 return failure("缺少所请求的来源数据。 / The requested source has not been read.")
                             val activeVisionSourcesNow = effectiveVisionSources()
@@ -1712,7 +1718,7 @@ class AgentRuntime(
 
                             // 2. Parse model JSON arguments before invoking SecureToolExecutor
                             // Phase 3.5 Section 2.1: NEVER auto-fill blank arguments as "{}"!
-                            val parsedArgs = pendingReads[toolCall.id]?.args ?: toolCall.parseArguments()?.let { args ->
+                            val proposed = pendingReads[toolCall.id]?.args ?: toolCall.parseArguments()?.let { args ->
                                 if (isWriteOp && tool.aapToolName == "expense.create")
                                     JsonObject(args + ("originalRequest" to JsonPrimitive(verificationGoal)))
                                 else if (isWriteOp && alarmEvidence.facts.active) alarmEvidence.facts.bind(args)
@@ -1722,7 +1728,7 @@ class AgentRuntime(
                                     BusinessOutcomes.bindDictation(verificationGoal, args) else args
                             }
 
-                            if (parsedArgs == null) {
+                            if (proposed == null) {
                                 toolRecords.add(
                                     ToolExecutionRecord(
                                         toolCallId = toolCall.id,
@@ -1753,10 +1759,14 @@ class AgentRuntime(
 
                             if (awaitingResult && (isWriteOp || tool.trustRef.grantScopeKey != expectedDeferredScope ||
                                     tool.aapToolName != expectedDeferredResultTool ||
-                                    parsedArgs["taskId"] != JsonPrimitive(expectedDeferredTaskId)))
+                                    proposed["taskId"] != JsonPrimitive(expectedDeferredTaskId)))
                                 return failure("Read the matching task result first.")
                             val entry = isWriteOp && tool.aapToolName == "expense.create"
-                            if (entry) entryIssue(parsedArgs,tool.trustRef.grantScopeKey,modelResult.toolCalls.size)?.let { return it }
+                            val parsedArgs = if (!entry) proposed else {
+                                entryIssue(proposed,tool.trustRef.grantScopeKey,modelResult.toolCalls.size)?.let { return it }
+                                secureExecutor.reviewed(runId,tool,proposed,deadline)
+                                    ?: return failure("未新增消费，请核对账本。 / No entry added. Check your ledger.")
+                            }
                             val goalSlot = if (isWriteOp) OperationGoals.slot(executionPolicy.operationGoals, tool, parsedArgs) else null
                             if (isWriteOp) {
                                 val facts = alarmEvidence.facts

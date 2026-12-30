@@ -818,6 +818,7 @@ private fun PhoneAgentAppRoot(
     }
 
     // Shared Write Approval Modal (survives Activity recreation via Application-scoped SharedUiInteractionCoordinator!)
+    EntryEditorDialog(sessionController.entryEditor)
     val approval = pendingApproval
     if (approval != null) {
         val req = approval.request
@@ -867,7 +868,14 @@ private fun PhoneAgentAppRoot(
                         Text((if (zh) "标题 · " else "Title · ")+arg("title"))
                         Text((if (zh) "备注 · " else "Note · ")+arg("note"))
                         Text((if (zh) "账本版本 " else "Ledger version ")+arg("ledgerVersion"))
-                        Text(if (zh) "请核对是否重复。需要更正时请先拒绝，再发送修正内容。" else "Check for duplicates. Reject first to correct the request.")
+                        if (arg("originalRequest").startsWith("ui1|")) {
+                            val changes = arg("originalRequest").split('|')[2]
+                            if (changes.isNotEmpty()) Text((if (zh) "已修改 · " else "Edited · ") +
+                                changes.split(',').joinToString { entryLabel(it,zh) })
+                        }
+                        if (com.paos.expense.EntryIntent.separate(arg("originalRequest")))
+                            Text(if (zh) "本次将另记一笔同金额消费" else "A separate purchase for the same amount")
+                        Text(if (zh) "确认后将写入本机账本。" else "Approval saves to this device.")
                     }
                     if (simpleMode) {
                         Text(
@@ -1478,10 +1486,13 @@ private fun ChatHomeTab(
                             Text(stringResource(R.string.chat_btn_safe_retry))
                         }
                         OutlinedButton(
-                            onClick = { sessionController.dismissPendingWrite() },
+                            onClick = {
+                                if (restored?.aapToolName == "expense.create") sessionController.checkEntry(restored)
+                                else sessionController.dismissPendingWrite()
+                            },
                             modifier = Modifier.testTag("btn_dismiss_pending_write")
                         ) {
-                            Text(stringResource(R.string.chat_btn_mark_resolved))
+                            Text(if (restored?.aapToolName == "expense.create") "核对原记录 / Verify" else stringResource(R.string.chat_btn_mark_resolved))
                         }
                     }
                 }
@@ -1508,10 +1519,13 @@ private fun ChatHomeTab(
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
-                        onClick = { sessionController.dismissPendingWrite() },
+                        onClick = {
+                                if (restored?.aapToolName == "expense.create") sessionController.checkEntry(restored)
+                                else sessionController.dismissPendingWrite()
+                            },
                         modifier = Modifier.testTag("btn_dismiss_restored_write")
                     ) {
-                        Text(stringResource(R.string.chat_btn_mark_resolved))
+                        Text(if (restored?.aapToolName == "expense.create") "核对原记录 / Verify" else stringResource(R.string.chat_btn_mark_resolved))
                     }
                 }
             }
