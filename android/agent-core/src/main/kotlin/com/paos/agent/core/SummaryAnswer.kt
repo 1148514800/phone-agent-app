@@ -51,7 +51,8 @@ internal object SummaryAnswer {
         val present = rows.flatMap { (it["categories"] as? JsonArray).orEmpty() }.map { it.jsonObject.text("category") }.toSet()
         val unsupported = terms.filter { it.substringBefore('=') !in present }.flatMap { it.split('=','|') }
         val prose = model.split(Regex("[\n；;。]")).map { numbering.replace(it.trim(),"") }.distinct().filter { sentence ->
-            sentence.length >= 3 && !claim.containsMatchIn(sentence) &&
+            sentence.length >= 3 && !sentence.startsWith('|') && !sentence.endsWith(':') &&
+                !sentence.endsWith('：') && !claim.containsMatchIn(sentence) &&
                 !(direction <= 0 && Regex("上涨|增长|更多|升高|增加了").containsMatchIn(sentence)) &&
                 !(direction >= 0 && Regex("下降|下跌|更少|减少了").containsMatchIn(sentence)) &&
                 unsupported.none { it.isNotBlank() && sentence.contains(it,true) }

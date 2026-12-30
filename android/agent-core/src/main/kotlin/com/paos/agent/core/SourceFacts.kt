@@ -220,6 +220,13 @@ internal class SourceFacts {
                     data.str("to") != m.atEndOfMonth().toString()) return false
             }
             checked = month.replace(checked," ")
+            // The immutable detail contains the full year. A short display date is
+            // admissible only when both components match that single pinned row.
+            if (!aggregate) {
+                val shortDay = Regex("""(?<![0-9-])[0-9]{2}-[0-9]{2}(?![0-9-])""")
+                if (shortDay.findAll(checked).any { data.str("spentAt")?.substring(5,10) != it.value }) return false
+                checked = shortDay.replace(checked," ")
+            }
             val clock = Regex("""(?<![0-9])[0-9]{2}:[0-9]{2}(?![0-9])""")
             if (clock.findAll(checked).any { aggregate || data.str("spentAt")?.substring(11,16) != it.value }) return false
             checked = clock.replace(checked," ")
