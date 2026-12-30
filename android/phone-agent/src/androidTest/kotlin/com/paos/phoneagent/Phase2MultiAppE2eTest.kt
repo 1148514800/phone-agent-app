@@ -263,6 +263,34 @@ class Phase2MultiAppE2eTest {
                 app.userSetCloudEgress(todoApp.identity.grantScopeKey, fp, CloudEgressDataScope.PRIVATE_CONTENT, true).getOrThrow()
             }
 
+            // Production projects verified receipts instead of displaying the provider's untrusted prose.
+            fun verifyCreates(name: String, count: Int, partial: Boolean = false) {
+                composeRule.waitUntil(timeoutMillis = 10_000L) {
+                    val reply = session.messages.value.lastOrNull()
+                    reply != null && !reply.isUser && !reply.isStreaming && reply.toolRecords.isNotEmpty()
+                }
+                val reply = session.messages.value.last()
+                val run = checkNotNull(session.lastAutonomousResult.value)
+                val receipts = reply.toolRecords.filter { it.aapToolName == name && it.status == "SUCCESS" }
+                val expected = if (partial) "PARTIALLY_COMPLETED" else "COMPLETED"
+                assertEquals("feedback=" + reply.text.take(180),expected,run.verification.status.name)
+                assertEquals(if (partial) "FAILED" else "COMPLETED",run.runResult.finalState.name)
+                assertEquals(count,receipts.size)
+                assertEquals(count,receipts.mapNotNull { it.businessObjectId }.toSet().size)
+                assertFalse(reply.hasUncertainWrite)
+                assertFalse(reply.isError)
+                assertTrue(reply.text,reply.text.contains(if (name=="notes.create") "Note created" else "To-do created") ||
+                    reply.text.contains(if (name=="notes.create") "笔记已创建" else "待办已创建"))
+                if (count>1) assertTrue(reply.text.contains("×$count"))
+                if (partial) {
+                    assertTrue(reply.text,reply.text.contains("部分完成") || reply.text.contains("Partially completed"))
+                    assertTrue(reply.toolRecords.any { it.status=="USER_REJECTED" })
+                }
+                composeRule.onAllNodesWithText(reply.text,substring=true).fetchSemanticsNodes().also {
+                    assertTrue("Receipt must be visible in chat",it.isNotEmpty())
+                }
+            }
+
             // === Scenario A: Notes -> Todo (2 consecutive approved todo.create writes) ===
             scenario.set(1)
             turn.set(0)
@@ -281,9 +309,7 @@ class Phase2MultiAppE2eTest {
             }
             composeRule.onNodeWithTag("btn_approve_action").performClick()
 
-            composeRule.waitUntil(timeoutMillis = 10_000L) {
-                session.messages.value.any { !it.isUser && it.text.contains("Scenario A complete") }
-            }
+            verifyCreates("todo.create",2)
 
             // Confirm BOTH todos exist in real Todo Room DB over Binder!
             runBlocking {
@@ -305,9 +331,7 @@ class Phase2MultiAppE2eTest {
             }
             composeRule.onNodeWithTag("btn_approve_action").performClick()
 
-            composeRule.waitUntil(timeoutMillis = 10_000L) {
-                session.messages.value.any { !it.isUser && it.text.contains("Scenario B complete") }
-            }
+            verifyCreates("notes.create",1)
 
             runBlocking {
                 val nList = gateway.callTool("paos.notes", "notes.list", buildJsonObject { put("limit", 50) })
@@ -344,9 +368,7 @@ class Phase2MultiAppE2eTest {
             }
             composeRule.onNodeWithTag("btn_deny_action").performClick()
 
-            composeRule.waitUntil(timeoutMillis = 10_000L) {
-                session.messages.value.any { !it.isUser && it.text.contains("Scenario D partial result") }
-            }
+            verifyCreates("todo.create",1,true)
 
             runBlocking {
                 val tList = gateway.callTool("paos.todo", "todo.list", buildJsonObject { put("limit", 50) })

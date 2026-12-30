@@ -64,9 +64,9 @@ object ExpenseTools {
 
     fun dispatcher(db: ExpenseDatabase): AapDispatcher {
         val tools = listOf(
-            tool("summary", "消费统计 花了多少钱 餐饮支出 分类总计 Exact spending totals and counts across ALL matching records.$rangeHelp",
+            tool("summary", "消费统计 花了多少钱 餐饮支出 分类总计 One call gives exact total, count AND every non-empty category total, count and percent. Omit category for breakdown. Never query categories separately for a breakdown.$rangeHelp",
                 obj(filters, emptySet()), scope + mapOf("total" to text, "count" to number,
-                    "categories" to array(mapOf("category" to category, "total" to text, "percent" to text)))),
+                    "categories" to array(mapOf("category" to category, "total" to text, "percent" to text, "count" to number)))),
             tool("list", "消费明细 最近交通消费 List expenses newest first. food=餐饮 transport=交通. Default limit 20, offset 0. Never total a page.$rangeHelp",
                 obj(filters + mapOf("limit" to schema("integer") { put("minimum",1); put("maximum",50) },
                     "offset" to schema("integer") { put("minimum",0); put("maximum",1000000000) }), emptySet()),
@@ -117,12 +117,31 @@ object ExpenseTools {
                             put("count",stats.count); put("total",b.currency.show(stats.total))
                             put("categories", JsonArray(stats.categories.map { (c, amount) -> buildJsonObject {
                                 put("category",c.name); put("total",b.currency.show(amount))
-                                put("percent",stats.percent(amount).toPlainString())
+                                put("percent",stats.percent(amount).toPlainString()); put("count",stats.counts.getValue(c))
                             } }))
                         }
                     }
                 }
                 ToolExecutionOutcome(output)
+            }
+        }
+        if (BuildConfig.DEBUG && BuildConfig.ENTRY_PILOT) {
+            val fields = mapOf(
+                "amount" to schema("string") { put("pattern","^[0-9]{1,19}(\\.[0-9]{1,2})?$") },
+                "currency" to book.getValue("currency"), "category" to category, "date" to date,
+                "time" to schema("string") { put("pattern","^[0-2][0-9]:[0-5][0-9]$") }, "timeZone" to text
+            )
+            val required = fields + mapOf("ledgerVersion" to number, "timeSource" to choices(listOf("default","user")),
+                "originalRequest" to schema("string") { put("maxLength",180) })
+            val input = obj(required + mapOf("title" to schema("string"){put("maxLength",100)},
+                "note" to schema("string"){put("maxLength",500)}),required.keys)
+            val output = obj(fields + identity + mapOf("revision" to number, "version" to number, "approvedHash" to text))
+            registry.registerTool(ToolDescriptor("expense.create",
+                "记账 记一笔消费 Record ONE explicitly requested expense after approval. Ask for missing or ambiguous details, never infer intent from prices. " +
+                "Read summary(today) once for ledgerVersion=version, timeZone and currency. No conversion. Use decimal major amount string. " +
+                "Default date today, time 12:00 with timeSource=default unless user specified HH:mm. Omit unspecified title/note. Set originalRequest to empty string (host binds).",
+                input,output,listOf("expense.write"),SideEffect.WRITE,IdempotencySpec(true,"caller_and_tool"),DataClassification.PRIVATE_CONTENT)) {
+                db.createEntry(it)
             }
         }
         return registry.build().toDispatcher()

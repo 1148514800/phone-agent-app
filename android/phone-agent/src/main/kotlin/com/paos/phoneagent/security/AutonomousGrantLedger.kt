@@ -217,7 +217,7 @@ class AutonomousGrantLedger(
         if (localDenied(s, identity.grantScopeKey, key)) return false
         return runDenialReason(before) == null && when (s.appPermOrigins[key]) {
             GrantOrigin.USER_GRANTED -> true
-            GrantOrigin.AUTONOMOUS_GRANTED -> fullAutonomous && isFirstPartyIdentity(identity)
+            GrantOrigin.AUTONOMOUS_GRANTED -> permission != "expense.write" && fullAutonomous && isFirstPartyIdentity(identity)
             else -> false
         }
     }
@@ -338,6 +338,7 @@ class AutonomousGrantLedger(
                 }
                 val scope = app.identity.grantScopeKey
                 for (permission in app.allRequiredPermissions) {
+                    if (permission == "expense.write") { excluded++; continue }
                     if (isAppPermRevokedByUser(scope, permission)) { revoked++; continue }
                     val key = appPermKey(scope, permission)
                     val s = state.value

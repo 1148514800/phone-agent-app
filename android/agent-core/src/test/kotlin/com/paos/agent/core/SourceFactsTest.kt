@@ -85,6 +85,18 @@ class SourceFactsTest {
         assertFalse(ok(summary("统计","all",today,today,ambiguous),"统计","统计"))
     }
 
+    @Test fun readScopeAndWriteInvalidation() {
+        val goal = "今天餐饮合计"
+        val ok = summary(goal,"food",today,today)
+        assertTrue(ok.validRead(goal))
+        assertFalse(ok.validRead("今天交通合计"))
+        assertFalse(ok.validRead("昨天餐饮合计"))
+        assertFalse(ok.validRead("今天餐饮合计 $id"))
+        ok.invalidate("scope")
+        assertFalse(ok.validRead(goal))
+        assertFalse(summary(goal,"all",today,today).validRead(goal))
+    }
+
     @Test fun calendarDatesAreNotEvidenceOfPurpose() {
         fun checkTrip(end: java.time.LocalDate):SourceFacts {
             val f = SourceFacts()

@@ -35,8 +35,8 @@ android {
         applicationId = "com.paos.phoneagent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "0.8.1"
+        versionCode = 36
+        versionName = "0.8.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PAOS_CERT_SHA256", "\"$pinnedCertSha256\"")
@@ -76,6 +76,7 @@ android {
     }
 
     sourceSets {
+        getByName("main").java.srcDir(rootProject.file("android/apps/expense/src/contract/kotlin"))
         getByName("test").java.srcDir("src/sharedTest/kotlin")
         getByName("androidTest").java.srcDir("src/sharedTest/kotlin")
         getByName("androidTest").assets.srcDir(rootProject.file("tests/conformance"))

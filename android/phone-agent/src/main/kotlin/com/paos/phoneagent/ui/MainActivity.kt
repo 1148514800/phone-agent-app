@@ -841,7 +841,7 @@ private fun PhoneAgentAppRoot(
             else -> stringResource(R.string.approval_title_write)
         }
         AlertDialog(
-            onDismissRequest = { sessionController.resolveApproval(false) },
+            onDismissRequest = { sessionController.resolveApproval(false,req.approvalId) },
             modifier = Modifier.testTag("dialog_approval"),
             title = {
                 Text(
@@ -854,7 +854,21 @@ private fun PhoneAgentAppRoot(
                 val simpleMode = LocalSimpleMode.current
                 var showRawParams by remember(req.approvalId) { mutableStateOf(!simpleMode) }
                 val friendlyTool = FriendlyLabels.toolLabel(req.aapToolName, true)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (req.aapToolName == "expense.create") {
+                        val zh = LocalConfiguration.current.locales[0].language == "zh"
+                        fun arg(key: String) = (req.arguments[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.ifBlank { "—" } ?: "—"
+                        val origin = if (arg("timeSource") == "default") (if (zh) "默认时间" else "default time") else ""
+                        Text(if (zh) "新增一笔支出 · 本机 PAOS 记账" else "Record one expense · local PAOS Expense",fontWeight = FontWeight.Bold)
+                        val dayOrigin = if (!com.paos.expense.EntryIntent.defaultDate(arg("originalRequest"))) ""
+                            else if (zh) "默认今天 " else "default today "
+                        Text(arg("currency")+" "+arg("amount")+" · "+com.paos.expense.EntryIntent.label(arg("category"),zh))
+                        Text(dayOrigin+arg("date")+" "+arg("time")+" "+arg("timeZone")+" "+origin)
+                        Text((if (zh) "标题 · " else "Title · ")+arg("title"))
+                        Text((if (zh) "备注 · " else "Note · ")+arg("note"))
+                        Text((if (zh) "账本版本 " else "Ledger version ")+arg("ledgerVersion"))
+                        Text(if (zh) "请核对是否重复。需要更正时请先拒绝，再发送修正内容。" else "Check for duplicates. Reject first to correct the request.")
+                    }
                     if (simpleMode) {
                         Text(
                             text = stringResource(R.string.approval_simple_action_desc, req.trustRef.appName, friendlyTool),
@@ -917,7 +931,7 @@ private fun PhoneAgentAppRoot(
             },
             confirmButton = {
                 Button(
-                    onClick = { sessionController.resolveApproval(true) },
+                    onClick = { sessionController.resolveApproval(true,req.approvalId) },
                     modifier = Modifier.testTag("btn_approve_action")
                 ) {
                     Text(stringResource(R.string.action_approve))
@@ -925,7 +939,7 @@ private fun PhoneAgentAppRoot(
             },
             dismissButton = {
                 OutlinedButton(
-                    onClick = { sessionController.resolveApproval(false) },
+                    onClick = { sessionController.resolveApproval(false,req.approvalId) },
                     modifier = Modifier.testTag("btn_deny_action")
                 ) {
                     Text(stringResource(R.string.action_deny))
@@ -1078,7 +1092,7 @@ private fun ChatHomeTab(
             )
             if (!listState.canScrollForward) autoScrollEnabled = true
             else if (autoScrollEnabled && tail != previous && tail.count > 0 && !listState.isScrollInProgress) {
-                listState.scrollToItem(tail.count - 1)
+                listState.requestScrollToItem(tail.count - 1)
             }
             previous = tail
         }

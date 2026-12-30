@@ -691,6 +691,29 @@ class Phase382AuthorityAndMigrationSecurityTest {
     // 7. Existing Approval Regression: Standard, Auto-Write, Full Autonomous, Remote, Manual Debug
     // =========================================================================
 
+    @Test fun entryConfirmationCannotBeReusedOnACorrectedAmount() = runBlocking {
+        val ui = SharedUiInteractionCoordinator { ExecutionAuthorityLevel.FULL_AUTONOMOUS }
+        var previous: String? = null
+        var hash: String? = null
+        for (amount in listOf("48.00","45.00")) {
+            val req = makeApprovalRequest(TrustedCallerPrincipal.localAgent().callerNamespace,SideEffect.WRITE,"expense.create")
+            val args = kotlinx.serialization.json.JsonObject(mapOf("amount" to kotlinx.serialization.json.JsonPrimitive(amount)))
+            val approval = req.copy(arguments=args,canonicalArgsHash=com.paos.protocol.CanonicalJson.sha256Hex(args))
+            val result = async(Dispatchers.Default) { ui.requestApproval(approval) }
+            ui.pendingApproval.awaitPrompt(2_000L)
+            previous?.let { ui.resolveApproval(true,it) }
+            assertEquals(approval.approvalId,ui.pendingApproval.value?.request?.approvalId)
+            ui.resolveApproval(true,approval.approvalId)
+            ui.resolveApproval(false,approval.approvalId)
+            val receipt = result.await()
+            assertEquals(ApprovalDecision.APPROVED,receipt.decision)
+            assertEquals(approval.canonicalArgsHash,receipt.approvedCanonicalArgsHash)
+            assertTrue(hash != receipt.approvedCanonicalArgsHash)
+            previous = approval.approvalId
+            hash = receipt.approvedCanonicalArgsHash
+        }
+    }
+
     @Test
     fun approvalCoordinator_respectsStandardAutoWriteFullAutonomousAndIsolatesRemoteAndManualDebug() = runBlocking {
         var currentLevel = ExecutionAuthorityLevel.STANDARD

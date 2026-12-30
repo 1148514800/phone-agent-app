@@ -31,12 +31,14 @@ android {
     namespace = "com.paos.expense"
     compileSdk = 35
 
+    sourceSets.getByName("main").java.srcDir("src/contract/kotlin")
     defaultConfig {
+        buildConfigField("boolean", "ENTRY_PILOT", "false")
         applicationId = "com.paos.expense"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PAOS_CERT_SHA256", "\"$pinnedCertSha256\"")
@@ -56,6 +58,8 @@ android {
 
     buildTypes {
         debug {
+            if (providers.gradleProperty("paosExpensePilot").orNull == "true")
+                buildConfigField("boolean", "ENTRY_PILOT", "true")
             val devConfig = signingConfigs.getByName("paosDev")
             if (devConfig.storeFile != null) {
                 signingConfig = devConfig

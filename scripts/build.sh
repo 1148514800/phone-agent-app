@@ -17,9 +17,10 @@ cd "$PAOS_PROJECT_ROOT"
 python3 -B "$SCRIPT_DIR/verify_signing.py" \
   --reference-manifest windows072=docs/evidence/phone-agent-0.7.2/signing-compatibility.json \
   --reference-manifest mac080=docs/evidence/paos-0.8.0/verification.json \
+  --reference-manifest mac081=docs/evidence/paos-0.8.1/verification.json \
   --signing-props "$PAOS_SIGNING_PROPS" ${PAOS_EXPECTED_CERT_SHA256:+--expected-cert "$PAOS_EXPECTED_CERT_SHA256" --strict-upgrade}
 
-echo "=== Building PAOS Official APKs (Phone Agent v0.8.1, Notes v0.1.4, Todo v0.1.3, Calendar v0.1.4, AI Camera v0.8.1, AI Gallery v0.5.1, Alarm v0.1.2, Expense v0.1.1), Desktop CLI & Security Test APK ==="
+echo "=== Building PAOS Official APKs (Phone Agent v0.8.2, Notes v0.1.4, Todo v0.1.3, Calendar v0.1.4, AI Camera v0.8.1, AI Gallery v0.5.1, Alarm v0.1.2, Expense v0.1.2), Desktop CLI & Security Test APK ==="
 echo "JAVA_HOME        : $JAVA_HOME"
 echo "ANDROID_HOME     : $ANDROID_HOME"
 echo "GRADLE_USER_HOME : $GRADLE_USER_HOME"

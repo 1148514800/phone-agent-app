@@ -1,4 +1,6 @@
-# PAOS 记账 0.1.1
+# PAOS 记账 0.1.2
+
+默认套件只开放原有三项读取。自然语言记账处于[隔离试点](PAOS_0_8_2_EXPENSE.md)，日常记账请在应用内手动保存。升级保留账本、币种、时区和版本。新增本机幂等回执不随备份导出。
 
 个人单币种支出账本。首次打开选择 CNY、USD 或 JPY，同时固定当时的系统时区。币种选定后即固定，包括删光记录以后。设置页可核对币种和时区、切换简体中文、English 或跟随系统。应用不申请网络权限，无需助手或模型。
 
@@ -28,8 +30,8 @@
 |---|---|---|
 | expense.list | 范围、类别、limit 1–50 默认 20、offset 默认 0 | items 含 id、amount、category、spentAt、title、revision，另有 offset、hasMore |
 | expense.get | list 返回的完整 UUID | 指定记录、备注、创建和更新时间及精确来源 |
-| expense.summary | 范围和可选类别 | 全匹配集 total、count、categories 含类别、合计和百分比 |
+| expense.summary | 范围和可选类别 | 全匹配集 total、count、categories 含类别、笔数、合计和百分比 |
 
-范围省略时查全部。period 取 today、week、lastWeek、month、all，或同时指定 from 与 to，禁止混用。稳定分类 ID 为 food、transport、shopping、entertainment、housing、daily、other。各方法都返回 currency、unit=major、timeZone、version。金额为主币种十进制字符串，例如 CNY 的 7.50 表示七元五角。翻页及关联查询建议回传 version，变化时拒绝旧快照，需重新查询。列表页不能作为汇总写入依据。精确统计或单笔的 sourceFact 不含用户备注和标题。
+范围省略时查全部。period 取 today、yesterday、week、lastWeek、month、all，或同时指定 from 与 to，禁止混用。稳定分类 ID 为 food、transport、shopping、entertainment、housing、daily、other。各方法都返回 currency、unit=major、timeZone、version。金额为主币种十进制字符串，例如 CNY 的 7.50 表示七元五角。翻页及关联查询建议回传 version，变化时拒绝旧快照，需重新查询。列表页不能作为汇总写入依据。精确统计或单笔的 sourceFact 不含用户备注和标题。
 
 本地读取、传入模型、在目标应用新增数据分别受控。拒绝外传后模型不能用读取结果继续推理。已授权的输出可能含私人标题和备注，审批时应检查数据范围。撤权不会删除已经由用户批准写入其他应用的内容。

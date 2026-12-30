@@ -76,3 +76,21 @@ internal fun independentReads(
         PendingRead(call, tool, args)
     }
 }
+
+/** Coalesce only a complete same-turn breakdown from a single structured aggregate.
+ * No cached reads, approval rechecks, version changes or distinct ranges are merged. */
+internal fun compactSummaries(calls: List<ToolCallSpec>, registry: ToolRegistry, goal: String): List<ToolCallSpec> {
+    if (calls.size < 2 || calls.any { it.name != calls.first().name }) return calls
+    val tool = registry.resolveByAlias(calls.first().name)?.tool ?: return calls
+    if (tool.sideEffect != SideEffect.READ_ONLY || !tool.trustRef.isLocalBinderTransport || !tool.suppliesFact()) return calls
+    val fields = tool.outputSchema["properties"] as? JsonObject ?: return calls
+    val items = (fields["categories"] as? JsonObject)?.get("items") as? JsonObject ?: return calls
+    val columns = items["properties"] as? JsonObject ?: return calls
+    if (!columns.keys.containsAll(listOf("category","count","total","percent"))) return calls
+    val args = calls.map { it.parseArguments() ?: return calls }
+    if (args.any { JsonSchemaValidator.validate(tool.inputSchema,it).isNotEmpty() }) return calls
+    val root = args.indexOfFirst { "category" !in it }
+    if (root < 0 || args.any { it - "category" != args[root] }) return calls
+    if (!Regex("分类|全部|breakdown|by category",RegexOption.IGNORE_CASE).containsMatchIn(goal)) return calls
+    return listOf(calls[root])
+}

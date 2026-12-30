@@ -24,6 +24,16 @@ internal object TaskFeedback {
         }
     }
 
+    /** On revocation/cancellation show only the commit count, never titles, IDs or model text. */
+    fun stopped(goal: String, records: List<ToolExecutionRecord>): String? {
+        val count = records.map { TaskEvidenceRef.fromToolRecord("stopped",it) }
+            .filter { it.writeCommitted && !it.outcomeUncertain }
+            .distinctBy { it.logicalOperationId ?: it.idempotencyKey ?: it.toolCallId }.size
+        if (count == 0) return null
+        return if (goal.zh()) "任务已停止。已有 $count 项操作确认提交，其他结果请到应用中核对。"
+            else "Task stopped. $count action(s) confirmed. Check the apps for any remaining results."
+    }
+
     fun reply(
         goal: String, report: GoalVerificationReport, evidence: List<TaskEvidenceRef>, fallback: String?,
         question: String? = null
@@ -41,6 +51,9 @@ internal object TaskFeedback {
         if (reason == "BUSINESS_CONTENT_MISMATCH") return if (zh)
             "[FAILED] 保存的内容与要求不符。请先核对应用中的记录，避免重复创建。"
         else "[FAILED] The saved details differ from your request. Check the app before retrying."
+        if (done.isNotEmpty() && !unknown && evidence.any { it.status == "STALE_READ" || it.status == "DENIED_PERMISSION" })
+            return if (zh) "已确认提交 ${done.size} 项操作。权限或来源已变化，无法继续核对。"
+                else "${done.size} action(s) confirmed. Access or source changed. Further verification is unavailable."
         if (done.any { it.businessOutcome != null } && !unknown && question == null) return report.summary
         if (complete && done.isEmpty()) return if (condition) report.summary else fallback.orEmpty()
         val lines = mutableListOf<String>()
@@ -52,6 +65,10 @@ internal object TaskFeedback {
             }
             if (kind == ("paos.todo" to "todo.complete")) {
                 lines += if (zh) "待办已标记完成。" else "To-do marked complete."
+                continue
+            }
+            if (kind == ("paos.expense" to "expense.create")) {
+                lines += if (zh) "已记账，请在记账应用中核对。" else "Expense recorded. Review it in Expense."
                 continue
             }
             val noun = when (kind) {
@@ -86,6 +103,9 @@ internal object TaskFeedback {
             complete -> if (lines.isEmpty()) report.summary else ""
             reason == "MISSING_REQUESTED_READ" -> report.summary
             rejection?.status == "USER_REJECTED" -> if (zh) "已拒绝后续操作，未执行该请求。" else "Approval denied. That action was not performed."
+            rejection?.aapToolName == "expense.create" && rejection.businessRejected ->
+                if (zh) "记账被拒绝。请检查账本是否已变化或当天已有同金额记录。确为另一笔时，请明确写“确认另记一笔”并重新确认。"
+                else "Entry rejected. Check the ledger for changes or the same amount that day. Use 'confirm separate entry' only for a distinct purchase."
             rejection?.businessRejected == true -> if (zh) "应用拒绝了操作，请核对目标和内容。" else "The app rejected the action. Check the item and details."
             rejection?.status == "DENIED_UNAVAILABLE" -> {
                 val app = when (rejection.appId) {

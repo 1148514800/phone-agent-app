@@ -387,7 +387,7 @@ class AutonomousTaskOrchestrator(
             if (escalation.shouldEscalate && !closed &&
                 executionPolicy.livePolicyRecheck?.invoke() == null &&
                 !runtime.hasUnresolvedWrite() &&
-                budget.canStartModelCall() is BudgetCheckResult.Allowed
+                budget.remainingModelCalls() >= 2 && budget.canStartNextStep() is BudgetCheckResult.Allowed
             ) {
                 runtime.publishEvent { ts, seq ->
                     AgentRunEvent.TaskEscalatedToSlowPath(
@@ -1290,7 +1290,7 @@ class AutonomousTaskOrchestrator(
                 if (planOutcome is PlanningOutcome.Success &&
                     planOutcome.plan.requestedDiscoveryAppIds.isNotEmpty() &&
                     !hadSideEffects && !hasUncertainWrite && unifiedCloudSendRecheck() == null &&
-                    budget.canStartModelCall() is BudgetCheckResult.Allowed
+                    budget.remainingModelCalls() >= 2 && budget.canStartNextStep() is BudgetCheckResult.Allowed
                 ) {
                     val discoveryNotice = expandPlannerRequestedApps(planOutcome.plan.requestedDiscoveryAppIds)
                     planOutcome = planningEngine.createInitialPlan(
@@ -2492,7 +2492,7 @@ class AutonomousTaskOrchestrator(
                     assistantMessage = null,
                     toolRecords = allToolRecords.toList(),
                     errorMessage = revokedError,
-                    partialAssistantText = BusinessOutcomes.runtimeSummary(userGoal, allToolRecords),
+                    partialAssistantText = TaskFeedback.stopped(userGoal, allToolRecords) ?: BusinessOutcomes.runtimeSummary(userGoal, allToolRecords),
                     hasUncertainWrite = hasUncertainWrite,
                     pendingWriteRetry = pendingWriteRetry,
                     totalModelTurns = budget.modelCallsUsed,
@@ -2564,7 +2564,7 @@ class AutonomousTaskOrchestrator(
                 modelProvider = if (enableSemanticVerification && isCloudProvider) modelProvider else null,
                 budget = budget,
                 livePolicyRecheck = unifiedCloudSendRecheck,
-                allowSemanticCheck = enableSemanticVerification && !locallyClosed,
+                allowSemanticCheck = enableSemanticVerification && !locallyClosed && budgetExhaustedReason == null,
                 originalRequirements = originalRequirements,
                 operationLedgerRecords = ledgerRecordsForVerify,
                 catalog = liveCatalog,
@@ -2694,7 +2694,7 @@ class AutonomousTaskOrchestrator(
                 assistantMessage = null,
                 toolRecords = allToolRecords.toList(),
                 errorMessage = ce.message ?: "Task stopped by user.",
-                partialAssistantText = BusinessOutcomes.runtimeSummary(userGoal, allToolRecords),
+                partialAssistantText = TaskFeedback.stopped(userGoal, allToolRecords) ?: BusinessOutcomes.runtimeSummary(userGoal, allToolRecords),
                 hasUncertainWrite = uncertain,
                 pendingWriteRetry = pendingWriteRetry ?: runtime.unresolvedWrite.value,
                 totalModelTurns = budget.modelCallsUsed,

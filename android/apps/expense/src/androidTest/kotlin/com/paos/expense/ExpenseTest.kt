@@ -1,6 +1,10 @@
 package com.paos.expense
 
 import android.os.Build
+import com.paos.protocol.*
+import kotlinx.serialization.json.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -60,6 +64,39 @@ class ExpenseTest {
         check(page.size == 2 && page[0].id > page[1].id && page.drop(1) == ledger.list(range.start,range.end,null,1,1))
         check(page.sumOf { it.minor } == ledger.stats(range).total.longValueExact())
         check(ledger.stats(range,Category.food).total.toLong() == 1234L)
+    }
+
+    @Test fun durableEntryReceipt() = runBlocking {
+        Assume.assumeTrue(Build.HARDWARE=="ranchu" && InstrumentationRegistry.getArguments().getString("synthetic")=="entry")
+        val app = ApplicationProvider.getApplicationContext<ExpenseApplication>()
+        val name = "entry-" + java.util.UUID.randomUUID() + ".db"
+        fun open() = androidx.room.Room.databaseBuilder(app,ExpenseDatabase::class.java,name).build()
+        val start = open()
+        start.ledger().setup(Money.CNY)
+        val caller = CallerContext("synthetic",setOf("expense.write"))
+        fun request(key: String, version: Long=0, amount: String="48.00", separate: Boolean=false): ToolExecutionContext {
+            val args = buildJsonObject {
+                put("currency","CNY"); put("timeZone",ZoneId.systemDefault().id); put("ledgerVersion",version)
+                put("category","food"); put("date",LocalDate.now().toString()); put("amount",amount)
+                put("time","12:00"); put("timeSource","default")
+                put("originalRequest",if(separate) "确认另记一笔午饭48元" else "记一笔午饭48元")
+            }
+            return ToolExecutionContext(caller,"expense.create",args,key,CanonicalJson.sha256Hex(args))
+        }
+        val original = request("key-first")
+        val replies = List(3) { async { start.createEntry(original) } }.awaitAll()
+        check(replies.count { !it.replayed }==1 && replies.map { it.output }.distinct().size==1)
+        start.close()
+        val db = open()
+        try {
+            val retry = db.createEntry(original)
+            check(retry.replayed && retry.output == replies.first().output)
+            for (invalid in listOf(request("key-first",1),request("key-stale"),request("key-repeat",1),
+                request("key-other",1,"49.00"))) check(runCatching { db.createEntry(invalid) }.exceptionOrNull() is AapException)
+            check(db.ledger().snapshot().records.single().minor==4800L)
+            check(!db.createEntry(request("key-second",1,separate=true)).replayed)
+            check(db.ledger().snapshot().records.size==2 && db.ledger().book()?.version==2L)
+        } finally { db.close() }
     }
 
     @Test fun backupAndScale(): Unit = runBlocking {

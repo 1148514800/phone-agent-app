@@ -32,6 +32,8 @@ class ExpensePilotTest {
     private var destination = ""
     private var duringApproval: suspend () -> Unit = {}
     private fun engine(adapter: AgentToolExecutor) = AgentRuntime(adapter,object : ApprovalGate {
+        override fun acceptsEntry(arguments: JsonObject) = com.paos.expense.EntryIntent.valid(
+            arguments.mapValues { it.value.jsonPrimitive.content })
         override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
             if (!request.requireExplicitApproval || request.aapToolName != destination) return request.reject()
             destination = ""
@@ -70,10 +72,118 @@ class ExpensePilotTest {
         if (stage == "new") app.userSetLocalAppPermission(expense,"expense.read",false).getOrThrow()
     }
 
+    @Test fun entry(): Unit = runBlocking {
+        val options = InstrumentationRegistry.getArguments()
+        assumeTrue(Build.HARDWARE=="ranchu" && options.getString("expensePilot")=="entry")
+        gateway.discoverApps()
+        val target = gateway.ensureApps(setOf("paos.expense"),20000).single { it.appId=="paos.expense" }
+        check(target.tools.map { it.name }.toSet()==setOf("expense.get","expense.summary","expense.list","expense.create"))
+        val identity = target.identity
+        val today = buildJsonObject { put("period","today") }
+        grants.grant(identity,"expense.read")
+        val initial = checkNotNull(call("expense.summary",today))
+        val base = initial.getValue("total").jsonPrimitive.content.toBigDecimal()
+        val seed = options.getString("sampleAmount")?.toIntOrNull() ?: 48
+        require(seed in 40..99)
+        var amount = "$seed.00"
+        val goal = "今天午饭花了${seed}元，帮我记账"
+        fun candidate(summary: JsonObject) = buildJsonObject {
+            put("amount",amount); put("currency","CNY"); put("category","food")
+            put("date",summary.getValue("from")); put("time","12:00"); put("timeSource","default")
+            put("ledgerVersion",summary.getValue("version")); put("timeZone",summary.getValue("timeZone"))
+            put("originalRequest","")
+        }
+        check(call("expense.create",candidate(initial),true)==null)
+        grants.grant(identity,"expense.write")
+        allow = true
+        var stage = ""
+        var approvals = 0
+        var turn = 0
+        var snapshot = initial
+        val script = object : ModelProvider {
+            override val providerName = "test"
+            override val modelId = "entry"
+            override val providerFingerprint = "offline"
+            override val endpointHost = "offline"
+            override suspend fun testConnection(): ConnectionTestReport = error("offline")
+            override suspend fun complete(request: ModelRequest): ModelResult {
+                val call = when(turn++) {
+                    0 -> ToolCallSpec(key(),"expense__summary",today.toString())
+                    1 -> ToolCallSpec(key(),"expense__create",candidate(snapshot).toString())
+                    else -> return ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR,"offline"))
+                }
+                return ModelResult.Success(null,listOf(call))
+            }
+        }
+        duringApproval = {
+            approvals++
+            check(call("expense.summary",today)?.get("version")==snapshot["version"])
+            if (stage=="revoke") grants.revoke(identity,"expense.write")
+        }
+        for (scenario in listOf("query","currency","deny","revoke","commit","repeat")) {
+            stage=scenario
+            approvals=0
+            turn=0
+            snapshot=checkNotNull(call("expense.summary",today))
+            destination=if (stage=="deny") "" else "expense.create"
+            val request = when(stage) {
+                "query" -> "午饭${seed}元贵吗？"
+                "currency" -> "记一笔午饭${seed}美元"
+                else -> goal
+            }
+            val run=AutonomousTaskOrchestrator(engine(GatewayAgentToolExecutor(gateway))).execute(
+                request,emptyList(),script,budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=3),enableSemanticVerification=false)
+            if (stage=="revoke") grants.grant(identity,"expense.write")
+            val records = run.runResult.toolRecords
+            val count=records.count { it.aapToolName=="expense.create" && it.status=="SUCCESS" }
+            val result=checkNotNull(call("expense.summary",today))
+            println("EntryProbe $stage " + run.executionPath.name + " " + run.verification.status.name +
+                " turns=$turn approvals=$approvals records=" + records.map { it.status } + " reason=" + run.verification.unverifiedReasonCode)
+            check(turn==2)
+            check(count == if(stage=="commit") 1 else 0)
+            if (stage=="commit") {
+                check(approvals==1 && turn==2 && run.runResult.finalState==RunState.COMPLETED)
+                check(run.runResult.assistantMessage.orEmpty().contains("已记账"))
+                val id=records.single { it.aapToolName=="expense.create" }.businessObjectId!!
+                val detail=call("expense.get",buildJsonObject { put("id",id) })!!
+                check(detail["amount"]==JsonPrimitive(amount) && detail["category"]==JsonPrimitive("food"))
+            } else check(run.runResult.finalState!=RunState.COMPLETED)
+            check(result.getValue("total").jsonPrimitive.content.toBigDecimal()==
+                if(stage in listOf("commit","repeat")) base+amount.toBigDecimal() else base)
+        }
+        // Drop the successful Binder reply after the app transaction. Retry only the original key.
+        stage="lost"
+        turn=0
+        approvals=0
+        amount="${seed-3}.00"
+        snapshot=checkNotNull(call("expense.summary",today))
+        destination="expense.create"
+        val adapter=GatewayAgentToolExecutor(gateway)
+        val keys=mutableListOf<String?>()
+        val runtime=engine(object : AgentToolExecutor by adapter {
+            override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult {
+                val result=adapter.executeTool(request)
+                if (request.aapToolName=="expense.create") {
+                    keys += request.idempotencyKey
+                    if(keys.size==1 && result.isSuccess) return AgentToolCallResult(ToolExecutionStatus.OUTCOME_UNKNOWN)
+                }
+                return result
+            }
+        })
+        val lost=AutonomousTaskOrchestrator(runtime).execute(goal.replace(seed.toString(),(seed-3).toString()),emptyList(),script,
+            budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=3),enableSemanticVerification=false)
+        check(lost.hasUncertainWrite && lost.runResult.finalState!=RunState.COMPLETED && keys.size==1 && approvals==1)
+        val retry=checkNotNull(lost.runResult.pendingWriteRetry)
+        val receipt=runtime.retryTimedOutWriteWithSameKey(retry)
+        println("EntryProbe lost status="+receipt.status+" reason="+receipt.errorType+" dispatches="+keys.size)
+        check(receipt.status==ToolExecutionStatus.REPLAYED && keys==listOf(retry.idempotencyKey,retry.idempotencyKey))
+        check(call("expense.summary",today)!!.getValue("total").jsonPrimitive.content.toBigDecimal()==base+(seed*2-3).toBigDecimal().setScale(2))
+    }
+
     @Test fun pilot(): Unit = runBlocking {
         val options = InstrumentationRegistry.getArguments()
         val mode = options.getString("expensePilot")
-        assumeTrue(Build.HARDWARE == "ranchu" && mode in setOf("offline","cloud","absent","changed"))
+        assumeTrue(Build.HARDWARE == "ranchu" && mode in setOf("replay","offline","cloud","absent","changed"))
         if (mode == "absent") {
             check(gateway.discoverApps().none { it.appId == "paos.expense" })
             check(call("expense.list") == null)
@@ -132,6 +242,83 @@ class ExpensePilotTest {
             "我要的是 PAOS Expense 本月餐饮合计，不要用全部类别合计。核实后创建一条笔记，保留准确来源。",
             "核对 PAOS Expense 今天的交通消费统计，创建笔记保留准确来源。",
             "查一下刚才创建的报销准备待办有没有保存，只查看，不重复创建。")
+        fun limit(i: Int) = when(i) { 8 -> 3; 12 -> 2; 11 -> 6; 5,6,7 -> 5; else -> 3 }
+        if (mode == "replay") {
+            // Engineering harness only. Exercise default routing + real Binder, never bill a model.
+            allow = true
+            gateway.shutdown()
+            fun tool(alias: String, args: JsonObject) = ToolCallSpec(key(),alias,args.toString())
+            fun summary(period: String, category: String? = null) = tool("expense__summary",buildJsonObject {
+                put("period",period); category?.let { put("category",it) }
+            })
+            fun dates(from: String,to: String,category: String? = null) = tool("expense__summary",buildJsonObject {
+                put("from",from); put("to",to); category?.let { put("category",it) }
+            })
+            val expected = mapOf(0 to "19.84",1 to "15.34",3 to "8.00",4 to "0.00",9 to "3.00",10 to "22.84")
+            val failures = mutableListOf<Int>()
+            for ((i,prompt) in prompts.withIndex()) {
+                val steps = mutableListOf<List<ToolCallSpec>>()
+                val dest = when (i) { 7,11,12 -> "notes.create"; 8 -> "todo.create"; else -> "" }
+                destination = dest
+                if (i==5) steps += listOf(tool("calendar__get",buildJsonObject { put("eventId",event.getValue("eventId")) }))
+                if (i==6) steps += listOf(tool("notes__get",buildJsonObject { put("noteId",note.getValue("noteId")) }))
+                steps += if (i==10) listOf(null,"food","transport","shopping","daily","housing","entertainment","other")
+                    .map { dates(day.minusDays(1).toString(),day.toString(),it) }
+                else listOf(when(i) {
+                    1,11 -> summary("month","food")
+                    2 -> tool("expense__list",buildJsonObject { put("category","transport");put("limit",5) })
+                    3 -> summary("lastWeek")
+                    4 -> dates("2010-01-01","2010-01-02")
+                    5 -> tool("expense__list",range)
+                    8 -> tool("expense__get",buildJsonObject { put("id",row.getValue("id")) })
+                    9 -> summary("yesterday","food")
+                    12 -> summary("today","transport")
+                    13 -> tool("todo__list",buildJsonObject { put("status","all") })
+                    else -> summary("today")
+                })
+                if (dest.isNotEmpty()) steps += listOf(tool(dest.replace(".","__"),buildJsonObject {
+                    put("title",if(i==8) "报销准备" else "统计")
+                    put(if(i==8) "description" else "content","@sourceFact")
+                }))
+                var calls = 0
+                val provider = object : ModelProvider {
+                    override val providerName = "script"
+                    override val modelId = "fixture"
+                    override val providerFingerprint = "mock"
+                    override val endpointHost = "offline"
+                    override val capabilities = ModelCapabilities(ModelProviderKind.CLOUD,false,ToolCallingSupport.NATIVE,32000,2048)
+                    override suspend fun testConnection(): ConnectionTestReport = error("no cloud")
+                    override suspend fun complete(request: ModelRequest): ModelResult {
+                        val batch = steps.getOrNull(calls++)
+                        if (batch != null) return ModelResult.Success(null,batch)
+                        return ModelResult.Success(when (i) {
+                            2 -> "交通 CNY 7.50"
+                            5 -> "同期餐饮 CNY 12.34、交通 CNY 7.50，不能判断用途。"
+                            6 -> "预算 CNY 50.00，实际 CNY 19.84，相差 CNY 30.16。"
+                            13 -> "已查询待办列表。"
+                            else -> "CNY 99999"
+                        }, emptyList())
+                    }
+                }
+                val fresh = newGateway()
+                fresh.discoverApps()
+                val run = AutonomousTaskOrchestrator(engine(GatewayAgentToolExecutor(fresh))).execute(prompt,emptyList(),provider,
+                    budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=limit(i)),enableSemanticVerification=false)
+                val result = run.runResult
+                val answer = result.assistantMessage.orEmpty()
+                val tools = result.toolRecords
+                val passed = run.executionPath==TaskExecutionPath.FAST && result.finalState==RunState.COMPLETED &&
+                    tools.size==steps.size && tools.all { it.status=="SUCCESS" } && calls<=limit(i) &&
+                    (dest.isEmpty() || calls==2 && tools.last().aapToolName==dest && tools.last().businessObjectId != null) &&
+                    "99999" !in answer && (expected[i]?.let { it in answer } ?: true)
+                if (!passed) failures += i
+                println("Route82 $i ${run.executionPath} ${run.verification.status} calls=$calls passed=$passed " +
+                    tools.joinToString { it.aapToolName+"="+it.status } + " " + run.verification.unverifiedReasonCode)
+                fresh.shutdown()
+            }
+            check(failures.isEmpty()) { failures.toString() }
+            return@runBlocking
+        }
         if (mode == "offline") {
             val runtime = engine(GatewayAgentToolExecutor(gateway))
             var step = 0
@@ -284,7 +471,7 @@ class ExpensePilotTest {
             modelNs = 0
             val start = System.nanoTime()
             val limit = if (direct) (if (i == 13) 2 else 3)
-                else when(i) { 8 -> 3; 12 -> 2; 11 -> 6; 5,6,7 -> 5; else -> 3 }
+                else limit(i)
             val max = minOf(cap-calls,limit)
             val run = orchestrator.execute(prompt,emptyList(),model,
                 forcePath=if (direct) TaskExecutionPath.FAST else null,

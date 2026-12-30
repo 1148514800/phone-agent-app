@@ -55,10 +55,12 @@ data class Charge(val minor: Long, val category: Category, val time: Long)
 class Stats(rows: List<Charge>, zone: ZoneId) {
     val count = rows.size
     val categories = mutableMapOf<Category, BigInteger>()
+    val counts = mutableMapOf<Category,Int>()
     val days = sortedMapOf<LocalDate, BigInteger>()
     val total = rows.fold(BigInteger.ZERO) { sum, row ->
         val amount = row.minor.toBigInteger()
         val day = Instant.ofEpochMilli(row.time).atZone(zone).toLocalDate()
+        counts[row.category] = (counts[row.category] ?: 0) + 1
         categories[row.category] = (categories[row.category] ?: BigInteger.ZERO) + amount
         days[day] = (days[day] ?: BigInteger.ZERO) + amount
         sum + amount
@@ -69,6 +71,11 @@ class Stats(rows: List<Charge>, zone: ZoneId) {
 
 @Dao
 abstract class Ledger {
+    @Query("SELECT * FROM EntryReceipt WHERE caller=:caller AND `key`=:key")
+    abstract suspend fun receipt(caller: String, key: String): EntryReceipt?
+    @Insert abstract suspend fun insertReceipt(row: EntryReceipt)
+    @Query("SELECT EXISTS(SELECT 1 FROM Expense WHERE minor=:minor AND time>=:start AND time<:end)")
+    abstract suspend fun similar(minor: Long, start: Long, end: Long): Boolean
     @Query("SELECT * FROM Book WHERE id=1") abstract fun watch(): Flow<Book?>
     @Query("SELECT * FROM Book WHERE id=1") abstract suspend fun book(): Book?
     @Insert protected abstract suspend fun initBook(value: Book)
@@ -138,11 +145,11 @@ abstract class Ledger {
     }
 }
 
-@Database(entities = [Book::class, Expense::class], version = 1, exportSchema = false)
+@Database(entities = [Book::class, Expense::class, EntryReceipt::class], version = 2, exportSchema = false)
 abstract class ExpenseDatabase : RoomDatabase() {
     abstract fun ledger(): Ledger
 }
 
 class ExpenseApplication : Application() {
-    val db by lazy { Room.databaseBuilder(this, ExpenseDatabase::class.java, "paos_expense.db").build() }
+    val db by lazy { Room.databaseBuilder(this, ExpenseDatabase::class.java, "paos_expense.db").addMigrations(ledgerMigration).build() }
 }

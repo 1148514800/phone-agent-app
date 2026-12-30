@@ -33,7 +33,52 @@ internal class SourceFacts {
 
     fun invalidCalendarClaim(text: String): Boolean = active && calendarId != null &&
         (coverage?.let { !overlapsExactly(it) } != false ||
-            Regex("""属于(?:此次|本次)?旅行|确认为旅行|(?:was|were) for (?:this|the) trip""",RegexOption.IGNORE_CASE).containsMatchIn(text))
+            Regex("""属于(?:此次|本次)?旅行|确认为旅行|(?:这|该|是|为|均系)(?:笔|些)?(?:属于|就是|是)?(?:本次)?旅行(?:支出|消费|开销)|(?:was|were) for (?:this|the) trip""",RegexOption.IGNORE_CASE).containsMatchIn(text))
+
+    private var sawAggregate = false
+    private var sawDetail = false
+    private var listScopeOK = true
+    private val externalIds = mutableSetOf<String>()
+
+    fun externalObject(id: String?) { if (id != null) externalIds += id }
+
+    fun validRead(goal: String): Boolean {
+        if (!active) return true
+        if (drift || !listScopeOK || (sawAggregate || sawDetail) && current == null) return false
+        val source = current
+        if (ids.findAll(goal).any { it.value != calendarId && it.value !in externalIds &&
+                it.value !in source.orEmpty() && it.value !in revisions }) return false
+        return !(sawAggregate || sawDetail) || source != null && matches(goal,candidates.getValue(source),false)
+    }
+
+    /** Only replace a pure one-source total, never a comparison, a write or an answer combining sources. */
+    fun summaryReply(goal: String): String? {
+        if (!sawAggregate || !validRead(goal) || !totals.containsMatchIn(goal) &&
+            !Regex("花了多少|支出是多少|消费多少|how much",RegexOption.IGNORE_CASE).containsMatchIn(goal)) return null
+        val data = candidates.getValue(current ?: return null)
+        if (data.str("currency") == null || data.str("count") == null || "from" !in data) return null
+        val zh = goal.any { it in '一'..'鿿' }
+        val label = if (zh) "合计" else "Total"
+        val count = data.str("count") + if (zh) " 笔" else " entries"
+        val terms = data.str("categoryTerms").orEmpty().split(';').associate {
+            it.substringBefore('=') to it.substringAfter('=').substringBefore('|')
+        }
+        fun category(key: String) = if (!zh) key else terms[key] ?: key
+        return buildString {
+            append(data.str("from"))
+            if (data.str("from") != data.str("to")) append(" – " + data.str("to"))
+            append(" (" + data.str("timeZone") + ")")
+            data.str("categoryFilter")?.takeUnless { it == "all" }?.let { append(" · " + category(it)) }
+            appendLine()
+            append(label + " " + data.str("currency") + " " + data.str("total") + " · " + count)
+            for (row in data["categories"] as? JsonArray ?: emptyList<JsonElement>()) {
+                val cat = row as? JsonObject ?: continue
+                appendLine()
+                append(category(cat.str("category").orEmpty()) + " " + cat.str("total") + " · " + cat.str("percent") + "%")
+                cat.str("count")?.let { append(" · " + it + if (zh) " 笔" else " entries") }
+            }
+        }
+    }
 
     private val candidates = linkedMapOf<String, JsonObject>()
     private val revisions = mutableMapOf<String,JsonElement>()
@@ -45,6 +90,14 @@ internal class SourceFacts {
     private var version: JsonElement? = null
     private var source: String? = null
     private var drift = false
+    private var ledgerContext: JsonObject? = null
+    fun currentLedger(scope: String, args: JsonObject): Boolean =
+        !drift && source == scope && version != null && version == args["ledgerVersion"] &&
+            ledgerContext?.let { it["currency"] == args["currency"] && it["timeZone"] == args["timeZone"] } == true
+
+    fun invalidate(scope: String) {
+        if (source == scope) { drift = true; candidates.clear(); ledgerContext = null }
+    }
     private val current get() = candidates.keys.singleOrNull()
     val active get() = pages.isNotEmpty()
     fun reads() = pages.toList()
@@ -60,6 +113,8 @@ internal class SourceFacts {
         version = result["version"]
         if (result.str("version")?.toLongOrNull()?.let { it >= 0 } != true ||
             "version" in args && args["version"] != version) drift = true
+        if (args.str("period") == "today" && "total" in result && matches("today",result,false,true))
+            ledgerContext = JsonObject(result.filterKeys { it == "currency" || it == "timeZone" })
         fun remember(row: JsonObject) {
             val id = row.str("id") ?: return
             val revision = row["revision"] ?: return
@@ -68,6 +123,8 @@ internal class SourceFacts {
         remember(result)
         (result["items"] as? JsonArray)?.forEach { if (it is JsonObject) remember(it) }
         if ("hasMore" in result) {
+            if ("currency" in result && (!matches(goal,result,false) ||
+                    result.str("categoryFilter") != (args.str("category") ?: "all"))) listScopeOK = false
             if (coverage == null) coverage = JsonObject(result.filterKeys { it in setOf("from","to","timeZone") })
             if (result.str("hasMore") != "false" || result.str("offset") != "0") incomplete = true
             return
@@ -75,10 +132,12 @@ internal class SourceFacts {
         coverage = buildJsonObject {
             for (key in listOf("from","to","spentAt","timeZone")) result[key]?.let { put(key,it) }
         }
+        if ("spentAt" in result && "currency" in result) sawDetail = true
         val fact = result.str("sourceFact")?.takeIf { it.isNotBlank() } ?: return
         val aggregate = "from" in result && "to" in result
+        if (aggregate && "currency" in result) sawAggregate = true
         if (aggregate && item.containsMatchIn(goal) || !aggregate && totals.containsMatchIn(goal)) return
-        if ((dates.findAll(goal) + ids.findAll(goal.lowercase())).any { it.value != calendarId && it.value !in fact }) return
+        if ((dates.findAll(goal) + ids.findAll(goal.lowercase())).any { it.value != calendarId && it.value !in externalIds && it.value !in fact }) return
         if ("currency" in result) {
             if ("categoryTerms" !in result) return
             if (result.str("unit") != "major" || !matches(goal,result,false)) return
@@ -94,7 +153,7 @@ internal class SourceFacts {
                     (result.str("revision")?.toLongOrNull() ?: 0) <= 0) return
             }
         } else if (aggregate && !matches(goal,result,false)) return
-        candidates[fact] = JsonObject(result.filterKeys { it !in setOf("title","note","categories") })
+        candidates[fact] = JsonObject(result.filterKeys { it !in setOf("title","note") })
         if (aggregate) incomplete = false
     }
 

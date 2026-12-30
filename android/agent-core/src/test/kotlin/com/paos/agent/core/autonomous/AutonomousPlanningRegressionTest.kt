@@ -101,6 +101,29 @@ class AutonomousPlanningRegressionTest {
         assertEquals("PLAN_UNKNOWN_TOOL", (replan("archived__list") as PlanValidationResult.Invalid).errorCode)
     }
 
+    @Test fun smallStructuredTasksAndBudgetBoundaries() {
+        val tools = listOf("notes","todo","calendar","sample").map { key ->
+            catalog.registry.registeredTools.first().tool.copy(
+                trustRef=AgentAppTrustRef("local","binder","cert","paos.$key",key),aapToolName="$key.get",
+                description="read $key",outputSchema=kotlinx.serialization.json.Json.parseToJsonElement(
+                    if (key=="sample") """{"properties":{"sourceFact":{},"version":{}}}""" else "{}") as kotlinx.serialization.json.JsonObject)
+        }
+        val live = CapabilityCatalog.build(tools,AgentRunExecutionPolicy.INTERACTIVE_DEFAULT,catalog.modelCapabilities)
+        fun route(goal:String) = TaskRouter().routeInitial(goal,live).path
+        for (goal in listOf("读日程，查 PAOS Sample 同期统计","核对 PAOS Sample 今天的数据，创建笔记",
+            "读取预算笔记，对比 PAOS Sample 今天的支出","我确认 PAOS Sample 这笔记录。读取详情后创建一条待办"))
+            assertEquals(goal,TaskExecutionPath.FAST,route(goal))
+        for (goal in listOf("如果 PAOS Sample 超过预算，就创建待办，否则创建笔记",
+            "先创建笔记，再根据 PAOS Sample 创建待办","定期查看 PAOS Sample 并批量删除"))
+            assertEquals(goal,TaskExecutionPath.SLOW,route(goal))
+        val budget = ExecutionBudgetTracker(config.copy(maxToolCalls=1,maxModelCalls=2))
+        budget.recordModelCalls(1)
+        budget.recordToolCalls(1)
+        assertEquals(1,budget.remainingModelCalls())
+        assertEquals(0,budget.remainingToolCalls())
+        assertEquals(true,budget.canStartNextStep() is BudgetCheckResult.Exhausted)
+    }
+
     @Test
     fun routingIgnoresEnglishCaseAndDistinguishesVersionsFromNumberedSteps() {
         val router = TaskRouter()

@@ -45,6 +45,9 @@ class SharedUiInteractionCoordinator(
     private val _pendingCrossDeviceEgress = MutableStateFlow<PendingCrossDeviceEgressUi?>(null)
     val pendingCrossDeviceEgress: StateFlow<PendingCrossDeviceEgressUi?> = _pendingCrossDeviceEgress.asStateFlow()
 
+    override fun acceptsEntry(arguments: kotlinx.serialization.json.JsonObject) =
+        com.paos.expense.EntryIntent.valid(arguments.mapValues { (it.value as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty() })
+
     override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
         val isLocalAgent = request.callerNamespace == "local:agent" ||
             request.callerNamespace.startsWith("local:agent:")
@@ -56,7 +59,7 @@ class SharedUiInteractionCoordinator(
         if (isLocalAgent &&
             request.trustRef.isLocalBinderTransport &&
             !request.isAdditionalDuplicateWarning &&
-            !request.requireExplicitApproval &&
+            !request.requireExplicitApproval && request.aapToolName != "expense.create" &&
             !isMandatoryExplicitAlbumMutation
         ) {
             when (authorityLevelProvider()) {
@@ -96,9 +99,9 @@ class SharedUiInteractionCoordinator(
             }
         }
 
-    fun resolveApproval(approved: Boolean) {
+    fun resolveApproval(approved: Boolean, id: String? = null) {
         val pending = _pendingApproval.value ?: return
-        _pendingApproval.value = null
+        if (id != null && id != pending.request.approvalId || !_pendingApproval.compareAndSet(pending,null)) return
         val receipt = if (approved) pending.request.approve() else pending.request.reject()
         pending.deferred.complete(receipt)
     }

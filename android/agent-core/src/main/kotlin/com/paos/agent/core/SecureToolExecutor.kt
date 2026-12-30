@@ -301,6 +301,8 @@ class SecureToolExecutor(
     /** Active undispatched remote approval waiters indexed by handleId for targeted revocation cancellation. */
     private val pendingRemoteApprovals = ConcurrentHashMap<String, PendingRemoteWaitHandle>()
 
+    internal fun acceptsEntry(args: JsonObject) = approvalGate.acceptsEntry(args)
+
     suspend fun listAuthorizedTools(): List<AgentCallableTool> = toolExecutor.listAuthorizedTools()
 
     suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef): String? =
@@ -743,6 +745,12 @@ class SecureToolExecutor(
                 effectiveTool = liveToolBeforeApproval
             )
         }
+
+        if (request.aapToolName == "expense.create" && (!request.requireExplicitApproval ||
+                request.caller.sourceKind != CallSourceKind.LOCAL_AGENT || !request.trustRef.isLocalBinderTransport ||
+                request.trustRef.appId != "paos.expense" || request.autonomousContext == null || !acceptsEntry(request.arguments)))
+            return blockedOutcome("DENIED_PERMISSION",ToolExecutionStatus.DENIED_PERMISSION,
+                "EXPLICIT_CONFIRMATION_REQUIRED","Only a verified interactive entry may be proposed.",liveToolBeforeApproval)
 
         val canonicalArgsHash = CanonicalJson.sha256Hex(request.arguments)
         val proposedDefinition = liveToolBeforeApproval.toolDefinitionHash()

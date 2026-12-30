@@ -1344,7 +1344,9 @@ class AgentSessionController(
 
     fun sendMessage(rawInput: String, cancelBackgroundIfRunning: Boolean = false,
                     deferredReceipt: ToolExecutionRecord? = null) {
-        val text = rawInput.trim()
+        val text = rejectedEntry?.takeIf { it.first == sessionGeneration.get() && deferredReceipt == null }?.let {
+            com.paos.expense.EntryIntent.correct(it.second,rawInput.trim())
+        } ?: rawInput.trim()
         if (text.isEmpty()) return
         if (activeJob?.isActive == true) {
             _lastError.value = "A task is already running. Stop it or wait for completion."
@@ -1357,6 +1359,7 @@ class AgentSessionController(
             _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.BACKGROUND_TASK_RUNNING, activeLabel)
             return
         }
+        rejectedEntry = null
         // Phase 0.8 & 0.8.1: When a task in the current conversation is paused awaiting user clarification,
         // classify the user's message BEFORE binding:
         // - CLARIFICATION_ANSWER -> bind strictly to the paused task (partial answers preserve & re-ask remaining fields).
@@ -2249,20 +2252,22 @@ class AgentSessionController(
                     )
                 }
                 else -> {
-                    val msg = result.assistantMessage?.takeIf { it.isNotBlank() }
+                    val partial = result.verificationStatus == GoalVerificationStatus.PARTIALLY_COMPLETED.name
+                    val detail = result.assistantMessage?.takeIf { it.isNotBlank() }
                         ?: result.errorMessage
                         ?: "Agent run failed."
+                    val msg = if (!partial) detail else (if (isZhLocaleProvider()) "部分完成 · " else "Partially completed · ") + detail
                     // Keep the detailed diagnostic in the execution record. A verified
                     // user-facing explanation already appears in this message.
-                    _lastError.value = msg
-                    _lastErrorNotice.value = if (result.assistantMessage.isNullOrBlank())
+                    _lastError.value = msg.takeUnless { partial }
+                    _lastErrorNotice.value = if (!partial && result.assistantMessage.isNullOrBlank())
                         SessionErrorNotice(SessionNoticeCode.RUN_FAILED, null) else null
                     ChatUiMessage(
                         id = assistantMsgId,
                         isUser = false,
                         text = msg,
                         toolRecords = result.toolRecords,
-                        isError = true,
+                        isError = !partial || result.hasUncertainWrite,
                         hasUncertainWrite = result.hasUncertainWrite,
                         noticeCode = if (result.assistantMessage.isNullOrBlank()) SessionNoticeCode.RUN_FAILED else null,
                         noticeDetail = result.errorMessage,
@@ -2716,7 +2721,16 @@ class AgentSessionController(
         activeJob?.cancel()
     }
 
-    fun resolveApproval(approved: Boolean) = interactionCoordinator.resolveApproval(approved)
+    private var rejectedEntry: Pair<Long,String>? = null
+    fun resolveApproval(approved: Boolean, id: String? = null) {
+        val req = interactionCoordinator.pendingApproval.value?.request ?: return
+        if (id != null && id != req.approvalId) return
+        if (!approved && req.aapToolName == "expense.create") {
+            val goal = (req.arguments["originalRequest"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            if (goal != null) rejectedEntry = sessionGeneration.get() to goal
+        }
+        interactionCoordinator.resolveApproval(approved,req.approvalId)
+    }
 
     fun resolveCrossDeviceEgress(allowOnce: Boolean) = interactionCoordinator.resolveCrossDeviceEgress(allowOnce)
 
@@ -3111,12 +3125,13 @@ class AgentSessionController(
                         resumed.verification.unverifiedReasonCode
                     )
                 }
+                val partial = resumed.verification.status == GoalVerificationStatus.PARTIALLY_COMPLETED
                 val finalUi = ChatUiMessage(
                     id = assistantMsgId,
                     isUser = false,
-                    text = replyText,
+                    text = if (!partial) replyText else (if (isZhLocaleProvider()) "部分完成 · " else "Partially completed · ") + replyText,
                     toolRecords = result.toolRecords,
-                    isError = result.finalState == RunState.FAILED,
+                    isError = result.finalState == RunState.FAILED && (!partial || result.hasUncertainWrite),
                     hasUncertainWrite = result.hasUncertainWrite,
                     isStreaming = false,
                     isCancelled = result.finalState == RunState.CANCELLED,

@@ -32,17 +32,17 @@ class OperationResumeTest {
         override suspend fun complete(request: ModelRequest) = turns.getOrNull(calls++) ?: ModelResult.Success("Done", emptyList())
     }
 
-    private class Store : AgentToolExecutor, ApprovalGate {
+    private class Store(readBack: Boolean = false) : AgentToolExecutor, ApprovalGate {
         private val schema = buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
-                for (field in listOf("title", "content", "todoId")) putJsonObject(field) { put("type", "string") }
+                for (field in listOf("title", "content", "todoId", "noteId")) putJsonObject(field) { put("type", "string") }
             }
         }
-        private val tools = listOf("notes.create", "todo.create", "todo.complete").map { name ->
+        private val tools = (listOf("notes.create", "todo.create", "todo.complete") + if (readBack) listOf("notes.get") else emptyList()).map { name ->
             val app = name.substringBefore('.')
             val ref = AgentAppTrustRef("local-android", "android-binder", "cert-$app", "paos.$app", app)
-            scenarioTool(ref, name, name, SideEffect.WRITE, schema, schema, DataClassification.PUBLIC)
+            scenarioTool(ref, name, name, if (name=="notes.get") SideEffect.READ_ONLY else SideEffect.WRITE, schema, schema, DataClassification.PUBLIC)
         }
         val rows = mutableListOf<String>()
         val completed = mutableSetOf<String>()
@@ -66,6 +66,9 @@ class OperationResumeTest {
                 rejectOnce = null
                 return AgentToolCallResult(ToolExecutionStatus.BUSINESS_REJECTED, safeErrorMessage = "temporary conflict")
             }
+            if (request.aapToolName=="notes.get") return AgentToolCallResult(ToolExecutionStatus.SUCCESS, buildJsonObject {
+                put("noteId",request.arguments.getValue("noteId")); put("revision",1); put("title",rows.single())
+            })
             val patch = request.aapToolName == "todo.complete"
             val id = if (patch) request.arguments.getValue("todoId").jsonPrimitive.content.also { completed.add(it) }
                 else {
@@ -231,6 +234,8 @@ class OperationResumeTest {
         val interrupted = db.execute(dual, plan, action(first, second), slow = true)
         assertEquals(listOf("行程"), db.rows)
         assertEquals(GoalVerificationStatus.CANCELLED, interrupted.verification.status)
+        val stopped = interrupted.runResult.partialAssistantText.orEmpty()
+        assertTrue(stopped, "1 项操作" in stopped && "行程" !in stopped)
         db.stopAfter = 100
         val cp = interrupted.checkpoint!!
         val resumed = db.orchestrator.resumeFromCheckpoint(cp, Provider(action(repeat, second)), enableSemanticVerification = false)
@@ -298,6 +303,35 @@ class OperationResumeTest {
                 assertEquals(AutonomousOperationState.CONFIRMED_SUCCESS,records.single().state)
             }
         }
+    }
+
+    @Test fun priorCommittedStepSurvivesLastReadTurn() = runBlocking {
+        val store = Store(readBack = true)
+        val read = ToolCallSpec("r","notes__get","""{"noteId":"row-1"}""")
+        val steps = answer("""{"goal":"Notes","steps":[
+            {"stepId":"a","stepGoal":"创建笔记","suggestedTools":["notes__create"]},
+            {"stepId":"b","stepGoal":"核对笔记","dependsOn":["a"],"suggestedTools":["notes__get"]}]}""")
+        val provider = Provider(steps,action(first),answer(),action(read))
+        val run = store.orchestrator.execute("创建笔记《行程》",emptyList(),provider,
+            forcePath=TaskExecutionPath.SLOW,budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=4),enableSemanticVerification=false)
+        assertEquals(listOf("notes.create","notes.get"),store.dispatches.map { it.aapToolName })
+        assertEquals(4,provider.calls)
+        assertEquals(run.verification.toString(),RunState.COMPLETED,run.runResult.finalState)
+        assertTrue(run.runResult.assistantMessage.orEmpty().contains("笔记"))
+    }
+
+    @Test fun activeTimeoutRetainsCommittedOperation() = runBlocking {
+        val store = Store()
+        val provider = object : ModelProvider by Provider() {
+            override suspend fun complete(request: ModelRequest): ModelResult {
+                if (store.rows.isNotEmpty()) kotlinx.coroutines.delay(2000)
+                return action(first)
+            }
+        }
+        val run = store.orchestrator.execute("创建笔记《行程》",emptyList(),provider,
+            forcePath=TaskExecutionPath.FAST,budgetConfig=AutonomousExecutionBudgetConfig(maxActiveDurationMs=1000))
+        assertEquals(listOf("行程"),store.rows)
+        assertEquals(run.verification.toString(),RunState.COMPLETED,run.runResult.finalState)
     }
 
     @Test fun partialAndUnknownAreNeverCompleteOnFinalTurn() = runBlocking {

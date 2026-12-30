@@ -276,6 +276,10 @@ class PlanningEngine(
                 return PlanningOutcome.Failure(budgetCheck.budgetKind, budgetCheck.message)
             }
 
+            // Reserve the last real turn for execution instead of another speculative plan.
+            if ((attempt > 1 || existingPlanId != null || replanReason != null) &&
+                (budget.remainingModelCalls() < 2 || budget.remainingToolCalls() == 0))
+                return PlanningOutcome.Failure("INSUFFICIENT_EXECUTION_BUDGET", "No budget for planning and execution.")
             val remainingMs = budget.remainingActiveDurationMs()
             val turnTimeout = modelTimeoutMs.coerceAtMost(remainingMs)
             val startNs = System.nanoTime()

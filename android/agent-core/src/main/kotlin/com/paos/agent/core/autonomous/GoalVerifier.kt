@@ -210,7 +210,8 @@ object GoalRequirementExtractor {
 
         val isDelete = DELETE_INTENT_REGEX.containsMatchIn(verbCheckText)
         val isUpdate = UPDATE_INTENT_REGEX.containsMatchIn(verbCheckText) || (alarmToggle && !alarmSet)
-        val isCreate = CREATE_INTENT_REGEX.containsMatchIn(verbCheckText) || (alarmSet && !isUpdate)
+        val isCreate = CREATE_INTENT_REGEX.containsMatchIn(verbCheckText) ||
+            (matchedAppId == "paos.expense" && Regex("记账|记一笔|另记一笔|记录一笔|log expense|record expense").containsMatchIn(lower)) || (alarmSet && !isUpdate)
 
         // Avoid false positives on pure text-generation chat prompts like "write a short poem"
         // when no business APP, object noun, or target ID is referenced.

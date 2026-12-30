@@ -71,6 +71,8 @@ data class ApprovalReceipt(
 )
 
 interface ApprovalGate {
+    /** Opt-in host preflight for an intent-bound, interactive write. Default deny. */
+    fun acceptsEntry(arguments: JsonObject): Boolean = false
     suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt
 }
 

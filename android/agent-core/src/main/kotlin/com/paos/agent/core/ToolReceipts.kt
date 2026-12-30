@@ -99,6 +99,14 @@ internal suspend fun AgentToolExecutor.invokeBound(
     val output = result.output ?: return missing("MISSING_RECEIPT")
     // Read payloads are already schema-validated in AAP. Only recheck the small
     // write receipt at this final point before making a durable commit claim.
+    if (tool.aapToolName == "expense.create" && (output["approvedHash"] !=
+            kotlinx.serialization.json.JsonPrimitive(com.paos.protocol.CanonicalJson.sha256Hex(arguments)) ||
+            listOf("amount","currency","category","date","time","timeZone").any { output[it] != arguments[it] } ||
+            output["revision"] != kotlinx.serialization.json.JsonPrimitive(1) ||
+            (arguments["ledgerVersion"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()?.let {
+                it in 0 until Long.MAX_VALUE && output["version"] == kotlinx.serialization.json.JsonPrimitive(it + 1)
+            } != true || LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(output).businessObjectId.isNullOrBlank()))
+        return missing("INVALID_WRITE_RECEIPT")
     if (write && traceStage(TraceStage.RECEIPT) { JsonSchemaValidator.validate(tool.outputSchema, output).isNotEmpty() ||
             !BusinessOutcomes.consistentWrite(tool.trustRef.appId, tool.aapToolName, arguments, output) })
         return missing("INVALID_WRITE_RECEIPT")

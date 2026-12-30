@@ -1,5 +1,7 @@
 package com.paos.agent.core.autonomous
 
+import com.paos.agent.core.suppliesFact
+
 import com.paos.agent.core.AgentRunResult
 import com.paos.agent.core.ModelCapabilities
 import com.paos.agent.core.ModelProviderKind
@@ -58,7 +60,7 @@ class TaskRouter {
             )
         }
 
-        val lower = text.lowercase()
+        val lower = text.lowercase().replace("笔记录","笔 记录")
         val matchedAppIds = matchRelevantAppsDynamically(lower, catalog)
         val clauseCount = countDistinctActionClauses(lower)
         val hasSequencing = SEQUENCING_REGEX.containsMatchIn(lower)
@@ -67,7 +69,19 @@ class TaskRouter {
         val hasMultiStepNumbering = NUMBERED_LIST_REGEX.containsMatchIn(text)
 
         var score = 0
-        if (matchedAppIds.size >= 2) score += 3
+        // A signed structured source plus one bounded lookup or destination needs no plan.
+        val structured = catalog.registry.registeredTools.any { it.tool.trustRef.appId in matchedAppIds &&
+            it.tool.sideEffect == com.paos.protocol.SideEffect.READ_ONLY && it.tool.suppliesFact() }
+        val complex = hasConditionalFallback || hasMultiStepNumbering || hasSequencing ||
+            com.paos.agent.core.ConditionEvidence.applies(userGoal) || clauseCount >= 3 ||
+            riskyOrExtended.containsMatchIn(lower) || mutations.findAll(lower).take(2).count() > 1 ||
+            (GoalRequirementExtractor.extractExplicitCount(lower) ?: 1) > 1
+        if (structured && matchedAppIds.size <= 2 && !complex &&
+            GoalRequirementExtractor.extract(userGoal, catalog = catalog).size <= 1) {
+            return TaskRouteDecision(TaskExecutionPath.FAST, "BOUNDED_STRUCTURED_TASK", matchedAppIds, clauseCount)
+        }
+        if (complex && matchedAppIds.isNotEmpty() && structured &&
+            !hasMultiStepNumbering) score += 4
         if (clauseCount >= 3) score += 2 else if (clauseCount == 2) score += 1
         if (hasSequencing) score += 2
         if (hasConditionalFallback) score += 2
@@ -80,7 +94,7 @@ class TaskRouter {
             return TaskRouteDecision(TaskExecutionPath.SLOW, "MULTI_APP_COLLABORATION", matchedAppIds, score)
         }
         // Multi-APP coordination or explicit multi-step / conditional / dependency workflows -> SLOW PATH
-        if (matchedAppIds.size >= 3 ||
+        if (matchedAppIds.size >= 3 && clauseCount > 1 ||
             (matchedAppIds.size >= 2 && (hasSequencing || hasPlanningOrVerification || hasConditionalFallback || clauseCount >= 2 || MULTI_APP_CONJUNCTION_REGEX.containsMatchIn(lower)))
         ) {
             return TaskRouteDecision(
@@ -137,6 +151,8 @@ class TaskRouter {
 
         // Business rejection (e.g. schedule conflict or optimistic lock mismatch) in Fast Path where
         // the Fast Path failed or stalled without resolving -> escalate so Planner can adjust!
+        if (fastResult.toolRecords.any { it.aapToolName == "expense.create" })
+            return FastToSlowEscalationDecision(false,"INTERACTIVE_ENTRY_FINISHED")
         val hadBusinessRejection = fastResult.toolRecords.any { it.status == "BUSINESS_REJECTED" }
         val hadPermissionOrUserDenial = fastResult.toolRecords.any {
             it.status == "DENIED_PERMISSION" || it.status == "USER_REJECTED"
@@ -167,8 +183,8 @@ class TaskRouter {
      * Guarantees:
      * - Normal chat (0 tools) and simple single-APP single-turn queries NEVER trigger -> zero overhead.
      * - Never triggers on permission/user denial or uncertain writes.
-     * - Triggers seamlessly when Fast Path unexpectedly touches >= 2 distinct APPs, hits a BUSINESS_REJECTED
-     *   conflict needing replanning, or spans multiple chained tool turns (`modelTurns >= 2 && toolRecords.size >= 3`).
+     * - Triggers when Fast Path unexpectedly mutates >= 2 distinct APPs, hits a BUSINESS_REJECTED
+     *   conflict needing replanning, or spans multiple chained tool turns (`modelTurns >= 4 && toolRecords.size >= 5`).
      */
     fun evaluateSafeMidRunEscalation(
         toolRecords: List<com.paos.agent.core.ToolExecutionRecord>,
@@ -186,6 +202,7 @@ class TaskRouter {
         if (toolRecords.any { it.outcomeUncertain || it.status == "OUTCOME_UNKNOWN" }) return null
         if (toolRecords.any { it.status == "DENIED_PERMISSION" || it.status == "USER_REJECTED" }) return null
 
+        if (toolRecords.any { it.aapToolName == "expense.create" }) return null
         val lastRecord = toolRecords.last()
         if (lastRecord.status == "BUSINESS_REJECTED" &&
             !lastRecord.cloudEgressBlocked &&
@@ -248,6 +265,8 @@ class TaskRouter {
         CLAUSE_SPLIT_REGEX.splitToSequence(text).count { it.trim().length >= 4 }.coerceAtLeast(1)
 
     companion object {
+        private val riskyOrExtended = Regex("""删除|批量|持续|每隔|定期|不可撤销|逐一|分别创建|如果|否则|不确定|择优|再决定|\b(?:delete|remove|every|periodically|unless|if|otherwise|batch)\b""")
+        private val mutations = Regex("""创建|新建|设置|写入|保存到|添加|修改|安排|整理成|\b(?:create|save|add|write|schedule|update)\b""")
         private val words = Regex("[a-z0-9_-]+")
         internal fun knownAppId(id: String) = id.startsWith("paos.") && id.removePrefix("paos.") in DYNAMIC_BILINGUAL_STEMS
 
@@ -293,6 +312,7 @@ class TaskRouter {
                 if (stems.any { stem ->
                         if (stem == "read") return@any false
                         if (stem.all { it in 'a'..'z' || it == '-' }) stem in tokens || "${stem}s" in tokens
+                        else if (stem == "笔记") stem in lower.replace("笔记录","笔 记录")
                         else stem in lower
                     }) result += name
             }

@@ -207,7 +207,7 @@ class ExecutionBudgetTracker(
     fun canStartNextStep(): BudgetCheckResult = synchronized(lock) {
         val modelCheck = canStartModelCall()
         if (modelCheck is BudgetCheckResult.Exhausted) return modelCheck
-        if (toolCallsUsed > config.maxToolCalls) {
+        if (toolCallsUsed >= config.maxToolCalls) {
             return BudgetCheckResult.Exhausted(
                 budgetKind = "MAX_TOOL_CALLS",
                 used = toolCallsUsed.toLong(),
