@@ -74,6 +74,10 @@ internal class SourceFacts {
 
     fun summaryReply(goal: String, answer: String = "", mixed: Boolean = false): String? {
         if (!sawAggregate || !validRead(goal)) return null
+        // A volunteered spend or a price question is not a request for ledger totals.
+        if (!totals.containsMatchIn(goal) &&
+            !Regex("查询|消费|支出|开销|分类|预算|花了多少|花费|花多少|对比|比较|分析|建议|同期|how much|spending|expenses?|budget|compare",RegexOption.IGNORE_CASE)
+                .containsMatchIn(goal)) return null
         val rows = candidates.values.toList()
         if (rows.any { it.str("currency") == null || it.str("count") == null || "from" !in it }) return null
         val zh = goal.any { it in '一'..'鿿' }
@@ -205,7 +209,30 @@ internal class SourceFacts {
         val lower = text.lowercase()
         val aggregate = "from" in data
         val day = LocalDate.now(ZoneId.of(data.str("timeZone") ?: return false))
-        val ranges = LedgerDates.ranges(text,day,period) ?: return false
+        // A title may repeat the precise month or wall time in the receipt. Validate before
+        // removing those tokens from the independent amount comparison.
+        var checked = text
+        if (title) {
+            val month = Regex("""(?<![0-9-])[0-9]{4}-[0-9]{2}(?![0-9-])""")
+            for (token in month.findAll(checked)) {
+                val m = java.time.YearMonth.parse(token.value)
+                if (!aggregate || data.str("from") != m.atDay(1).toString() ||
+                    data.str("to") != m.atEndOfMonth().toString()) return false
+            }
+            checked = month.replace(checked," ")
+            val clock = Regex("""(?<![0-9])[0-9]{2}:[0-9]{2}(?![0-9])""")
+            if (clock.findAll(checked).any { aggregate || data.str("spentAt")?.substring(11,16) != it.value }) return false
+            checked = clock.replace(checked," ")
+            // Decimal currency amounts are checked below, not interpreted as short dates.
+            checked = Regex("""(?:CNY|USD|JPY)\s*[0-9]+[.][0-9]{1,2}(?![0-9])""",RegexOption.IGNORE_CASE)
+                .replace(checked) { token ->
+                    val amount = token.value.drop(3).trim().toBigDecimal()
+                    val expected = data.str(if (aggregate) "total" else "amount")!!.toBigDecimal()
+                    require(amount.compareTo(expected)==0)
+                    " "
+                }
+        }
+        val ranges = LedgerDates.ranges(checked,day,period) ?: return false
         if (ranges.size > 1 && (!aggregate || title || period)) return false
         if (ranges.isNotEmpty() && ranges.none { (from,to) ->
                 if (aggregate) data.str("from") == from.toString() && data.str("to") == to.toString()
@@ -227,7 +254,7 @@ internal class SourceFacts {
         if (title) {
             if (aggregate && item.containsMatchIn(text) || !aggregate && totals.containsMatchIn(text)) return false
             val value = data.str(if (aggregate) "total" else "amount")!!.toBigDecimal()
-            val stripped = ids.replace(dates.replace(text,""),"")
+            val stripped = ids.replace(dates.replace(checked,""),"")
             if (Regex("""[0-9]+(?:\.[0-9]+)?""").findAll(stripped).any { it.value.toBigDecimal().compareTo(value) != 0 }) return false
         }
         true

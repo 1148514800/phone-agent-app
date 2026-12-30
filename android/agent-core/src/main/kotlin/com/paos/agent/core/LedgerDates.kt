@@ -13,17 +13,18 @@ internal object LedgerDates {
         val lower = if (period) when(key) {
             "month" -> "本月"; "week" -> "本周"; "lastweek" -> "上周"; else -> key
         } else key
-        val dates = explicit.findAll(lower).map { it.value }.toList()
+
         val labels = relative.findAll(lower).map { it.value }.toList()
         val clean = Regex("""[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}""").replace(lower," ")
+        val dates = explicit.findAll(clean).map { it.value }.toList()
         val rest = relative.replace(explicit.replace(clean," ")," ")
-        if (uncertain.containsMatchIn(rest) || dates.size > 2 || dates.isNotEmpty() && labels.isNotEmpty()) return null
-        if (dates.isNotEmpty()) {
+        if (uncertain.containsMatchIn(rest) || dates.size > 2) return null
+        val stated = if (dates.isNotEmpty()) {
             val start = runCatching { LocalDate.parse(dates.first()) }.getOrNull() ?: return null
             val end = runCatching { LocalDate.parse(dates.last()) }.getOrNull() ?: return null
-            return if (end < start) null else listOf(start to end)
-        }
-        val ranges = labels.map {
+            if (end < start) return null else listOf(start to end)
+        } else emptyList()
+        val ranges = (stated + labels.map {
             when(it) {
                 "今天","今日","today" -> day to day
                 "昨天","昨日","yesterday" -> day.minusDays(1) to day.minusDays(1)
@@ -35,7 +36,7 @@ internal object LedgerDates {
                 "过去七天","过去7天","past seven days","past 7 days" -> day.minusDays(7) to day.minusDays(1)
                 else -> day.minusDays(2) to day
             }
-        }.distinct()
+        }).distinct()
         return if (ranges.size <= 1 || ranges.size == 2 && Regex("对比|比较|相比|compare|versus| vs ").containsMatchIn(lower)) ranges else null
     }
 }

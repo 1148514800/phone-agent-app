@@ -744,7 +744,7 @@ class AgentRuntime(
                 return buildString(baseSystemPrompt.length + 512 + extraDirective.length + memBlock.length) {
                     append(baseSystemPrompt)
                     if (currentTools.any { it.suppliesFact() }) {
-                        append("\nRead each needed source once. One summary includes every category. For a single requested downstream create, read summary or get, then directly create using literal @sourceFact as the entire content or description. No destination search unless requested. Dates never prove purpose or eligibility. Use inclusive ledger dates: 最近三天 includes today, 过去七天 excludes today, 上个周末 is previous Saturday and Sunday of the previous Monday week. Compare periods with one summary per period. Give requested advice as separate actionable lines without restating amounts or inventing history.")
+                        append("\nRead each needed source once. For one named category ALWAYS filter it on the first summary (交通=transport, 餐饮=food). Omit category only for all-category breakdowns. For a single requested downstream create, read summary or get, then directly create with a short title and EXACT JSON field \"content\":\"@sourceFact\" (note) or \"description\":\"@sourceFact\" (todo). Do not expand, prefix or append the fact yourself. No destination search unless requested. Dates never prove purpose or eligibility. Use inclusive ledger dates: 最近三天 includes today, 过去七天 excludes today, 上个周末 is previous Saturday and Sunday of the previous Monday week. Compare periods with one summary per period. Give requested advice as separate actionable lines without restating amounts or inventing history.")
                     }
                     if (verifyBeforeDisplay && currentTools.any { it.aapToolName.startsWith("alarm.") }) {
                         appendLine()
@@ -1260,7 +1260,7 @@ class AgentRuntime(
                                 it.status == "SUCCESS" && !it.cloudEgressBlocked && it.sideEffect == SideEffect.READ_ONLY
                             }
                             val localSummary = if (readOnly &&
-                                TaskRouter.namespaceHints(verificationGoal.lowercase()).isEmpty() && !GoalRequirementExtractor.isExternalWriteIntent(verificationGoal))
+                                !GoalRequirementExtractor.isExternalWriteIntent(verificationGoal))
                                 facts.summaryReply(verificationGoal,modelResult.assistantText.orEmpty(),toolRecords.any { it.appId != "paos.expense" }) else null
                             val baseAnswer = localSummary ?: modelResult.assistantText?.trim().orEmpty()
                             if (alarmEvidence.facts.invalidCalendarClaim(baseAnswer))

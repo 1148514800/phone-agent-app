@@ -39,6 +39,22 @@ class LedgerReplyTest {
             check(!read(text).validRead(text)) { text }
     }
 
+    @Test fun datedTitlesMustAgree() {
+        val goal = "今天支出统计"
+        val f = read(goal)
+        fun ok(facts:SourceFacts,g:String,title:String):Boolean {
+            val body = facts.bind(buildJsonObject { put("title",title); put("content","@sourceFact") })
+            return facts.permits(g,body)
+        }
+        check(ok(f,goal,"PAOS Expense 今日支出统计 · $day"))
+        check(!ok(f,goal,"今日支出统计 · ${day.minusDays(1)}"))
+        val m = YearMonth.from(day)
+        val month = read("本月合计",m.atDay(1),m.atEndOfMonth())
+        check(ok(month,"本月合计","本月合计（$m）"))
+        check(!ok(month,"本月合计","本月合计（${m.minusMonths(1)}）"))
+        check(!ok(f,goal,"今日支出统计 · $m"))
+    }
+
     @Test fun visibleOutput() {
         val q = "今天花了多少钱？根据消费情况再给我三条节省开支的建议。"
         val f = read(q)

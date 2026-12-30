@@ -122,6 +122,11 @@ internal object TaskFeedback {
             }
             rejection != null || reason == "REQUIRED_PERMISSION_OR_TOOL_UNAVAILABLE" ->
                 if (zh) "未获所需权限，或目标功能不可用。请检查应用授权。" else "Permission denied or capability unavailable. Check app access."
+            done.isEmpty() && reason == "REQUIRED_WRITE_NOT_EXECUTED" &&
+                evidence.none { it.sideEffect != SideEffect.READ_ONLY } &&
+                Regex("记账|记一笔|记录一笔|记到账本里").containsMatchIn(goal) ->
+                if (Regex("不要|别记|不记").containsMatchIn(goal)) "没有新增消费。"
+                else "未记账。请明确一笔消费的金额、币种和类别，例如“记一笔交通消费 8 元”。"
             done.isEmpty() && reason in setOf("REQUIRED_WRITE_NOT_EXECUTED", "REQUIRED_DELETE_NOT_EXECUTED") &&
                 GoalRequirementExtractor.extract(goal).any { it.expectedAppIdHint == "paos.calendar" } -> {
                 if (reason == "REQUIRED_DELETE_NOT_EXECUTED")

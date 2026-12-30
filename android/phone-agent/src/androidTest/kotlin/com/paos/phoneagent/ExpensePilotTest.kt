@@ -265,8 +265,8 @@ class ExpensePilotTest {
         fun limit(i: Int) = when(i) { 8 -> 3; 12 -> 2; 11 -> 6; 5,6,7 -> 5; else -> 3 }
         // Isolated benchmark runs select one case per fresh synthetic snapshot. In a batch,
         // query the independent reimbursement fixture BEFORE any task can create another todo.
-        val only = options.getString("onlyCase")?.toInt()?.also { require(it in prompts.indices) }
-        val cases = prompts.withIndex().filter { only == null || it.index == only }
+        val only = options.getString("onlyCase")?.split(",")?.map { it.toInt().also { n -> require(n in prompts.indices) } }
+        val cases = prompts.withIndex().filter { only == null || it.index in only }
             .sortedBy { if (it.index==13) -1 else it.index }
         if (mode in setOf("replay","cloud") && cases.any { it.index==13 }) {
             val initial = checkNotNull(call("todo.list",buildJsonObject { put("status","all") }))
