@@ -1,12 +1,14 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phone Agent v0.8.0 · versionCode 34 · AAP v0.1**
+**Phone Agent v0.8.1 · versionCode 35 · AAP v0.1**
 
 Phone Agent coordinates seven independent Android apps. At startup it checks installed service identities. A greeting or a self-contained translation can run without binding a business app. Asking for the next alarm prepares Alarm. A request involving a meeting, an alarm and a to-do can prepare Calendar, Alarm and Todo together. Ambiguous requests, older components without an app ID constraint and explicit full refreshes may need broader discovery.
 
 A saved record, an external action and a verified user goal have separate outcomes. If a write loses its receipt, check the original operation in the owning app before trying again. Local app access and cloud sharing remain independent.
 
-[PAOS Expense 0.1.0](docs/EXPENSE.md) stores one offline ledger. Choose its currency before the first query. In Apps, grant `expense.read` for local access. Cloud sharing requires separate consent. Expense exposes only list, get and summary. See the [0.8.0 delivery and regression report](docs/PAOS_0_8_0_REPORT.md).
+[PAOS Expense 0.1.1](docs/EXPENSE.md) stores one offline ledger. Choose its currency before the first query. In Apps, grant `expense.read` for local access. Cloud sharing requires separate consent. Expense exposes only list, get and summary. Export is a private plaintext JSON file. Restore is limited to empty ledgers.
+
+Version 0.8.1 checks source scope before approval and can finish verified local Notes and Todo creations when the model stops. See the [0.8.1 report](docs/PAOS_0_8_1_REPORT.md) for model limits, upgrade compatibility and open regressions. See also the [0.8.0 delivery and regression report](docs/PAOS_0_8_0_REPORT.md).
 
 Version 0.7.2 improves task continuation, source checks and local feedback. See the [0.7.2 report](docs/PHONE_AGENT_0_7_2_REPORT.md) for measured results and limitations.
 
@@ -55,9 +57,9 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.8.0, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.8.1, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
-│       ├── expense/                 # PAOS Expense (com.paos.expense, v0.1.0, offline, read-only AAP)
+│       ├── expense/                 # PAOS Expense (com.paos.expense, v0.1.1, offline, read-only AAP)
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
 │       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.4, zero INTERNET / system calendar perms)
