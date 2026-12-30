@@ -129,6 +129,23 @@ class OperationResumeTest {
         assertNotEquals(GoalVerificationStatus.COMPLETED, result.verification.status)
     }
 
+    @Test fun bodyAndUnsupportedDependenciesCannotFallBackToUnorderedWrites() = runBlocking {
+        val goal = "先创建笔记《行程》，正文为“原文”，再创建待办《订票》"
+        assertEquals(2, OperationGoals.parse(goal).size)
+        val reversed = Store()
+        reversed.execute(goal, action(todo, first))
+        assertFalse("订票" in reversed.rows)
+        val wrong = Store()
+        wrong.execute(goal, action(repeat, todo))
+        assertTrue(wrong.rows.isEmpty())
+        val unknown = Store()
+        unknown.execute("先创建带附件的笔记《行程》，检查完整性后再创建待办《订票》", action(todo, first))
+        assertTrue(unknown.dispatches.isEmpty())
+        val ordered = Store()
+        ordered.execute(goal, action(first, todo))
+        assertEquals(listOf("行程", "订票"), ordered.rows)
+    }
+
     @Test fun explicitOrderCannotBeReversedOrSatisfiedByAnAttempt() = runBlocking {
         val db = Store()
         val result = db.execute(dual, action(second, first))

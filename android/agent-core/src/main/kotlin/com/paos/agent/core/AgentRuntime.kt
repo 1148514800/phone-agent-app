@@ -270,6 +270,7 @@ data class AgentRunExecutionPolicy(
     internal val summaryDiscovery: Boolean = false,
     internal val createTargets: Set<String>? = null,
     internal val committedFastApps: Set<String> = emptySet(),
+    internal val priorConfirmedTools: Set<String> = emptySet(),
     internal val operationGoals: List<GoalRequirement> = emptyList(),
     /** The host may reconcile pre-existing autonomous authority, never a model grant. */
     val afterLocalDiscovery: (suspend () -> Unit)? = null
@@ -1182,6 +1183,8 @@ class AgentRuntime(
                             }
                             if (awaitingResult) return failure("No verified task result was received.")
                             val baseAnswer = modelResult.assistantText?.trim().orEmpty()
+                            if (alarmEvidence.facts.partialClaim(baseAnswer))
+                                return failure("Only a page was read. Request an aggregate or a complete range.")
                             if (looksLikeMissingCapability(baseAnswer) && tryExpandFastPathCapabilities()) {
                                 partialTurnText.setLength(0)
                                 workingMessages.add(ModelMessage(role = ChatRole.ASSISTANT, content = baseAnswer))
@@ -1666,6 +1669,9 @@ class AgentRuntime(
                                 return failure("Read the matching task result first.")
                             val goalSlot = if (isWriteOp) OperationGoals.slot(executionPolicy.operationGoals, tool, parsedArgs) else null
                             if (isWriteOp) {
+                                val facts = alarmEvidence.facts
+                                if ((facts.active || authorizedTools.any { it.mentionsFactSource(verificationGoal) }) && !facts.permits(verificationGoal, parsedArgs))
+                                    return failure("请先核对来源，并原样引用已确认的记录或统计。 / Read and quote the exact sourceFact before writing.")
                                 val activeSourcesForWrite = effectiveVisionSources()
                                 val targetIdForGuard = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(parsedArgs).businessObjectId
                                 val safetyGuard = evaluateWriteClarificationAndConsistency(
@@ -1695,7 +1701,8 @@ class AgentRuntime(
                                         calendarEventMatched = alarmEvidence.hasMatchingCalendarEvent(verificationGoal),
                                         calendar = alarmEvidence.calendar
                                     ) else null
-                                val branchError = if (condition?.denies(tool, parsedArgs) == true ||
+                                val branchError = if (OperationGoals.unresolved(verificationGoal, executionPolicy.operationGoals, tool, executionPolicy.priorConfirmedTools) ||
+                                    condition?.denies(tool, parsedArgs) == true ||
                                     alarmEvidence.wrongSlot(verificationGoal, tool, parsedArgs))
                                     "This write does not match a verified branch. Check the complete, authorized source or ask the user."
                                 else null
@@ -2001,15 +2008,15 @@ class AgentRuntime(
                                     approvalTimeoutMs = limits.approvalTimeoutMs,
                                     allowDestructive = limits.allowDestructiveTools,
                                     autonomousContext = autoOpCtx,
-                                    requireExplicitApproval = untrustedResult || liveSourcesForPreDispatch.isNotEmpty() ||
+                                    requireExplicitApproval = alarmEvidence.facts.active || untrustedResult || liveSourcesForPreDispatch.isNotEmpty() ||
                                         executionPolicy.forceExplicitApprovalForWrites || isAlbumMutation,
                                     preDispatchGuard = liveVisionPreDispatchGuard,
                                     preDispatchAuthorize = ::liveDenial,
                                     sourceGrantDenial = alarmEvidence.sourceChecks.retryGuard(),
                                     verifySources = if (isWriteOp && (condition != null || tool.trustRef.appId == "paos.alarm" ||
-                                            alarmEvidence.sourceTimes.reads().isNotEmpty())) {
+                                            alarmEvidence.facts.active || alarmEvidence.sourceTimes.reads().isNotEmpty())) {
                                         alarmEvidence.sourceChecks.pin(
-                                            (condition?.reads().orEmpty() + alarmEvidence.sourceTimes.reads() +
+                                            (condition?.reads().orEmpty() + alarmEvidence.facts.reads() + alarmEvidence.sourceTimes.reads() +
                                                 if (tool.trustRef.appId == "paos.alarm") alarmEvidence.calendarReads() else emptyList()).distinct(),
                                             secureExecutor, runId, effectiveToolTimeout,
                                             executionPolicy.livePolicyRecheck ?: if (memBlock.isNotEmpty()) {

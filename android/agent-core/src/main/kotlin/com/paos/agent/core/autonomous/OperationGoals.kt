@@ -28,6 +28,29 @@ internal object OperationGoals {
     )
     private val complete = Regex("""(?:将其|把它)?标记为?已?完成|mark it (?:as )?complete(?:d)?""", RegexOption.IGNORE_CASE)
 
+    private val body = Regex("""\s*[,，]?\s*(?:正文|内容|with (?:body|content))\s*(?:是|为|[:：])?\s*[“「"]([^”」"\n]{1,400})[”」"]""", RegexOption.IGNORE_CASE)
+    private val sequence = Regex("""先|然后|再|接着|之后|完成后|成功后|^first\b|\b(?:then|after|before|followed by)\b""", RegexOption.IGNORE_CASE)
+    private val mutation = Regex("""创建|新建|添加|建|写入|写笔记|保存|生成|修改|更新|删除|标记|\b(?:create|add|save|write|update|delete|mark)\b""", RegexOption.IGNORE_CASE)
+
+    // A plan cannot supply missing dependencies. In particular, resuming from
+    // a truncated goal must not turn an unsupported sequence into free writes.
+    private val simplePair = Regex("""(?:first\s+)?(?:create|add) (?:a )?(note|todo) then (?:create|add) (?:a )?(note|todo)[.]?""", RegexOption.IGNORE_CASE)
+
+    fun unresolved(goal: String, slots: List<GoalRequirement>, tool: AgentCallableTool, prior: Set<String>): Boolean {
+        if (!sequence.containsMatchIn(goal)) return false
+        if (slots.isNotEmpty()) return false
+        if (mutation.containsMatchIn(goal) && "笔记" in goal && "待办" in goal && "先" in goal && "再" in goal) return true
+        simplePair.matchEntire(goal.trim())?.let { pair ->
+            fun app(i: Int) = if (pair.groupValues[i].equals("note", true)) "notes" else "todo"
+            if (app(1) != app(2)) {
+                val expected = if ("${app(1)}.create" in prior) app(2) else app(1)
+                return tool.trustRef.appId != "paos.$expected" || tool.aapToolName != "$expected.create"
+            }
+        }
+        return mutation.findAll(goal).take(2).count() == 2 ||
+            (mutation.containsMatchIn(goal) && target.findAll(goal).take(2).count() == 2)
+    }
+
     fun parse(goal: String): List<GoalRequirement> {
         if (goal.length !in 5..400 || ConditionEvidence.applies(goal)) return emptyList()
         val start = prefix.find(goal.trim()) ?: return emptyList()
@@ -45,15 +68,18 @@ internal object OperationGoals {
             val app = if (match?.groupValues?.get(1)?.lowercase() in listOf("笔记", "note")) "notes" else "todo"
             val tool = if (finish) "todo.complete" else "$app.create"
             if (title == "" || goals.any { it.expectedToolHint == tool && it.expectedTitle == title }) return emptyList()
+            val content = if (app == "notes" && match != null) body.matchAt(text, match.range.last + 1) else null
             goals += GoalRequirement(
+                expectedContentKeywords = listOfNotNull(content?.groupValues?.get(1)),
                 requirementId = "named-" + goals.size, description = tool, expectedToolHint = tool,
                 expectedSideEffect = SideEffect.WRITE, expectedAppIdHint = "paos.$app", expectedTitle = title,
                 expectedStatus = if (finish) "completed" else null,
                 requiredPriorCount = if (finish) 1 else priorCount,
                 expectedActionKind = if (finish) BusinessActionKind.UPDATE else BusinessActionKind.CREATE
             )
-            if (match == null || match.range.last == text.lastIndex) return goals.takeIf { it.size > 1 }.orEmpty()
-            val separator = next.matchAt(text, match.range.last + 1) ?: return emptyList()
+            val end = content?.range?.last ?: match?.range?.last
+            if (end == null || end == text.lastIndex) return goals.takeIf { it.size > 1 }.orEmpty()
+            val separator = next.matchAt(text, end + 1) ?: return emptyList()
             // "A and B then C" requires both receipts for C. "A then B and C" only
             // requires A for each. A bare conjunction does not impose an order.
             if (separator.groups[1] != null || goals.size == 1 && start.groups[1] != null) priorCount = goals.size
@@ -67,7 +93,8 @@ internal object OperationGoals {
         val title = (args["title"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
         return goals.indexOfFirst {
             it.expectedToolHint == tool.aapToolName && it.expectedAppIdHint == tool.trustRef.appId &&
-                it.expectedSideEffect == tool.sideEffect && it.expectedTitle == title
+                it.expectedSideEffect == tool.sideEffect && it.expectedTitle == title &&
+                (it.expectedContentKeywords.isEmpty() || args["content"] == JsonPrimitive(it.expectedContentKeywords.single()))
         }
     }
 }

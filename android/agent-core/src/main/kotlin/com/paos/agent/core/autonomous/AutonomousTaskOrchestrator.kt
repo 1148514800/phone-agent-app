@@ -988,6 +988,9 @@ class AutonomousTaskOrchestrator(
             priorMessages = emptyList(),
             modelProvider = modelProvider,
             executionPolicy = restoredPolicy.copy(
+                // Old checkpoints store only the first 400 characters. Never infer
+                // write dependencies from a possibly truncated instruction.
+                readOnlyOnly = restoredPolicy.readOnlyOnly || checkpoint.userGoal.length >= 400,
                 memoryProvenanceTokens = executionPolicy.memoryProvenanceTokens + allowed.preservedMemoryTokens,
                 usedOneTimeMemoryGrant = executionPolicy.usedOneTimeMemoryGrant || checkpoint.usedOneTimeMemory,
                 forceExplicitApprovalForWrites = executionPolicy.forceExplicitApprovalForWrites ||
@@ -1924,6 +1927,11 @@ class AutonomousTaskOrchestrator(
                 val stepOpQuotas = GoalRequirementExtractor.quotasFor(quotaRequirements, currentPlan?.intent)
                 val requestedWriteQuota = if (stepOpQuotas.isEmpty()) 1 else (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
                 val stepPolicy = catalogPolicy.copy(
+                    priorConfirmedTools = allEvidenceRefs.filter {
+                        it.writeCommitted && !it.outcomeUncertain && !it.businessRejected && !it.permissionDenied &&
+                            it.status in setOf("SUCCESS", "REPLAYED") && it.targetGrantScopeKey != null &&
+                            it.appId == "paos." + it.aapToolName.substringBefore('.')
+                    }.mapTo(mutableSetOf()) { it.aapToolName },
                     committedFastApps = committedFastApps,
                     operationGoals = operationGoals,
                     verificationGoal = userGoal,
@@ -2578,8 +2586,6 @@ class AutonomousTaskOrchestrator(
             }
 
             val (finalCp, finalSaved) = persistCheckpoint(verification.status, errorCode = verification.unverifiedReasonCode)
-            val hasLocalOutcome = allEvidenceRefs.any { it.businessOutcome != null } ||
-                ledgerRecordsForVerify.any { it.businessOutcome != null }
             val finalAssistantText = if (verification.status == GoalVerificationStatus.WAITING_HANDOFF) {
                 if (userGoal.any { it in '一'..'鿿' }) "请在对应应用中完成选择后继续。" else "Finish the selection in the app to continue."
             } else TaskFeedback.reply(userGoal, verification, allEvidenceRefs, lastSuccessfulStepText,
@@ -2587,7 +2593,7 @@ class AutonomousTaskOrchestrator(
             // Phase 3.9.1 P1-03 & Phase 0.8: Preserve honest non-completed verification states!
             val runState = when (verification.status) {
                 GoalVerificationStatus.COMPLETED -> RunState.COMPLETED
-                GoalVerificationStatus.PARTIALLY_COMPLETED -> if (hasLocalOutcome) RunState.FAILED else RunState.COMPLETED
+                GoalVerificationStatus.PARTIALLY_COMPLETED -> RunState.FAILED
                 GoalVerificationStatus.WAITING_HANDOFF -> RunState.WAITING_HANDOFF
                 GoalVerificationStatus.WAITING_USER -> RunState.WAITING_APPROVAL
                 GoalVerificationStatus.UNVERIFIED,
@@ -3033,8 +3039,8 @@ class AutonomousTaskOrchestrator(
                 verification.status == GoalVerificationStatus.CANCELLED ||
                     verification.status == GoalVerificationStatus.INTERRUPTED -> RunState.CANCELLED
                 requiresCheck -> RunState.FAILED
-                verification.status == GoalVerificationStatus.PARTIALLY_COMPLETED ||
-                    (verification.status == GoalVerificationStatus.UNVERIFIED && verification.writeCommittedButUnverified) ->
+                verification.status == GoalVerificationStatus.PARTIALLY_COMPLETED -> RunState.FAILED
+                (verification.status == GoalVerificationStatus.UNVERIFIED && verification.writeCommittedButUnverified) ->
                     fastResult.finalState
                 else -> RunState.FAILED
             },

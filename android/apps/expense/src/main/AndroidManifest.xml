@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Phase 2 Expense APP requires ZERO dangerous permissions, NO Internet,
+         NO Accessibility Service, NO Root, and NO QUERY_ALL_PACKAGES. -->
+
+    <application
+        android:icon="@mipmap/ic_launcher"
+        android:name=".ExpenseApplication"
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Auto-stores AppCompat per-app locale on Android 12 and below (API 26–32) -->
+        <service
+            android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
+            android:enabled="false"
+            android:exported="false">
+            <meta-data
+                android:name="autoStoreLocales"
+                android:value="true" />
+        </service>
+
+        <!-- Protected by signature-level custom permission owned by com.paos.phoneagent
+             AND runtime UID + package + certificate SHA-256 verification on every call. -->
+        <service
+            android:name=".ExpenseAgentService"
+            android:exported="true"
+            android:permission="com.paos.permission.BIND_AGENT_APP">
+            <meta-data android:name="com.paos.aap.APP_ID" android:value="paos.expense" />
+            <intent-filter>
+                <action android:name="com.paos.action.AAP_SERVICE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

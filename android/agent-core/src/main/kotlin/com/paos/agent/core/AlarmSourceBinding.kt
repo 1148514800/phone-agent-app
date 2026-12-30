@@ -10,6 +10,10 @@ internal fun AlarmEvidence.observeSource(
     val name = tool.aapToolName
     if (!tool.trustRef.isLocalBinderTransport || tool.trustRef.appId != "paos." + name.substringBefore('.'))
         return false
+    if (tool.sideEffect == SideEffect.READ_ONLY && tool.suppliesFact()) {
+        facts.observe(tool.trustRef.grantScopeKey, name, args, output, goal)
+        sourceChecks.observe(tool, args, output)
+    }
     if (output == null) {
         if (tool.sideEffect == SideEffect.READ_ONLY) rejectRead(tool, args)
         return false

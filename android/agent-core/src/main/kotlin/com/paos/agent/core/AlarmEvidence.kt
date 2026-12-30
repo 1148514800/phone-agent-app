@@ -13,6 +13,7 @@ import java.time.temporal.ChronoUnit
  * checkpoint or shared with another goal. A resume without evidence must read again.
  */
 class AlarmEvidence internal constructor(private val clock: Clock = Clock.systemDefaultZone()) {
+    internal val facts = SourceFacts()
     internal val sourceChecks = SourceReadChecks()
     internal val sourceTimes = SourceTimeEvidence(clock)
     internal val calendar = CalendarEvidence(clock)
