@@ -13,6 +13,13 @@ class ExpenseTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
     private val dao get() = ApplicationProvider.getApplicationContext<ExpenseApplication>().db.ledger()
 
+    @Test fun duringApproval(): Unit = runBlocking {
+        Assume.assumeTrue(Build.HARDWARE == "ranchu" && InstrumentationRegistry.getArguments().getString("synthetic") == "drift")
+        val old = dao.list(0,Long.MAX_VALUE,Category.transport,1,0).single()
+        check(old.title == "Sample" && old.minor == 750L && old.note.startsWith("Updated"))
+        dao.save(old,old.minor,old.category,old.time,old.title,"Updated ${old.revision}")
+    }
+
     @Test fun change(): Unit = runBlocking {
         Assume.assumeTrue(Build.HARDWARE == "ranchu" && InstrumentationRegistry.getArguments().getString("synthetic") == "change")
         val old = dao.list(0, Long.MAX_VALUE, Category.transport, 1, 0).single()
@@ -53,5 +60,51 @@ class ExpenseTest {
         check(page.size == 2 && page[0].id > page[1].id && page.drop(1) == ledger.list(range.start,range.end,null,1,1))
         check(page.sumOf { it.minor } == ledger.stats(range).total.longValueExact())
         check(ledger.stats(range,Category.food).total.toLong() == 1234L)
+    }
+
+    @Test fun backupAndScale(): Unit = runBlocking {
+        Assume.assumeTrue(Build.HARDWARE == "ranchu" && InstrumentationRegistry.getArguments().getString("synthetic") == "scale")
+        val app = ApplicationProvider.getApplicationContext<ExpenseApplication>()
+        for (count in listOf(1000,10000)) {
+            val db = androidx.room.Room.inMemoryDatabaseBuilder(app,ExpenseDatabase::class.java).build()
+            try {
+                val test = db.ledger()
+                val now = System.currentTimeMillis()
+                val zone = ZoneId.of("Asia/Shanghai")
+                val day = LocalDate.now(zone)
+                val start = Period(day,day,zone).start
+                val rows = List(count) { i -> Expense(minor=i+1L,category=Category.entries[i%7],time=start+i,created=now,title="Same") }
+                val file = LedgerFile(1,Money.CNY,2,zone.id,count.toLong(),rows)
+                val bytes = file.bytes()
+                check(readFile(bytes.inputStream()) == file)
+                for (bad in listOf(bytes.copyOf(bytes.size-1),bytes.decodeToString().replaceFirst("Same","Fake").encodeToByteArray()))
+                    check(runCatching { readFile(bad.inputStream()) }.isFailure)
+                for (bad in listOf(file.copy(format=0),file.copy(zone="Invalid"),file.copy(scale=0),
+                    file.copy(records=rows.dropLast(1)+rows.first()),file.copy(records=rows.dropLast(1)+rows.last().copy(minor=0)))) {
+                    check(runCatching { test.restore(bad) }.isFailure)
+                    check(test.empty() && test.book()==null)
+                }
+                test.restore(file)
+                check(test.book()?.version == count+1L && test.snapshot().records == rows)
+                check(runCatching { test.restore(file) }.isFailure)
+                val month = Period.month(day,zone)
+                val times = List(5) {
+                    val t = System.nanoTime()
+                    val page = test.list(month.start,month.end,null,31,0)
+                    val split = System.nanoTime()
+                    val stats = test.stats(month)
+                    val end = System.nanoTime()
+                    check(page.first()==rows.last() && stats.total.longValueExact()==count.toLong()*(count+1)/2)
+                    (split-t)/1000 to (end-split)/1000
+                }
+                println("LedgerScale size=$count pageStatsMicros=$times")
+                val old = rows.first()
+                test.save(old,2,old.category,old.time,"Edited","")
+                check(test.get(old.id)?.let { it.created==old.created && it.revision==2L } == true)
+                val draft = java.util.UUID.randomUUID().toString()
+                repeat(2) { test.save(null,100,Category.food,start,"","",draft) }
+                check(test.stats(month).count == count+1)
+            } finally { db.close() }
+        }
     }
 }

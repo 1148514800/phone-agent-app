@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.paos.agent.core.*
+import com.paos.agent.core.autonomous.*
 import com.paos.gateway.*
 import com.paos.model.openai.ModelProviderConfig
 import com.paos.model.openai.OpenAiCompatibleModelProvider
@@ -19,9 +20,9 @@ import org.junit.Test
 class ExpensePilotTest {
     private val app = ApplicationProvider.getApplicationContext<PhoneAgentApplication>()
     private val grants = InMemoryPermissionStore()
-    private val gateway = PhoneGateway(AndroidPackageEndpointDiscovery(app,BuildConfig.PAOS_CERT_SHA256),
+    private fun newGateway() = PhoneGateway(AndroidPackageEndpointDiscovery(app,BuildConfig.PAOS_CERT_SHA256),
         grants,InMemoryCallHistoryStore(),gatewayCallerId = "android:pkg=" + app.packageName)
-    private val adapter = GatewayAgentToolExecutor(gateway)
+    private val gateway = newGateway()
     private val empty = buildJsonObject {}
     private fun key() = UUID.randomUUID().toString()
     private suspend fun call(name: String, args: JsonObject = empty, write: Boolean = false) =
@@ -29,16 +30,45 @@ class ExpensePilotTest {
             .result?.get("output")?.jsonObject
     private var allow = false
     private var destination = ""
-    private val runtime = AgentRuntime(adapter,object : ApprovalGate {
+    private var duringApproval: suspend () -> Unit = {}
+    private fun engine(adapter: AgentToolExecutor) = AgentRuntime(adapter,object : ApprovalGate {
         override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
             if (!request.requireExplicitApproval || request.aapToolName != destination) return request.reject()
             destination = ""
+            duringApproval()
             return request.approve()
         }
     }, InMemoryCloudEgressStore(),object : CloudEgressPrompt {
         override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest) =
             if (allow) CloudEgressPromptDecision.ALLOW_ONCE else CloudEgressPromptDecision.DENY
     })
+
+    @Test fun upgrade(): Unit = runBlocking {
+        val stage = InstrumentationRegistry.getArguments().getString("upgradeStage")
+        assumeTrue(Build.HARDWARE == "ranchu" && stage in setOf("old","new"))
+        val g = app.gateway
+        val scope = CloudEgressDataScope.PRIVATE_CONTENT
+        g.discoverApps()
+        val apps = g.ensureApps(setOf("paos.expense","paos.notes"),20000)
+        val expense = apps.single { it.appId == "paos.expense" }.identity
+        val notes = apps.single { it.appId == "paos.notes" }.identity
+        val fp = "synthetic-upgrade"
+        if (stage == "old") {
+            check(!g.permissionStore.isGranted(expense,"expense.read"))
+            app.userSetLocalAppPermission(expense,"expense.read",true).getOrThrow()
+            app.userSetLocalAppPermission(notes,"notes.read",true).getOrThrow()
+            app.userSetLocalAppPermission(notes,"notes.read",false).getOrThrow()
+            app.userSetCloudEgress(expense.grantScopeKey,fp,scope,true).getOrThrow()
+            app.userSetCloudEgress(expense.grantScopeKey,fp,scope,false).getOrThrow()
+        }
+        check(!app.autonomousGrantLedger.state.value.explicitOnly)
+        check(g.permissionStore.isGranted(expense,"expense.read"))
+        check(!g.permissionStore.isGranted(notes,"notes.read"))
+        check(!app.cloudEgressStore.isAllowed(expense.grantScopeKey,fp,scope))
+        val output = g.callTool("paos.expense","expense.summary",buildJsonObject { put("period","today") },null).envelope
+        check(output.result?.get("output")?.jsonObject?.get("total") == JsonPrimitive("19.84"))
+        if (stage == "new") app.userSetLocalAppPermission(expense,"expense.read",false).getOrThrow()
+    }
 
     @Test fun pilot(): Unit = runBlocking {
         val options = InstrumentationRegistry.getArguments()
@@ -95,8 +125,14 @@ class ExpensePilotTest {
             "读取日历旅行日程 ${event["eventId"]}，查 PAOS Expense 在日程覆盖日期的账目，仅说明同期消费。",
             "读取预算笔记 ${note["noteId"]}，对比 PAOS Expense 今天的实际支出和预算。",
             "将 PAOS Expense 今天的支出统计整理成一条笔记，保留准确来源。",
-            "我确认 PAOS Expense 消费记录 ${row["id"]}。读取详情后创建一条报销准备待办，保留准确来源，不判断报销资格。")
+            "我确认 PAOS Expense 消费记录 ${row["id"]}。读取详情后创建一条报销准备待办，保留准确来源，不判断报销资格。",
+            "请查 PAOS Expense 昨天的餐饮支出合计和笔数。",
+            "请按 PAOS Expense 账本时区查询 ${day.minusDays(1)} 到 $day 的全部消费统计，列出分类和总计。",
+            "我要的是 PAOS Expense 本月餐饮合计，不要用全部类别合计。核实后创建一条笔记，保留准确来源。",
+            "核对 PAOS Expense 今天的交通消费统计，创建笔记保留准确来源。",
+            "查一下刚才创建的报销准备待办有没有保存，只查看，不重复创建。")
         if (mode == "offline") {
+            val runtime = engine(GatewayAgentToolExecutor(gateway))
             var step = 0
             val provider = object : ModelProvider {
                 override val providerName = "test"
@@ -120,6 +156,44 @@ class ExpensePilotTest {
                 val result = runtime.executeRun(prompts.first(),emptyList(),provider)
                 check(result.toolRecords.single().cloudEgressBlocked == !allow && step == 2)
             }
+            // A wrong all-category read must not reach approval. Only the corrected snapshot may be used.
+            for (case in listOf("correct","deny","revoke","drift")) {
+                if (case == "drift" && options.getString("changeDuringApproval") != "yes") continue
+                val goal = "将 PAOS Expense 今天餐饮消费统计写入一条笔记"
+                var index = 0
+                var approvals = 0
+                destination = if (case == "deny") "" else "notes.create"
+                duringApproval = {
+                    approvals++
+                    if (case == "revoke") grants.revoke(target.identity,"expense.read")
+                    if (case == "drift") {
+                        val signal = java.io.File(app.cacheDir,"approval.pending")
+                        check(signal.createNewFile())
+                        kotlinx.coroutines.withTimeout(30000) { while (signal.exists()) kotlinx.coroutines.delay(150) }
+                    }
+                }
+                val script = object : ModelProvider by provider {
+                    override suspend fun complete(request: ModelRequest): ModelResult {
+                        val action = when (index++) {
+                            0 -> ToolCallSpec(key(),"expense__summary",range.toString())
+                            1,3 -> ToolCallSpec(key(),"notes__create","""{"title":"餐饮","content":"@sourceFact"}""")
+                            2 -> {
+                                check(approvals==0 && request.messages.last().content.orEmpty().contains("SOURCE_MISMATCH"))
+                                ToolCallSpec(key(),"expense__summary","""{"period":"today","category":"food"}""")
+                            }
+                            else -> error("unexpected model turn")
+                        }
+                        return ModelResult.Success(null,listOf(action))
+                    }
+                }
+                val result = runtime.executeRun(goal,emptyList(),script,executionPolicy=AgentRunExecutionPolicy(maxModelTurnsOverride=4))
+                val count = result.toolRecords.count { it.aapToolName=="notes.create" && it.status=="SUCCESS" }
+                check(index==4 && count == (if (case=="correct") 1 else 0) && approvals==(if(case=="deny") 0 else 1)) {
+                    "$case calls=$index approvals=$approvals writes=$count ${result.toolRecords.map { it.status }}"
+                }
+                if (case=="revoke") grants.grant(target.identity,"expense.read")
+                duringApproval = {}
+            }
             for (i in 7..8) {
                 val dest = if (i == 7) "notes.create" else "todo.create"
                 val read = if (i == 7) "expense.summary" else "expense.get"
@@ -133,16 +207,23 @@ class ExpensePilotTest {
                             check(read.replace(".","__") in names && dest.replace(".","__") in names) { names.toString() }
                             val action = when (turn++) {
                                 0 -> ToolCallSpec(key(),read.replace(".","__"),query.toString())
-                                1 -> ToolCallSpec(key(),dest.replace(".","__"),buildJsonObject {
-                                    put("title",if (i == 7) "Ledger summary" else "Prepare receipts")
-                                    put(if (i == 7) "content" else "description",if (scenario == "wrong") "CNY 1984" else "@sourceFact")
-                                }.toString())
+                                1 -> if (i == 8 && scenario == "bound") ToolCallSpec(key(),"todo__list","{}")
+                                    else createCall()
+                                2 -> if (i == 8 && scenario == "bound") createCall() else return ModelResult.Success("Done",emptyList())
                                 else -> return ModelResult.Success("Done",emptyList())
                             }
                             return ModelResult.Success(null,listOf(action))
                         }
+                        private fun createCall() = ToolCallSpec(key(),dest.replace(".","__"),buildJsonObject {
+                                    put("title",if (i == 7) "Ledger summary" else "Prepare receipts")
+                                    put(if (i == 7) "content" else "description",if (scenario == "wrong") "CNY 1984" else "@sourceFact")
+                                }.toString())
                     }
-                    val result = runtime.executeRun(prompts[i],emptyList(),script)
+                    val result = runtime.executeRun(prompts[i],emptyList(),script,
+                        executionPolicy = AgentRunExecutionPolicy(maxModelTurnsOverride = if (i == 8) 3 else 2))
+                    if (scenario == "bound") check(result.finalState == RunState.COMPLETED) {
+                        "expected completed, got ${result.finalState} ${result.errorMessage} ${result.toolRecords.map { it.aapToolName + it.status }}"
+                    }
                     val writes = result.toolRecords.filter { it.aapToolName == dest }
                     check(if (scenario == "bound") writes.singleOrNull()?.status == "SUCCESS" && destination.isEmpty()
                         else writes.isEmpty() && destination == dest) {
@@ -156,25 +237,66 @@ class ExpensePilotTest {
         check(android.system.OsConstants.S_ISFIFO(android.system.Os.lstat(pipe.path).st_mode))
         val config = pipe.bufferedReader().useLines { it.take(3).toList() }
         val cloud = OpenAiCompatibleModelProvider(ModelProviderConfig("Pilot",config[0],config[1],streamingEnabled=false),{config[2]})
-        val cap = options.getString("cap")?.toInt() ?: 35
-        require(cap in 1..35)
+        val cap = options.getString("cap")!!.toInt()
+        require(cap in 1..50)
         var calls = 0
+        var modelNs = 0L
+        val turns = mutableListOf<JsonObject>()
         val model = object : ModelProvider by cloud {
             override suspend fun complete(request: ModelRequest): ModelResult {
-                check(++calls <= cap)
-                println("PilotSurface turn=$calls apps=" + request.tools.map { it.name.substringBefore("__") }.distinct())
-                return cloud.complete(request)
+                check(calls < cap)
+                calls++
+                val start = System.nanoTime()
+                val response = cloud.complete(request)
+                val elapsed = System.nanoTime()-start
+                modelNs += elapsed
+                val success = response as? ModelResult.Success
+                turns += buildJsonObject {
+                    put("ms",elapsed/1000000)
+                    put("tokens",success?.usage?.totalTokens)
+                    put("promptTokens",success?.usage?.promptTokens)
+                    put("completionTokens",success?.usage?.completionTokens)
+                    put("error",(response as? ModelResult.Failure)?.error?.type?.name)
+                    put("calls",JsonArray(success?.toolCalls.orEmpty().map {
+                        buildJsonObject { put("tool",it.name); put("arguments",it.argumentsJson.take(1200)) }
+                    }))
+                }
+                return response
             }
         }
         allow = true
+        gateway.shutdown()
+        // Only explicit synthetic runs use this private, short-lived evidence file.
+        val output = java.io.File(app.cacheDir,"pilot-081.jsonl")
+        check(!output.exists())
         for ((i,prompt) in prompts.withIndex()) {
-            if (i < (options.getString("first")?.toInt() ?: 0) || calls >= cap) continue
-            destination = when (i) { 7 -> "notes.create"; 8 -> "todo.create"; else -> "" }
-            val result = runtime.executeRun(prompt,emptyList(),model,executionPolicy = AgentRunExecutionPolicy(maxModelTurnsOverride=minOf(cap-calls, if (i in 5..6) 4 else 3)))
-            val answer = result.assistantMessage.orEmpty()
-            val markers = listOf("19.84","15.34","7.5","8.00","50","30.16","没有","无记录","0.00","同期")
-            println("ExpensePilot case=$i calls=$calls state=${result.finalState} tools=" +
-                result.toolRecords.map { it.aapToolName + "/" + it.status } + " markers=" + markers.filter { it in answer })
+            if (calls >= cap || i < (options.getString("first")?.toInt() ?: 0)) continue
+            destination = when (i) { 7,11,12 -> "notes.create"; 8 -> "todo.create"; else -> "" }
+            val fresh = newGateway()
+            val candidates = fresh.discoverApps()
+            check(candidates.none { it.status == AppConnectionStatus.CONNECTED })
+            val runtime = engine(GatewayAgentToolExecutor(fresh))
+            val orchestrator = AutonomousTaskOrchestrator(runtime)
+            turns.clear()
+            modelNs = 0
+            val start = System.nanoTime()
+            val max = minOf(cap-calls, when(i) { 8 -> 3; 12 -> 2; 11 -> 6; 5,6,7 -> 5; else -> 3 })
+            val run = orchestrator.execute(prompt,emptyList(),model,
+                budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=max),enableSemanticVerification=false)
+            val total = System.nanoTime()-start
+            val result = run.runResult
+            val trace = buildJsonObject {
+                put("case",i); put("goal",prompt); put("totalCalls",calls); put("modelMs",modelNs/1000000)
+                put("localMs",(total-modelNs)/1000000); put("turns",JsonArray(turns))
+                put("path",run.executionPath.name); put("state",result.finalState.name)
+                put("verification",run.verification.status.name); put("reason",run.verification.unverifiedReasonCode)
+                put("answer",result.assistantMessage?.take(1700))
+                put("tools",JsonArray(result.toolRecords.map { buildJsonObject {
+                    put("name",it.aapToolName); put("status",it.status); put("object",it.businessObjectId)
+                } }))
+            }
+            output.appendText(trace.toString()+"\n")
+            fresh.shutdown()
         }
     }
 }

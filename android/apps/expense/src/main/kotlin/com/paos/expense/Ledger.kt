@@ -30,12 +30,13 @@ enum class Category { food, transport, shopping, entertainment, housing, daily, 
 data class Book(@PrimaryKey val id: Int = 1, val currency: Money, val zone: String, val version: Long = 0)
 
 @Entity(indices = [Index("time", "id"), Index("category", "time", "id")])
+@kotlinx.serialization.Serializable
 data class Expense(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
     val minor: Long, val category: Category, val time: Long,
     val title: String = "", val note: String = "",
     val created: Long = System.currentTimeMillis(), val updated: Long = created, val revision: Long = 1
-)
+) : java.io.Serializable
 
 data class Period(val from: LocalDate, val to: LocalDate, val zone: ZoneId) {
     init { require(from <= to && from.year >= 1 && to.year <= 9999) }
@@ -84,20 +85,48 @@ abstract class Ledger {
     suspend fun stats(range: Period, category: Category? = null) =
         Stats(charges(range.start, range.end, category), range.zone)
 
+    @Query("SELECT NOT EXISTS(SELECT 1 FROM Expense)") abstract suspend fun empty(): Boolean
+    @Query("SELECT * FROM Expense ORDER BY time,id") protected abstract suspend fun all(): List<Expense>
+    @Insert protected abstract suspend fun insertAll(rows: List<Expense>)
+    @Update protected abstract suspend fun replaceBook(value: Book)
+    @Transaction open suspend fun snapshot(): LedgerFile {
+        val b = checkNotNull(book())
+        return LedgerFile(1,b.currency,b.currency.scale,b.zone,b.version,all())
+    }
+    @Transaction open suspend fun restore(file: LedgerFile) {
+        file.validate()
+        check(empty())
+        val b = book()
+        check(b == null || b.currency == file.currency && b.zone == file.zone)
+        val next = Math.addExact(maxOf(b?.version ?: 0, file.version),1)
+        require(next < Long.MAX_VALUE)
+        val updated = Book(currency = file.currency,zone = file.zone,version = next)
+        if (b == null) initBook(updated) else replaceBook(updated)
+        insertAll(file.records)
+    }
+
     @Insert protected abstract suspend fun insert(row: Expense)
     @Update protected abstract suspend fun replace(row: Expense)
     @Delete protected abstract suspend fun remove(row: Expense)
-    @Query("UPDATE Book SET version=version+1 WHERE id=1") protected abstract suspend fun changed(): Int
+    @Query("UPDATE Book SET version=version+1 WHERE id=1 AND version<9223372036854775807") protected abstract suspend fun changed(): Int
 
-    @Transaction open suspend fun save(old: Expense?, minor: Long, category: Category, time: Long, title: String, note: String) {
+    @Transaction open suspend fun save(old: Expense?, minor: Long, category: Category, time: Long, title: String, note: String, draftId: String = UUID.randomUUID().toString()) {
         require(minor > 0 && title.length <= 100 && note.length <= 500)
         val zone = ZoneId.of(checkNotNull(book()).zone)
         require(Instant.ofEpochMilli(time).atZone(zone).year in 1..9999)
-        if (old == null) insert(Expense(minor = minor, category = category, time = time, title = title, note = note))
+        if (old == null) {
+            val existing = get(draftId)
+            if (existing != null) {
+                check(existing.revision == 1L && existing.minor == minor && existing.category == category &&
+                    existing.time == time && existing.title == title && existing.note == note)
+                return
+            }
+            insert(Expense(id = draftId, minor = minor, category = category, time = time, title = title, note = note))
+        }
         else {
             check(get(old.id) == old)
             replace(old.copy(minor = minor, category = category, time = time, title = title, note = note,
-                updated = System.currentTimeMillis(), revision = Math.addExact(old.revision, 1)))
+                updated = maxOf(old.updated, System.currentTimeMillis()), revision = Math.addExact(old.revision, 1)))
         }
         check(changed() == 1)
     }

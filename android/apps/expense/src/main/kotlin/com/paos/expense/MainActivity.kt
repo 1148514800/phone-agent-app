@@ -14,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -37,7 +39,7 @@ class MainActivity : AppCompatActivity() {
     }
 }
 
-@Composable private fun tr(zh: String, en: String) =
+@Composable internal fun tr(zh: String, en: String) =
     if (LocalConfiguration.current.locales[0].language == "zh") zh else en
 
 @Composable private fun Category.label() = tr(
@@ -57,7 +59,8 @@ class MainActivity : AppCompatActivity() {
 @Composable private fun Home(db: ExpenseDatabase) {
     val dao = remember { db.ledger() }
     val scope = rememberCoroutineScope()
-    val book by remember { dao.watch() }.collectAsStateWithLifecycle(null)
+    val book by remember { dao.watch() }.collectAsStateWithLifecycle(Book(id = 0,currency = Money.CNY,zone = "UTC"))
+    if (book?.id == 0) return
     val b = book
     if (b == null) {
         var busy by remember { mutableStateOf(false) }
@@ -72,6 +75,7 @@ class MainActivity : AppCompatActivity() {
                 }, Modifier.fillMaxWidth().height(52.dp), enabled = !busy) { Text(currency.name) }
             }
             Language()
+            BackupActions(db,null)
         }
         return
     }
@@ -86,11 +90,16 @@ class MainActivity : AppCompatActivity() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var category by rememberSaveable { mutableStateOf<Category?>(null) }
     var custom by rememberSaveable { mutableStateOf<Pair<String,String>?>(null) }
+    var quick by rememberSaveable { mutableIntStateOf(2) }
     val range = custom?.let { Period(LocalDate.parse(it.first), LocalDate.parse(it.second), zone) }
-        ?: Period.month(today,zone)
+        ?: when (quick) {
+            0 -> Period(today,today,zone)
+            1 -> Period.week(today,zone)
+            else -> Period.month(today,zone)
+        }
     var filtering by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf<Expense?>(null) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<Expense?>(null) }
     var page by remember(range, category, b.version) { mutableIntStateOf(0) }
     val labels = listOf(tr("账本","Ledger"),tr("统计","Insights"),tr("设置","Settings"))
     val icons = listOf(Icons.Outlined.AccountBalanceWallet,Icons.Outlined.BarChart,Icons.Outlined.Settings)
@@ -130,6 +139,7 @@ class MainActivity : AppCompatActivity() {
                     Text(tr("账本时区","Ledger time zone") + " · $zone")
                     Text(tr("数据保存在本机。助手仅可在授权后读取。","Stored on device. Assistant access is read-only and requires permission."))
                     Language()
+                    BackupActions(db,b)
                 }
                 return@LazyColumn
             }
@@ -146,6 +156,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    listOf(tr("今天","Today"),tr("本周","Week"),tr("本月","Month")).forEachIndexed { i,label ->
+                        FilterChip(custom == null && quick == i,{ quick = i; custom = null },{ Text(label) })
+                    }
+                }
                 OutlinedButton({ filtering = true }, Modifier.fillMaxWidth()) {
                     Icon(Icons.Outlined.Tune,null)
                     Text("  " + (category?.label() ?: tr("全部","All")) + "   ${range.from} – ${range.to}")
@@ -183,7 +198,7 @@ class MainActivity : AppCompatActivity() {
                             Text(whenSpent.toLocalTime().toString().take(5) + " · " + e.category.label(),
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        Text(money.show(e.minor), fontWeight = FontWeight.Bold)
+                        Text(money.show(e.minor), Modifier.widthIn(max = 194.dp), fontWeight = FontWeight.Bold)
                     }
                     HorizontalDivider()
                 }
@@ -197,6 +212,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
     if (filtering) RangeDialog(range,category,today,{ filtering = false }) { period,cat ->
+        if (period == null) quick = 2
         custom = period?.let { it.from.toString() to it.to.toString() }
         category = cat
         filtering = false
@@ -209,16 +225,29 @@ class MainActivity : AppCompatActivity() {
         val options = if (allowAll) listOf(null) + Category.entries else Category.entries
         for (line in options.chunked(3)) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (item in line) FilterChip(selected = current == item, onClick = { choose(item) },
-                label = { Text(item?.label() ?: tr("全部","All")) }, modifier = Modifier.weight(1f))
+                label = { Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val icon = when (item) {
+                        Category.food -> Icons.Outlined.Restaurant
+                        Category.transport -> Icons.Outlined.DirectionsBus
+                        Category.shopping -> Icons.Outlined.ShoppingBag
+                        Category.entertainment -> Icons.Outlined.Movie
+                        Category.housing -> Icons.Outlined.Home
+                        Category.daily -> Icons.Outlined.LocalLaundryService
+                        Category.other -> Icons.Outlined.MoreHoriz
+                        null -> Icons.Outlined.Apps
+                    }
+                    Icon(icon,null,Modifier.size(20.dp))
+                    Text(item?.label() ?: tr("全部","All"),style = MaterialTheme.typography.labelSmall)
+                } }, modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable private fun RangeDialog(range: Period, initial: Category?, today: LocalDate, close: () -> Unit,
                                     apply: (Period?,Category?) -> Unit) {
-    var from by remember { mutableStateOf(range.from.toString()) }
-    var to by remember { mutableStateOf(range.to.toString()) }
-    var category by remember { mutableStateOf(initial) }
+    var from by rememberSaveable { mutableStateOf(range.from.toString()) }
+    var to by rememberSaveable { mutableStateOf(range.to.toString()) }
+    var category by rememberSaveable { mutableStateOf(initial) }
     val valid = runCatching { Period(LocalDate.parse(from),LocalDate.parse(to),range.zone) }.getOrNull()
     AlertDialog(onDismissRequest = close, title = { Text(tr("筛选","Filter")) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -229,6 +258,7 @@ class MainActivity : AppCompatActivity() {
                 TextButton({ apply(null,category) }) { Text(tr("本月","Month")) }
             }
             OutlinedTextField(from,{ from = it },label = { Text(tr("起始日期","From") + " YYYY-MM-DD") })
+            if (valid == null) Text(tr("请核对日期及先后顺序","Check both dates and their order"),color = MaterialTheme.colorScheme.error)
             OutlinedTextField(to,{ to = it },label = { Text(tr("结束日期","Through") + " YYYY-MM-DD") })
         }
     }, confirmButton = { Button({ apply(valid,category) }, enabled = valid != null) { Text(tr("应用","Apply")) } },
@@ -237,14 +267,16 @@ class MainActivity : AppCompatActivity() {
 
 @Composable private fun Editor(book: Book, dao: Ledger, old: Expense?, close: () -> Unit) {
     val zone = ZoneId.of(book.zone)
-    val instant = remember { Instant.ofEpochMilli(old?.time ?: System.currentTimeMillis()) }
+    val draft = rememberSaveable { java.util.UUID.randomUUID().toString() }
+    val instant = Instant.ofEpochMilli(rememberSaveable { old?.time ?: System.currentTimeMillis() })
+    val focus = remember { FocusRequester() }
     val formatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(java.time.format.ResolverStyle.STRICT)
     val original = formatter.format(instant.atZone(zone))
-    var date by remember { mutableStateOf(original) }
-    var category by remember { mutableStateOf(old?.category ?: Category.food) }
-    var amount by remember { mutableStateOf(old?.let { book.currency.show(it.minor) }.orEmpty()) }
-    var title by remember { mutableStateOf(old?.title.orEmpty()) }
-    var note by remember { mutableStateOf(old?.note.orEmpty()) }
+    var date by rememberSaveable { mutableStateOf(original) }
+    var category by rememberSaveable { mutableStateOf(old?.category ?: Category.food) }
+    var amount by rememberSaveable { mutableStateOf(old?.let { book.currency.show(it.minor) }.orEmpty()) }
+    var title by rememberSaveable { mutableStateOf(old?.title.orEmpty()) }
+    var note by rememberSaveable { mutableStateOf(old?.note.orEmpty()) }
     var deleting by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -262,25 +294,32 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             try {
                 if (deleting) dao.delete(checkNotNull(old))
-                else dao.save(old,checkNotNull(minor),category,checkNotNull(time),title.trim(),note.trim())
+                else dao.save(old,checkNotNull(minor),category,checkNotNull(time),title.trim(),note.trim(),draft)
                 close()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { failed = true; busy = false }
         }
     }
-    AlertDialog(onDismissRequest = { if (!busy) close() }, title = {
+    val compact = LocalConfiguration.current.screenHeightDp < 480
+    AlertDialog(onDismissRequest = { if (!busy) close() },
+        properties = androidx.compose.ui.window.DialogProperties(decorFitsSystemWindows = false, usePlatformDefaultWidth = false),
+        modifier = Modifier.safeDrawingPadding().imePadding().padding(start = 12.dp,end = 12.dp,bottom = if (compact) 26.dp else 8.dp).widthIn(max = 460.dp),
+        title = if (compact && !deleting) null else ({
         Text(if (deleting) tr("确认删除这笔消费？","Delete this expense?") else if (old == null)
             tr("记一笔","Add expense") else tr("消费详情","Expense details"))
-    }, text = {
+    }), text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (!deleting) {
                 OutlinedTextField(amount,{ amount = it },singleLine = true,label = { Text(book.currency.name) },
-                    isError = amount.isNotEmpty() && minor == null, modifier = Modifier.testTag("amount"),
+                    isError = amount.isNotEmpty() && minor == null, modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("amount"),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                if (old == null && !compact) LaunchedEffect(Unit) { focus.requestFocus() }
+                if (amount.isNotEmpty() && minor == null) Text(tr("请输入正金额，最多 ${book.currency.scale} 位小数。","Enter a positive amount with up to ${book.currency.scale} decimal places."),color = MaterialTheme.colorScheme.error)
                 Categories(category,{ category = checkNotNull(it) },false)
-                OutlinedTextField(date,{ date = it },label = { Text("YYYY-MM-DD HH:mm · $zone") }, isError = time == null)
-                OutlinedTextField(title,{ title = it.take(100) },label = { Text(tr("标题","Title")) })
-                OutlinedTextField(note,{ note = it.take(500) },label = { Text(tr("备注","Notes")) })
+                OutlinedTextField(date,{ date = it },label = { Text("YYYY-MM-DD HH:mm · $zone") }, isError = time == null, modifier = Modifier.fillMaxWidth())
+                if (time == null) Text(tr("日期时间无效或时区中存在歧义","Invalid or ambiguous date and time"),color = MaterialTheme.colorScheme.error)
+                OutlinedTextField(title,{ title = it.take(100) },modifier = Modifier.fillMaxWidth(),label = { Text(tr("标题","Title")) })
+                OutlinedTextField(note,{ note = it.take(500) },modifier = Modifier.fillMaxWidth(),label = { Text(tr("备注","Notes")) })
                 if (old != null) {
                     Text(tr("创建","Created") + " · " + formatter.format(Instant.ofEpochMilli(old.created).atZone(zone)),
                         style = MaterialTheme.typography.bodySmall)
@@ -290,9 +329,9 @@ class MainActivity : AppCompatActivity() {
                     TextButton({ deleting = true },enabled = !busy) { Text(tr("删除","Delete"),color = MaterialTheme.colorScheme.error) }
                 }
             }
-            if (failed) Text(tr("保存失败，请关闭后重试","Could not save. Close and retry."),color = MaterialTheme.colorScheme.error)
+            if (failed) Text(tr("保存失败，输入已保留。重试或重新打开已变更的记录。","Save failed. Retry or reopen a changed entry."),color = MaterialTheme.colorScheme.error)
         }
     }, confirmButton = { Button({ commit() },enabled = !busy && (deleting || minor != null && time != null),
-        modifier = Modifier.testTag("commit")) { Text(if (deleting) tr("删除","Delete") else tr("保存","Save")) } },
+        modifier = Modifier.testTag("commit")) { Text(if (deleting) tr("删除","Delete") else if (failed) tr("重试","Retry") else tr("保存","Save")) } },
         dismissButton = { TextButton(close,enabled = !busy) { Text(tr("取消","Cancel")) } })
 }

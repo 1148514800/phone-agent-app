@@ -10,6 +10,7 @@ import com.paos.agent.core.autonomous.BusinessActionKind
 import com.paos.agent.core.autonomous.BusinessOutcome
 import com.paos.agent.core.autonomous.BusinessOutcomes
 import com.paos.agent.core.autonomous.TaskFeedback
+import com.paos.agent.core.autonomous.closeFromReceipts
 import com.paos.agent.core.autonomous.ClarificationMatcher
 import com.paos.agent.core.autonomous.CommittedVisionWriteRef
 import com.paos.agent.core.autonomous.GoalRequirement
@@ -270,6 +271,7 @@ data class AgentRunExecutionPolicy(
     internal val summaryDiscovery: Boolean = false,
     internal val createTargets: Set<String>? = null,
     internal val committedFastApps: Set<String> = emptySet(),
+    internal val priorReceiptRecords: List<ToolExecutionRecord> = emptyList(),
     internal val priorConfirmedTools: Set<String> = emptySet(),
     internal val operationGoals: List<GoalRequirement> = emptyList(),
     /** The host may reconcile pre-existing autonomous authority, never a model grant. */
@@ -805,6 +807,7 @@ class AgentRuntime(
             val priorMemoryTokens = safePrior.flatMapTo(mutableSetOf()) { it.memoryProvenance }
 
             val workingMessages = mutableListOf<ModelMessage>()
+            var correctedFact = false
             var userConfirmationsCount = 0
 
             // Every exit accounts for actual work, including failed or partially executed batches.
@@ -972,6 +975,25 @@ class AgentRuntime(
                         }
                     }
                 )
+            }
+
+            suspend fun localClose(reason: String): AgentRunResult? {
+                if (toolRecords.none { it.sideEffect != SideEffect.READ_ONLY }) return null
+                if (liveDenial() != null || !alarmEvidence.sourceChecks.grantsCurrent() ||
+                    !withContext(deadline) { readPins.all { secureExecutor.readCurrent(it.tool, it.route) } }) return staleRead()
+                val frame = failure(reason)
+                val result = frame.copy(toolRecords = executionPolicy.priorReceiptRecords + frame.toolRecords)
+                    .closeFromReceipts(verificationGoal, executionPolicy.autonomousStepBinding,alarmEvidence.facts.active)
+                    ?.copy(toolRecords = frame.toolRecords) ?: return null
+                if (liveDenial() != null || !alarmEvidence.sourceChecks.grantsCurrent()) return staleRead()
+                _status.value = AgentRunStatusSnapshot(runId = runId, state = result.finalState,
+                    hasUncertainWrite = result.hasUncertainWrite, statusMessage = result.assistantMessage.orEmpty())
+                if (emitOuterEvents) emitEvent { ts, seq ->
+                    if (result.finalState == RunState.COMPLETED)
+                        AgentRunEvent.RunCompleted(runId, ts, seq, modelTurns, toolCallsExecuted, false)
+                    else AgentRunEvent.RunFailed(runId, ts, seq, result.verificationStatus.orEmpty(), result.hasUncertainWrite)
+                }
+                return result
             }
 
             while (!hasModelTurnLimit || modelTurns < effectiveMaxModelTurns) {
@@ -1142,6 +1164,8 @@ class AgentRuntime(
                         if (modelResult.error.type == ModelErrorType.CANCELLED) {
                             throw CancellationException(modelResult.error.message)
                         }
+                        if (modelResult.error.type !in setOf(ModelErrorType.AUTHORIZATION_REVOKED, ModelErrorType.POLICY_BLOCKED))
+                            localClose(modelResult.error.type.name)?.let { return it }
                         val safeErr = SafeErrorSanitizer.sanitize(modelResult.error.message, "Model request failed.")
                         if (emitOuterEvents) {
                             emitEvent { ts, seq -> AgentRunEvent.RunFailed(runId, ts, seq, modelResult.error.type.name, hasUncertainWrite) }
@@ -1188,6 +1212,8 @@ class AgentRuntime(
                             }
                             if (awaitingResult) return failure("No verified task result was received.")
                             val baseAnswer = modelResult.assistantText?.trim().orEmpty()
+                            if (alarmEvidence.facts.invalidCalendarClaim(baseAnswer))
+                                return failure("Only the same dates are known. A matching time does not establish purpose.")
                             if (alarmEvidence.facts.partialClaim(baseAnswer))
                                 return failure("Only a page was read. Request an aggregate or a complete range.")
                             if (looksLikeMissingCapability(baseAnswer) && tryExpandFastPathCapabilities()) {
@@ -1682,8 +1708,17 @@ class AgentRuntime(
                                 val needsFact = facts.active || authorizedTools.any { it.mentionsFactSource(verificationGoal) } ||
                                     parsedArgs.values.any { it == JsonPrimitive("@sourceFact") }
                                 if (unavailable || needsFact && (!tool.trustRef.isLocalBinderTransport ||
-                                        !tool.aapToolName.endsWith(".create") || !facts.permits(verificationGoal, parsedArgs)))
+                                        !tool.aapToolName.endsWith(".create") || !facts.permits(verificationGoal, parsedArgs))) {
+                                    if (!unavailable && facts.active && !correctedFact && modelResult.toolCalls.size == 1 &&
+                                        (!hasModelTurnLimit || modelTurns < effectiveMaxModelTurns)) {
+                                        correctedFact = true
+                                        workingMessages.add(ModelMessage(role = ChatRole.TOOL, toolCallId = toolCall.id,
+                                            toolName = reg.modelAlias, content = buildToolErrorPayload("SOURCE_MISMATCH",
+                                                "Nothing was written. Re-read the exact category, dates and ID requested. Use summary for totals or get for one record. Use a consistent title and literal @sourceFact for the body. If ambiguous, ask.")))
+                                        continue
+                                    }
                                     return failure("请先核对来源，并原样引用已确认的记录或统计。 / Read and quote the exact sourceFact before writing.")
+                                }
                                 val activeSourcesForWrite = effectiveVisionSources()
                                 val targetIdForGuard = LogicalIdempotencyKeyGenerator.extractBusinessReceiptMetadata(parsedArgs).businessObjectId
                                 val safetyGuard = evaluateWriteClarificationAndConsistency(
@@ -2029,7 +2064,7 @@ class AgentRuntime(
                                             alarmEvidence.facts.active || alarmEvidence.sourceTimes.reads().isNotEmpty())) {
                                         alarmEvidence.sourceChecks.pin(
                                             (condition?.reads().orEmpty() + alarmEvidence.facts.reads() + alarmEvidence.sourceTimes.reads() +
-                                                if (tool.trustRef.appId == "paos.alarm") alarmEvidence.calendarReads() else emptyList()).distinct(),
+                                                if (tool.trustRef.appId == "paos.alarm" || alarmEvidence.facts.active) alarmEvidence.calendarReads() else emptyList()).distinct(),
                                             secureExecutor, runId, effectiveToolTimeout,
                                             executionPolicy.livePolicyRecheck ?: if (memBlock.isNotEmpty()) {
                                                 { "MEMORY_POLICY_UNAVAILABLE" }
@@ -2569,6 +2604,7 @@ class AgentRuntime(
                 }
             }
 
+            localClose("MODEL_TURNS")?.let { return it }
             val limitMsg = "Maximum model turns ($effectiveMaxModelTurns) reached without final answer."
             _status.value = AgentRunStatusSnapshot(
                 runId = runId,

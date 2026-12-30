@@ -57,10 +57,10 @@ def extract_keystore_cert_sha256(
         str(store_file),
         "-alias",
         key_alias,
-        "-storepass",
-        store_password,
+        "-storepass:env",
+        "PAOS_VERIFY_SECRET",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PAOS_VERIFY_SECRET": store_password})
     if proc.returncode != 0:
         raise RuntimeError(f"keytool failed for alias '{key_alias}' (rc={proc.returncode})")
     match = re.search(r"SHA256:\s*([0-9A-Fa-f:]+)", proc.stdout)
@@ -116,7 +116,7 @@ def evaluate_signing_compatibility(
         "actualCertSha256": actual,
         "declaredCertSha256": declared,
         "expectedCertSha256": expected_norm,
-        "inPlaceUpgradeStatus": "COMPATIBLE",
+        "inPlaceUpgradeStatus": "COMPATIBLE" if expected_norm else "UNVERIFIED",
         "references": references,
         "reason": "Keystore certificate matches signing.properties"
         + (" and expected target certificate." if expected_norm else "."),
@@ -126,6 +126,10 @@ def evaluate_signing_compatibility(
 def reference_signer(manifest: dict) -> str:
     """Both legacy suite manifests and per-APK reports must identify one signer."""
     values = set()
+    if "actualCertSha256" in manifest:
+        values.add(normalize_sha256(manifest["actualCertSha256"]))
+    if "certificate" in manifest:
+        values.add(normalize_sha256(manifest["certificate"]))
     if "signer" in manifest:
         values.add(normalize_sha256(manifest["signer"]))
     if "apks" in manifest:
@@ -149,6 +153,7 @@ def main():
     parser.add_argument("--reference-manifest", action="append", default=[], help="Optional label=path to apk-verification.json")
     parser.add_argument("--strict-upgrade", action="store_true", help="Exit 2 when expected-cert mismatches actual keystore")
     parser.add_argument("--json", action="store_true", help="Emit JSON output only")
+    parser.add_argument("--suite", type=Path, nargs=8, help="Check the eight signed PAOS application APKs")
     args = parser.parse_args()
 
     java_home = os.environ.get("JAVA_HOME")
@@ -183,6 +188,19 @@ def main():
             expected_cert=args.expected_cert,
             reference_certs=ref_certs,
         )
+        if args.suite:
+            tools = Path(os.environ["ANDROID_HOME"]) / "build-tools" / "35.0.0"
+            expected = {"com.paos." + app for app in ("phoneagent","notes","todo","calendar","camera","gallery","alarm","expense")}
+            for path in args.suite:
+                info = subprocess.check_output([tools/"apksigner","verify","--print-certs",path],text=True)
+                digests = re.findall(r"Signer #\d+ certificate SHA-256 digest: (\w+)",info)
+                if digests != [actual]:
+                    raise ValueError("Unexpected APK signer " + path.name)
+                package = subprocess.check_output([tools/"aapt2","dump","packagename",path],text=True).strip()
+                expected.remove(package)
+            if expected:
+                raise ValueError("Incomplete application suite")
+            report["verifiedApks"] = len(args.suite)
     except Exception as exc:
         err = {"status": "ERROR", "reason": str(exc)}
         print(json.dumps(err, indent=2) if args.json else f"ERROR: {exc}", file=sys.stderr)

@@ -1098,6 +1098,7 @@ class AutonomousTaskOrchestrator(
         val operationGoals = initialOriginalRequirements.filter { it.requirementId.startsWith("named-") }
         val committedFastApps = priorEvidenceRefs.filter { it.stepId == "fast-prior" && it.writeCommitted }
             .mapTo(executionPolicy.committedFastApps.toMutableSet()) { it.appId }
+        var locallyClosed = false
         var budgetExhaustedReason: String? = null
         var revokedError: String? = null
         var checkpointSaveFailedError: String? = null
@@ -1927,6 +1928,7 @@ class AutonomousTaskOrchestrator(
                 val stepOpQuotas = GoalRequirementExtractor.quotasFor(quotaRequirements, currentPlan?.intent)
                 val requestedWriteQuota = if (stepOpQuotas.isEmpty()) 1 else (GoalRequirementExtractor.extractExplicitCount(userGoal) ?: 1).coerceAtLeast(1)
                 val stepPolicy = catalogPolicy.copy(
+                    priorReceiptRecords = allToolRecords.toList(),
                     priorConfirmedTools = allEvidenceRefs.filter {
                         it.writeCommitted && !it.outcomeUncertain && !it.businessRejected && !it.permissionDenied &&
                             it.status in setOf("SUCCESS", "REPLAYED") && it.targetGrantScopeKey != null &&
@@ -2210,6 +2212,7 @@ class AutonomousTaskOrchestrator(
                 }
                 val hadUnrecoveredReject = hadBusinessReject && !hadVerifiedSuccessInStep
                 val hadUnrecoveredPermDeny = hadPermDenied && !hadVerifiedSuccessInStep
+                if (stepResult.verificationStatus == GoalVerificationStatus.COMPLETED.name) locallyClosed = true
                 val stepFailed = hadLedgerUnavailable || hadLedgerWriteFailure || stepResult.finalState != RunState.COMPLETED || hadUnrecoveredReject || hadUnrecoveredPermDeny
 
                 if (!stepFailed) {
@@ -2306,7 +2309,8 @@ class AutonomousTaskOrchestrator(
                     val failureSig = "${step.stepId}:$reasonCode"
                     budget.recordStepProgress(madeProgress = false, failed = true, failureSignature = failureSig)
 
-                    if (hadLedgerUnavailable || hadLedgerWriteFailure || hadUnrecoveredPermDeny ||
+                    if (stepResult.verificationStatus == GoalVerificationStatus.PARTIALLY_COMPLETED.name ||
+                        hadLedgerUnavailable || hadLedgerWriteFailure || hadUnrecoveredPermDeny ||
                         hadCloudEgressDenied || handoffForThisStep != null || reasonCode == "DUPLICATE_WRITE_PREVENTED"
                     ) {
                         persistCheckpoint(
@@ -2560,7 +2564,7 @@ class AutonomousTaskOrchestrator(
                 modelProvider = if (enableSemanticVerification && isCloudProvider) modelProvider else null,
                 budget = budget,
                 livePolicyRecheck = unifiedCloudSendRecheck,
-                allowSemanticCheck = enableSemanticVerification,
+                allowSemanticCheck = enableSemanticVerification && !locallyClosed,
                 originalRequirements = originalRequirements,
                 operationLedgerRecords = ledgerRecordsForVerify,
                 catalog = liveCatalog,

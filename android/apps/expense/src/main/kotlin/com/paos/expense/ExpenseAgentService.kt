@@ -32,9 +32,9 @@ object ExpenseTools {
     })
     private val date = schema("string") { put("pattern", "^[0-9]{4}-[0-9]{2}-[0-9]{2}$") }
     private val filters = mapOf("from" to date, "to" to date, "category" to category,
-        "period" to choices(listOf("today","week","lastWeek","month","all")), "version" to number)
+        "period" to choices(listOf("today","yesterday","week","lastWeek","month","all")), "version" to number)
     private val book = mapOf("currency" to choices(Money.entries.map { it.name }), "unit" to text,
-        "timeZone" to text, "version" to number, "sourceFact" to text)
+        "timeZone" to text, "version" to number, "sourceFact" to text, "categoryTerms" to text)
     private val scope = book + mapOf("from" to date, "to" to date, "categoryFilter" to text)
     private val item = identity + mapOf("amount" to text, "category" to category, "spentAt" to text,
         "title" to text, "revision" to number)
@@ -53,6 +53,7 @@ object ExpenseTools {
         }
         return when (args["period"]?.jsonPrimitive?.content) {
             "today" -> Period(today, today, zone)
+            "yesterday" -> Period(today.minusDays(1), today.minusDays(1), zone)
             "week" -> Period.week(today, zone)
             "lastWeek" -> Period.week(today.minusWeeks(1), zone)
             "month" -> Period.month(today, zone)
@@ -88,6 +89,7 @@ object ExpenseTools {
                     put("title", e.title); put("revision", e.revision)
                 }
                 val output = buildJsonObject {
+                    put("categoryTerms", "food=餐饮|餐费|餐钱|dining|meals;transport=交通|出行|transit;shopping=购物;entertainment=娱乐;housing=居住|住房;daily=日常生活|日用品;other=其他")
                     put("currency", b.currency.name); put("unit", "major"); put("timeZone", b.zone); put("version", b.version)
                     if (tool.name == "expense.get") {
                         val e = dao.get(args.getValue("id").jsonPrimitive.content) ?: reject()

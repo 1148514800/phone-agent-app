@@ -14,9 +14,12 @@ cd "$PAOS_PROJECT_ROOT"
 
 # Pre-build signing verification: fail-closed if keystore cert != signing.properties,
 # and fail with exit 2 when PAOS_EXPECTED_CERT_SHA256 is set and mismatches (cross-signed).
-python3 -B "$SCRIPT_DIR/verify_signing.py" --signing-props "$PAOS_SIGNING_PROPS" ${PAOS_EXPECTED_CERT_SHA256:+--expected-cert "$PAOS_EXPECTED_CERT_SHA256" --strict-upgrade}
+python3 -B "$SCRIPT_DIR/verify_signing.py" \
+  --reference-manifest windows072=docs/evidence/phone-agent-0.7.2/signing-compatibility.json \
+  --reference-manifest mac080=docs/evidence/paos-0.8.0/verification.json \
+  --signing-props "$PAOS_SIGNING_PROPS" ${PAOS_EXPECTED_CERT_SHA256:+--expected-cert "$PAOS_EXPECTED_CERT_SHA256" --strict-upgrade}
 
-echo "=== Building PAOS Official APKs (Phone Agent v0.8.0, Notes v0.1.4, Todo v0.1.3, Calendar v0.1.4, AI Camera v0.8.1, AI Gallery v0.5.1, Alarm v0.1.2, Expense v0.1.0), Desktop CLI & Security Test APK ==="
+echo "=== Building PAOS Official APKs (Phone Agent v0.8.1, Notes v0.1.4, Todo v0.1.3, Calendar v0.1.4, AI Camera v0.8.1, AI Gallery v0.5.1, Alarm v0.1.2, Expense v0.1.1), Desktop CLI & Security Test APK ==="
 echo "JAVA_HOME        : $JAVA_HOME"
 echo "ANDROID_HOME     : $ANDROID_HOME"
 echo "GRADLE_USER_HOME : $GRADLE_USER_HOME"
@@ -71,3 +74,6 @@ else
   printf '  [MISSING] %s\n' "$UNTRUSTED_APK" >&2
   exit 1
 fi
+
+python3 -B "$SCRIPT_DIR/verify_signing.py" --signing-props "$PAOS_SIGNING_PROPS" --strict-upgrade --suite \
+  "$PHONE_AGENT_APK" "$NOTES_APK" "$TODO_APK" "$CALENDAR_APK" "$CAMERA_APK" "$GALLERY_APK" "$ALARM_APK" "$EXPENSE_APK"

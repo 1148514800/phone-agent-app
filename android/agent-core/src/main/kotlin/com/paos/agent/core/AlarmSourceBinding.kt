@@ -18,6 +18,8 @@ internal fun AlarmEvidence.observeSource(
         if (tool.sideEffect == SideEffect.READ_ONLY) rejectRead(tool, args)
         return false
     }
+    if (name == "calendar.get" && tool.sideEffect == SideEffect.READ_ONLY)
+        facts.event(args,output)
     record(name, args, output)
     if (name in sourceReads && tool.sideEffect == SideEffect.READ_ONLY) {
         sourceChecks.observe(tool, args, output)

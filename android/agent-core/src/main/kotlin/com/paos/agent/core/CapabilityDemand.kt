@@ -249,7 +249,8 @@ internal object CapabilityDemand {
         val base = if (resume) null else traceStage(TraceStage.CANDIDATES) { select(lower, recentIds) }
         if (base?.isEmpty() == true && !personalHintProbe.containsMatchIn(lower)) return blocked()
         if (policy.livePolicyRecheck?.invoke() != null) return blocked()
-        val mixed = base?.isNotEmpty() == true && (TaskRouter.compoundGoal(lower) || listedQuery(lower))
+        val derived = Regex("""(?:把|将).{1,64}(?:整理成|记入|写入|汇总到)|\b(?:summarize|copy)\b.+\b(?:into|in)\b""").containsMatchIn(lower)
+        val mixed = base?.isNotEmpty() == true && (derived || TaskRouter.compoundGoal(lower) || listedQuery(lower))
         val mayIndex = !resume && !pendingWrite && policy.committedVisionWrites.isEmpty() &&
             policy.autonomousStepBinding == null && (base.isNullOrEmpty() || mixed)
         try {

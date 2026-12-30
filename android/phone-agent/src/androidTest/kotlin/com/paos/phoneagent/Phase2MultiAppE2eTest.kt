@@ -59,6 +59,8 @@ class Phase2MultiAppE2eTest {
         app.pendingWriteJournal.clear()
 
         // 1. Wait until BOTH paos.notes AND paos.todo are discovered and CONNECTED over real Binder IPC
+        // Startup inventories packages only. Prepare just these two endpoints for the Binder assertions.
+        runBlocking { gateway.ensureApps(setOf("paos.notes","paos.todo"), 12_000) }
         composeRule.waitUntil(timeoutMillis = 12_000L) {
             val apps = gateway.apps.value
             apps.any { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED } &&
@@ -153,6 +155,8 @@ class Phase2MultiAppE2eTest {
         val session = app.sessionController
         app.pendingWriteJournal.clear()
 
+        // Startup inventories packages only. Prepare just these two endpoints for the Binder assertions.
+        runBlocking { gateway.ensureApps(setOf("paos.notes","paos.todo"), 12_000) }
         composeRule.waitUntil(timeoutMillis = 12_000L) {
             val apps = gateway.apps.value
             apps.any { it.appId == "paos.notes" && it.status == AppConnectionStatus.CONNECTED } &&

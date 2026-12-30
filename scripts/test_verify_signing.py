@@ -17,6 +17,11 @@ class VerifySigningTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_signing.reference_signer(invalid)
 
+    def test_unidentified_target_does_not_imply_upgrade(self):
+        self.assertEqual("UNVERIFIED", verify_signing.evaluate_signing_compatibility(CERT_A,CERT_A)["inPlaceUpgradeStatus"])
+        for name in ("certificate", "actualCertSha256"):
+            self.assertEqual(CERT_A, verify_signing.reference_signer({name:CERT_A}))
+
     def test_matching_keystore_and_expected_cert_passes(self):
         res = verify_signing.evaluate_signing_compatibility(
             actual_cert=CERT_A,

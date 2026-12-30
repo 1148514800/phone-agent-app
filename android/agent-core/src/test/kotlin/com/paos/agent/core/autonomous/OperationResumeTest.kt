@@ -277,4 +277,38 @@ class OperationResumeTest {
         assertEquals(1, db.dispatches.size)
         assertNotEquals(GoalVerificationStatus.COMPLETED, resumed.verification.status)
     }
+
+    @Test fun verifiedLastTurnAndProviderFailureDoNotRepeatCreates() = runBlocking {
+        for (path in listOf(TaskExecutionPath.FAST,TaskExecutionPath.SLOW)) {
+            for (error in listOf(null,ModelErrorType.NETWORK_ERROR,ModelErrorType.PROVIDER_ERROR)) {
+                val store = Store()
+                val turns = buildList {
+                    if (path == TaskExecutionPath.SLOW) add(plan)
+                    add(action(first))
+                    if (error != null) add(ModelResult.Failure(ModelError(error,"offline")))
+                }
+                val provider = Provider(*turns.toTypedArray())
+                val result = store.orchestrator.execute("创建笔记《行程》",emptyList(),provider,
+                    forcePath = path, budgetConfig = AutonomousExecutionBudgetConfig(maxModelCalls = turns.size))
+                assertEquals(listOf("行程"),store.rows)
+                assertEquals(turns.size,provider.calls)
+                assertEquals("$path $error ${result.verification}",RunState.COMPLETED,result.runResult.finalState)
+                assertTrue(result.runResult.assistantMessage.orEmpty().contains("笔记"))
+                val records = (store.ledger.listForTask(result.taskId) as LedgerReadResult.Success).value
+                assertEquals(AutonomousOperationState.CONFIRMED_SUCCESS,records.single().state)
+            }
+        }
+    }
+
+    @Test fun partialAndUnknownAreNeverCompleteOnFinalTurn() = runBlocking {
+        for (unknown in listOf(true,false)) {
+            val db = Store().also { it.unknown = unknown }
+            val result = db.orchestrator.execute(dual,emptyList(),Provider(action(first)),forcePath=TaskExecutionPath.FAST,
+                budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=1))
+            assertEquals(1,db.dispatches.size)
+            assertNotEquals(RunState.COMPLETED,result.runResult.finalState)
+            if (unknown) assertTrue(result.hasUncertainWrite)
+            else assertEquals(GoalVerificationStatus.PARTIALLY_COMPLETED,result.verification.status)
+        }
+    }
 }

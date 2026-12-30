@@ -41,4 +41,62 @@ class SourceFactsTest {
         },"今天的统计")
         assertFalse(set.permits("今天的统计",body(fact)))
     }
+
+    private val today = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
+    private fun summary(goal: String, category: String, start: java.time.LocalDate, end: java.time.LocalDate,
+                        facts: SourceFacts = SourceFacts(), unit: String = "major"): SourceFacts {
+        val range = buildJsonObject {
+            put("from",start.toString()); put("to",end.toString())
+            if (category != "all") put("category",category)
+        }
+        facts.observe("scope","ledger.summary",range,buildJsonObject {
+            put("version",7); put("unit",unit); put("timeZone","UTC"); put("currency","CNY")
+            put("from",start.toString()); put("to",end.toString()); put("categoryFilter",category)
+            put("categoryTerms","food=餐饮;transport=交通;shopping=购物")
+            put("total","12.34"); put("sourceFact","$start – $end $category CNY 12.34")
+        },goal)
+        return facts
+    }
+
+    @Test fun scopeAndDestinationMustMatchBeforeAnyApproval() {
+        val goal = "将本月餐饮支出统计整理成笔记"
+        val first = today.withDayOfMonth(1)
+        val last = first.plusMonths(1).minusDays(1)
+        fun ok(f: SourceFacts,title: String = "餐饮",g: String = goal) =
+            f.permits(g,f.bind(buildJsonObject { put("title",title); put("content","@sourceFact") }))
+        val good = summary(goal,"food",first,last)
+        assertTrue(ok(good))
+        for (bad in listOf("全部交通","购物","USD 12.34","CNY 1234","上月餐饮","单笔")) assertFalse(ok(good,bad))
+        assertFalse(ok(summary(goal,"all",first,last)))
+        assertFalse(ok(summary("交通统计","shopping",first,last),"交通","交通统计"))
+        assertFalse(ok(summary(goal,"food",first,last,unit="minor")))
+        assertFalse(ok(summary(goal,"food",first.minusMonths(1),first.minusDays(1))))
+        val exact = "$first 至 $last 统计"
+        assertFalse(ok(summary(exact,"all",first,last.plusDays(1)),"统计",exact))
+        val monday = today.minusDays(today.dayOfWeek.value - 1L)
+        for ((label,from,to) in listOf(Triple("今天",today,today),Triple("昨天",today.minusDays(1),today.minusDays(1)),
+            Triple("上周",monday.minusWeeks(1),monday.minusDays(1)),Triple("本周",monday,monday.plusDays(6)))) {
+            assertTrue(ok(summary(label,"all",from,to),"统计",label))
+            assertFalse(ok(summary(label,"all",from,to.plusDays(1)),"统计",label))
+        }
+        val corrected = summary(goal,"all",first,last)
+        assertTrue(ok(summary(goal,"food",first,last,corrected)))
+        val ambiguous = summary("统计","all",first,last)
+        assertFalse(ok(summary("统计","all",today,today,ambiguous),"统计","统计"))
+    }
+
+    @Test fun calendarDatesAreNotEvidenceOfPurpose() {
+        fun checkTrip(end: java.time.LocalDate):SourceFacts {
+            val f = SourceFacts()
+            val event = buildJsonObject {
+                put("eventId",id); put("startAt","${today}T08:00Z"); put("endAt","${today.plusDays(1)}T10:00Z")
+            }
+            f.event(event,event)
+            return summary("统计", "all",today,end,f)
+        }
+        assertTrue(checkTrip(today).invalidCalendarClaim("同期合计"))
+        val full = checkTrip(today.plusDays(1))
+        assertFalse(full.invalidCalendarClaim("同期合计"))
+        assertTrue(full.invalidCalendarClaim("确认为旅行消费"))
+    }
 }

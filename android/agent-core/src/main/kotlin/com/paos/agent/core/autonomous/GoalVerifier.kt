@@ -388,7 +388,7 @@ object GoalRequirementExtractor {
         RegexOption.IGNORE_CASE
     )
     private val CREATE_INTENT_REGEX = Regex(
-        "(创建|新建|添加|新增|写入|保存|记一条|记下来|安排|预约|预定|\\b(create|add|save|schedule|book)\\b)"
+        "(创建|新建|添加|新增|写入|保存|记一条|记下来|整理成(?:一条)?(?:笔记|待办)|安排|预约|预定|\\b(create|add|save|schedule|book)\\b)"
     )
     private val ZH_SCHEDULE_NOUN_PHRASE_REGEX = Regex(
         "(?:日程|工作|会议|行程|时间|活动|计划|今日|今天|明天|本周|这周|什么|哪些|有啥|有没有|的)安排|安排(?:吗|呢|\\?|？)"
@@ -898,7 +898,7 @@ class GoalVerifier(
         if (localReport != null && localReport.status != GoalVerificationStatus.COMPLETED) return localReport
         if (result.finalState != RunState.COMPLETED) {
             return GoalVerificationReport(
-                status = GoalVerificationStatus.FAILED,
+                status = if (committedWrites.isEmpty()) GoalVerificationStatus.FAILED else GoalVerificationStatus.PARTIALLY_COMPLETED,
                 summary = result.errorMessage ?: "Failed.",
                 verifiedEvidenceCount = verified.size,
                 writeCommittedCount = committedWrites.size,

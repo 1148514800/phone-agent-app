@@ -806,7 +806,7 @@
     <string name="authority_reconfirm_banner">Full Autonomous Mode was safely reset to Standard Mode after restart. Re-confirm in Settings if needed.</string>
     <string name="authority_reconfirm_btn_open">Re-confirm</string>
     <string name="authority_legacy_migration_banner">%1$d previous permissions could not be verified. Confirm them again in Apps or Memory if needed.</string>
-    <string name="authority_recovery_banner">Permission records could not be verified. Automatic grants are blocked. Confirm each permission you need in Apps or Memory.</string>
+    <string name="authority_recovery_banner">An earlier permission check failed. Only explicitly confirmed access is allowed. Review permissions in Apps or Memory.</string>
     <string name="authority_legacy_migration_btn_review">Review</string>
     <string name="model_auto_migration_banner">Legacy Auto mode was safely migrated to Local Mode. Switch to Cloud Mode if you want to use cloud models.</string>
     <string name="model_auto_migration_btn_cloud">Use Cloud</string>
