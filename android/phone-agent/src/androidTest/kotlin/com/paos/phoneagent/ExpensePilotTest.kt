@@ -110,10 +110,11 @@ class ExpensePilotTest {
         check(call("expense.summary") == null && call("notes.list") != null)
         grants.grant(target.identity,"expense.read")
         val day = LocalDate.now()
-        val note = call("notes.create",buildJsonObject { put("title","Pilot budget"); put("content","Today's budget: CNY 50.00") },true)!!
+        val direct = mode == "cloud" && options.getString("probe") == "fast"
+        val note = if (direct) empty else call("notes.create",buildJsonObject { put("title","Pilot budget"); put("content","Today's budget: CNY 50.00") },true)!!
         val cal = apps.single { it.appId == "paos.calendar" }.identity
         grants.grant(cal,"calendar.write")
-        val event = call("calendar.create",buildJsonObject {
+        val event = if (direct) empty else call("calendar.create",buildJsonObject {
             put("title","Pilot trip")
             put("startAt",day.atTime(8,0).atZone(ZoneId.systemDefault()).toOffsetDateTime().toString())
             put("endAt",day.atTime(18,0).atZone(ZoneId.systemDefault()).toOffsetDateTime().toString())
@@ -267,9 +268,11 @@ class ExpensePilotTest {
         allow = true
         gateway.shutdown()
         // Only explicit synthetic runs use this private, short-lived evidence file.
-        val output = java.io.File(app.cacheDir,"pilot-081.jsonl")
+        val output = java.io.File(app.cacheDir,if (direct) "fast-081.jsonl" else "pilot-081.jsonl")
+        if (direct) require(cap <= 8)
         check(!output.exists())
         for ((i,prompt) in prompts.withIndex()) {
+            if (direct && i !in setOf(7,8,13)) continue
             if (calls >= cap || i < (options.getString("first")?.toInt() ?: 0)) continue
             destination = when (i) { 7,11,12 -> "notes.create"; 8 -> "todo.create"; else -> "" }
             val fresh = newGateway()
@@ -280,8 +283,11 @@ class ExpensePilotTest {
             turns.clear()
             modelNs = 0
             val start = System.nanoTime()
-            val max = minOf(cap-calls, when(i) { 8 -> 3; 12 -> 2; 11 -> 6; 5,6,7 -> 5; else -> 3 })
+            val limit = if (direct) (if (i == 13) 2 else 3)
+                else when(i) { 8 -> 3; 12 -> 2; 11 -> 6; 5,6,7 -> 5; else -> 3 }
+            val max = minOf(cap-calls,limit)
             val run = orchestrator.execute(prompt,emptyList(),model,
+                forcePath=if (direct) TaskExecutionPath.FAST else null,
                 budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=max),enableSemanticVerification=false)
             val total = System.nanoTime()-start
             val result = run.runResult

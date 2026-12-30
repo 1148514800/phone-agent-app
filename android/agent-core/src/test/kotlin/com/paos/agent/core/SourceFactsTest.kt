@@ -99,4 +99,26 @@ class SourceFactsTest {
         assertFalse(full.invalidCalendarClaim("同期合计"))
         assertTrue(full.invalidCalendarClaim("确认为旅行消费"))
     }
+
+    @Test fun sameTitlesDoNotSubstituteForIdentityOrRevision() {
+        val goal = "将这笔 $id 的详情写入待办"
+        fun SourceFacts.detail(key: String, revision: Int = 1, queryId: String = key) {
+            observe("scope","ledger.get",buildJsonObject { put("id",queryId) },buildJsonObject {
+                put("id",key); put("title","Sample"); put("revision",revision); put("version",7)
+                put("spentAt","2025-02-03T12:00:00Z"); put("timeZone","UTC")
+                put("categoryTerms","food=餐饮"); put("category","food")
+                put("unit","major"); put("currency","CNY"); put("amount","12.34")
+                put("sourceFact",fact.replace(id,key).replace("v1","v$revision"))
+            },goal)
+        }
+        val other = id.replace("b7","c7")
+        val f = SourceFacts()
+        f.detail(other)
+        assertFalse(f.permits(goal,body(fact.replace(id,other))))
+        f.detail(id)
+        assertTrue(f.permits(goal,body(fact)))
+        f.detail(id,2)
+        assertFalse(f.permits(goal,body(fact)))
+        assertFalse(SourceFacts().apply { detail(id,queryId=other) }.permits(goal,body(fact)))
+    }
 }
