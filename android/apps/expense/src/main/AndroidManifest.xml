@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Phase 2 Expense APP requires ZERO dangerous permissions, NO Internet,
+    <!-- Expense requires ZERO dangerous permissions, NO Internet,
          NO Accessibility Service, NO Root, and NO QUERY_ALL_PACKAGES. -->
 
     <application
         android:icon="@mipmap/ic_launcher"
         android:name=".ExpenseApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"

@@ -39,8 +39,11 @@ internal object OperationGoals {
     fun unresolved(goal: String, slots: List<GoalRequirement>, tool: AgentCallableTool, prior: Set<String>): Boolean {
         if (!sequence.containsMatchIn(goal)) return false
         if (slots.isNotEmpty()) return false
-        if ("笔记" in goal && "待办" in goal && ("先" in goal || mutation.containsMatchIn(goal)) &&
-            ("再" in goal || "然后" in goal || "接着" in goal)) return true
+        // A read followed by one creation is a different case from two mutations.
+        if ("笔记" in goal && "待办" in goal && ("再" in goal || "然后" in goal || "接着" in goal)) {
+            val first = goal.substringBefore("再").substringBefore("然后").substringBefore("接着")
+            if (mutation.containsMatchIn(first) || Regex("""先\s*(?:写|做|记|笔记|待办)""").containsMatchIn(first)) return true
+        }
         simplePair.matchEntire(goal.trim())?.let { pair ->
             fun app(i: Int) = if (pair.groupValues[i].equals("note", true)) "notes" else "todo"
             if (app(1) != app(2)) {

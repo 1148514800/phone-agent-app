@@ -74,10 +74,11 @@ class MainActivity : AppCompatActivity() {
         return
     }
     val zone = ZoneId.of(b.zone)
-    val today by produceState(LocalDate.now(zone), zone) {
-        while (true) {
-            value = LocalDate.now(zone)
-            delay(Duration.between(Instant.now(), value.plusDays(1).atStartOfDay(zone)).toMillis().coerceIn(500,60000))
+    var today by remember(zone) { mutableStateOf(LocalDate.now(zone)) }
+    LaunchedEffect(zone) {
+        while (isActive) {
+            today = LocalDate.now(zone)
+            delay(Duration.between(Instant.now(), today.plusDays(1).atStartOfDay(zone)).toMillis().coerceIn(500,60000))
         }
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -106,8 +107,10 @@ class MainActivity : AppCompatActivity() {
         val summary by key(b.version, today, range, category) {
             produceState<List<Stats>?>(null) {
                 value = db.withTransaction {
-                    listOf(Period.month(today,zone), Period(today,today,zone), Period.week(today,zone), range)
-                        .mapIndexed { i,r -> dao.stats(r, if (i == 3) category else null) }
+                    val month = Period.month(today,zone)
+                    val monthly = dao.stats(month)
+                    val filtered = if (range == month && category == null) monthly else dao.stats(range,category)
+                    listOf(monthly,dao.stats(Period(today,today,zone)),dao.stats(Period.week(today,zone)),filtered)
                 }
             }
         }
@@ -277,6 +280,10 @@ class MainActivity : AppCompatActivity() {
                 OutlinedTextField(title,{ title = it.take(100) },label = { Text(tr("标题","Title")) })
                 OutlinedTextField(note,{ note = it.take(500) },label = { Text(tr("备注","Notes")) })
                 if (old != null) {
+                    Text(tr("创建","Created") + " · " + formatter.format(Instant.ofEpochMilli(old.created).atZone(zone)),
+                        style = MaterialTheme.typography.bodySmall)
+                    Text(tr("更新","Updated") + " · " + formatter.format(Instant.ofEpochMilli(old.updated).atZone(zone)),
+                        style = MaterialTheme.typography.bodySmall)
                     Text("v${old.revision} · ${old.id}", style = MaterialTheme.typography.bodySmall)
                     TextButton({ deleting = true },enabled = !busy) { Text(tr("删除","Delete"),color = MaterialTheme.colorScheme.error) }
                 }
