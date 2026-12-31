@@ -32,7 +32,11 @@ fun EntryEditorDialog(editor: EntryEditor) {
     val duplicate = draft.duplicate
     val fields = remember(draft.id) { mutableStateMapOf<String,String>().apply { putAll(draft.values) } }
     fun cancel() = editor.submit(draft.id,null)
-    val valid = remember(draft.id,fields.toMap()) { EntryReview.revise(draft.original,fields,false) != null }
+    val valid = remember(draft.id,fields.toMap()) {
+        if (duplicate != null && a["originalRequest"]?.startsWith("photo1|") == true)
+            com.paos.expense.ImageEntry.verified(draft.original)
+        else EntryReview.revise(draft.original,fields,false) != null
+    }
     AlertDialog(
         properties = androidx.compose.ui.window.DialogProperties(securePolicy=androidx.compose.ui.window.SecureFlagPolicy.SecureOn),
         onDismissRequest = ::cancel, modifier = Modifier.testTag("entry_review"),

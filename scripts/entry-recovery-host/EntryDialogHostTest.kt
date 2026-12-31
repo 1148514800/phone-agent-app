@@ -24,6 +24,37 @@ import org.robolectric.annotation.Config
 class EntryDialogHostTest {
     @get:Rule val ui = createComposeRule()
 
+    @Test fun imageDuplicateRequiresAnIntactImageBindingAndDeliberateChoice() {
+        val editor = EntryEditor(null)
+        @Suppress("UNCHECKED_CAST")
+        val drafts = EntryEditor::class.java.getDeclaredField("active").run {
+            isAccessible = true
+            get(editor) as MutableStateFlow<EntryDraft?>
+        }
+        val fields = buildJsonObject {
+            put("currency","CNY"); put("timeZone","UTC"); put("category","food")
+            put("amount","45.00"); put("date","2024-02-29"); put("time","12:00")
+            put("timeSource","default"); put("ledgerVersion",3)
+        }
+        val valid = checkNotNull(com.paos.expense.ImageEntry.bind(fields,"a".repeat(64),false))
+        val invalid = buildJsonObject { valid.forEach { (k,v) -> put(k,v) }; put("amount","46.00") }
+        val sameDay = buildJsonObject {
+            put("amount","45.00"); put("category","food"); put("spentAt","2024-02-29")
+        }
+        drafts.value = EntryDraft("fixture",invalid,emptyMap(),sameDay)
+        ui.setContent { EntryEditorDialog(editor) }
+        val next = ui.onNodeWithTag("entry_next")
+        next.assertIsNotEnabled()
+        for (sameImage in listOf(true,false)) {
+            val draft = EntryDraft("fixture",valid,emptyMap(),if (sameImage) buildJsonObject {} else sameDay,sameImage)
+            ui.runOnIdle { drafts.value = draft }
+            next.assertIsEnabled().performClick()
+            ui.waitForIdle()
+            check(editor.pending.value == null && draft.answer.isCompleted)
+            check(runBlocking { draft.answer.await() } == emptyMap<String,String>())
+        }
+    }
+
     @Test fun fillEditCancelAndIgnoreOldAnswers() {
         val editor = EntryEditor(null)
         @Suppress("UNCHECKED_CAST")

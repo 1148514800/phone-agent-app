@@ -910,7 +910,7 @@ private fun PhoneAgentAppRoot(
                                 changes.split(',').joinToString { entryLabel(it,zh) })
                         }
                         if (com.paos.expense.EntryIntent.separate(arg("originalRequest")))
-                            Text(if (zh) "本次将另记一笔同金额消费" else "A separate purchase for the same amount")
+                            Text(if (zh) "本次将另记一笔消费" else "A separate purchase")
                         Text(if (zh) "确认后将写入本机账本。" else "Approval saves to this device.")
                     }
                     if (simpleMode) {
