@@ -691,13 +691,48 @@ class Phase382AuthorityAndMigrationSecurityTest {
     // 7. Existing Approval Regression: Standard, Auto-Write, Full Autonomous, Remote, Manual Debug
     // =========================================================================
 
+    private fun mealEntry() = buildJsonObject {
+        put("currency","CNY")
+        put("timeZone","UTC")
+        put("ledgerVersion",1)
+        put("amount","48.00")
+        put("date","2024-02-29")
+        put("time","12:00")
+        put("timeSource","default")
+        put("category","food")
+        put("originalRequest","2024-02-29 午饭48元帮我记账")
+    }
+
+    @Test fun bareAmountAndUnissuedPhotoBindingCannotOpenAnApproval() = runBlocking {
+        val ui = SharedUiInteractionCoordinator { ExecutionAuthorityLevel.FULL_AUTONOMOUS }
+        val req = makeApprovalRequest(TrustedCallerPrincipal.localAgent().callerNamespace,SideEffect.WRITE,"expense.create")
+        val photo = checkNotNull(com.paos.expense.ImageEntry.bind(
+            JsonObject(mealEntry() - "originalRequest"),"a".repeat(64),false
+        ))
+        for (args in listOf(buildJsonObject { put("amount","48.00") },photo)) {
+            assertFalse(ui.acceptsEntry(args))
+            val request = req.copy(arguments=args,requireExplicitApproval=true,
+                canonicalArgsHash=com.paos.protocol.CanonicalJson.sha256Hex(args))
+            val receipt = kotlinx.coroutines.withTimeout(2_000L) { ui.requestApproval(request) }
+            assertEquals(ApprovalDecision.REJECTED,receipt.decision)
+            assertNull(ui.pendingApproval.value)
+        }
+    }
+
     @Test fun entryConfirmationCannotBeReusedOnACorrectedAmount() = runBlocking {
         val ui = SharedUiInteractionCoordinator { ExecutionAuthorityLevel.FULL_AUTONOMOUS }
         var previous: String? = null
         var hash: String? = null
         for (amount in listOf("48.00","45.00")) {
             val req = makeApprovalRequest(TrustedCallerPrincipal.localAgent().callerNamespace,SideEffect.WRITE,"expense.create")
-            val args = kotlinx.serialization.json.JsonObject(mapOf("amount" to kotlinx.serialization.json.JsonPrimitive(amount)))
+            // The approval UI now rejects incomplete entries before displaying a prompt.
+            // Exercise the same 48 -> 45 correction on a bound review, retaining all receipt checks.
+            val original = mealEntry()
+            val input = com.paos.expense.EntryReview.fields(original)
+                .filterKeys { it in com.paos.expense.EntryReview.editable } + ("amount" to amount)
+            val args = checkNotNull(com.paos.expense.EntryReview.revise(original,input,false))
+            assertEquals(amount,com.paos.expense.EntryReview.fields(args)["amount"])
+            assertTrue(ui.acceptsEntry(args))
             val approval = req.copy(arguments=args,canonicalArgsHash=com.paos.protocol.CanonicalJson.sha256Hex(args))
             val result = async(Dispatchers.Default) { ui.requestApproval(approval) }
             ui.pendingApproval.awaitPrompt(2_000L)
