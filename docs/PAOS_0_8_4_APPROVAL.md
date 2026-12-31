@@ -54,3 +54,7 @@ EntryTest 两项、ReviewTest 两项、ExpenseFeedbackTest 三项及 entryDecisi
 测试中保留了内存操作账本和待核对摘要以模拟运行时重建。这个直接执行路径没有可重放计划，核对成功只证明原操作已提交。它不能证明重启手机、真实进程中断或 Room 持久化的实际行为。
 
 执行结果、失败和未运行项以 [总报告](PAOS_0_8_4_REPORT.md) 为准。自动化交互不计入真人验收。
+
+## 冻结后补做的表单测试
+
+[EntryDialogHostTest](../scripts/entry-recovery-host/EntryDialogHostTest.kt) 在 API 34 Robolectric 中直接挂载生产 Compose 组件，注入合成待核对草稿，无网关写入能力。测试金额留空时禁用下一步、填写后可继续、取消以明确的取消信号退出、旧草稿的迟到回答不影响下一笔。把 48 改为 45、选择交通和改为前一天后，断言提交给下一阶段的字段及 EntryReview 校验。1/1 通过。此用例没有真人操作，没有验证跨进程审批后的落库。

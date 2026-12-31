@@ -1,0 +1,95 @@
+{
+  "production": "78aef72c92a6fb008e772713adea5f7324b8e30f",
+  "classes": {
+    "com.paos.phoneagent.session.storage.EntryRecoveryHostTest": {
+      "tests": 4,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.phoneagent.ui.EntryDialogHostTest": {
+      "tests": 1,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.gateway.BinderQueuedRevocationHostTest": {
+      "tests": 12,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.gateway.EndpointPriorityTest": {
+      "tests": 1,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.gateway.GatewayScaleTest": {
+      "tests": 5,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.gateway.IpcIdentityHostTest": {
+      "tests": 10,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.gateway.PhoneGatewayTest": {
+      "tests": 33,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.gateway.SharedPrefsPermissionStoreTest": {
+      "tests": 2,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.gateway.TaskComparisonTest": {
+      "tests": 1,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.gateway.TaskTraceTest": {
+      "tests": 1,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.transport.binder.AssistantDraftContractTest": {
+      "tests": 2,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.transport.binder.BinderConstantsTest": {
+      "tests": 1,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.transport.binder.BoundedIpcExecutorTest": {
+      "tests": 5,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.transport.binder.IpcContentionTest": {
+      "tests": 4,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    },
+    "com.paos.expense.EntryGateHostTest": {
+      "tests": 3,
+      "failures": 0,
+      "skipped": 0,
+      "errors": 0
+    }
+  }
+}

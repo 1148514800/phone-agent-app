@@ -1,0 +1,32 @@
+{
+  "source": "78aef72c92a6fb008e772713adea5f7324b8e30f",
+  "environment": "API 34 x86_64 AVD, Windows TCG",
+  "result": "BLOCKED",
+  "stages": [
+    {
+      "build": "0.8.3 Windows rebuild",
+      "installed": [
+        "com.paos.expense",
+        "com.paos.expense.test"
+      ],
+      "failure": "Phone Agent install: package service failed during system_server crash",
+      "events": [
+        "ANR com.android.phone",
+        "system_server Lost network stack",
+        "emulator memory allocation error 1455"
+      ]
+    },
+    {
+      "build": "0.8.3 Windows rebuild",
+      "test": "ExpenseTest#ledger",
+      "events": [
+        "ANR com.android.networkstack.process",
+        "ANR com.android.bluetooth",
+        "ANR com.android.launcher3",
+        "ANR system"
+      ],
+      "failure": "INSTRUMENTATION_ABORTED: System has crashed."
+    }
+  ],
+  "physical": "PENDING"
+}

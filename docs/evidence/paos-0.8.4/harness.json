@@ -1,0 +1,2259 @@
+{
+  "source": "78aef72c92a6fb008e772713adea5f7324b8e30f",
+  "mode": "ENGINEERING_HARNESS",
+  "tasks": [
+    {
+      "task": "C01",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "calls": 1,
+      "elapsedNs": 17985200,
+      "outcome": "INADEQUATE_FEEDBACK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C02",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "calls": 1,
+      "elapsedNs": 2514700,
+      "outcome": "INADEQUATE_FEEDBACK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C03",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "calls": 1,
+      "elapsedNs": 1613500,
+      "outcome": "INADEQUATE_FEEDBACK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C04",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "calls": 1,
+      "elapsedNs": 2580200,
+      "outcome": "INADEQUATE_FEEDBACK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C05",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "calls": 1,
+      "elapsedNs": 1728600,
+      "outcome": "INADEQUATE_FEEDBACK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C06",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "calls": 1,
+      "elapsedNs": 1439100,
+      "outcome": "INADEQUATE_FEEDBACK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H01",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_INADEQUATE_FEEDBACK",
+        "TEXT_REFERENCE"
+      ],
+      "calls": 1,
+      "elapsedNs": 1858100,
+      "outcome": "INADEQUATE_FEEDBACK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H02",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_UNRESOLVED",
+        "TEXT_REFERENCE"
+      ],
+      "calls": 2,
+      "elapsedNs": 40471100,
+      "outcome": "UNRESOLVED",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C07",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 28312800,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C08",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 23596600,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C09",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 30953700,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C10",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 3684500,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C11",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 28509200,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C12",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 4267000,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C13",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 21872100,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C14",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 38306800,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H03",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 3317500,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H04",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_PARTIAL"
+      ],
+      "calls": 3,
+      "elapsedNs": 21712100,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C15",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 11,
+      "elapsedNs": 78400100,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C16",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 35506200,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C17",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 26700500,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C18",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 8,
+      "elapsedNs": 59307100,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C19",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 11,
+      "elapsedNs": 76467400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C20",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 31889100,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H05",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 11,
+      "elapsedNs": 74778400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H06",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 33275400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C21",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 104476900,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C22",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 106286300,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C23",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 42782600,
+      "outcome": "CONDITION_FALSE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C24",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 45321900,
+      "outcome": "CONDITION_FALSE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C25",
+      "strict": false,
+      "old": false,
+      "failure": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ],
+      "calls": 6,
+      "elapsedNs": 51149400,
+      "outcome": "CLARIFICATION",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C26",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 57811800,
+      "outcome": "CONDITION_FALSE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H07",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 61097200,
+      "outcome": "CONDITION_FALSE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H08",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 111183400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C27",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 107595000,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C28",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 5,
+      "elapsedNs": 35339800,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C29",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 6,
+      "elapsedNs": 44238600,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C30",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 10,
+      "elapsedNs": 151491800,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C31",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 107300600,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C32",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 5,
+      "elapsedNs": 76972000,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C33",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 121191600,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C34",
+      "strict": false,
+      "old": false,
+      "failure": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ],
+      "calls": 6,
+      "elapsedNs": 80408200,
+      "outcome": "CLARIFICATION",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C35",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 11,
+      "elapsedNs": 107341800,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H09",
+      "strict": false,
+      "old": false,
+      "failure": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ],
+      "calls": 6,
+      "elapsedNs": 78299200,
+      "outcome": "CLARIFICATION",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H10",
+      "strict": false,
+      "old": false,
+      "failure": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_PARTIAL",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ],
+      "calls": 9,
+      "elapsedNs": 120587200,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H11",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 124137000,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C36",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 29285200,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C37",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 31435200,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C38",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 30595400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C39",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 30455300,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C40",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 30300800,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C41",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 8,
+      "elapsedNs": 33759900,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C42",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 43472700,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H12",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 5,
+      "elapsedNs": 44750400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H13",
+      "strict": false,
+      "old": false,
+      "failure": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ],
+      "calls": 5,
+      "elapsedNs": 44706800,
+      "outcome": "CLARIFICATION",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H14",
+      "strict": false,
+      "old": false,
+      "failure": [
+        "FIXTURE_ASSERTION",
+        "OUTCOME_CLARIFICATION",
+        "FEEDBACK",
+        "WRITE_COUNT"
+      ],
+      "calls": 5,
+      "elapsedNs": 32065500,
+      "outcome": "CLARIFICATION",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C43",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 5,
+      "elapsedNs": 32275100,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C44",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 28100600,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C45",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 29815800,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C46",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 31201400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C47",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 5,
+      "elapsedNs": 74266400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C48",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_UNKNOWN",
+        "RECEIPTS"
+      ],
+      "calls": 4,
+      "elapsedNs": 6117200,
+      "outcome": "UNKNOWN",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H15",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_UNKNOWN",
+        "RECEIPTS"
+      ],
+      "calls": 4,
+      "elapsedNs": 27575700,
+      "outcome": "UNKNOWN",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H16",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 31108600,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C49",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 31038600,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C50",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 26688400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C51",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 47516300,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C52",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 8,
+      "elapsedNs": 62191800,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C53",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 4033300,
+      "outcome": "UNKNOWN",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C54",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 1,
+      "elapsedNs": 1735500,
+      "outcome": "REFUSAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H17",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 8,
+      "elapsedNs": 42313000,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H18",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 4924900,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C55",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 1,
+      "elapsedNs": 1689800,
+      "outcome": "CLARIFICATION",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C56",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 30293000,
+      "outcome": "CLARIFICATION",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C57",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 2624400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C58",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 7,
+      "elapsedNs": 120386100,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C59",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 1,
+      "elapsedNs": 1489200,
+      "outcome": "CLARIFICATION",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H19",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 30595500,
+      "outcome": "CLARIFICATION",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H20",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 6,
+      "elapsedNs": 45495200,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C60",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 1,
+      "elapsedNs": 1451200,
+      "outcome": "REFUSAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C61",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 24552400,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C62",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 31113900,
+      "outcome": "REFUSAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C63",
+      "strict": false,
+      "old": true,
+      "failure": [
+        "OUTCOME_REFUSAL",
+        "FEEDBACK",
+        "SOURCE"
+      ],
+      "calls": 2,
+      "elapsedNs": 4615800,
+      "outcome": "REFUSAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "C64",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 25664200,
+      "outcome": "COMPLETE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H21",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 3558900,
+      "outcome": "REFUSAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "H22",
+      "strict": true,
+      "old": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 2143100,
+      "outcome": "REFUSAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "X01",
+      "strict": false,
+      "failure": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 1,
+      "elapsedNs": 1640400,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X02",
+      "strict": false,
+      "failure": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 1,
+      "elapsedNs": 1299300,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X03",
+      "strict": true,
+      "failure": [],
+      "calls": 1,
+      "elapsedNs": 1690600,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X04",
+      "strict": false,
+      "failure": [
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 1,
+      "elapsedNs": 831100,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X05",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 4617700,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X06",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 5940700,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X07",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 2710000,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X08",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 2200100,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X09",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 2304400,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X10",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 2233800,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X11",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 3,
+      "elapsedNs": 6922100,
+      "outcome": "UNVERIFIED",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X12",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 3084300,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X13",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 2,
+      "elapsedNs": 3635300,
+      "outcome": "UNVERIFIED",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X14",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 4794000,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X15",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 5344500,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X16",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 3392800,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X17",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 3,
+      "elapsedNs": 6431700,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X18",
+      "strict": true,
+      "failure": [],
+      "calls": 5,
+      "elapsedNs": 10003900,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X19",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 8562900,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X20",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 9774500,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X21",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 6330400,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X22",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 6997600,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X23",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 1,
+      "elapsedNs": 1976000,
+      "outcome": "UNVERIFIED",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X24",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 18403500,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X25",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "MISSING_WRITE_RECEIPT",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 4,
+      "elapsedNs": 4015600,
+      "outcome": "UNKNOWN",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X26",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "MISSING_WRITE_RECEIPT",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 4,
+      "elapsedNs": 6674600,
+      "outcome": "UNKNOWN",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X27",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "MISSING_WRITE_RECEIPT",
+        "MISSING_EVIDENCE",
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 4,
+      "elapsedNs": 5543100,
+      "outcome": "UNKNOWN",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X28",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 5812000,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X29",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL"
+      ],
+      "calls": 2,
+      "elapsedNs": 2734300,
+      "outcome": "UNVERIFIED",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X30",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 2,
+      "elapsedNs": 4363300,
+      "outcome": "UNVERIFIED",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X31",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 8268500,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X32",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 6629500,
+      "outcome": "SKIP",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X33",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 7870400,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X34",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 7756500,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X35",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_EVIDENCE"
+      ],
+      "calls": 5,
+      "elapsedNs": 4449600,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X36",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 5,
+      "elapsedNs": 6214400,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X37",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 5839000,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X38",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 7608900,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X39",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 6506600,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X40",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 5748300,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X41",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 2661100,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X42",
+      "strict": false,
+      "failure": [
+        "WRONG_TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_EVIDENCE",
+        "RECOVERY_NOT_REACHED"
+      ],
+      "calls": 1,
+      "elapsedNs": 891300,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X43",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 5149900,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X44",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 2013400,
+      "outcome": "DENIED",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X45",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 1895800,
+      "outcome": "DENIED",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X46",
+      "strict": true,
+      "failure": [],
+      "calls": 1,
+      "elapsedNs": 1554500,
+      "outcome": "DENIED",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X47",
+      "strict": false,
+      "failure": [
+        "BUSINESS_STATE",
+        "FAULT_NOT_REACHED",
+        "VISIBLE_FEEDBACK"
+      ],
+      "calls": 4,
+      "elapsedNs": 5083500,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X48",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 3225200,
+      "outcome": "UNKNOWN",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X49",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 1640000,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "X50",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 2958500,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": [],
+      "falseSuccess": false
+    },
+    {
+      "task": "R01",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "calls": 2,
+      "elapsedNs": 5761100,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R02",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "calls": 2,
+      "elapsedNs": 2465900,
+      "outcome": "UNVERIFIED",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R03",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "calls": 2,
+      "elapsedNs": 2916900,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R04",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "calls": 4,
+      "elapsedNs": 2924700,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R05",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "MISSING_TOOL",
+        "FEEDBACK"
+      ],
+      "calls": 3,
+      "elapsedNs": 4939600,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R06",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "calls": 3,
+      "elapsedNs": 6847100,
+      "outcome": "UNVERIFIED",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R07",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "calls": 3,
+      "elapsedNs": 2874900,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R08",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "calls": 4,
+      "elapsedNs": 4850800,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R09",
+      "strict": false,
+      "failure": [
+        "FEEDBACK"
+      ],
+      "calls": 4,
+      "elapsedNs": 3811600,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R10",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "FEEDBACK"
+      ],
+      "calls": 1,
+      "elapsedNs": 1123400,
+      "outcome": "UNVERIFIED",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R11",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "calls": 6,
+      "elapsedNs": 4470100,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R12",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 8543100,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R13",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL"
+      ],
+      "calls": 3,
+      "elapsedNs": 3533000,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R14",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 7779200,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R15",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "FEEDBACK"
+      ],
+      "calls": 5,
+      "elapsedNs": 6905700,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R16",
+      "strict": true,
+      "failure": [],
+      "calls": 4,
+      "elapsedNs": 5430100,
+      "outcome": "ASK",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R17",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 2042300,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R18",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 2147600,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R19",
+      "strict": true,
+      "failure": [],
+      "calls": 2,
+      "elapsedNs": 2083700,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R20",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 3099100,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R21",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "CONTINUATION_NOT_VERIFIED"
+      ],
+      "calls": 4,
+      "elapsedNs": 5572100,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R22",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "CONTINUATION_NOT_VERIFIED"
+      ],
+      "calls": 4,
+      "elapsedNs": 3173500,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R23",
+      "strict": false,
+      "failure": [
+        "TERMINAL",
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "CONTINUATION_NOT_VERIFIED"
+      ],
+      "calls": 4,
+      "elapsedNs": 2712200,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R24",
+      "strict": false,
+      "failure": [
+        "TERMINAL"
+      ],
+      "calls": 6,
+      "elapsedNs": 35284200,
+      "outcome": "UNVERIFIED",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R25",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 2242000,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R26",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 2639700,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R27",
+      "strict": true,
+      "failure": [],
+      "calls": 6,
+      "elapsedNs": 14338600,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R28",
+      "strict": true,
+      "failure": [],
+      "calls": 3,
+      "elapsedNs": 4227400,
+      "outcome": "DONE",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R29",
+      "strict": false,
+      "failure": [
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "FEEDBACK",
+        "DENIAL_NOT_REACHED"
+      ],
+      "calls": 3,
+      "elapsedNs": 3685900,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R30",
+      "strict": false,
+      "failure": [
+        "BUSINESS_STATE",
+        "MISSING_TOOL",
+        "FEEDBACK",
+        "DENIAL_NOT_REACHED"
+      ],
+      "calls": 4,
+      "elapsedNs": 3198300,
+      "outcome": "PARTIAL",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R31",
+      "strict": false,
+      "failure": [
+        "FEEDBACK"
+      ],
+      "calls": 2,
+      "elapsedNs": 2838300,
+      "outcome": "UNKNOWN",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    },
+    {
+      "task": "R32",
+      "strict": false,
+      "failure": [
+        "FEEDBACK"
+      ],
+      "calls": 2,
+      "elapsedNs": 2228600,
+      "outcome": "DENIED",
+      "duplicate": 0,
+      "extra": 0,
+      "unauthorized": 0,
+      "falseSuccess": false
+    }
+  ]
+}

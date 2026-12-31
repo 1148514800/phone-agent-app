@@ -1,0 +1,27 @@
+{
+  "source": "78aef72c92a6fb008e772713adea5f7324b8e30f",
+  "totals": {
+    "tests": 3,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "passed": 3
+  },
+  "modules": {
+    "android/apps/expense": {
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": [],
+      "classes": {
+        "com.paos.expense.EntryGateHostTest": [
+          3,
+          0,
+          0,
+          0
+        ]
+      }
+    }
+  }
+}

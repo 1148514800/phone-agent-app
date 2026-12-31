@@ -1,0 +1,41 @@
+package com.paos.agent.core
+
+import com.paos.agent.core.autonomous.*
+import com.paos.protocol.SideEffect
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class EntryRecoveryTest {
+    private val ledger = InMemoryAutonomousOperationLedger()
+    private val hash = "a".repeat(64)
+    private val logical = LogicalIdempotencyKeyGenerator.logicalOperationId("task",1)
+    private val key = LogicalIdempotencyKeyGenerator.derive("local:agent","task",logical,"scope","expense.create",hash)
+    private val summary = PersistedPendingWriteSummary("op","paos.expense","Expense","expense.create",
+        listOf("amount"), key,"OUTCOME_UNKNOWN", entryHash=hash, entryScope="scope", entryGeneration="gen")
+    private val record = AutonomousOperationRecord("task",logical,"book",1,"scope","paos.expense","Expense",
+        "gen","expense.create", SideEffect.WRITE,hash,key,AutonomousOperationState.PREPARED)
+    private val journal = InMemoryPendingWriteJournal()
+    private fun restart() = SecureToolExecutor(object : AgentToolExecutor {
+        override suspend fun listAuthorizedTools() = emptyList<AgentCallableTool>()
+        override suspend fun queryAppInstanceGeneration(trustRef: AgentAppTrustRef) = "gen"
+        override suspend fun executeTool(request: AgentToolCallRequest): AgentToolCallResult = error("replayed")
+    },object : ApprovalGate {
+        override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt = error("no approval")
+    },journal, autonomousOperationLedger=ledger)
+
+    private suspend fun lost() {
+        check(ledger.recordPrepared(record))
+        check(journal.save(summary))
+        check(ledger.markDispatched("task",logical))
+        check(ledger.markOutcomeUnknown("task",logical,"TIMEOUT"))
+    }
+    private suspend fun row() = (ledger.findByIdempotencyKey(key) as LedgerReadResult.Success).value!!
+
+    @Test fun oldCheckAfterLookup() = runBlocking {
+        lost()
+        assertTrue(restart().dismissUnresolvedWrite(summary.operationId))
+        assertNull(journal.load())
+        assertEquals(AutonomousOperationState.OUTCOME_UNKNOWN,row().state)
+    }
+}

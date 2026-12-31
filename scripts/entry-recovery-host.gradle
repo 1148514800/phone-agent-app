@@ -5,6 +5,10 @@ allprojects { p ->
             p.android.testOptions.unitTests.includeAndroidResources = true
             p.android.sourceSets.test.java.srcDir(p.rootProject.file('scripts/entry-recovery-host'))
             p.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.14.1')
+            p.dependencies.add('testImplementation', p.dependencies.platform('androidx.compose:compose-bom:2024.10.01'))
+            p.dependencies.add('testImplementation', 'androidx.test.ext:junit:1.2.1')
+            p.dependencies.add('testImplementation', 'androidx.test:runner:1.6.2')
+            p.dependencies.add('testImplementation', 'androidx.compose.ui:ui-test-junit4')
             p.tasks.withType(Test).configureEach {
                 if (System.getenv('PAOS_ROBOLECTRIC_HOME')) {
                     systemProperty 'user.home', System.getenv('PAOS_ROBOLECTRIC_HOME')
