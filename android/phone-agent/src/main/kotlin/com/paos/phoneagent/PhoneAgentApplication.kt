@@ -130,7 +130,15 @@ class PhoneAgentApplication : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) {
-                idleRelease?.cancel()
+                if (idleRelease != null) {
+                    idleRelease?.cancel()
+                    idleRelease = null
+                    if (runCoordinator.activeRun.value == null && !phoneNetworkServer.isRunning.value) {
+                        appLifecycleScope.launch {
+                            runCatching { gateway.refreshConnectedApp("paos.expense") }
+                        }
+                    }
+                }
                 startedActivityRef = WeakReference(activity)
             }
             override fun onActivityResumed(activity: Activity) {

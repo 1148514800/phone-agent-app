@@ -1,0 +1,41 @@
+id	type	status	merchant	currency	date	time	category	seen amounts	ambiguous
+r01	receipt	paid	禾风食堂	CNY	2026-03-01	12:18	food	unit:48.00 tendered:100 change:52 paid:48.00	-
+r02	receipt	paid	禾风食堂	CNY	2026-03-01	12:18	food	paid:48.00 change:52 tendered:100	-
+r03	receipt	paid	禾风食堂	CNY	2026-03-01	12:18	food	tendered:100 paid:48.00 change:52	-
+r04	receipt	paid	星桥超市	CNY	2026-03-02	-	shopping	unit:8.50 unit:11.00 subtotal:28.00 discount:5 paid:23.00	-
+r05	receipt	paid	桔灯小馆	CNY	2026-03-03	-	food	original:102 discount:27 fee:3 paid:78	-
+r06	receipt	paid	林间茶舍	CNY	2026-03-04	-	food	subtotal:42 tax:2.00 paid:42	-
+p07	payment	paid	青岚公交	CNY	2026-03-05	09:01	transport	paid:3.20 balance:630.50	-
+p08	payment	paid	清风商店	CNY	2026-03-06	17:52	shopping	paid:0.01	-
+r09	receipt	paid	北巷烘焙	CNY	2024-02-29	-	food	original:38.00 paid:33.30	-
+p10	payment	paid	白鹭文具	CNY	2026-03-08	-	shopping	paid:19.80 discount:8	-
+r11	receipt	paid	Kumo Bento	JPY	2026-03-09	11:05	food	subtotal:800 tax:80 paid:880	-
+p12	payment	paid	Midori Rail	JPY	2026-03-10	-	transport	paid:210 balance:4300	-
+r13	receipt	paid	Nami Mart	JPY	2026-03-11	-	shopping	original:3100 discount:345 paid:2755	-
+r14	receipt	paid	Yuzu Tea	JPY	2026-03-12	-	food	paid:450 tax:41	-
+r15	receipt	paid	Aspen Table	USD	2026-03-13	-	food	subtotal:40.00 tax:2.80 tip:7.00 paid:49.80	-
+r16	receipt	paid	Indigo Grocery	USD	2026-03-14	-	shopping	subtotal:59.87 discount:4.15 paid:55.72	-
+p17	payment	paid	Quartz Cinema	USD	2026-03-15	20:38	entertainment	paid:16.5 balance:927	-
+r18	receipt	paid	Olive Patio	USD	2026-03-16	-	food	fee:5.00 tax:2.17 paid:41.17	-
+r19	receipt	paid	Tide Cafe	USD	2026-03-17	-	food	tendered:50 change:41.01 paid:8.99	-
+r20	receipt	paid	Old Town Dining	USD	2026-03-18	-	food	total:59.00 total:62.00	-
+p21	payment	unknown	绿茶街	CNY	2026-03-19	-	food	paid:34 paid:44	amount
+p22	split	paid	花见小厨	CNY	2026-03-20	-	food	paid:186 share:62	-
+p23	payment	refunded	霜叶商场	CNY	2026-03-21	-	shopping	paid:78.88 refund:78.88	-
+p24	payment	failed	Circle Transit	USD	2026-03-22	-	transport	total:34.00	-
+p25	payment	pending	青石旅店	CNY	2026-03-23	-	housing	total:428	-
+r26	invoice	unpaid	Waterleaf Inn	USD	2026-03-24	-	housing	total:195.00	-
+r27	receipt	unknown	Sakura Kiosk	JPY	2026-03-25	-	shopping	subtotal:810 total:880	-
+r28	receipt	paid	灯下茶饮	CNY	2026-03-26	-	food	-	amount
+p29	payment	paid	Cold Brew	USD	2026-03-27	-	food	-	amount
+r30	receipt	unknown	Silver Bakery	USD	2026-03-28	-	food	unit:4.10 subtotal:4.10	status
+r31	receipt	paid	Sunstone	-	2026-03-29	-	shopping	paid:20.00:USD total:3054:JPY	-
+r32	receipt	paid	Pine Books	EUR	2026-03-30	-	shopping	unit:15.60 paid:15.60	-
+r33	receipt	paid	月山小铺	CNY	2026-03-31	-	shopping	paid:18	-
+p34	payment	paid	Cedar Cycle	USD	2026-04-01	-	transport	paid:12.34	-
+r35	receipt	paid	Willow Kitchen	-	2026-04-02	-	food	paid:550	currency
+r36	receipt	paid	朝雨书店	CNY	-	-	shopping	paid:9.30	date
+p37	payment	paid	Elm Metro	JPY	2026-04-03	-	transport	paid:200	-
+p38	payment	paid	West Moon	USD	2026-04-04	-	shopping	paid:70 refund:30	-
+r39	receipt	paid	Blue Lantern	USD	2026-04-05	-	food	paid:12.50 tip:2.00 total:14.50	-
+p40	payment	paid	云水堂	CNY	2026-03-01	-	food	paid:48.00	-

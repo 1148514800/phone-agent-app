@@ -9,8 +9,14 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 
+internal class EntryBook(val scope: String, val generation: String, val version: Long,
+                         val currency: String, val zone: java.time.ZoneId, val current: () -> Boolean) {
+    fun sameDay(start: java.time.Instant, now: java.time.Instant = java.time.Instant.now()) =
+        start.atZone(zone).toLocalDate() == now.atZone(zone).toLocalDate()
+}
+
 class EntryDraft(val run: String, val original: JsonObject, val values: Map<String,String>,
-                 val duplicate: JsonObject? = null) {
+                 val duplicate: JsonObject? = null, val repeatImage: Boolean = false) {
     val id = UUID.randomUUID().toString()
     internal val answer = CompletableDeferred<Map<String,String>?>()
 }
@@ -20,19 +26,42 @@ class EntryEditor(private val gateway: PhoneGateway?) {
     private val active = MutableStateFlow<EntryDraft?>(null)
     val pending = active.asStateFlow()
 
-    // Used only to decide whether to ask for missing information. The actual request
-    // re-enters the normal runtime with fresh authorization and a new approval.
-    internal suspend fun readyForQuestion(): Boolean {
-        val g = gateway ?: return false
+    /** An authorized, local snapshot. Only book metadata leaves this function. */
+    internal suspend fun book(): EntryBook? {
+        val g = gateway ?: return null
         return try {
             val app = g.ensureApps(setOf("paos.expense")).singleOrNull { it.appId == "paos.expense" }
-                ?: return false
-            app.status == com.paos.gateway.AppConnectionStatus.CONNECTED &&
-                app.identity.deviceId == com.paos.gateway.TrustedAppIdentity.LOCAL_DEVICE_ID &&
-                app.identity.transportKind == com.paos.gateway.TrustedAppIdentity.TRANSPORT_ANDROID_BINDER &&
-                app.tools.any { it.name == "expense.create" } &&
-                g.effectiveGrantsFor(app.identity).containsAll(listOf("expense.write","expense.read"))
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+                ?: return null
+            val identity = app.identity
+            val generation = app.instanceGeneration ?: return null
+            if (app.status != com.paos.gateway.AppConnectionStatus.CONNECTED ||
+                identity.deviceId != com.paos.gateway.TrustedAppIdentity.LOCAL_DEVICE_ID ||
+                identity.transportKind != com.paos.gateway.TrustedAppIdentity.TRANSPORT_ANDROID_BINDER ||
+                app.tools.none { it.name == "expense.create" }) return null
+            val required = listOf("expense.read","expense.write")
+            val epoch = g.permissionStore.revocationEpoch(identity,required)
+            fun current() = g.apps.value.any { it === app } && g.effectiveGrantsFor(identity).containsAll(required) &&
+                g.permissionStore.revocationEpoch(identity,required) == epoch
+            if (!current()) return null
+            val response = g.callTool(app.appId,"expense.summary",buildJsonObject { put("period","today") },
+                expectedApp=app,expectedAppInstanceGeneration=generation,verifyToolDefinition=true,
+                callerAuthorizeAtDispatch={ if (current()) null else "Expired ledger permission" })
+            val row = response.envelope.result?.get("output") as? JsonObject ?: return null
+            if (!current() || row["unit"] != JsonPrimitive("major")) return null
+            EntryBook(identity.grantScopeKey,generation,row.getValue("version").jsonPrimitive.long,
+                row.getValue("currency").jsonPrimitive.content,
+                java.time.ZoneId.of(row.getValue("timeZone").jsonPrimitive.content),::current)
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }
+
+    internal suspend fun confirmDuplicate(run: String, tool: AgentCallableTool, args: JsonObject,
+                                          repeatImage: Boolean): Boolean {
+        val rows = withTimeoutOrNull(8000) { matches(tool,args) } ?: error("Cannot verify ledger")
+        if (rows.isEmpty() && !repeatImage) return false
+        val duplicate = rows.firstOrNull() ?: buildJsonObject {}
+        val draft = EntryDraft(run,args,emptyMap(),duplicate,repeatImage)
+        if (waitFor(draft) == null) throw com.paos.agent.core.EntryReviewCancelled()
+        return true
     }
 
     fun eligible(a: JsonObject): Boolean {
@@ -120,7 +149,7 @@ class EntryEditor(private val gateway: PhoneGateway?) {
                 put("offset",page*50); put("limit",50)
             }
             val r = g.callTool("paos.expense","expense.list",query,expectedApp = app,
-                expectedAppInstanceGeneration = tool.appInstanceGeneration).envelope.result?.get("output")?.jsonObject ?: return null
+                expectedAppInstanceGeneration = tool.appInstanceGeneration,verifyToolDefinition = true).envelope.result?.get("output")?.jsonObject ?: return null
             if (!allowed() || r["version"] != a["ledgerVersion"] || r["from"] != day || r["to"] != day ||
                 r["timeZone"] != a["timeZone"] || r["currency"] != a["currency"] ||
                 r["offset"] != query["offset"] || r["categoryFilter"] != JsonPrimitive("all")) return null

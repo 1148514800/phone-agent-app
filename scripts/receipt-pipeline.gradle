@@ -1,0 +1,20 @@
+// Optional host-only integration: link the real Expense debug dispatcher and generated Room
+// implementation into Phone Agent tests. No production APK contains the other app's classes.
+allprojects { p ->
+    if (p.path == ':android:phone-agent') {
+        p.plugins.withId('com.android.application') {
+            def expense = p.rootProject.project(':android:apps:expense')
+            def runtime = p.files(expense.layout.buildDirectory.file(
+                'intermediates/runtime_app_classes_jar/debug/bundleDebugClassesToRuntimeJar/classes.jar'))
+                .builtBy(':android:apps:expense:bundleDebugClassesToRuntimeJar')
+            p.android.sourceSets.test.java.srcDir(p.rootProject.file('scripts/receipt-pipeline'))
+            p.dependencies.add('testImplementation',runtime)
+            p.dependencies.add('testImplementation',p.project(':android:agent-sdk'))
+            p.tasks.withType(Test).configureEach {
+                systemProperty 'paos.synthetic.image', p.rootProject.file(
+                    'android/agent-core/src/test/resources/receipts085/r01.png').absolutePath
+                systemProperty 'paos.expense.pilot', p.providers.gradleProperty('paosExpensePilot').getOrElse('false')
+            }
+        }
+    }
+}

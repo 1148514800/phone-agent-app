@@ -3,6 +3,11 @@ package com.paos.gallery.ui
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.platform.LocalConfiguration
 import android.graphics.Bitmap
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import com.paos.gallery.BuildConfig
+import com.paos.transport.binder.ReceiptImageContract
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1300,6 +1305,18 @@ fun PhotoDetailViewerScreen(
                         .padding(6.dp)
                 )
             }
+
+            val context = LocalContext.current
+            OutlinedButton(
+                enabled = previewBitmap != null && !isAnalyzing,
+                onClick = {
+                    if (!ReceiptImageContract.open(context, BuildConfig.PAOS_CERT_SHA256, Uri.parse(photo.contentUri))) {
+                        Toast.makeText(context, R.string.receipt_unavailable, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth()
+                    .paosPress(enabled = previewBitmap != null && !isAnalyzing).testTag("receipt_gallery")
+            ) { Text(stringResource(R.string.receipt_agent)) }
 
             Row(
                 modifier = Modifier

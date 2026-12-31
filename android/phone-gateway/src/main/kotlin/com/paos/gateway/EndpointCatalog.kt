@@ -346,6 +346,18 @@ internal class EndpointCatalog(
         publish()
     }
 
+    // Refresh only known idle connections. Never tear down an active dispatch or
+    // introduce a new background bind to a previously unconnected application.
+    suspend fun retireIdle(appId: String): Boolean = registry.withLock {
+        val route = currentRoute(appId) ?: return@withLock false
+        val slot = slots[route.endpoint.endpointKey] ?: return@withLock false
+        if (route.users != 0 || slot.route !== route) return@withLock false
+        disconnect(slot)
+        slot.info = slot.info.copy(status = AppConnectionStatus.DISCONNECTED, tools = emptyList())
+        publish()
+        true
+    }
+
     suspend fun releaseIdle(exceptAppIds: Set<String>) = registry.withLock {
         slots.values.forEach { slot ->
             val route = slot.route ?: return@forEach

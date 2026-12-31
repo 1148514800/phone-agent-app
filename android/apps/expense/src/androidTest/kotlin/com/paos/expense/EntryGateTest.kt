@@ -13,6 +13,7 @@ class EntryGateTest {
     }
 
     @Test fun directWriteDenied() = checks.directWriteDenied()
+    @Test fun imageEntryRecoveryOrReadOnly() = checks.imageEntryRecoveryOrReadOnly()
     @Test fun staleApprovalsAndCurrencyLedgers() = checks.staleApprovalsAndCurrencyLedgers()
     @Test fun upgradeDefaultsOffAndPreservesRecords() = checks.upgradeDefaultsOffAndPreservesRecords()
 }

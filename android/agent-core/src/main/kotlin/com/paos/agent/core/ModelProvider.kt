@@ -41,11 +41,27 @@ data class ModelToolDefinition(
     val parametersSchema: JsonObject
 )
 
+/** Ephemeral, single-use JPEG. It is deliberately absent from serializable messages and AAP. */
+class SingleUseJpeg(jpeg: ByteArray) {
+    init {
+        require(jpeg.size in 4..(2 * 1024 * 1024) &&
+            jpeg[0] == 0xff.toByte() && jpeg[1] == 0xd8.toByte() &&
+            jpeg[jpeg.size - 2] == 0xff.toByte() && jpeg.last() == 0xd9.toByte())
+    }
+    private val data = java.util.concurrent.atomic.AtomicReference<ByteArray?>(jpeg.copyOf())
+    fun takeBase64(): String {
+        val bytes = checkNotNull(data.getAndSet(null)) { "Image already consumed" }
+        return java.util.Base64.getEncoder().encodeToString(bytes)
+    }
+    override fun toString() = "SingleUseJpeg(redacted)"
+}
+
 data class ModelRequest(
     val messages: List<ModelMessage>,
     val tools: List<ModelToolDefinition>,
     val maxOutputTokens: Int = 1024,
     val timeoutMs: Long = 30_000L,
+    val image: SingleUseJpeg? = null,
     /** Revalidate this exact run's data immediately before every network send, including retries. */
     val cloudSendRecheck: (() -> String?)? = null
 )

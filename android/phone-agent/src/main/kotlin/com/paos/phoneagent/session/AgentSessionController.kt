@@ -2740,30 +2740,35 @@ class AgentSessionController(
     }
 
     // In-memory, single-turn text only. No candidate from a submitted or unknown write.
-    private inner class EntryQuestion(val goal: String) {
+    private inner class EntryQuestion(val goal: String, private val at: java.time.Instant, private val zone: java.time.ZoneId,
+                                      private val stillGranted: () -> Boolean = { true }) {
         private val generation = sessionGeneration.get()
         private val revoked = revocationEpoch.get()
         private val grants = autonomousGrantLedger?.epoch
-        private val day = java.time.LocalDate.now()
+        private val day = at.atZone(zone).toLocalDate()
         fun current() = sessionGeneration.get() == generation && revocationEpoch.get() == revoked &&
-            autonomousGrantLedger?.epoch == grants && java.time.LocalDate.now() == day
+            autonomousGrantLedger?.epoch == grants && stillGranted() && java.time.LocalDate.now(zone) == day
     }
 
     @Volatile private var pendingEntryQuestion: EntryQuestion? = null
     @Volatile private var rejectedEntry: EntryQuestion? = null
 
     private fun askEntryQuestion(request: String, gap: EntryIntent.Gap) {
-        val prompt = EntryQuestion(request)
+        val at = java.time.Instant.now()
+        val generation = sessionGeneration.get()
+        val epoch = revocationEpoch.get()
+        val grants = autonomousGrantLedger?.epoch
         val zh = isZhLocaleProvider()
         activeJob = scope.launch {
-            val ready = entryEditor.readyForQuestion()
+            val book = entryEditor.book()
             currentCoroutineContext().ensureActive()
-            if (!prompt.current() || runtime.hasUnresolvedWrite()) return@launch
-            val reply = if (!ready) {
+            if (generation != sessionGeneration.get() || revocationEpoch.get() != epoch ||
+                autonomousGrantLedger?.epoch != grants || runtime.hasUnresolvedWrite()) return@launch
+            val reply = if (book == null || !book.current() || !book.sameDay(at)) {
                 if (zh) "未新增消费。请检查记账应用是否支持写入并已授权读写。" else
                     "Nothing added. Check that Expense supports entries and has read and write access."
             } else {
-                pendingEntryQuestion = prompt
+                pendingEntryQuestion = EntryQuestion(request,at,book.zone,book.current)
                 when (gap) {
                     EntryIntent.Gap.AMOUNT -> if (zh) "这笔消费多少钱？请带上币种，例如 48 元。" else "How much was it? Include the currency, e.g. USD 48."
                     EntryIntent.Gap.CURRENCY -> if (zh) "这笔消费用什么币种？" else "Which currency did you pay in?"
@@ -2783,7 +2788,10 @@ class AgentSessionController(
         if (id != null && id != req.approvalId) return
         if (!approved && req.aapToolName == "expense.create") {
             val goal = (req.arguments["originalRequest"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-            if (goal != null && !goal.startsWith("ui1|")) rejectedEntry = EntryQuestion(goal)
+            val zone = (req.arguments["timeZone"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?.let { runCatching { java.time.ZoneId.of(it) }.getOrNull() }
+            if (goal != null && zone != null && !goal.startsWith("ui1|") && !goal.startsWith("photo1|"))
+                rejectedEntry = EntryQuestion(goal,java.time.Instant.now(),zone)
         }
         interactionCoordinator.resolveApproval(approved,req.approvalId)
     }

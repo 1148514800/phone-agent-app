@@ -38,12 +38,13 @@ internal class EntryGateChecks(private val app: ExpenseApplication) {
         return result.getValue("tools").jsonArray.map { it.jsonObject }.associateBy { it.getValue("name").jsonPrimitive.content }
     }
 
-    private suspend fun AapDispatcher.call(args: JsonObject, caller: CallerContext = writer, name: String = "expense.create") =
+    private suspend fun AapDispatcher.call(args: JsonObject, caller: CallerContext = writer,
+                                           name: String = "expense.create", key: String = "key-approved") =
         AapCodec.parseResponse(handleRaw(AapCodec.buildRequestJson("test", "tools/call", buildJsonObject {
             put("protocolVersion", AapConstants.PROTOCOL_VERSION)
             put("name", name)
             put("arguments", args)
-            if (name == "expense.create") put("idempotencyKey", "key-approved")
+            if (name == "expense.create") put("idempotencyKey", key)
         }), caller))
 
     private fun candidate(b: Book, amount: String) = buildJsonObject {
@@ -113,6 +114,96 @@ internal class EntryGateChecks(private val app: ExpenseApplication) {
                 check(db.current().catalog().keys == reads && db.ledger().receipt(writer.callerId, "key-approved") != null)
                 val detail = db.current().call(buildJsonObject { put("id", row.id) }, reader, "expense.get")
                 check(detail.result!!.getValue("output").jsonObject["amount"] == JsonPrimitive(amount))
+            }
+        }
+    }
+
+    /** Local synthetic review bindings. Exercises the real ledger boundary, not image recognition or approval. */
+    fun imageEntryRecoveryOrReadOnly(): Unit = runBlocking {
+        val cases = listOf(Triple(Money.CNY, "45.00", 4500L), Triple(Money.USD, "48.50", 4850L),
+            Triple(Money.JPY, "820", 820L))
+        for ((currency, amount, minor) in cases) {
+            val name = "photo-" + UUID.randomUUID() + ".db"
+            fun reviewed(book: Book, separate: Boolean = false): JsonObject {
+                val fields = buildJsonObject {
+                    put("currency", currency.name)
+                    put("amount", amount)
+                    put("category", "transport")
+                    put("date", "2024-02-29")
+                    put("time", "13:45")
+                    put("timeSource", "user")
+                    put("timeZone", book.zone)
+                    put("ledgerVersion", book.version)
+                    put("title", "Spring · Trip")
+                    put("note", "Synthetic fare")
+                }
+                return checkNotNull(ImageEntry.bind(fields, (if (separate) "b" else "a").repeat(64), separate))
+            }
+            val key = "photo-first"
+            lateinit var approved: JsonObject
+            lateinit var output: JsonObject
+            withLedger(name) { db ->
+                val dao = db.ledger()
+                dao.setup(currency)
+                val disabled = db.current()
+                val proposed = reviewed(checkNotNull(dao.book()).copy(version = 1))
+                check(disabled.catalog().keys == reads)
+                check(disabled.call(proposed, key = key).error?.data?.errorType == "TOOL_NOT_FOUND")
+                check(dao.empty() && dao.receipt(writer.callerId, key) == null)
+                if (!entryPilot) return@withLedger
+
+                dao.setEntryEnabled(true)
+                val stale = db.current()
+                dao.setEntryEnabled(false)
+                dao.setEntryEnabled(true)
+                val live = db.current()
+                approved = reviewed(checkNotNull(dao.book()))
+                check(approved.getValue("originalRequest").jsonPrimitive.content.startsWith("photo1|核对|"))
+                check(!EntryReview.verified(approved) && ImageEntry.verified(approved))
+                check(stale.call(approved, key = key).error?.data?.errorType == "BUSINESS_REJECTED")
+                check(live.call(proposed, key = key).error?.data?.errorType == "INVALID_ARGUMENTS")
+                check(live.call(approved, reader, key = key).error?.data?.errorType == "PERMISSION_DENIED")
+                val tampered = JsonObject(approved + ("amount" to JsonPrimitive(if (currency == Money.JPY) "821" else "99.00")))
+                check(live.call(tampered, key = key).error?.data?.errorType == "BUSINESS_REJECTED")
+                check(dao.empty() && dao.receipt(writer.callerId, key) == null)
+
+                output = live.call(approved, key = key).result!!.getValue("output").jsonObject
+                val hash = CanonicalJson.sha256Hex(approved)
+                val row = dao.snapshot().records.single()
+                check(row.id == EntryReview.entryId(key, hash) && row.revision == 1L)
+                check(row.minor == minor && row.category == Category.transport && row.title == "Spring · Trip")
+                check(row.note == "Synthetic fare" && Instant.ofEpochMilli(row.time)
+                    .atZone(ZoneId.of(checkNotNull(dao.book()).zone)).toLocalDateTime() == LocalDateTime.parse("2024-02-29T13:45"))
+                check(output["id"] == JsonPrimitive(row.id) && output["approvedHash"] == JsonPrimitive(hash))
+                for (field in listOf("amount", "currency", "category", "date", "time", "timeZone"))
+                    check(output[field] == approved.getValue(field))
+                check(live.call(tampered, key = key).error?.data?.errorType == "IDEMPOTENCY_CONFLICT")
+            }
+            if (!entryPilot) continue
+            withLedger(name) { db ->
+                val dao = db.ledger()
+                val live = db.current()
+                val recorded = checkNotNull(dao.book())
+                val persisted = checkNotNull(dao.receipt(writer.callerId, key))
+                check(persisted.hash == CanonicalJson.sha256Hex(approved))
+                check(Json.parseToJsonElement(persisted.output) == output)
+                check(live.call(approved, reader, key = key).error?.data?.errorType == "PERMISSION_DENIED")
+                val replay = checkNotNull(live.call(approved, key = key).result)
+                check(replay["replayed"] == JsonPrimitive(true) && replay["output"] == output)
+                check(live.call(reviewed(recorded), key = "photo-duplicate").error?.data?.errorType == "BUSINESS_REJECTED")
+                check(dao.receipt(writer.callerId, "photo-duplicate") == null)
+                check(dao.snapshot().records.single().minor == minor && dao.book() == recorded)
+
+                val second = reviewed(recorded, separate = true)
+                val secondOutput = live.call(second, key = "photo-second").result!!.getValue("output").jsonObject
+                val snapshot = dao.snapshot()
+                check(snapshot.currency == currency && snapshot.version == recorded.version + 1)
+                check(snapshot.records.size == 2 && snapshot.records.all { it.minor == minor && it.revision == 1L })
+                check(snapshot.records.map { JsonPrimitive(it.id) }.toSet() == setOf(output["id"], secondOutput["id"]))
+                dao.setEntryEnabled(false)
+                val detail = db.current().call(buildJsonObject { put("id", output.getValue("id")) }, reader, "expense.get")
+                check(detail.result!!.getValue("output").jsonObject["amount"] == JsonPrimitive(amount))
+                check(dao.receipt(writer.callerId, key) == persisted)
             }
         }
     }

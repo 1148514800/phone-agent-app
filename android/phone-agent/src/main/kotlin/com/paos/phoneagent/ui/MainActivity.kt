@@ -134,6 +134,11 @@ import com.paos.network.DevicePermissionStore
 import com.paos.network.DeviceTrustStore
 import com.paos.phoneagent.BuildConfig
 import com.paos.phoneagent.PhoneAgentApplication
+import com.paos.phoneagent.receipt.ReceiptSource
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import com.paos.phoneagent.R
 import com.paos.phoneagent.localmodel.LocalModelManager
 import com.paos.phoneagent.localmodel.LocalModelStatusSnapshot
@@ -170,6 +175,7 @@ class MainActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         handleNotificationDeepLink(intent)
         val draft = if (savedInstanceState == null) readAssistantDraft() else ""
+        val receipt = if (savedInstanceState == null) ReceiptSource.fromLaunch(this) else null
         val app = application as PhoneAgentApplication
         if (app.phoneNetworkServer.isRunning.value) {
             PhoneNetworkForegroundService.refreshNotificationIfRunning(this)
@@ -181,6 +187,7 @@ class MainActivity : AppCompatActivity() {
                 PermissionHost(app) {
                     PhoneAgentAppRoot(
                         initialDraft = draft,
+                        initialReceipt = receipt,
                         gateway = app.gateway,
                         modelConfigStore = app.modelConfigStore,
                         transientApiKeyDraftStore = app.transientApiKeyDraftStore,
@@ -244,6 +251,7 @@ class MainActivity : AppCompatActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PhoneAgentAppRoot(
+    initialReceipt: ReceiptSource?,
     initialDraft: String,
     gateway: PhoneGateway,
     modelConfigStore: ModelConfigStore,
@@ -266,6 +274,10 @@ private fun PhoneAgentAppRoot(
     deepLinkTarget: Pair<String, String?>?,
     onDeepLinkConsumed: () -> Unit
 ) {
+    var selectedReceipt by remember { mutableStateOf(initialReceipt) }
+    val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+        if (uri != null && selectedReceipt == null) selectedReceipt = ReceiptSource.fromPicker(uri)
+    }
     val apps by gateway.apps.collectAsState()
     val rejected by gateway.rejectedEndpoints.collectAsState()
     val storedGrants by gateway.permissionStore.grants.collectAsState()
@@ -591,6 +603,13 @@ private fun PhoneAgentAppRoot(
                             when (selectedTab) {
                                 0 -> {
                                     IconButton(
+                                        onClick = { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
+                                        modifier = Modifier.paosPress().testTag("pick_receipt")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.ReceiptLong, if (LocalConfiguration.current.locales[0].language == "zh")
+                                            "选择一张票据" else "Choose a receipt")
+                                    }
+                                    IconButton(
                                         onClick = { sessionController.startNewChat() },
                                         modifier = Modifier.paosPress().testTag("btn_new_chat")
                                     ) {
@@ -818,6 +837,17 @@ private fun PhoneAgentAppRoot(
     }
 
     // Shared Write Approval Modal (survives Activity recreation via Application-scoped SharedUiInteractionCoordinator!)
+    selectedReceipt?.let { source ->
+        val host = LocalContext.current as? MainActivity
+        key(source.ref) {
+            ReceiptFlow(source) {
+                if (selectedReceipt === source) {
+                    selectedReceipt = null
+                    if (source.packageName != null) host?.finish()
+                }
+            }
+        }
+    }
     EntryEditorDialog(sessionController.entryEditor)
     val approval = pendingApproval
     if (approval != null) {
@@ -844,6 +874,9 @@ private fun PhoneAgentAppRoot(
         AlertDialog(
             onDismissRequest = { sessionController.resolveApproval(false,req.approvalId) },
             modifier = Modifier.testTag("dialog_approval"),
+            properties = androidx.compose.ui.window.DialogProperties(
+                securePolicy = if (req.aapToolName == "expense.create") androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+                    else androidx.compose.ui.window.SecureFlagPolicy.Inherit),
             title = {
                 Text(
                     titleText,
@@ -861,7 +894,10 @@ private fun PhoneAgentAppRoot(
                         fun arg(key: String) = (req.arguments[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.ifBlank { "—" } ?: "—"
                         val origin = if (arg("timeSource") == "default") (if (zh) "默认时间" else "default time") else ""
                         Text(if (zh) "新增一笔支出 · 本机 PAOS 记账" else "Record one expense · local PAOS Expense",fontWeight = FontWeight.Bold)
-                        val dayOrigin = if (!com.paos.expense.EntryIntent.defaultDate(arg("originalRequest"))) ""
+                        val photo = arg("originalRequest").startsWith("photo1|")
+                        if (photo) Text(if (zh) "来自已核对的票据" else "From a reviewed receipt")
+                        val dayOrigin = if (photo || arg("originalRequest").startsWith("ui1|") ||
+                            !com.paos.expense.EntryIntent.defaultDate(arg("originalRequest"))) ""
                             else if (zh) "默认今天 " else "default today "
                         Text(arg("currency")+" "+arg("amount")+" · "+com.paos.expense.EntryIntent.label(arg("category"),zh))
                         Text(dayOrigin+arg("date")+" "+arg("time")+" "+arg("timeZone")+" "+origin)
@@ -914,18 +950,18 @@ private fun PhoneAgentAppRoot(
                             color = paosWarningContentColor()
                         )
                     }
-                    if (simpleMode) {
+                    if (req.aapToolName != "expense.create" && simpleMode) {
                         TextButton(onClick = { showRawParams = !showRawParams }) {
                             Text(stringResource(R.string.approval_toggle_raw_params))
                         }
-                    } else {
+                    } else if (req.aapToolName != "expense.create") {
                         Text(
                             stringResource(R.string.approval_parameters_label),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    if (showRawParams) {
+                    if (showRawParams && req.aapToolName != "expense.create") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()

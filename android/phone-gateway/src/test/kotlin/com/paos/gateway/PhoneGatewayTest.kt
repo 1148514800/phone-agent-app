@@ -701,6 +701,26 @@ class PhoneGatewayTest {
     }
 
     @Test
+    fun refreshAfterOptInIsTargetedAndCreatesNoGrant() = runTest {
+        val first = peer()
+        val other = peer("paos.other")
+        val gateway = TestCatalog(first,other).gateway
+        gateway.refreshConnectedApp("paos.future")
+        assertEquals(0,first.opens)
+        gateway.ensureAllApps()
+        first.delegate = InMemoryAapTransport(sampleDispatcher("paos.future","generation-1",true))
+        gateway.refreshConnectedApp("paos.future")
+        val changed = gateway.apps.value.single { it.appId == "paos.future" }
+        assertEquals("notes.get",changed.tools.single().name)
+        assertEquals(1,other.opens)
+        assertEquals(2,first.opens)
+        first.delegate = InMemoryAapTransport(sampleDispatcher("paos.future","generation-1"))
+        gateway.refreshConnectedApp("paos.future")
+        assertEquals("notes.create",gateway.apps.value.single { it.appId == "paos.future" }.tools.single().name)
+        assertTrue(gateway.effectiveGrantsFor(changed.identity).isEmpty())
+    }
+
+    @Test
     fun overlappingInventoryWaitersShareOnlyTheirActiveScan() = runTest {
         val peer = peer()
         val entered = CompletableDeferred<Unit>()

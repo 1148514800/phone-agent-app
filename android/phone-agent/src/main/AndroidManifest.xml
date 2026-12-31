@@ -56,6 +56,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <intent-filter>
+                <action android:name="com.paos.action.REVIEW_RECEIPT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
                 <action android:name="com.paos.action.COMPOSE_ASSISTANT_DRAFT" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>

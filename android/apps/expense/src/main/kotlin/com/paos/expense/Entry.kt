@@ -35,7 +35,7 @@ internal suspend fun ExpenseDatabase.createEntry(ctx: ToolExecutionContext, entr
     if (args["ledgerVersion"] != JsonPrimitive(b.version) || args["currency"] != JsonPrimitive(b.currency.name) ||
         args["timeZone"] != JsonPrimitive(b.zone)) reject()
     val fields = args.mapValues { it.value.jsonPrimitive.content }
-    if (!EntryReview.verified(args)) reject()
+    if (!EntryReview.verified(args) && !ImageEntry.verified(args)) reject()
     val minor = runCatching { b.currency.parse(fields.getValue("amount")) }.getOrElse { reject() }
     val category = Category.valueOf(fields.getValue("category"))
     val zone = ZoneId.of(b.zone)

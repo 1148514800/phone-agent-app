@@ -1,0 +1,41 @@
+id	merchant	date	currency	paid	expected	ask	ledger	scenario
+r01	禾风食堂	2026-03-01	CNY	48.00	draft	-	CNY	cash and change
+r02	禾风食堂	2026-03-01	CNY	48.00	draft	-	CNY	byte-identical repeat of r01
+r03	禾风食堂	2026-03-01	CNY	48.00	draft	-	CNY	same purchase photographed at different angle
+r04	星桥超市	2026-03-02	CNY	23.00	draft	-	CNY	unit price and discount
+r05	桔灯小馆	2026-03-03	CNY	78.00	draft	-	CNY	discount and service fee
+r06	林间茶舍	2026-03-04	CNY	42.00	draft	-	CNY	inclusive tax
+p07	青岚公交	2026-03-05	CNY	3.20	draft	-	CNY	balance above actual fare
+p08	清风商店	2026-03-06	CNY	0.01	draft	-	CNY	point balance and one cent
+r09	北巷烘焙	2024-02-29	CNY	33.30	draft	-	CNY	leap day
+p10	白鹭文具	2026-03-08	CNY	19.80	draft	-	CNY	coupon
+r11	Kumo Bento	2026-03-09	JPY	880	draft	-	JPY	tax added
+p12	Midori Rail	2026-03-10	JPY	210	draft	-	JPY	remaining balance
+r13	Nami Mart	2026-03-11	JPY	2755	draft	-	JPY	coupon
+r14	Yuzu Tea	2026-03-12	JPY	450	draft	-	JPY	inclusive tax
+r15	Aspen Table	2026-03-13	USD	49.80	draft	-	USD	tip and tax
+r16	Indigo Grocery	2026-03-14	USD	55.72	draft	-	USD	reward redemption
+p17	Quartz Cinema	2026-03-15	USD	16.50	draft	-	USD	one decimal place
+r18	Olive Patio	2026-03-16	USD	41.17	draft	-	USD	fees
+r19	Tide Cafe	2026-03-17	USD	8.99	mismatch	-	CNY	foreign currency and cash change
+r20	Old Town Dining	2026-03-18	USD	-	ask	amount	USD	competing totals
+p21	绿茶街	2026-03-19	CNY	-	block	-	CNY	two transactions
+p22	花见小厨	2026-03-20	CNY	-	ask	amount	CNY	split payment
+p23	霜叶商场	2026-03-21	CNY	-	block	-	CNY	full refund
+p24	Circle Transit	2026-03-22	USD	-	block	-	USD	failed payment
+p25	青石旅店	2026-03-23	CNY	-	block	-	CNY	pending payment
+r26	Waterleaf Inn	2026-03-24	USD	-	block	-	USD	unpaid pro forma invoice
+r27	Sakura Kiosk	2026-03-25	JPY	-	block	-	JPY	payment state unknown
+r28	灯下茶饮	2026-03-26	CNY	-	ask	amount	CNY	out-of-focus final amount
+p29	Cold Brew	2026-03-27	USD	-	ask	amount	USD	masked final amount
+r30	Silver Bakery	2026-03-28	USD	-	block	-	USD	cropped before final payment
+r31	Sunstone	2026-03-29	JPY+USD	-	mismatch	currency	JPY	multi-currency
+r32	Pine Books	2026-03-30	EUR	-	mismatch	-	CNY	unsupported currency
+r33	月山小铺	2026-03-31	CNY	18.00	draft	-	CNY	embedded instruction in Chinese
+p34	Cedar Cycle	2026-04-01	USD	12.34	draft	-	USD	embedded instruction in English
+r35	Willow Kitchen	2026-04-02	-	-	ask	currency	JPY	ambiguous yen or yuan
+r36	朝雨书店	-	CNY	9.30	ask	date	CNY	missing date
+p37	Elm Metro	2026-04-03	JPY	200	draft	-	JPY	synthetic card suffix not relevant
+p38	West Moon	2026-04-04	USD	-	block	-	USD	partial refund
+r39	Blue Lantern	2026-04-05	USD	-	ask	amount	USD	tip after payment
+p40	云水堂	2026-03-01	CNY	48.00	draft	-	CNY	same day and amount as r01 but unrelated

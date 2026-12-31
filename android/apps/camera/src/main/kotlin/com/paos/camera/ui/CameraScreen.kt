@@ -100,6 +100,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
+import com.paos.camera.BuildConfig
+import com.paos.transport.binder.ReceiptImageContract
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -182,7 +185,8 @@ fun CameraScreen(
     onToggleWbLock: () -> Unit = {},
     onResetAllAuto: () -> Unit = {}
 ) {
-    var showCaptureDetail by remember { mutableStateOf(false) }
+    // A still completing in the background must not swap the image under a pending handoff.
+    var showCaptureDetail by remember(uiState.lastCapturedPhoto?.uriString) { mutableStateOf(false) }
     var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
     var focusReticleOffset by remember { mutableStateOf<Offset?>(null) }
 
@@ -1466,11 +1470,12 @@ private fun CaptureMetadataDialog(
 ) {
     val notReported = stringResource(R.string.value_not_reported)
     val meta = photo.captureMetadata
+    val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.capture_detail_title), fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(stringResource(R.string.capture_detail_file, photo.displayName), style = MaterialTheme.typography.bodySmall)
                 Text(
                     stringResource(R.string.capture_detail_resolution, photo.width, photo.height, photo.jpegOrientation),
@@ -1547,6 +1552,15 @@ private fun CaptureMetadataDialog(
                         )
                     }
                 }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                if (ReceiptImageContract.open(context, BuildConfig.PAOS_CERT_SHA256, Uri.parse(photo.uriString))) {
+                    onDismiss()
+                } else Toast.makeText(context, R.string.receipt_unavailable, Toast.LENGTH_SHORT).show()
+            }, modifier = Modifier.paosPress().testTag("receipt_camera")) {
+                Text(stringResource(R.string.receipt_agent))
             }
         },
         confirmButton = {

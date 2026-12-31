@@ -222,6 +222,12 @@ class OpenAiCompatibleModelProvider(
         if (secError != null) {
             return ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, secError))
         }
+        // Image egress is always a single foreground dispatch, never a probe, SSE or fallback.
+        if (request.image != null && (permitSpec == null ||
+                permitSpec.requestOrigin != ModelRequestOrigin.FOREGROUND_CHAT ||
+                (permitSpec.policy ?: routingPolicy) == null || onTextDelta != null ||
+                !config.normalizedBaseUrl().startsWith("https://") || !request.isImageOnly()
+            )) return revoked("Image authorization required")
         // Check authorization BEFORE reading API key if permit-governed
         val effectivePolicy = permitSpec?.policy ?: routingPolicy
         if (permitSpec != null && effectivePolicy != null) {
@@ -432,7 +438,7 @@ class OpenAiCompatibleModelProvider(
     @Serializable
     private class Message(
         val role: String,
-        val content: JsonPrimitive,
+        val content: JsonElement,
         @SerialName("tool_calls") val toolCalls: List<Call>?,
         @SerialName("tool_call_id") val toolCallId: String?,
         val name: String?
@@ -450,12 +456,28 @@ class OpenAiCompatibleModelProvider(
     @Serializable
     private class ToolDefinition(val name: String, val description: String, val parameters: JsonObject)
 
+    private fun ModelRequest.isImageOnly(): Boolean =
+        tools.isEmpty() && cloudSendRecheck != null && messages.singleOrNull()?.let {
+            it.role == ChatRole.USER && !it.content.isNullOrBlank() && it.toolCalls.isEmpty()
+        } == true
+
     internal fun buildChatCompletionsPayload(request: ModelRequest, stream: Boolean = false): String {
+        val image = request.image
+        require(image == null || (!stream && request.isImageOnly()))
         val messages = request.messages.map { msg ->
             val toolMessage = msg.role == ChatRole.TOOL
             Message(
                 role = msg.role.name.lowercase(),
                 content = when {
+                    image != null -> JsonArray(listOf(
+                        buildJsonObject { put("type", "text"); put("text", msg.content) },
+                        buildJsonObject {
+                            put("type", "image_url")
+                            put("image_url", buildJsonObject {
+                                put("url", "data:image/jpeg;base64,${image.takeBase64()}")
+                            })
+                        }
+                    ))
                     msg.content != null -> JsonPrimitive(msg.content)
                     msg.toolCalls.isNotEmpty() -> JsonNull
                     else -> JsonPrimitive("")
@@ -590,6 +612,7 @@ class OpenAiCompatibleModelProvider(
                     conn.readTimeout = timeout
                     conn.doOutput = true
                     conn.useCaches = false
+                    if (request.image != null) conn.setFixedLengthStreamingMode(payload.size)
                     conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     conn.setRequestProperty("Accept", if (streaming) "text/event-stream, application/json" else "application/json")
                     conn.setRequestProperty("Authorization", "Bearer $apiKey")

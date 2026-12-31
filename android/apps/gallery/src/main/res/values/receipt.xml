@@ -1,0 +1,4 @@
+<resources>
+    <string name="receipt_agent">Review receipt in Phone Agent</string>
+    <string name="receipt_unavailable">Phone Agent 0.8.5 or later is required. Check the app and photo permissions.</string>
+</resources>

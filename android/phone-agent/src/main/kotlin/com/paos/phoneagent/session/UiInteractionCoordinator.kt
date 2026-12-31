@@ -50,12 +50,31 @@ class SharedUiInteractionCoordinator(
     val pendingCrossDeviceEgress: StateFlow<PendingCrossDeviceEgressUi?> = _pendingCrossDeviceEgress.asStateFlow()
 
     val entryEditor = EntryEditor(entryGateway)
-    override fun acceptsEntry(arguments: JsonObject) = EntryReview.verified(arguments)
+    // A valid wire marker by itself is never sufficient. Only a reviewed local form
+    // may open this window for exactly one run, destination and canonical argument set.
+    private class ReviewedPhoto(val run: String, val scope: String, val args: JsonObject)
+    private val photo = java.util.concurrent.atomic.AtomicReference<ReviewedPhoto?>(null)
+
+    internal suspend fun <T> withReviewedPhoto(run: String, scope: String, args: JsonObject, block: suspend () -> T): T {
+        require(com.paos.expense.ImageEntry.verified(args))
+        val grant = ReviewedPhoto(run,scope,args)
+        check(photo.compareAndSet(null,grant))
+        return try { block() } finally { photo.compareAndSet(grant,null) }
+    }
+
+    override fun acceptsEntry(arguments: JsonObject) = EntryReview.verified(arguments) ||
+        (photo.get()?.args == arguments && com.paos.expense.ImageEntry.verified(arguments))
     override fun canReviewEntry(arguments: JsonObject) = entryEditor.eligible(arguments)
     override suspend fun reviewEntry(runId: String, tool: AgentCallableTool, arguments: JsonObject) =
         approvalPromptMutex.withLock { entryEditor.review(runId,tool,arguments) }
 
     override suspend fun requestApproval(request: ApprovalRequest): ApprovalReceipt {
+        if (request.aapToolName == "expense.create" && !EntryReview.verified(request.arguments)) {
+            val grant = photo.get() ?: return request.reject()
+            if (!request.requireExplicitApproval || request.runId != grant.run ||
+                request.trustRef.grantScopeKey != grant.scope || request.arguments != grant.args ||
+                !com.paos.expense.ImageEntry.verified(request.arguments)) return request.reject()
+        }
         val isLocalAgent = request.callerNamespace == "local:agent" ||
             request.callerNamespace.startsWith("local:agent:")
         val isMandatoryExplicitAlbumMutation = request.aapToolName in setOf(

@@ -72,6 +72,11 @@ class PhoneGateway(
     suspend fun rescanApps(timeoutMs: Long = AapConstants.DEFAULT_TIMEOUT_MS): List<DiscoveredApp> =
         catalog.prepare(null, timeoutMs, force = true)
 
+    /** Re-probe a dynamic manifest after the user returns from settings. Grants are unchanged. */
+    suspend fun refreshConnectedApp(appId: String) {
+        if (catalog.retireIdle(appId)) ensureApps(setOf(appId))
+    }
+
     internal suspend fun currentApps(): List<DiscoveredApp> = catalog.current()
 
     internal suspend fun connectedApp(appId: String, scope: String) = catalog.candidate(appId)?.takeIf {

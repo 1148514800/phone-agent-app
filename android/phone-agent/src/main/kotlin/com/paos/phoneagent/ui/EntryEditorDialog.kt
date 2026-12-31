@@ -34,16 +34,20 @@ fun EntryEditorDialog(editor: EntryEditor) {
     fun cancel() = editor.submit(draft.id,null)
     val valid = remember(draft.id,fields.toMap()) { EntryReview.revise(draft.original,fields,false) != null }
     AlertDialog(
+        properties = androidx.compose.ui.window.DialogProperties(securePolicy=androidx.compose.ui.window.SecureFlagPolicy.SecureOn),
         onDismissRequest = ::cancel, modifier = Modifier.testTag("entry_review"),
-        title = { Text(if (duplicate == null) tr("核对消费","Review expense") else tr("同日、同金额","Possible duplicate")) },
+        title = { Text(if (duplicate == null) tr("核对消费","Review expense") else tr("可能重复","Possible duplicate")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("PAOS Expense · ${a["currency"]} · ${a["timeZone"]} · v${a["ledgerVersion"]}")
                 if (duplicate != null) {
                     val row = EntryReview.fields(duplicate)
-                    Text(tr("账本中已有","Already recorded"))
-                    Text("${row["spentAt"]} · ${row["amount"]} · " + EntryIntent.label(row.getValue("category"),zh))
-                    row["title"]?.takeIf { it.isNotBlank() }?.let { Text(it) }
+                    if (draft.repeatImage) Text(tr("最近已用过这张图片，请核对原记录。","This image was used recently. Check the original entry."))
+                    if (row.isNotEmpty()) {
+                        Text(tr("账本中已有同日、同金额消费","Already recorded on this date for the same amount"))
+                        Text("${row["spentAt"]} · ${row["amount"]} · " + EntryIntent.label(row.getValue("category"),zh))
+                        row["title"]?.takeIf { it.isNotBlank() }?.let { Text(it) }
+                    }
                     TextButton(::cancel,Modifier.testTag("entry_existing")) {
                         Text(tr("已经记过，不再新增","Already recorded · skip"))
                     }

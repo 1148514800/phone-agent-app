@@ -66,7 +66,7 @@ object ExpenseTools {
 
     fun dispatcher(db: ExpenseDatabase) = dispatcher(db, 0L)
 
-    internal suspend fun pilotDispatcher(db: ExpenseDatabase): AapDispatcher? {
+    suspend fun pilotDispatcher(db: ExpenseDatabase): AapDispatcher? {
         if (!entryPilot) return null
         val since = db.ledger().book()?.entrySince ?: 0L
         return if (since > 0) dispatcher(db, since) else null

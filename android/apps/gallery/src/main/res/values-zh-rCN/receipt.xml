@@ -1,0 +1,4 @@
+<resources>
+    <string name="receipt_agent">交给手机助手核对票据</string>
+    <string name="receipt_unavailable">请检查图片访问权限，并确认已安装手机助手 0.8.5 或更高版本。</string>
+</resources>
