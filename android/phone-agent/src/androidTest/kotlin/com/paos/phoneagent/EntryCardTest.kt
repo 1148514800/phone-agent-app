@@ -55,7 +55,9 @@ class EntryCardTest {
             app.userSetLocalAppPermission(identity,permission,true).getOrThrow()
         val seed = options.getString("sampleAmount")!!.toInt().also { require(it in 50..89) }
         var previous = ""
-        for (stage in listOf("dismiss","reject","edit","existing","check","separate","lost")) {
+        val stages = if (options.getString("fault") == "disconnect") listOf("disconnect")
+            else listOf("dismiss","reject","edit","existing","check","separate","lost")
+        for (stage in stages) {
             val summary = read()
             val base = summary.getValue("total").jsonPrimitive.content.toBigDecimal()
             val amount = when(stage) {
@@ -77,6 +79,10 @@ class EntryCardTest {
                 override val endpointHost = "offline"
                 override suspend fun testConnection(): ConnectionTestReport = error("offline")
                 override suspend fun complete(request: ModelRequest): ModelResult {
+                    if (stage == "disconnect" && turns > 0) {
+                        turns++
+                        return ModelResult.Failure(ModelError(ModelErrorType.NETWORK_ERROR, "synthetic disconnect"))
+                    }
                     val id = UUID.randomUUID().toString()
                     return ModelResult.Success(null,listOf(when(turns++) {
                         0 -> ToolCallSpec(id,"expense__summary","""{"period":"today"}""")
@@ -104,6 +110,15 @@ class EntryCardTest {
                     budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=3),enableSemanticVerification=false)
             }
             println("Card83 start $stage")
+            if (stage == "disconnect") {
+                val result = withTimeout(30000) { job.await() }
+                check(turns in 2..3 && writes.isEmpty() && !result.hasUncertainWrite)
+                check(result.runResult.finalState != RunState.COMPLETED)
+                check(gate.entryEditor.pending.value == null && gate.pendingApproval.value == null)
+                check(app.pendingWriteJournal.load() == null && read() == summary)
+                println("Card83 disconnect turns=$turns dispatch=0 unchanged=true state=${result.runResult.finalState}")
+                continue
+            }
             awaitTag("entry_review")
             val original = checkNotNull(gate.entryEditor.pending.value)
             if (stage=="edit") {
