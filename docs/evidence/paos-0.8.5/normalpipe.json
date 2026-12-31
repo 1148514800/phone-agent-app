@@ -1,0 +1,18 @@
+{
+  "production": "95c9bd24efad879d9c3e10b5fb7b3198cce7536d",
+  "classes": {
+    "com.paos.phoneagent.receipt.ReceiptPipelineHostTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "com.paos.expense.EntryGateHostTest": {
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  },
+  "testRevision": "d916179dc8010333bac06e20eafaa35bd2a7946d"
+}

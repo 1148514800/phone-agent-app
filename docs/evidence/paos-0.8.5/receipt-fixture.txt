@@ -1,0 +1,2 @@
+ENGINEERING_HARNESS / JVM synthetic inputs / no Binder or real model
+SCRIPTED_FIELDS ambiguity=8/8, amount=24/24, currency=40/40, date=40/40, decision=40/40, gated=11/11, merchant=40/40, withheld=16/16

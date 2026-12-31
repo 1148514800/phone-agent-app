@@ -1,0 +1,17 @@
+{
+  "source": "95c9bd24efad879d9c3e10b5fb7b3198cce7536d",
+  "entryPilot": true,
+  "apk": {
+    "package": "com.paos.expense",
+    "version": "0.1.5",
+    "code": 6,
+    "file": "PAOS-Expense-ISOLATED-PILOT-0.1.5.apk",
+    "bytes": 18305842,
+    "sha256": "ee668b390a230c496b222393e14889e8b2c4f9c138d4ca57eed2a56eb519e86c",
+    "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+    "schemes": [
+      "v2"
+    ],
+    "buildConfigCert": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+  }
+}

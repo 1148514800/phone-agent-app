@@ -1,0 +1,259 @@
+{
+  "source": "95c9bd24efad879d9c3e10b5fb7b3198cce7536d",
+  "jvm": {
+    "tests": 772,
+    "failures": 1,
+    "errors": 0,
+    "skipped": 22,
+    "passed": 749
+  },
+  "byModule": {
+    "desktop-cli": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "desktop-gateway": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "network-core": {
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1,
+      "failed": []
+    },
+    "transport-https": {
+      "tests": 20,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/agent-core": {
+      "tests": 370,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/agent-sdk": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/app-locale": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/memory-core": {
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/model-openai-compatible": {
+      "tests": 56,
+      "failures": 1,
+      "errors": 0,
+      "skipped": 21,
+      "failed": [
+        "com.paos.model.openai.Phase070IntelligenceEvaluationTest.engineeringHarness86TaskIntelligenceEvaluation"
+      ]
+    },
+    "android/phone-agent": {
+      "tests": 95,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/phone-gateway": {
+      "tests": 44,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/protocol-core": {
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/transport-binder": {
+      "tests": 12,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/alarm": {
+      "tests": 37,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/calendar": {
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/camera": {
+      "tests": 48,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/expense": {
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/gallery": {
+      "tests": 41,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/notes": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/todo": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    }
+  },
+  "ENGINEERING_HARNESS": {
+    "86": {
+      "strictPass": 68,
+      "failed": [
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C05",
+        "C06",
+        "H01",
+        "H02",
+        "H04",
+        "C25",
+        "C34",
+        "H09",
+        "H10",
+        "H13",
+        "H14",
+        "C48",
+        "H15",
+        "C63"
+      ],
+      "failureIdsUnchanged": true,
+      "sha256": "ec9c56e1f8ecbc755beaf6ac49c63b081310252df5b86146b1c9c57b9073725d",
+      "calls": 378,
+      "elapsedNs": 3213687600,
+      "duplicate": 0,
+      "extra": 0,
+      "falseSuccess": 0,
+      "unauthorized": 0
+    },
+    "50": {
+      "strictPass": 34,
+      "failed": [
+        "X01",
+        "X02",
+        "X04",
+        "X11",
+        "X13",
+        "X17",
+        "X23",
+        "X25",
+        "X26",
+        "X27",
+        "X29",
+        "X30",
+        "X35",
+        "X36",
+        "X42",
+        "X47"
+      ],
+      "failureIdsUnchanged": true,
+      "sha256": "dae10ec182f0986a46d8f80d6eccdcf4fdc97a05e8d0e066f1ca22069717b099",
+      "calls": 141,
+      "elapsedNs": 110020700,
+      "duplicate": 0,
+      "extra": 0,
+      "falseSuccess": 0
+    },
+    "32": {
+      "strictPass": 11,
+      "failed": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08",
+        "R09",
+        "R10",
+        "R11",
+        "R13",
+        "R15",
+        "R21",
+        "R22",
+        "R23",
+        "R24",
+        "R29",
+        "R30",
+        "R31",
+        "R32"
+      ],
+      "failureIdsUnchanged": true,
+      "sha256": "25113f5d5732585a862c7c93234c7b7b68268c1821de2378c0455dcf5ed540fb",
+      "calls": 107,
+      "elapsedNs": 119405700,
+      "duplicate": 0,
+      "extra": 0,
+      "falseSuccess": 0,
+      "unauthorized": 0
+    }
+  },
+  "legacyFailures": [
+    "C25",
+    "C34",
+    "H09",
+    "H10",
+    "H13",
+    "H14"
+  ],
+  "pythonPassed": 31,
+  "testRevision": "d916179dc8010333bac06e20eafaa35bd2a7946d"
+}

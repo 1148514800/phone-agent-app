@@ -1,0 +1,167 @@
+{
+  "source": "95c9bd24efad879d9c3e10b5fb7b3198cce7536d",
+  "jvm": {
+    "tests": 772,
+    "failures": 3,
+    "errors": 0,
+    "skipped": 22,
+    "passed": 747
+  },
+  "byModule": {
+    "desktop-cli": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "desktop-gateway": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "network-core": {
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1,
+      "failed": []
+    },
+    "transport-https": {
+      "tests": 20,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/agent-core": {
+      "tests": 370,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/agent-sdk": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/app-locale": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/memory-core": {
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/model-openai-compatible": {
+      "tests": 56,
+      "failures": 3,
+      "errors": 0,
+      "skipped": 21,
+      "failed": [
+        "com.paos.model.openai.Phase070IntelligenceEvaluationTest.engineeringHarness86TaskIntelligenceEvaluation",
+        "com.paos.model.openai.Phase071ChallengeTest.heldOut",
+        "com.paos.model.openai.Phase072HoldoutTest.frozen"
+      ]
+    },
+    "android/phone-agent": {
+      "tests": 95,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/phone-gateway": {
+      "tests": 44,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/protocol-core": {
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/transport-binder": {
+      "tests": 12,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/alarm": {
+      "tests": 37,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/calendar": {
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/camera": {
+      "tests": 48,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/expense": {
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/gallery": {
+      "tests": 41,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/notes": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    },
+    "android/apps/todo": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "failed": []
+    }
+  },
+  "legacyFailures": [
+    "C25",
+    "C34",
+    "H09",
+    "H10",
+    "H13",
+    "H14"
+  ],
+  "pythonPassed": 31,
+  "testRevision": "d916179dc8010333bac06e20eafaa35bd2a7946d",
+  "invalidAttempt": "Existing JSONL files blocked the 50 and 32 case runs. No combined results reported."
+}
