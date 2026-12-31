@@ -6,6 +6,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -54,6 +56,37 @@ class MainActivity : AppCompatActivity() {
         show = false
         AppLocaleManager.applyOption(it)
     }, onDismiss = { show = false })
+}
+
+@Composable private fun EntrySwitch(dao: Ledger, enabled: Boolean) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().testTag("entry-gate")
+            .toggleable(enabled, enabled = !busy, role = Role.Switch) { requested ->
+                busy = true
+                failed = false
+                scope.launch {
+                    try {
+                        dao.setEntryEnabled(requested)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed = true
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(tr("助手记账试点", "Assistant entry pilot"), Modifier.weight(1f))
+        Switch(checked = enabled, onCheckedChange = null, enabled = !busy)
+    }
+    if (failed) Text(tr("设置未保存，请重试。", "Could not save. Try again."), color = MaterialTheme.colorScheme.error)
+    else Text(tr("切换后在手机助手中重新扫描应用。每笔均需确认。",
+        "Rescan apps in Phone Agent after switching. Confirm every expense."))
 }
 
 @Composable private fun Home(db: ExpenseDatabase) {
@@ -106,7 +139,8 @@ class MainActivity : AppCompatActivity() {
     Scaffold(bottomBar = {
         NavigationBar {
             labels.forEachIndexed { i,label ->
-                NavigationBarItem(tab == i, { tab = i }, { Icon(icons[i],null) }, label = { Text(label) })
+                NavigationBarItem(tab == i, { tab = i }, { Icon(icons[i],null) },
+                    modifier = Modifier.testTag("tab-$i"), label = { Text(label) })
             }
         }
     }, floatingActionButton = {
@@ -137,7 +171,8 @@ class MainActivity : AppCompatActivity() {
                 item {
                     Text(tr("固定币种","Ledger currency") + " · $money")
                     Text(tr("账本时区","Ledger time zone") + " · $zone")
-                    Text(tr("数据保存在本机。助手仅可在授权后读取。","Stored on device. Assistant access is read-only and requires permission."))
+                    if (entryPilot) EntrySwitch(dao, b.entrySince > 0L)
+                    else Text(tr("数据保存在本机。助手仅可在授权后读取。","Stored on device. Assistant access is read-only and requires permission."))
                     Language()
                     BackupActions(db,b)
                 }

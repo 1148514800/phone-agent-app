@@ -1,0 +1,19 @@
+// Optional host tests only. Neither the Android APK nor regular JVM tests depend on Robolectric.
+allprojects { p ->
+    if (p.path == ':android:apps:expense') {
+        p.plugins.withId('com.android.application') {
+            p.android.testOptions.unitTests.includeAndroidResources = true
+            p.android.sourceSets.test.java.srcDir(p.rootProject.file('scripts/expense-host'))
+            p.android.sourceSets.test.java.srcDir(p.file('src/androidTest/kotlin/com/paos/expense/gate'))
+            p.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.14.1')
+            p.tasks.withType(Test).configureEach {
+                if (System.getenv('PAOS_ROBOLECTRIC_HOME')) {
+                    systemProperty 'user.home', System.getenv('PAOS_ROBOLECTRIC_HOME')
+                }
+                systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+                systemProperty 'paos.expense.pilot', p.providers.gradleProperty('paosExpensePilot').getOrElse('false')
+                testLogging.showStandardStreams = true
+            }
+        }
+    }
+}

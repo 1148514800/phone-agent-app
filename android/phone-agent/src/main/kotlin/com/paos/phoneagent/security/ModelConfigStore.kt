@@ -458,6 +458,14 @@ class SharedPrefsPendingWriteJournal(context: Context) : PendingWriteJournal {
         }.getOrDefault(false)
     }
 
+    override fun clearConfirmed(summary: PersistedPendingWriteSummary): Boolean {
+        if (load() != summary) return false
+        if (prefs.edit().remove(KEY_SUMMARY).commit()) return true
+        // Failed commit can still mutate SharedPreferences' in-memory copy.
+        save(summary)
+        return false
+    }
+
     override fun clear() {
         prefs.edit().remove(KEY_SUMMARY).commit()
     }

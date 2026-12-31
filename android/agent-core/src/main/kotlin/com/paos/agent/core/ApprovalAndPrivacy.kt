@@ -70,6 +70,9 @@ data class ApprovalReceipt(
     val approvedCallerNamespace: String = "local:agent"
 )
 
+/** A local draft was dismissed before requesting any write approval. */
+class EntryReviewCancelled : Exception()
+
 interface ApprovalGate {
     /** Opt-in host preflight for an intent-bound, interactive write. Default deny. */
     fun canReviewEntry(arguments: JsonObject): Boolean = acceptsEntry(arguments)
@@ -210,6 +213,11 @@ interface PendingWriteJournal {
     /** Returns true ONLY if the summary was durably persisted; false aborts write dispatch. */
     fun save(summary: PersistedPendingWriteSummary): Boolean
     fun clear()
+    fun clearConfirmed(summary: PersistedPendingWriteSummary): Boolean {
+        if (load() != summary) return false
+        clear()
+        return load() == null
+    }
 }
 
 class InMemoryPendingWriteJournal(

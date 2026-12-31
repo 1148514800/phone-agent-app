@@ -2,6 +2,9 @@ package com.paos.phoneagent.session.storage
 
 import androidx.room.withTransaction
 import com.paos.agent.core.ToolExecutionRecord
+import com.paos.agent.core.PersistedPendingWriteSummary
+import com.paos.agent.core.autonomous.EntryLookup
+import com.paos.agent.core.autonomous.EntryRecovery
 import com.paos.agent.core.autonomous.AutonomousOperationLedger
 import com.paos.agent.core.autonomous.AutonomousOperationRecord
 import com.paos.agent.core.autonomous.AutonomousOperationState
@@ -170,6 +173,28 @@ class SessionRepository(
         if (entity.redactedByRevocation) return null
         return decryptCheckpoint(entity)
     }
+
+    /** No Binder calls inside the transaction. Any failed update rolls back both encrypted records. */
+    suspend fun confirmEntry(summary: PersistedPendingWriteSummary, proof: EntryLookup): Boolean =
+        database.withTransaction {
+            check(proof.requestedId == com.paos.expense.EntryReview.entryId(
+                summary.idempotencyKey,checkNotNull(summary.entryHash)))
+            val op = EntryRecovery.confirm(createOperationLedger(),summary,proof) ?: error("Entry not verified")
+            val id = op.taskId
+            check(dao.isCheckpointDeleted(id) == 0)
+            val existing = dao.getCheckpointById(id)
+            if (existing == null) {
+                // Pre-0.8.4 Fast Path and death before the first checkpoint have no saved plan.
+                check(op.stepId == "fast-prior" || op.stepId == "direct")
+            } else {
+                check(!existing.redactedByRevocation)
+                val checkpoint = checkNotNull(decryptCheckpoint(existing))
+                check(checkpoint.conversationId == existing.conversationId)
+                check(saveAutonomousCheckpoint(EntryRecovery.repair(checkpoint,op)))
+            }
+            check(proof.current())
+            true
+        }
 
     suspend fun deleteCheckpoint(taskId: String) {
         val now = System.currentTimeMillis()

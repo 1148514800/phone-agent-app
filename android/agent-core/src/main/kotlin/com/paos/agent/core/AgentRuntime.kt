@@ -10,6 +10,7 @@ import com.paos.agent.core.autonomous.BusinessActionKind
 import com.paos.agent.core.autonomous.BusinessOutcome
 import com.paos.agent.core.autonomous.BusinessOutcomes
 import com.paos.agent.core.autonomous.TaskRouter
+import com.paos.agent.core.autonomous.EntryFeedback
 import com.paos.agent.core.autonomous.TaskFeedback
 import com.paos.agent.core.autonomous.closeFromReceipts
 import com.paos.agent.core.autonomous.ClarificationMatcher
@@ -1032,6 +1033,8 @@ class AgentRuntime(
                 // Never let the model choose a replacement destination or a fresh key.
                 if (toolRecords.lastOrNull()?.aapToolName == "expense.create") {
                     localClose("ENTRY_DECIDED")?.let { return it }
+                    if (toolRecords.last().status == "USER_REJECTED")
+                        return EntryFeedback.cancelled(failure("ENTRY_REJECTED"),verificationGoal,true)
                     return failure("ENTRY_NOT_CONFIRMED")
                 }
                 return null
@@ -1764,8 +1767,12 @@ class AgentRuntime(
                             val entry = isWriteOp && tool.aapToolName == "expense.create"
                             val parsedArgs = if (!entry) proposed else {
                                 entryIssue(proposed,tool.trustRef.grantScopeKey,modelResult.toolCalls.size)?.let { return it }
-                                secureExecutor.reviewed(runId,tool,proposed,deadline)
-                                    ?: return failure("未新增消费，请核对账本。 / No entry added. Check your ledger.")
+                                try {
+                                    secureExecutor.reviewed(runId,tool,proposed,deadline)
+                                        ?: return failure("ENTRY_CHECK_FAILED")
+                                } catch (_: EntryReviewCancelled) {
+                                    return EntryFeedback.cancelled(failure("ENTRY_CANCELLED"),verificationGoal,false)
+                                }
                             }
                             val goalSlot = if (isWriteOp) OperationGoals.slot(executionPolicy.operationGoals, tool, parsedArgs) else null
                             if (isWriteOp) {
@@ -2324,45 +2331,13 @@ class AgentRuntime(
                                     OutputEgressDecision(allowed = true)
                                 }
                                 cloudEgressBlocked = !toolEgressDecision.allowed
-                                val rejectionPayload = buildJsonObject {
-                                    put("status", "BUSINESS_REJECTED")
-                                    put("writeCommitted", false)
-                                    put("sourceAppId", tool.trustRef.appId)
-                                    put("toolName", tool.aapToolName)
-                                    put(
-                                        "message",
-                                        if (cloudEgressBlocked) {
-                                            "Business constraint rejected '${tool.aapToolName}' and NO changes were written. Structured details were withheld by cloud egress policy."
-                                        } else {
-                                            execResult.safeErrorMessage
-                                                ?: "Business constraint rejected '${tool.aapToolName}' and NO changes were written."
-                                        }
-                                    )
-                                    if (cloudEgressBlocked) {
-                                        put("detailsWithheldByEgressPolicy", true)
-                                    } else if (rawDetails != null && rawDetails.isNotEmpty()) {
-                                        put("details", rawDetails)
-                                    }
-                                }
-                                AapCodec.json.encodeToString(JsonObject.serializer(), rejectionPayload)
+                                rejectionMessage(tool,execResult,cloudEgressBlocked)
                             } else if (execResult.isSuccess && execResult.remoteEgressDenied) {
                                 // Phase 3.1 Section 2: Remote operation SUCCEEDED, but remote cross-device egress withheld payload!
                                 // Never treat this as execution failure and explicitly warn model NOT to repeat the write.
                                 cloudEgressBlocked = true
                                 toolEgressDecision = OutputEgressDecision(allowed = false)
-                                val obj = buildJsonObject {
-                                    put("status", "SUCCESS_EGRESS_DENIED")
-                                    put("executionSucceeded", true)
-                                    put("sourceAppId", tool.trustRef.appId)
-                                    put("toolName", tool.aapToolName)
-                                    put("replayed", execResult.status == ToolExecutionStatus.REPLAYED)
-                                    put(
-                                        "message",
-                                        execResult.remoteEgressMessage
-                                            ?: "Operation succeeded on '${tool.trustRef.deviceName}', but return data was not authorized for cross-device transfer. Do NOT repeat the operation."
-                                    )
-                                }
-                                AapCodec.json.encodeToString(JsonObject.serializer(), obj)
+                                remoteReceiptMessage(tool,execResult)
                             } else if (execResult.isSuccess && execResult.output != null) {
                                 if (isWriteOp) {
                                     hadSideEffects = true
@@ -2500,10 +2475,7 @@ class AgentRuntime(
                                     egressGrantKeys = if (toolEgressDecision.allowed && !cloudEgressBlocked) toolEgressDecision.grantKeys else emptySet(),
                                     usedOneTimeEgress = toolEgressDecision.allowed && !cloudEgressBlocked && toolEgressDecision.usedOneTime,
                                     verifiedBusinessFields = extractLocalVerifiedBusinessFields(
-                                        parsedArgs, execResult.output, businessOutcome,
-                                        calendarQuery = calendarProof,
-                                        listRead = tool.sideEffect == SideEffect.READ_ONLY && tool.aapToolName.endsWith(".list") &&
-                                            tool.trustRef.isLocalBinderTransport && !cloudEgressBlocked && execResult.isSuccess,
+                                        parsedArgs, execResult, businessOutcome, calendarProof, tool, cloudEgressBlocked, entry
                                     )
                                 )
                             )
@@ -2893,6 +2865,47 @@ class AgentRuntime(
         return if (systemMsg != null) listOf(systemMsg) + flattened else flattened
     }
 
+    private fun rejectionMessage(tool: AgentCallableTool, execResult: AgentToolCallResult, cloudEgressBlocked: Boolean): String {
+        val rawDetails = execResult.errorDetails
+        val rejectionPayload = buildJsonObject {
+            put("status", "BUSINESS_REJECTED")
+            put("writeCommitted", false)
+            put("sourceAppId", tool.trustRef.appId)
+            put("toolName", tool.aapToolName)
+            put(
+                "message",
+                if (cloudEgressBlocked) {
+                    "Business constraint rejected '${tool.aapToolName}' and NO changes were written. Structured details were withheld by cloud egress policy."
+                } else {
+                    execResult.safeErrorMessage
+                        ?: "Business constraint rejected '${tool.aapToolName}' and NO changes were written."
+                }
+            )
+            if (cloudEgressBlocked) {
+                put("detailsWithheldByEgressPolicy", true)
+            } else if (rawDetails != null && rawDetails.isNotEmpty()) {
+                put("details", rawDetails)
+            }
+        }
+        return AapCodec.json.encodeToString(JsonObject.serializer(), rejectionPayload)
+    }
+
+    private fun remoteReceiptMessage(tool: AgentCallableTool, execResult: AgentToolCallResult): String {
+        val obj = buildJsonObject {
+            put("status", "SUCCESS_EGRESS_DENIED")
+            put("executionSucceeded", true)
+            put("sourceAppId", tool.trustRef.appId)
+            put("toolName", tool.aapToolName)
+            put("replayed", execResult.status == ToolExecutionStatus.REPLAYED)
+            put(
+                "message",
+                execResult.remoteEgressMessage
+                    ?: "Operation succeeded on '${tool.trustRef.deviceName}', but return data was not authorized for cross-device transfer. Do NOT repeat the operation."
+            )
+        }
+        return AapCodec.json.encodeToString(JsonObject.serializer(), obj)
+    }
+
     private fun estimateMessageChars(msg: ModelMessage): Int {
         val textLen = msg.content?.length ?: 0
         val callsLen = msg.toolCalls.sumOf { it.id.length + it.name.length + it.argumentsJson.length + 16 }
@@ -2908,10 +2921,14 @@ class AgentRuntime(
      */
     private fun extractLocalVerifiedBusinessFields(
         args: JsonObject,
-        output: JsonObject?,
+        execution: AgentToolCallResult,
         businessOutcome: BusinessOutcome?,
-        calendarQuery: Boolean, listRead: Boolean
+        calendarQuery: Boolean, tool: AgentCallableTool, cloudEgressBlocked: Boolean, entry: Boolean
     ): Map<String, String> {
+        val output = execution.output
+        if (entry) return if (execution.isSuccess) EntryFeedback.project(output) else emptyMap()
+        val listRead = tool.sideEffect == SideEffect.READ_ONLY && tool.aapToolName.endsWith(".list") &&
+            tool.trustRef.isLocalBinderTransport && !cloudEgressBlocked && execution.isSuccess
         val result = linkedMapOf<String, String>()
         val fieldKeys = listOf(
             "title", "name", "subject", "label",

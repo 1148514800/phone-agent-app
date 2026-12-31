@@ -43,7 +43,7 @@ fun EntryEditorDialog(editor: EntryEditor) {
                     val row = EntryReview.fields(duplicate)
                     Text(tr("账本中已有","Already recorded"))
                     Text("${row["spentAt"]} · ${row["amount"]} · " + EntryIntent.label(row.getValue("category"),zh))
-                    Text(row["title"].orEmpty())
+                    row["title"]?.takeIf { it.isNotBlank() }?.let { Text(it) }
                     TextButton(::cancel,Modifier.testTag("entry_existing")) {
                         Text(tr("已经记过，不再新增","Already recorded · skip"))
                     }
@@ -56,7 +56,9 @@ fun EntryEditorDialog(editor: EntryEditor) {
                             var open by remember(draft.id) { mutableStateOf(false) }
                             Box {
                                 OutlinedButton({ open = true },Modifier.testTag("entry_category")) {
-                                    Text(entryLabel(key,zh)+" · "+EntryIntent.label(fields[key].orEmpty(),zh))
+                                    val category = fields[key].orEmpty()
+                                    Text(if (category.isBlank()) tr("选择消费类别","Choose category")
+                                        else entryLabel(key,zh)+" · "+EntryIntent.label(category,zh))
                                 }
                                 DropdownMenu(open,{ open=false }) {
                                     for (id in listOf("food","transport","shopping","entertainment","housing","daily","other"))
@@ -72,7 +74,11 @@ fun EntryEditorDialog(editor: EntryEditor) {
                                 else -> ""
                             }) })
                     }
-                    if (!valid) Text(tr("请检查金额、类别、日期和时间。","Check amount, category, date and time."))
+                    if (!valid) Text(when {
+                        fields["amount"].isNullOrBlank() -> tr("请输入消费金额。","Enter the amount.")
+                        fields["category"].isNullOrBlank() -> tr("请选择消费类别。","Choose the category.")
+                        else -> tr("请检查金额、日期和时间。","Check the amount, date and time.")
+                    })
                 }
             }
         },

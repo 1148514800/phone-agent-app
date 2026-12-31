@@ -66,11 +66,15 @@ abstract class AgentAapService : Service() {
         if (dbEpoch != null) "$baseGen:$dbEpoch" else baseGen
     }
 
-    private val dispatcher: AapDispatcher by lazy {
-        createDispatcher().withInstanceGenerationProvider { readOrCreateAppInstanceGeneration() }
-    }
+    private fun AapDispatcher.withIdentity() =
+        withInstanceGenerationProvider { readOrCreateAppInstanceGeneration() }
+
+    private val dispatcher: AapDispatcher by lazy { createDispatcher().withIdentity() }
 
     protected abstract fun createDispatcher(): AapDispatcher
+
+    /** Optional per-request snapshot for user-switchable tools. Handlers must recheck before writes. */
+    protected open suspend fun dynamicDispatcher(): AapDispatcher? = null
 
     protected open fun trustedGatewayPackage(): String = BinderConstants.TRUSTED_GATEWAY_PACKAGE
 
@@ -111,7 +115,7 @@ abstract class AgentAapService : Service() {
             val token = Binder.clearCallingIdentity()
             return try {
                 runBlocking(Dispatchers.IO) {
-                    dispatcher.handleRaw(safeRequest, callerContext)
+                    (dynamicDispatcher()?.withIdentity() ?: dispatcher).handleRaw(safeRequest, callerContext)
                 }
             } finally {
                 Binder.restoreCallingIdentity(token)

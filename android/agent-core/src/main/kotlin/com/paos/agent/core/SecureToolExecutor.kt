@@ -4,6 +4,8 @@ import com.paos.protocol.TraceStage
 import com.paos.protocol.traceStage
 import com.paos.agent.core.autonomous.AutonomousOperationContext
 import com.paos.agent.core.autonomous.AutonomousOperationLedger
+import com.paos.agent.core.autonomous.EntryLookup
+import com.paos.agent.core.autonomous.EntryRecovery
 import com.paos.agent.core.autonomous.AutonomousOperationRecord
 import com.paos.agent.core.autonomous.AutonomousOperationState
 import com.paos.agent.core.autonomous.LedgerReadResult
@@ -381,9 +383,34 @@ class SecureToolExecutor(
         return verifier.verify(caller, trustRef, tool, AuthorizationCheckStage.PRE_EGRESS)
     }
 
+    /** The Room commit precedes journal removal. Re-reading after a crash is safe and never calls create. */
+    suspend fun reconcileEntry(
+        summary: PersistedPendingWriteSummary,
+        lookup: suspend (PersistedPendingWriteSummary) -> EntryLookup?,
+        commit: suspend (PersistedPendingWriteSummary, EntryLookup) -> Boolean
+    ): Boolean {
+        if (!writeMutex.tryLock()) return false
+        try {
+            val ledger = autonomousOperationLedger ?: return false
+            fun owns() = summary == _unresolvedWriteSummary.value && summary == pendingWriteJournal.load()
+            if (summary.aapToolName != "expense.create" || !owns()) return false
+            val proof = lookup(summary) ?: return false
+            if (!proof.current() || !owns() || !commit(summary,proof)) return false
+            if (EntryRecovery.confirmed(ledger,summary,proof) == null || !owns() || !proof.current()) return false
+            if (!pendingWriteJournal.clearConfirmed(summary)) return false
+            _unresolvedWrite.value = null
+            _unresolvedWriteSummary.value = null
+            return true
+        } finally {
+            writeMutex.unlock()
+        }
+    }
+
     fun dismissUnresolvedWrite(expectedOperationId: String? = null): Boolean {
         if (!writeMutex.tryLock()) return false
         return try {
+            if (_unresolvedWriteSummary.value?.aapToolName == "expense.create" ||
+                pendingWriteJournal.load()?.aapToolName == "expense.create") return false
             val currentOpId = _unresolvedWrite.value?.operationId
                 ?: _unresolvedWriteSummary.value?.operationId
                 ?: pendingWriteJournal.load()?.operationId
@@ -514,6 +541,8 @@ class SecureToolExecutor(
      */
     suspend fun retryUnresolvedWrite(retry: PendingWriteRetry): AgentToolCallResult {
         return writeMutex.withLock {
+            if (retry.aapToolName == "expense.create") return@withLock AgentToolCallResult(
+                ToolExecutionStatus.DENIED_PERMISSION, errorType="ENTRY_READBACK_REQUIRED")
             val activeInMemory = _unresolvedWrite.value
             val activeJournal = pendingWriteJournal.load()
 
@@ -701,7 +730,11 @@ class SecureToolExecutor(
         val summary = unknown.toPersistedSummary()
         _unresolvedWrite.value = unknown
         _unresolvedWriteSummary.value = summary
-        traceStage(TraceStage.LEDGER) { pendingWriteJournal.save(summary) }
+        if (!traceStage(TraceStage.LEDGER) { pendingWriteJournal.save(summary) } &&
+            operation.aapToolName == "expense.create") {
+            val prior = pendingWriteJournal.load()
+            if (prior == summary.copy(state=WriteOperationState.IN_FLIGHT.name)) _unresolvedWriteSummary.value = prior
+        }
         return unknown
     }
 

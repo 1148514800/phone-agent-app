@@ -58,7 +58,7 @@ internal object TaskFeedback {
         if (!complete && !unknown && done.isEmpty() && reason == "FAST_PATH_FAILED" &&
             fallback != null && com.paos.agent.core.SummaryAnswer.incomplete(fallback) &&
             evidence.all { it.sideEffect == SideEffect.READ_ONLY && !it.cloudEgressBlocked }) return fallback
-        if (complete && done.isEmpty()) return if (condition) report.summary else fallback.orEmpty()
+        if (complete && done.isEmpty() && !unknown) return if (condition) report.summary else fallback.orEmpty()
         val lines = mutableListOf<String>()
         for ((kind, items) in done.groupBy { it.appId to it.aapToolName }) {
             val result = items.first().businessOutcome
@@ -71,7 +71,7 @@ internal object TaskFeedback {
                 continue
             }
             if (kind == ("paos.expense" to "expense.create")) {
-                lines += if (zh) "已记账，请在记账应用中核对。" else "Expense recorded. Review it in Expense."
+                if (!unknown) lines += items.map { EntryFeedback.receipt(it, zh) }
                 continue
             }
             val noun = when (kind) {
@@ -87,7 +87,7 @@ internal object TaskFeedback {
             lines += if (zh) "${noun}已创建$count" + (title?.let { "《$it》" } ?: "") + "。"
                 else "$noun created$count" + (title?.let { " “$it”" } ?: "") + "."
         }
-        if (complete && lines.isEmpty() && !condition) return report.summary
+        if (complete && lines.isEmpty() && !condition && !unknown) return report.summary
         // Keep the answer to an explicit lookup alongside the verified write.
         // Only echo labels that were actually returned AND present in the approved
         // response. Never append the model's unverified claims about side effects.

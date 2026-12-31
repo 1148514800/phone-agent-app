@@ -30,12 +30,36 @@ class EntryCardTest {
         put("period","today")
     }).envelope.result!!.getValue("output").jsonObject
 
+    @Test fun missingFieldsBeforeModel(): Unit = runBlocking {
+        Assume.assumeTrue(Build.HARDWARE=="ranchu" && options.getString("synthetic")=="card" &&
+            options.getString("restore") != "yes" && app.pendingWriteJournal.load() == null)
+        app.onboardingStore.markCompleted()
+        val appInfo = g.ensureApps(setOf("paos.expense"),20000).single { it.appId=="paos.expense" }
+        check(appInfo.tools.any { it.name=="expense.create" })
+        for (permission in listOf("expense.read","expense.write"))
+            app.userSetLocalAppPermission(appInfo.identity,permission,true).getOrThrow()
+        val session = app.sessionController
+        val summary = read()
+        session.startNewChat()
+        check(session.recoverableCheckpoint.value?.isResumable != true)
+        val prior = session.lastAutonomousResult.value
+        for ((text,zh,en) in listOf(Triple("今天午饭帮我记账","多少钱","How much"),
+            Triple("48","币种","currency"), Triple("今天帮我记账48元","哪一类","category"))) {
+            session.sendMessage(text)
+            withTimeout(20000) { session.awaitActiveRunForTests() }
+            val reply = session.messages.value.last()
+            check(!reply.isUser && !reply.isError && (zh in reply.text || en in reply.text))
+            check(session.lastAutonomousResult.value === prior && gate.entryEditor.pending.value == null)
+        }
+        check(summary == read() && app.pendingWriteJournal.load() == null)
+        session.startNewChat()
+    }
+
     @Test fun card(): Unit = runBlocking {
         Assume.assumeTrue(Build.HARDWARE=="ranchu" && options.getString("synthetic")=="card")
         app.onboardingStore.markCompleted()
         val appInfo = g.ensureApps(setOf("paos.expense"),20000).single { it.appId=="paos.expense" }
         val identity = appInfo.identity
-        check(appInfo.tools.any { it.name=="expense.create" })
         if (options.getString("restore")=="yes") {
             val pending = checkNotNull(app.pendingWriteJournal.load())
             check(pending.entryHash != null && app.sessionController.pendingWriteRetry.value == null)
@@ -45,18 +69,32 @@ class EntryCardTest {
             check(gate.entryEditor.confirmed(pending))
             check(!gate.entryEditor.confirmed(pending.copy(idempotencyKey="wrong")))
             val before = read()
+            suspend fun op() = (app.sessionController.autonomousOperationLedger
+                .findByIdempotencyKey(pending.idempotencyKey) as LedgerReadResult.Success).value!!
+            val old = op()
+            check(old.state == AutonomousOperationState.OUTCOME_UNKNOWN)
+            check(app.sessionRepository.loadCheckpoint(old.taskId)?.hasUncertainWrite == true)
+            check(!app.sessionController.dismissPendingWrite())
+            app.sessionController.checkEntry(pending)
             app.sessionController.checkEntry(pending)
             ui.waitUntil(10000) { app.pendingWriteJournal.load() == null }
             check(before==read())
+            val updated = op()
+            check(updated.logicalOperationId==old.logicalOperationId && updated.canonicalArgsHash==old.canonicalArgsHash)
+            check(updated.state==AutonomousOperationState.CONFIRMED_SUCCESS && updated.businessRevision==1)
+            val cp = checkNotNull(app.sessionRepository.loadCheckpoint(old.taskId))
+            check(!cp.hasUncertainWrite && cp.evidenceRefs.single { it.logicalOperationId==old.logicalOperationId }
+                .let { it.writeCommitted && !it.outcomeUncertain && it.businessObjectId==updated.businessObjectId })
             println("Card83 restored by original key; denied without read; no extra write")
             return@runBlocking
         }
+        check(appInfo.tools.any { it.name=="expense.create" })
         for (permission in listOf("expense.read","expense.write"))
             app.userSetLocalAppPermission(identity,permission,true).getOrThrow()
         val seed = options.getString("sampleAmount")!!.toInt().also { require(it in 50..89) }
         var previous = ""
         val stages = if (options.getString("fault") == "disconnect") listOf("disconnect")
-            else listOf("dismiss","reject","edit","existing","check","separate","lost")
+            else listOf("amount","category","dismiss","reject","edit","existing","check","separate","lost")
         for (stage in stages) {
             val summary = read()
             val base = summary.getValue("total").jsonPrimitive.content.toBigDecimal()
@@ -105,8 +143,16 @@ class EntryCardTest {
             },gate,InMemoryCloudEgressStore(),object : CloudEgressPrompt {
                 override suspend fun requestOneTimeEgress(request: CloudEgressPromptRequest) = CloudEgressPromptDecision.ALLOW_ONCE
             },pendingWriteJournal=app.pendingWriteJournal)
+            val goal = when (stage) {
+                "amount" -> "今天午饭帮我记账"
+                "category" -> "今天记账${amount}元"
+                else -> "今天午饭花了${amount}元，帮我记一下。"
+            }
             val job = async(Dispatchers.IO) {
-                AutonomousTaskOrchestrator(runtime).execute("今天午饭花了${amount}元，帮我记一下。",emptyList(),provider,
+                AutonomousTaskOrchestrator(runtime,operationLedger=app.sessionController.autonomousOperationLedger)
+                    .execute(goal,emptyList(),provider,checkpointSink=TaskCheckpointSink { cp,keys,once,tokens ->
+                        app.sessionRepository.saveAutonomousCheckpoint(cp,keys,once,tokens)
+                    },
                     budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=3),enableSemanticVerification=false)
             }
             println("Card83 start $stage")
@@ -121,6 +167,16 @@ class EntryCardTest {
             }
             awaitTag("entry_review")
             val original = checkNotNull(gate.entryEditor.pending.value)
+            if (stage=="amount" || stage=="category") {
+                check(original.values[stage] == "")
+                ui.onNodeWithTag("entry_next").assertIsNotEnabled()
+                if (stage=="amount") ui.onNodeWithTag("entry_amount").performTextReplacement("$amount")
+                else {
+                    click("entry_category")
+                    click("entry_choose_transport")
+                }
+                ui.onNodeWithTag("entry_next").assertIsEnabled()
+            }
             if (stage=="edit") {
                 ui.onNodeWithTag("entry_amount").performTextReplacement("0")
                 ui.onNodeWithTag("entry_next").assertIsNotEnabled()
@@ -130,7 +186,7 @@ class EntryCardTest {
                 ui.onNodeWithTag("entry_title").performScrollTo().performTextReplacement("Metro")
                 ui.onNodeWithTag("entry_note").performScrollTo().performTextReplacement("Synthetic")
             }
-            if (stage=="dismiss") click("entry_cancel") else {
+            if (stage in listOf("dismiss","amount","category")) click("entry_cancel") else {
                 click("entry_next")
                 if (stage in listOf("existing","check","separate")) {
                     awaitTag("entry_existing")
@@ -154,6 +210,20 @@ class EntryCardTest {
                 }
             }
             val result = withTimeout(30000) { job.await() }
+            val answer = result.runResult.assistantMessage.orEmpty()
+            when (stage) {
+                "edit" -> {
+                    check("CNY ${seed+1}.00" in answer && "交通" in answer && "PAOS Expense" in answer)
+                    check("CNY $seed.00" !in answer && summary.getValue("from").jsonPrimitive.content in answer)
+                    check("Synthetic" !in answer)
+                }
+                "lost" -> check("已记账" !in answer)
+                "separate" -> check("CNY ${seed+1}.00" in answer)
+                else -> {
+                    check(result.runResult.finalState == RunState.CANCELLED)
+                    check((if (stage=="reject") "拒绝" else "取消") in answer && "未新增" in answer)
+                }
+            }
             val expected = stage in listOf("edit","separate","lost")
             val total = read().getValue("total").jsonPrimitive.content.toBigDecimal()
             println("Card83 $stage turns=$turns dispatch=${writes.size} delta=${total-base} state=${result.runResult.finalState}")

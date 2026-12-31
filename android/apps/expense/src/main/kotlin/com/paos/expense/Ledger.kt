@@ -2,6 +2,8 @@ package com.paos.expense
 
 import android.app.Application
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.RoundingMode
@@ -27,7 +29,19 @@ enum class Money(val scale: Int) {
 enum class Category { food, transport, shopping, entertainment, housing, daily, other }
 
 @Entity
-data class Book(@PrimaryKey val id: Int = 1, val currency: Money, val zone: String, val version: Long = 0)
+data class Book(
+    @PrimaryKey val id: Int = 1, val currency: Money, val zone: String, val version: Long = 0,
+    // Local opt-in, never exported. Zero disables entry. Each enable invalidates older approvals.
+    @ColumnInfo(defaultValue = "0") val entrySince: Long = 0
+)
+
+internal val entryPilot get() = BuildConfig.DEBUG && BuildConfig.ENTRY_PILOT
+
+internal val entryGateMigration = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE Book ADD COLUMN entrySince INTEGER NOT NULL DEFAULT 0")
+    }
+}
 
 @Entity(indices = [Index("time", "id"), Index("category", "time", "id")])
 @kotlinx.serialization.Serializable
@@ -96,6 +110,14 @@ abstract class Ledger {
     @Query("SELECT * FROM Expense ORDER BY time,id") protected abstract suspend fun all(): List<Expense>
     @Insert protected abstract suspend fun insertAll(rows: List<Expense>)
     @Update protected abstract suspend fun replaceBook(value: Book)
+    @Transaction open suspend fun setEntryEnabled(enabled: Boolean) {
+        check(entryPilot)
+        val b = checkNotNull(book())
+        if ((b.entrySince > 0) == enabled) return
+        val next = if (enabled) Math.addExact(b.version, 1L) else b.version
+        replaceBook(b.copy(version = next, entrySince = if (enabled) next else 0L))
+    }
+
     @Transaction open suspend fun snapshot(): LedgerFile {
         val b = checkNotNull(book())
         return LedgerFile(1,b.currency,b.currency.scale,b.zone,b.version,all())
@@ -145,11 +167,11 @@ abstract class Ledger {
     }
 }
 
-@Database(entities = [Book::class, Expense::class, EntryReceipt::class], version = 2, exportSchema = false)
+@Database(entities = [Book::class, Expense::class, EntryReceipt::class], version = 3, exportSchema = false)
 abstract class ExpenseDatabase : RoomDatabase() {
     abstract fun ledger(): Ledger
 }
 
 class ExpenseApplication : Application() {
-    val db by lazy { Room.databaseBuilder(this, ExpenseDatabase::class.java, "paos_expense.db").addMigrations(ledgerMigration).build() }
+    val db by lazy { Room.databaseBuilder(this, ExpenseDatabase::class.java, "paos_expense.db").addMigrations(ledgerMigration, entryGateMigration).build() }
 }

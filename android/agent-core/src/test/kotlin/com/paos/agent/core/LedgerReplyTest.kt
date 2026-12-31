@@ -72,6 +72,10 @@ class LedgerReplyTest {
         f.note(note,"Today's budget: CNY 50.00")
         val multi = f.summaryReply(ask,"预算999。优先自带午饭。",true)!!
         check("30.16" in multi && "999" !in multi && "自带午饭" in multi) { multi }
+        val compare = f.summaryReply("读取预算笔记 $note，对比 PAOS Expense 今天的实际支出和预算。",
+            "*对比结果**\n预算 CNY 100。建议设置上限。",true)!!
+        check("30.16" in compare && "CNY 100" !in compare && "对比结果" !in compare && "*" !in compare &&
+            "模型解读" !in compare && !SummaryAnswer.incomplete(compare)) { compare }
         f.note(note,"USD 900")
         check(SummaryAnswer.incomplete(f.summaryReply(ask,tips,true)!!))
     }
@@ -86,5 +90,49 @@ class LedgerReplyTest {
             if (v==7) check(answer!=null && "11.84" in answer && "有增长" in answer && "777" !in answer)
             else check(answer==null)
         }
+    }
+
+    @Test fun rangesUseLedgerCivilDays() {
+        val leap = LocalDate.of(2024,3,1)
+        val newYear = LocalDate.of(2024,1,1)
+        check(LedgerDates.ranges("最近三天",leap) == listOf(LocalDate.of(2024,2,28) to leap))
+        check(LedgerDates.ranges("过去七天",newYear) == listOf(LocalDate.of(2023,12,25) to LocalDate.of(2023,12,31)))
+        check(LedgerDates.ranges("上个周末",newYear) == listOf(LocalDate.of(2023,12,30) to LocalDate.of(2023,12,31)))
+        for (q in listOf("最近几天","近期","这阵子过去的支出","recent expenses","spending lately","2025-01-01 至 2024-01-01"))
+            check(LedgerDates.ranges(q,leap) == null) { q }
+    }
+
+    @Test fun suggestionCountAndMarkdown() {
+        val f = read("今天的消费")
+        val goal = "查询今天的消费，并给我五条节省开支的建议。"
+        val short = f.summaryReply(goal,"### 建议\n**对比结果**\n1. **优先自带午饭**。\n2. 优先自带午饭。控制在99元。")!!
+        check("还缺 4 条" in short && "对比结果" !in short && "*" !in short && "99" !in short) { short }
+        val tips = "**建议**\n1. 优先自带午饭。2. 减少外卖。3. 提前规划菜单。4. 设定上限。5. 尽量比价。"
+        val good = f.summaryReply(goal,tips)!!
+        check(!SummaryAnswer.incomplete(good) && good.count { it == '•' } == 5 && "*" !in good) { good }
+        for (quantity in listOf("5","五","两","十","11","十一"))
+            check(SummaryAnswer.incomplete(f.summaryReply("今天的消费和${quantity}条建议","优先自带午饭")!!))
+        val plain = f.summaryReply("今天消费情况如何？","今天花了999元")!!
+        check(!SummaryAnswer.incomplete(plain) && "999" !in plain)
+        val en = "Today's spending and two savings tips"
+        check(SummaryAnswer.incomplete(f.summaryReply(en,"Try meal planning")!!))
+        check(!SummaryAnswer.incomplete(f.summaryReply(en,"1. Try meal planning\n2. Pack lunch")!!))
+        val three = read("最近三天",day.minusDays(2),day)
+        check(!SummaryAnswer.incomplete(three.summaryReply("最近三天消费和一条建议","试着减少外卖")!!))
+        check(!SummaryAnswer.incomplete(three.summaryReply("last three days spending and tips","Pack lunch")!!))
+    }
+
+    @Test fun separateAdditionalGoals() {
+        val f = read("今天消费")
+        val both = "查询今天消费，总结并解释原因，再给一条建议"
+        val summary = "餐饮占主导。"
+        val why = "主要是因为午饭费用集中。"
+        val tip = "建议优先自带午饭。"
+        check("缺少解释" in f.summaryReply(both,summary+tip)!!)
+        check("缺少总结" in f.summaryReply(both,why+tip)!!)
+        check("还缺 1 条" in f.summaryReply(both,summary+why)!!)
+        check(!SummaryAnswer.incomplete(f.summaryReply(both,summary+why+tip)!!))
+        check(SummaryAnswer.incomplete(f.summaryReply("对比今天的消费","### **对比结果**\n有增长")!!))
+        check(SummaryAnswer.incomplete(f.summaryReply("今天消费和总结","**消费结构**\n### 总结\n • \n**")!!))
     }
 }

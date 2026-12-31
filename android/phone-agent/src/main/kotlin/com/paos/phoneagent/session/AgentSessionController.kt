@@ -39,6 +39,7 @@ import com.paos.agent.core.RunState
 import com.paos.agent.core.SecureToolExecutionOutcome
 import com.paos.agent.core.SecureToolExecutionRequest
 import com.paos.agent.core.SecureToolExecutor
+import com.paos.expense.EntryIntent
 import com.paos.agent.core.TaskAuthorizationHandle
 import com.paos.agent.core.TaskComplexity
 import com.paos.agent.core.ToolCallingSupport
@@ -1345,10 +1346,8 @@ class AgentSessionController(
 
     fun sendMessage(rawInput: String, cancelBackgroundIfRunning: Boolean = false,
                     deferredReceipt: ToolExecutionRecord? = null) {
-        val text = rejectedEntry?.takeIf { it.first == sessionGeneration.get() && deferredReceipt == null }?.let {
-            com.paos.expense.EntryIntent.correct(it.second,rawInput.trim())
-        } ?: rawInput.trim()
-        if (text.isEmpty()) return
+        val input = rawInput.trim()
+        if (input.isEmpty()) return
         if (activeJob?.isActive == true) {
             _lastError.value = "A task is already running. Stop it or wait for completion."
             _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.TASK_ALREADY_RUNNING)
@@ -1360,7 +1359,22 @@ class AgentSessionController(
             _lastErrorNotice.value = SessionErrorNotice(SessionNoticeCode.BACKGROUND_TASK_RUNNING, activeLabel)
             return
         }
+        val prompt = pendingEntryQuestion
+        pendingEntryQuestion = null
+        val rejected = rejectedEntry
         rejectedEntry = null
+        val text = if (deferredReceipt == null && !_viewingReadOnlyHistory.value &&
+            _recoverableCheckpoint.value?.isResumable != true && !runCoordinator.isBackgroundTaskRunning() &&
+            pendingWriteRetry.value == null && restoredPendingWrite.value == null) {
+            val request = prompt?.takeIf { it.current() }?.let { EntryIntent.supplement(it.goal,input) }
+                ?: rejected?.takeIf { it.current() }?.let { EntryIntent.correct(it.goal,input) }
+                ?: input
+            EntryIntent.gap(request)?.let {
+                askEntryQuestion(request, it)
+                return
+            }
+            request
+        } else input
         // Phase 0.8 & 0.8.1: When a task in the current conversation is paused awaiting user clarification,
         // classify the user's message BEFORE binding:
         // - CLARIFICATION_ANSWER -> bind strictly to the paused task (partial answers preserve & re-ask remaining fields).
@@ -2138,7 +2152,10 @@ class AgentSessionController(
                     synchronized(sessionHistory) {
                         // The verified local reply can reveal a withheld registration outcome.
                         // Never turn it into unscoped model history on the next user turn.
-                        val withheld = result.toolRecords.any { it.cloudEgressBlocked && it.businessOutcome != null }
+                        val withheld = result.toolRecords.any {
+                            it.cloudEgressBlocked && it.businessOutcome != null ||
+                                it.appId == "paos.expense" && it.aapToolName == "expense.create"
+                        }
                         if (sessionGeneration.get() == myGen && !isPartiallyCompleted && !withheld) {
                             // User's own prompt never derives from private tool/memory outputs, so never tag it
                             // with oneTimeEgressScoped / egressProvenance / memoryProvenance.
@@ -2722,13 +2739,51 @@ class AgentSessionController(
         activeJob?.cancel()
     }
 
-    private var rejectedEntry: Pair<Long,String>? = null
+    // In-memory, single-turn text only. No candidate from a submitted or unknown write.
+    private inner class EntryQuestion(val goal: String) {
+        private val generation = sessionGeneration.get()
+        private val revoked = revocationEpoch.get()
+        private val grants = autonomousGrantLedger?.epoch
+        private val day = java.time.LocalDate.now()
+        fun current() = sessionGeneration.get() == generation && revocationEpoch.get() == revoked &&
+            autonomousGrantLedger?.epoch == grants && java.time.LocalDate.now() == day
+    }
+
+    @Volatile private var pendingEntryQuestion: EntryQuestion? = null
+    @Volatile private var rejectedEntry: EntryQuestion? = null
+
+    private fun askEntryQuestion(request: String, gap: EntryIntent.Gap) {
+        val prompt = EntryQuestion(request)
+        val zh = isZhLocaleProvider()
+        activeJob = scope.launch {
+            val ready = entryEditor.readyForQuestion()
+            currentCoroutineContext().ensureActive()
+            if (!prompt.current() || runtime.hasUnresolvedWrite()) return@launch
+            val reply = if (!ready) {
+                if (zh) "未新增消费。请检查记账应用是否支持写入并已授权读写。" else
+                    "Nothing added. Check that Expense supports entries and has read and write access."
+            } else {
+                pendingEntryQuestion = prompt
+                when (gap) {
+                    EntryIntent.Gap.AMOUNT -> if (zh) "这笔消费多少钱？请带上币种，例如 48 元。" else "How much was it? Include the currency, e.g. USD 48."
+                    EntryIntent.Gap.CURRENCY -> if (zh) "这笔消费用什么币种？" else "Which currency did you pay in?"
+                    EntryIntent.Gap.CATEGORY -> if (zh) "这笔消费记在哪一类？例如餐饮或交通。" else "Which category, e.g. food or transport?"
+                    EntryIntent.Gap.DATE -> if (zh) "消费是哪一天？请用 YYYY-MM-DD。" else "Which date (YYYY-MM-DD)?"
+                    EntryIntent.Gap.TIME -> if (zh) "消费是几点？请用 HH:mm。" else "What time (HH:mm)?"
+                }
+            }
+            _lastError.value = null
+            _lastErrorNotice.value = null
+            _messages.value = _messages.value + ChatUiMessage(isUser = true, text = request) +
+                ChatUiMessage(isUser = false, text = reply)
+        }
+    }
     fun resolveApproval(approved: Boolean, id: String? = null) {
         val req = interactionCoordinator.pendingApproval.value?.request ?: return
         if (id != null && id != req.approvalId) return
         if (!approved && req.aapToolName == "expense.create") {
             val goal = (req.arguments["originalRequest"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-            if (goal != null && !goal.startsWith("ui1|")) rejectedEntry = sessionGeneration.get() to goal
+            if (goal != null && !goal.startsWith("ui1|")) rejectedEntry = EntryQuestion(goal)
         }
         interactionCoordinator.resolveApproval(approved,req.approvalId)
     }
@@ -2751,6 +2806,10 @@ class AgentSessionController(
 
     fun retryPendingWriteWithSameKey(cancelBackgroundIfRunning: Boolean = false) {
         val retry = pendingWriteRetry.value ?: return
+        if (retry.aapToolName == "expense.create") {
+            restoredPendingWrite.value?.let(::checkEntry)
+            return
+        }
         if (activeJob?.isActive == true) return
         if (runCoordinator.isBackgroundTaskRunning() && !cancelBackgroundIfRunning) {
             val activeLabel = runCoordinator.activeRun.value?.label
@@ -2834,14 +2893,28 @@ class AgentSessionController(
 
     fun checkEntry(summary: PersistedPendingWriteSummary) {
         if (activeJob?.isActive == true || restoredPendingWrite.value != summary) return
+        val epoch = autonomousGrantLedger?.epoch
+        val generation = sessionGeneration.get()
         scope.launch {
-            val verified = try { entryEditor.confirmed(summary) }
-                catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                catch (_: Exception) { false }
-            if (restoredPendingWrite.value != summary) return@launch
-            if (verified && secureToolExecutor.dismissUnresolvedWrite(summary.operationId))
+            val repo = sessionRepository ?: return@launch
+            val verified = try {
+                secureToolExecutor.reconcileEntry(summary, {
+                    entryEditor.lookup(it) { ledgerDenial(epoch) == null }
+                },repo::confirmEntry)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (_: Exception) { false }
+            if (verified) {
                 _lastError.value = null
-            else _lastError.value = "尚未核实，请检查读取授权和本机账本。 / Entry still unverified. Check read permission and ledger."
+                _lastErrorNotice.value = null
+                if (sessionGeneration.get() == generation) {
+                    val text = if (isZhLocaleProvider()) "已核实 PAOS Expense 中的原记录，未重复记账。"
+                        else "Verified the original entry in PAOS Expense. No new entry was added."
+                    _messages.value = _messages.value + ChatUiMessage(isUser=false,text=text)
+                }
+                refreshRecoverableCheckpoint()
+            } else if (restoredPendingWrite.value == summary) {
+                _lastError.value = "尚未核实，请检查读取授权和本机账本。 / Entry still unverified. Check read permission and ledger."
+            }
         }
     }
 

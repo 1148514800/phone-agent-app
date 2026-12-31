@@ -157,6 +157,8 @@ class AutonomousTaskOrchestrator(
                 ))
             )
             budget.recordRun(fastResult)
+            savePendingEntry(fastResult,"fast-prior",taskId,conversationId,logicalRunId,
+                budget,opSeqCounter,checkpointSink)
 
             if (fastResult.finalState == RunState.WAITING_HANDOFF && fastResult.pendingHandoff != null) {
                 val handoff = fastResult.pendingHandoff.copy(stepId = "step-1")
@@ -1033,6 +1035,25 @@ class AutonomousTaskOrchestrator(
         )
     }
 
+    // No saved plan on either direct path. Keep a non-replayable marker without the private request.
+    private suspend fun savePendingEntry(
+        result: AgentRunResult, step: String, taskId: String, conversationId: String, run: String,
+        budget: ExecutionBudgetTracker, sequence: AtomicInteger, sink: TaskCheckpointSink?
+    ) {
+        val pending = result.pendingWriteRetry ?: return
+        if (sink == null || !result.hasUncertainWrite || pending.taskId != taskId ||
+            pending.aapToolName != "expense.create") return
+        val refs = result.toolRecords.filter { it.logicalOperationId == pending.logicalOperationId }
+            .map { TaskEvidenceRef.fromToolRecord(step,it,pending.appInstanceGeneration) }
+        val cp = AutonomousTaskCheckpoint(taskId,conversationId,run,"",
+            if (step == "direct") TaskExecutionPath.SLOW else TaskExecutionPath.FAST,
+            null,GoalVerificationStatus.WAITING_USER,evidenceRefs=refs,budgetUsage=budget.snapshot(),
+            hasUncertainWrite=true,lastErrorCode="OUTCOME_UNKNOWN",
+            checkpointSchemaVersion=AutonomousTaskCheckpoint.CURRENT_SCHEMA_VERSION,
+            nextOperationSequence=sequence.get()+1)
+        sink.saveCheckpoint(cp,emptySet(),false,emptySet())
+    }
+
     private suspend fun executeSlowPath(
         taskId: String,
         logicalRunId: String,
@@ -1352,6 +1373,8 @@ class AutonomousTaskOrchestrator(
                             ))
                         )
                         budget.recordRun(degradedResult)
+                        if (initialPlan == null) savePendingEntry(degradedResult,"direct",taskId,conversationId,
+                            logicalRunId,budget,opSeqCounter,checkpointSink)
 
                         val combinedTools = allToolRecords + degradedResult.toolRecords
                         val degradedEvidence = degradedResult.toolRecords.map { TaskEvidenceRef.fromToolRecord("direct", it) }
@@ -3030,6 +3053,8 @@ class AutonomousTaskOrchestrator(
     private fun verifiedReply(
         userGoal: String, fastResult: AgentRunResult, verification: GoalVerificationReport
     ): AgentRunResult {
+        if (verification.status == GoalVerificationStatus.CANCELLED && fastResult.finalState == RunState.CANCELLED &&
+            fastResult.errorMessage in setOf("ENTRY_CANCELLED","ENTRY_REJECTED")) return fastResult
         // Do not append untrusted model prose to a locally verified receipt or a rejection.
         val local = fastResult.toolRecords.any { it.businessOutcome != null }
         val requiresCheck = verification.unverifiedReasonCode == "MISSING_REQUESTED_READ" || local || BusinessOutcomes.isAlarmRequest(userGoal) || com.paos.agent.core.ConditionEvidence.applies(userGoal)

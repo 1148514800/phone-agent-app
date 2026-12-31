@@ -81,6 +81,18 @@ class ExpensePilotTest {
         if (stage == "new") app.userSetLocalAppPermission(expense,"expense.read",false).getOrThrow()
     }
 
+    // Check the real local row without replaying a lost create. The persistent Room path
+    // is tested separately by EntryCardTest across two processes.
+    private suspend fun readBack(runtime: AgentRuntime, source: PhoneGateway): Boolean {
+        val pending = runtime.unresolvedWriteSummary.value ?: return false
+        val secure = runtime.secureExecutor
+        val ledger = checkNotNull(secure.autonomousOperationLedger)
+        val editor = com.paos.phoneagent.session.EntryEditor(source)
+        return secure.reconcileEntry(pending,{ editor.lookup(it) }) { s,p ->
+            EntryRecovery.confirm(ledger,s,p) != null
+        }
+    }
+
     @Test fun entry(): Unit = runBlocking {
         val options = InstrumentationRegistry.getArguments()
         assumeTrue(Build.HARDWARE=="ranchu" && options.getString("expensePilot")=="entry")
@@ -160,7 +172,7 @@ class ExpensePilotTest {
             check(result.getValue("total").jsonPrimitive.content.toBigDecimal()==
                 if(stage in listOf("commit","repeat")) base+amount.toBigDecimal() else base)
         }
-        // Drop the successful Binder reply after the app transaction. Retry only the original key.
+        // Drop the successful Binder reply after the app transaction. Verify only the original key.
         stage="lost"
         turn=0
         approvals=0
@@ -184,8 +196,10 @@ class ExpensePilotTest {
         check(lost.hasUncertainWrite && lost.runResult.finalState!=RunState.COMPLETED && keys.size==1 && approvals==1)
         val retry=checkNotNull(lost.runResult.pendingWriteRetry)
         val receipt=runtime.retryTimedOutWriteWithSameKey(retry)
-        println("EntryProbe lost status="+receipt.status+" reason="+receipt.errorType+" dispatches="+keys.size)
-        check(receipt.status==ToolExecutionStatus.REPLAYED && keys==listOf(retry.idempotencyKey,retry.idempotencyKey))
+        check(receipt.errorType=="ENTRY_READBACK_REQUIRED")
+        check(readBack(runtime,gateway))
+        check(!runtime.hasUnresolvedWrite() && keys==listOf(retry.idempotencyKey))
+        println("EntryProbe lost readBack=true dispatches="+keys.size)
         check(call("expense.summary",today)!!.getValue("total").jsonPrimitive.content.toBigDecimal()==base+(seed*2-3).toBigDecimal().setScale(2))
     }
 
@@ -551,12 +565,12 @@ class ExpensePilotTest {
                 budgetConfig=AutonomousExecutionBudgetConfig(maxModelCalls=max),enableSemanticVerification=false)
             val total = System.nanoTime()-start
             val result = run.runResult
-            val replay = if (writes && i==17) result.pendingWriteRetry?.let { runtime.retryTimedOutWriteWithSameKey(it) } else null
+            val verified = writes && i==17 && result.hasUncertainWrite && readBack(runtime,fresh)
             val after = if (writes) checkNotNull(call("expense.summary")) else null
             val trace = buildJsonObject {
                 if (writes) {
                     put("approval",approval ?: JsonNull); put("dispatch",keys.size); put("distinctKeys",keys.distinct().size)
-                    put("replay",replay?.status?.name); put("before",before!!.getValue("total")); put("after",after!!.getValue("total"))
+                    put("verifiedByRead",verified); put("before",before!!.getValue("total")); put("after",after!!.getValue("total"))
                     put("version",after!!.getValue("version"))
                 }
                 put("case",i); put("goal",prompt); put("totalCalls",calls); put("modelMs",modelNs/1000000)
@@ -570,7 +584,7 @@ class ExpensePilotTest {
             }
             output.appendText(trace.toString()+"\n")
             fresh.shutdown()
-            if (result.hasUncertainWrite && replay?.status!=ToolExecutionStatus.REPLAYED) break
+            if (result.hasUncertainWrite && !verified) break
         }
     }
 }

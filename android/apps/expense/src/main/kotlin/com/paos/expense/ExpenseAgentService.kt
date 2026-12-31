@@ -9,7 +9,9 @@ import kotlinx.serialization.json.*
 
 class ExpenseAgentService : AgentAapService() {
     override fun pinnedCertSha256() = BuildConfig.PAOS_CERT_SHA256.takeIf { it.isNotBlank() }
-    override fun createDispatcher() = ExpenseTools.dispatcher((application as ExpenseApplication).db)
+    private val db get() = (application as ExpenseApplication).db
+    override fun createDispatcher() = ExpenseTools.dispatcher(db)
+    override suspend fun dynamicDispatcher() = if (entryPilot) ExpenseTools.pilotDispatcher(db) else null
 }
 
 object ExpenseTools {
@@ -62,7 +64,15 @@ object ExpenseTools {
         }
     }
 
-    fun dispatcher(db: ExpenseDatabase): AapDispatcher {
+    fun dispatcher(db: ExpenseDatabase) = dispatcher(db, 0L)
+
+    internal suspend fun pilotDispatcher(db: ExpenseDatabase): AapDispatcher? {
+        if (!entryPilot) return null
+        val since = db.ledger().book()?.entrySince ?: 0L
+        return if (since > 0) dispatcher(db, since) else null
+    }
+
+    private fun dispatcher(db: ExpenseDatabase, entrySince: Long): AapDispatcher {
         val tools = listOf(
             tool("summary", "消费统计 花了多少钱 餐饮支出 分类总计 One call gives exact total, count AND every non-empty category total, count and percent. Omit category for breakdown. Never query categories separately for a breakdown.$rangeHelp",
                 obj(filters, emptySet()), scope + mapOf("total" to text, "count" to number,
@@ -125,13 +135,15 @@ object ExpenseTools {
                 ToolExecutionOutcome(output)
             }
         }
-        if (BuildConfig.DEBUG && BuildConfig.ENTRY_PILOT) {
+        if (entryPilot && entrySince > 0) {
             val fields = mapOf(
                 "amount" to schema("string") { put("pattern","^[0-9]{1,19}(\\.[0-9]{1,2})?$") },
                 "currency" to book.getValue("currency"), "category" to category, "date" to date,
                 "time" to schema("string") { put("pattern","^[0-2][0-9]:[0-5][0-9]$") }, "timeZone" to text
             )
-            val required = fields + mapOf("ledgerVersion" to number, "timeSource" to choices(listOf("default","user")),
+            val required = fields + mapOf(
+                "ledgerVersion" to schema("integer") { put("minimum", entrySince) },
+                "timeSource" to choices(listOf("default","user")),
                 "originalRequest" to schema("string") { put("maxLength",180) })
             val input = obj(required + mapOf("title" to schema("string"){put("maxLength",100)},
                 "note" to schema("string"){put("maxLength",500)}),required.keys)
@@ -141,7 +153,7 @@ object ExpenseTools {
                 "Read summary(today) once for ledgerVersion=version, timeZone and currency. No conversion. Use decimal major amount string. " +
                 "Default date today, time 12:00 with timeSource=default unless user specified HH:mm. Omit unspecified title/note. Set originalRequest to empty string (host binds).",
                 input,output,listOf("expense.write"),SideEffect.WRITE,IdempotencySpec(true,"caller_and_tool"),DataClassification.PRIVATE_CONTENT)) {
-                db.createEntry(it)
+                db.createEntry(it, entrySince)
             }
         }
         return registry.build().toDispatcher()

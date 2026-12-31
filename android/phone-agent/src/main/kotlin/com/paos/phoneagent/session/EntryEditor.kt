@@ -20,6 +20,21 @@ class EntryEditor(private val gateway: PhoneGateway?) {
     private val active = MutableStateFlow<EntryDraft?>(null)
     val pending = active.asStateFlow()
 
+    // Used only to decide whether to ask for missing information. The actual request
+    // re-enters the normal runtime with fresh authorization and a new approval.
+    internal suspend fun readyForQuestion(): Boolean {
+        val g = gateway ?: return false
+        return try {
+            val app = g.ensureApps(setOf("paos.expense")).singleOrNull { it.appId == "paos.expense" }
+                ?: return false
+            app.status == com.paos.gateway.AppConnectionStatus.CONNECTED &&
+                app.identity.deviceId == com.paos.gateway.TrustedAppIdentity.LOCAL_DEVICE_ID &&
+                app.identity.transportKind == com.paos.gateway.TrustedAppIdentity.TRANSPORT_ANDROID_BINDER &&
+                app.tools.any { it.name == "expense.create" } &&
+                g.effectiveGrantsFor(app.identity).containsAll(listOf("expense.write","expense.read"))
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    }
+
     fun eligible(a: JsonObject): Boolean {
         val fields = EntryReview.fields(a)
         if (gateway == null || a["originalRequest"] == null || a.any { (k,v) -> v !is JsonPrimitive || v === JsonNull ||
@@ -35,7 +50,8 @@ class EntryEditor(private val gateway: PhoneGateway?) {
     fun submit(id: String, input: Map<String,String>?) {
         val draft = active.value ?: return
         if (id != draft.id || !active.compareAndSet(draft,null)) return
-        draft.answer.complete(input?.toMap())
+        if (input == null) draft.answer.completeExceptionally(com.paos.agent.core.EntryReviewCancelled())
+        else draft.answer.complete(input.toMap())
     }
 
     private suspend fun waitFor(draft: EntryDraft): Map<String,String>? {
@@ -61,27 +77,41 @@ class EntryEditor(private val gateway: PhoneGateway?) {
     }
 
     /** Read only, no persisted arguments, no replay authority. A missing/edited row proves nothing. */
-    suspend fun confirmed(summary: com.paos.agent.core.PersistedPendingWriteSummary): Boolean {
+    suspend fun confirmed(summary: com.paos.agent.core.PersistedPendingWriteSummary): Boolean =
+        lookup(summary) != null
+
+    internal suspend fun lookup(summary: com.paos.agent.core.PersistedPendingWriteSummary, valid: () -> Boolean = { true }):
+        com.paos.agent.core.autonomous.EntryLookup? {
         if (summary.appId != "paos.expense" || summary.aapToolName != "expense.create" ||
-            summary.entryScope == null || summary.entryGeneration == null) return false
-        val id = EntryReview.entryId(summary.idempotencyKey,summary.entryHash ?: return false)
-        val g = gateway ?: return false
+            summary.entryScope == null || summary.entryGeneration == null) return null
+        val id = EntryReview.entryId(summary.idempotencyKey,summary.entryHash ?: return null)
+        val g = gateway ?: return null
         val app = g.ensureApps(setOf(summary.appId),8000).singleOrNull {
-            it.appId == summary.appId && it.identity.grantScopeKey == summary.entryScope
-        } ?: return false
-        if (!g.permissionStore.isGranted(app.identity,"expense.read")) return false
-        val row = g.callTool(summary.appId,"expense.get",buildJsonObject { put("id",id) },
-            expectedApp=app,expectedAppInstanceGeneration=summary.entryGeneration)
-            .envelope.result?.get("output")?.jsonObject ?: return false
-        return row["id"] == JsonPrimitive(id) && row["revision"] == JsonPrimitive(1) &&
-            g.permissionStore.isGranted(app.identity,"expense.read")
+            it.appId == summary.appId && it.identity.grantScopeKey == summary.entryScope &&
+                it.instanceGeneration == summary.entryGeneration
+        } ?: return null
+        val store = g.permissionStore
+        val permissions = listOf("expense.read")
+        val epoch = store.revocationEpoch(app.identity,permissions)
+        fun current() = valid() && !store.loadFailed && g.apps.value.any { it === app } &&
+            "expense.read" in g.effectiveGrantsFor(app.identity) && store.revocationEpoch(app.identity,permissions) == epoch
+        if (!current()) return null
+        val result = g.callTool(summary.appId,"expense.get",buildJsonObject { put("id",id) },
+            expectedApp=app,expectedAppInstanceGeneration=summary.entryGeneration).envelope.result ?: return null
+        val row = result["output"] as? JsonObject ?: return null
+        if (row["id"] != JsonPrimitive(id) || row["revision"] != JsonPrimitive(1) || !current()) return null
+        return com.paos.agent.core.autonomous.EntryLookup(id,row.getValue("id").jsonPrimitive.content,1,::current)
     }
 
     private suspend fun matches(tool: AgentCallableTool, a: JsonObject): List<JsonObject>? {
         val g = gateway ?: return null
         val app = g.apps.value.singleOrNull { it.appId == "paos.expense" &&
             it.identity.grantScopeKey == tool.trustRef.grantScopeKey } ?: return null
-        if (!g.permissionStore.isGranted(app.identity,"expense.write")) return null
+        val required = listOf("expense.read","expense.write")
+        val epoch = g.permissionStore.revocationEpoch(app.identity,required)
+        fun allowed() = g.effectiveGrantsFor(app.identity).containsAll(required) &&
+            g.permissionStore.revocationEpoch(app.identity,required) == epoch
+        if (!allowed()) return null
         val day = a.getValue("date")
         // Bounded, permission-checked, local-only read. An incomplete scan never means no duplicate.
         repeat(8) { page ->
@@ -91,7 +121,7 @@ class EntryEditor(private val gateway: PhoneGateway?) {
             }
             val r = g.callTool("paos.expense","expense.list",query,expectedApp = app,
                 expectedAppInstanceGeneration = tool.appInstanceGeneration).envelope.result?.get("output")?.jsonObject ?: return null
-            if (r["version"] != a["ledgerVersion"] || r["from"] != day || r["to"] != day ||
+            if (!allowed() || r["version"] != a["ledgerVersion"] || r["from"] != day || r["to"] != day ||
                 r["timeZone"] != a["timeZone"] || r["currency"] != a["currency"] ||
                 r["offset"] != query["offset"] || r["categoryFilter"] != JsonPrimitive("all")) return null
             val same = r.getValue("items").jsonArray.map { it.jsonObject }.filter {

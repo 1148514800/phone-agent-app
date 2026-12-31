@@ -1,0 +1,17 @@
+// Optional host fixture. No app dependencies or AndroidKeyStore access.
+allprojects { p ->
+    if (p.path == ':android:phone-agent') {
+        p.plugins.withId('com.android.application') {
+            p.android.testOptions.unitTests.includeAndroidResources = true
+            p.android.sourceSets.test.java.srcDir(p.rootProject.file('scripts/entry-recovery-host'))
+            p.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.14.1')
+            p.tasks.withType(Test).configureEach {
+                if (System.getenv('PAOS_ROBOLECTRIC_HOME')) {
+                    systemProperty 'user.home', System.getenv('PAOS_ROBOLECTRIC_HOME')
+                }
+                systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+                testLogging.showStandardStreams = true
+            }
+        }
+    }
+}

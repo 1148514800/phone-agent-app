@@ -17,18 +17,21 @@ val ledgerMigration = object : Migration(1,2) {
     }
 }
 
-internal suspend fun ExpenseDatabase.createEntry(ctx: ToolExecutionContext): ToolExecutionOutcome = withTransaction {
+internal suspend fun ExpenseDatabase.createEntry(ctx: ToolExecutionContext, entrySince: Long): ToolExecutionOutcome = withTransaction {
     val dao = ledger()
     val caller = ctx.caller.callerId
     val key = ctx.idempotencyKey ?: throw AapException(AapErrorType.INVALID_ARGUMENTS,"Key required")
     val args = ctx.arguments
     fun reject(): Nothing = throw AapException(AapErrorType.BUSINESS_REJECTED,
         "Check amount, currency, date, category and existing entries. Refresh the ledger before approval.")
+    // Recheck the live gate in the same transaction as the write, even for stale handlers.
+    val b = dao.book() ?: reject()
+    if (!entryPilot || entrySince <= 0L || b.entrySince != entrySince)
+        throw AapException(AapErrorType.BUSINESS_REJECTED, "Entry settings changed. Review again.")
     dao.receipt(caller,key)?.let {
         if (it.hash != ctx.canonicalArgsHash) throw AapException(AapErrorType.IDEMPOTENCY_CONFLICT,"Different arguments")
         return@withTransaction ToolExecutionOutcome(Json.parseToJsonElement(it.output).jsonObject,true)
     }
-    val b = dao.book() ?: reject()
     if (args["ledgerVersion"] != JsonPrimitive(b.version) || args["currency"] != JsonPrimitive(b.currency.name) ||
         args["timeZone"] != JsonPrimitive(b.zone)) reject()
     val fields = args.mapValues { it.value.jsonPrimitive.content }

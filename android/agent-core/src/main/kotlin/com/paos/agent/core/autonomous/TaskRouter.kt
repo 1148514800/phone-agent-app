@@ -137,6 +137,8 @@ class TaskRouter {
         catalog: CapabilityCatalog,
         modelCapabilities: ModelCapabilities = catalog.modelCapabilities
     ): FastToSlowEscalationDecision {
+        if (fastResult.finalState == com.paos.agent.core.RunState.CANCELLED)
+            return FastToSlowEscalationDecision(false, "CANCELLED")
         if (fastResult.hasUncertainWrite || fastResult.finalState == com.paos.agent.core.RunState.WAITING_HANDOFF) {
             return FastToSlowEscalationDecision(false, "BLOCKED_BY_UNCERTAIN_WRITE_OR_HANDOFF")
         }
