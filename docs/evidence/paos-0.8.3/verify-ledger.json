@@ -1,0 +1,45 @@
+{
+  "name": "verify",
+  "book": [
+    7,
+    "CNY",
+    "Asia/Shanghai"
+  ],
+  "records": [
+    [
+      1234,
+      "food",
+      "2026-12-31 12:00:00",
+      1,
+      "Sample",
+      "Synthetic"
+    ],
+    [
+      750,
+      "transport",
+      "2026-12-31 12:00:00",
+      1,
+      "Sample",
+      "Synthetic"
+    ],
+    [
+      300,
+      "food",
+      "2026-12-30 12:00:00",
+      1,
+      "Sample",
+      "Synthetic"
+    ],
+    [
+      800,
+      "shopping",
+      "2026-12-27 12:00:00",
+      1,
+      "Sample",
+      "Synthetic"
+    ]
+  ],
+  "receipts": 0,
+  "totalMinor": 3084,
+  "integrity": "ok"
+}

@@ -1,0 +1,51 @@
+{
+  "cloud": {
+    "notes": [
+      [
+        "Pilot budget",
+        "Today's budget: CNY 50.00"
+      ]
+    ],
+    "todo": [
+      [
+        "报销准备",
+        "synthetic-id v1 · 2026-12-30T12:00+08:00 · transport · CNY 7.50"
+      ]
+    ]
+  },
+  "replay": {
+    "notes": [
+      [
+        "Pilot budget",
+        "Today's budget: CNY 50.00"
+      ],
+      [
+        "今日支出统计（2026-12-30）",
+        "2026-12-30 – 2026-12-30 (Asia/Shanghai) · all · 2 · CNY 19.84 · food 12.34, transport 7.50"
+      ],
+      [
+        "本月餐饮合计（2026-12）",
+        "2026-12-01 – 2026-12-31 (Asia/Shanghai) · food · 2 · CNY 15.34 · food 15.34"
+      ],
+      [
+        "2026-12-30 交通消费统计",
+        "2026-12-30 – 2026-12-30 (Asia/Shanghai) · transport · 1 · CNY 7.50 · transport 7.50"
+      ]
+    ],
+    "todo": "DB not created"
+  },
+  "verify": {
+    "notes": [
+      [
+        "Pilot budget",
+        "Today's budget: CNY 50.00"
+      ]
+    ],
+    "todo": [
+      [
+        "报销准备：交通消费 CNY 7.50",
+        "synthetic-id v1 · 2026-12-31T12:00+08:00 · transport · CNY 7.50"
+      ]
+    ]
+  }
+}

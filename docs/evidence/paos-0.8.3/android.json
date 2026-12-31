@@ -1,0 +1,300 @@
+{
+  "source": "b498c524599d948cfb3bfadb72a8d1211fe2f6cb",
+  "api": 35,
+  "abi": "arm64-v8a",
+  "physical": false,
+  "preparation": {
+    "oldledger": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "5.149",
+      "tests": [
+        "ledger"
+      ]
+    },
+    "oldupgrade": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "3.216",
+      "tests": [
+        "upgrade"
+      ]
+    }
+  },
+  "readonly": {
+    "upgrade-new": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "1.416",
+      "tests": [
+        "upgrade"
+      ]
+    },
+    "replay": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "15.133",
+      "tests": [
+        "pilot"
+      ]
+    },
+    "offline": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "1.427",
+      "tests": [
+        "pilot"
+      ]
+    },
+    "binder": {
+      "ok": true,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "2.463",
+      "tests": [
+        "conformanceVectorsMatchOverRealBinderTransport",
+        "corruptLedgerQuarantinesAllStoresAndRequiresExplicitRegrant",
+        "endToEndDiscoveryPermissionsCrudIdempotencyAndNegativeCasesOverBinder",
+        "initializedV1LedgerMigratesOnlyForegroundMemoryGrants",
+        "revokeCommitFailureStopsRunAndBlocksResurrection",
+        "test1AutoDiscoveryAndPerAppPermissionAndCloudEgressIsolation"
+      ]
+    },
+    "phase2": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "13.753",
+      "tests": [
+        "verifyMockHttpCrossAppCollaborationAndPerAppPrivacyIsolation"
+      ]
+    },
+    "todo-ui": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "7.197",
+      "tests": [
+        "standaloneTodoCreateFilterAndCompleteFlowWorks"
+      ]
+    },
+    "todo-binder": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "4.107",
+      "tests": [
+        "verifySimultaneousDiscoveryPermissionIsolationAndAllTodoBinderTools"
+      ]
+    },
+    "scale": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "2.439",
+      "tests": [
+        "backupAndScale"
+      ]
+    },
+    "change": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "0.809",
+      "tests": [
+        "change"
+      ]
+    },
+    "changed": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "0.514",
+      "tests": [
+        "pilot"
+      ]
+    },
+    "drift": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "3.356",
+      "tests": [
+        "pilot"
+      ]
+    },
+    "during": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "0.997",
+      "tests": [
+        "duringApproval"
+      ]
+    }
+  },
+  "pilot": {
+    "finalcard": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "15.636",
+      "tests": [
+        "card"
+      ]
+    },
+    "finalrestore": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "2.247",
+      "tests": [
+        "card"
+      ]
+    },
+    "durable": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "2.784",
+      "tests": [
+        "durableEntryReceipt"
+      ]
+    },
+    "entry": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "3.901",
+      "tests": [
+        "entry"
+      ]
+    }
+  },
+  "cloudRuns": {
+    "bench.log": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "92.147",
+      "tests": [
+        "pilot"
+      ],
+      "source": "240e7f1c87786277edad94feef567d32af6a2752"
+    },
+    "entries.log": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "52.046",
+      "tests": [
+        "pilot"
+      ],
+      "source": "240e7f1c87786277edad94feef567d32af6a2752"
+    },
+    "retest.log": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "33.315",
+      "tests": [
+        "pilot"
+      ],
+      "source": "d9af2647aa7ebaa384d2943904b419e5d845c2e8"
+    },
+    "confirm.log": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "22.056",
+      "tests": [
+        "pilot"
+      ],
+      "source": "b498c524599d948cfb3bfadb72a8d1211fe2f6cb"
+    },
+    "note": "ok means harness returned. See individual case outcomes in CLOUD and EXPENSE."
+  },
+  "routes": [
+    "13 FAST COMPLETED calls=2 passed=true todo.list=SUCCESS null",
+    "0 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null",
+    "1 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null",
+    "2 FAST COMPLETED calls=2 passed=true expense.list=SUCCESS null",
+    "3 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null",
+    "4 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null",
+    "5 FAST COMPLETED calls=3 passed=true calendar.get=SUCCESS, expense.list=SUCCESS null",
+    "6 FAST COMPLETED calls=3 passed=true notes.get=SUCCESS, expense.summary=SUCCESS null",
+    "7 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS, notes.create=SUCCESS null",
+    "8 FAST COMPLETED calls=2 passed=true expense.get=SUCCESS, todo.create=SUCCESS null",
+    "9 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null",
+    "10 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null",
+    "11 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS, notes.create=SUCCESS null",
+    "12 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS, notes.create=SUCCESS null"
+  ],
+  "ui": [
+    "start dismiss",
+    "dismiss turns=2 dispatch=0 delta=0.00 state=FAILED",
+    "start reject",
+    "reject turns=2 dispatch=0 delta=0.00 state=FAILED",
+    "start edit",
+    "edit turns=2 dispatch=1 delta=67.00 state=COMPLETED",
+    "start existing",
+    "existing turns=2 dispatch=0 delta=0.00 state=FAILED",
+    "start check",
+    "check turns=2 dispatch=0 delta=0.00 state=FAILED",
+    "start separate",
+    "separate turns=2 dispatch=1 delta=67.00 state=COMPLETED",
+    "start lost",
+    "lost turns=2 dispatch=1 delta=68.00 state=WAITING_APPROVAL",
+    "restored by original key; denied without read; no extra write"
+  ],
+  "entry": [
+    "query FAST WAITING_USER turns=2 approvals=0 records=[SUCCESS] reason=ENTRY_DETAILS_REQUIRED",
+    "currency FAST WAITING_USER turns=2 approvals=0 records=[SUCCESS] reason=ENTRY_DETAILS_REQUIRED",
+    "deny FAST FAILED turns=2 approvals=0 records=[SUCCESS, USER_REJECTED] reason=FAST_PATH_FAILED",
+    "revoke FAST FAILED turns=2 approvals=1 records=[SUCCESS, DENIED_PERMISSION] reason=FAST_PATH_FAILED",
+    "commit FAST COMPLETED turns=2 approvals=1 records=[SUCCESS, SUCCESS] reason=null",
+    "repeat FAST FAILED turns=2 approvals=1 records=[SUCCESS, BUSINESS_REJECTED] reason=FAST_PATH_FAILED",
+    "lost status=REPLAYED reason=null dispatches=2"
+  ],
+  "supplementalTestSource": "ba9e2ea75d232553a843b0a38bf4241d5df25137",
+  "supplemental": {
+    "disconnect": {
+      "ok": true,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": "2.845",
+      "tests": [
+        "card"
+      ],
+      "trace": "disconnect turns=2 dispatch=0 unchanged=true state=FAILED"
+    }
+  }
+}

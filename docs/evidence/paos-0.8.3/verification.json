@@ -1,0 +1,296 @@
+{
+  "build": "b498c524599d948cfb3bfadb72a8d1211fe2f6cb",
+  "certificate": "c1bbd5adc45d17321b5ca479bc35b9e3997cfa6cf84aa176ac82c966c94ef7df",
+  "apk": [
+    {
+      "file": "PAOS-Phone-Agent-0.8.3.apk",
+      "package": "com.paos.phoneagent",
+      "code": 37,
+      "version": "0.8.3",
+      "sha256": "754b7b3ca26f5d40fa57ca6b7ce77c4afce98bf954c90f444d18239b42c18850",
+      "binaryUnchanged": false
+    },
+    {
+      "file": "PAOS-Expense-0.1.3.apk",
+      "package": "com.paos.expense",
+      "code": 4,
+      "version": "0.1.3",
+      "sha256": "eb269cb5c5b2ae1fd8b279b2c15cbee0cf1de492d42baca055b259f59c50e0b9",
+      "binaryUnchanged": false
+    },
+    {
+      "file": "PAOS-Notes-0.1.4.apk",
+      "package": "com.paos.notes",
+      "code": 5,
+      "version": "0.1.4",
+      "sha256": "f74d13d88fbbc4c4e63db93984a57e33482bfc878da5421994d315772cf8c17a",
+      "binaryUnchanged": true
+    },
+    {
+      "file": "PAOS-Todo-0.1.3.apk",
+      "package": "com.paos.todo",
+      "code": 4,
+      "version": "0.1.3",
+      "sha256": "ac9bc0fb65e0c1d93e59a1e319150a089b7d72108f746013a266c947d928c049",
+      "binaryUnchanged": true
+    },
+    {
+      "file": "PAOS-Calendar-0.1.4.apk",
+      "package": "com.paos.calendar",
+      "code": 5,
+      "version": "0.1.4",
+      "sha256": "b06c9773ca943accfee90d663b38618621b64bbc2ec23e3946d7fc3880e08021",
+      "binaryUnchanged": true
+    },
+    {
+      "file": "PAOS-Alarm-0.1.2.apk",
+      "package": "com.paos.alarm",
+      "code": 3,
+      "version": "0.1.2",
+      "sha256": "87f0005e14a7785aeabcdad78f79fb84ea30b4c0bc29ceda9ee92fa8c73e5b66",
+      "binaryUnchanged": true
+    },
+    {
+      "file": "PAOS-Camera-0.8.1.apk",
+      "package": "com.paos.camera",
+      "code": 10,
+      "version": "0.8.1",
+      "sha256": "20a7a70240145569b88c649acf93969de1354e6946c6d54fe5df7cc08acd6ad8",
+      "binaryUnchanged": true
+    },
+    {
+      "file": "PAOS-Gallery-0.5.1.apk",
+      "package": "com.paos.gallery",
+      "code": 6,
+      "version": "0.5.1",
+      "sha256": "416094c61691d27ff5e3252aba768bcdbed59bdc24e03c3e88641a1a55a03365",
+      "binaryUnchanged": true
+    }
+  ],
+  "zipSha256": "0c713bd8ece5a789c560595a45e51981deb685c06843ed16088d8a2cb5f011db",
+  "isolatedPilotSha256": "0079c31383dda38bafd2b5666b32acbdda48f80ba950df335a57ace1f69bb005",
+  "jvmByModule": {
+    "android/agent-core": {
+      "tests": 347,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/agent-sdk": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/app-locale": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/apps/alarm": {
+      "tests": 37,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/apps/calendar": {
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/apps/camera": {
+      "tests": 48,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/apps/expense": {
+      "tests": 6,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/apps/gallery": {
+      "tests": 41,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/apps/notes": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/apps/todo": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/memory-core": {
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/model-openai-compatible": {
+      "tests": 52,
+      "failures": 1,
+      "errors": 0,
+      "skipped": 21
+    },
+    "android/phone-agent": {
+      "tests": 94,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/phone-gateway": {
+      "tests": 43,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/protocol-core": {
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "android/transport-binder": {
+      "tests": 12,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "desktop-cli": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "desktop-gateway": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "network-core": {
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "transport-https": {
+      "tests": 20,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  },
+  "jvm": {
+    "tests": 742,
+    "failures": 1,
+    "errors": 0,
+    "skipped": 21
+  },
+  "gradleExit": 1,
+  "jvmFailedTests": [
+    "com.paos.model.openai.Phase070IntelligenceEvaluationTest.engineeringHarness86TaskIntelligenceEvaluation"
+  ],
+  "python": [
+    "Ran 31 tests in 0.190s",
+    "",
+    "OK"
+  ],
+  "lint": "0 errors, 2 warnings",
+  "ENGINEERING_HARNESS": {
+    "86": {
+      "strictPass": 68,
+      "failed": [
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C05",
+        "C06",
+        "H01",
+        "H02",
+        "H04",
+        "C25",
+        "C34",
+        "H09",
+        "H10",
+        "H13",
+        "H14",
+        "C48",
+        "H15",
+        "C63"
+      ],
+      "failureIdsUnchanged": true,
+      "sha256": "3343cea1b5111d55806157b840026e5f0f7e1116fc54f0a50fad436d44f4ba0d"
+    },
+    "50": {
+      "strictPass": 34,
+      "failed": [
+        "X01",
+        "X02",
+        "X04",
+        "X11",
+        "X13",
+        "X17",
+        "X23",
+        "X25",
+        "X26",
+        "X27",
+        "X29",
+        "X30",
+        "X35",
+        "X36",
+        "X42",
+        "X47"
+      ],
+      "failureIdsUnchanged": true,
+      "sha256": "4c468fed8fd2908ca6519da209378b4105d5f4a06476cfecc29429bb7eba0689"
+    },
+    "32": {
+      "strictPass": 11,
+      "failed": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08",
+        "R09",
+        "R10",
+        "R11",
+        "R13",
+        "R15",
+        "R21",
+        "R22",
+        "R23",
+        "R24",
+        "R29",
+        "R30",
+        "R31",
+        "R32"
+      ],
+      "failureIdsUnchanged": true,
+      "sha256": "f304af7ee1585d87fffb71a6ef7da7aa8372611bc552fe1e8e3a8147d309d8c1"
+    }
+  },
+  "legacyFailures": [
+    "C25",
+    "C34",
+    "H09",
+    "H10",
+    "H13",
+    "H14"
+  ]
+}
