@@ -1,0 +1,29 @@
+{
+  "source": "d83322edd13677db7c7d9ff1f46e153ae393d45c",
+  "classes": {
+    "com.paos.phoneagent.receipt.ReceiptPipelineHostTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "com.paos.expense.EntryGateHostTest": {
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "com.paos.expense.ManualEntryGateHostTest": {
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "com.paos.expense.ManualFormEntryGateHostTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  }
+}

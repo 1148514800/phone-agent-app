@@ -1,0 +1,15 @@
+ENGINEERING_HARNESS / JVM synthetic inputs / no Binder or real model
+JVM Route84 13 FAST COMPLETED calls=2 passed=true todo.list=SUCCESS null
+JVM Route84 0 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null
+JVM Route84 1 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null
+JVM Route84 2 FAST COMPLETED calls=2 passed=true expense.list=SUCCESS null
+JVM Route84 3 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null
+JVM Route84 4 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null
+JVM Route84 5 FAST COMPLETED calls=3 passed=true calendar.get=SUCCESS, expense.list=SUCCESS null
+JVM Route84 6 FAST COMPLETED calls=3 passed=true notes.get=SUCCESS, expense.summary=SUCCESS null
+JVM Route84 7 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS, notes.create=SUCCESS null
+JVM Route84 8 FAST COMPLETED calls=2 passed=true expense.get=SUCCESS, todo.create=SUCCESS null
+JVM Route84 9 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null
+JVM Route84 10 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS null
+JVM Route84 11 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS, notes.create=SUCCESS null
+JVM Route84 12 FAST COMPLETED calls=2 passed=true expense.summary=SUCCESS, notes.create=SUCCESS null

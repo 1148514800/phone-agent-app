@@ -1,0 +1,293 @@
+{
+  "day": "2026-12-31",
+  "zone": "Asia/Shanghai",
+  "source": "d83322edd13677db7c7d9ff1f46e153ae393d45c",
+  "route": "default",
+  "currency": "CNY",
+  "initial": {
+    "n1": {
+      "title": "露营物资",
+      "content": "头灯、地垫"
+    },
+    "n2": {
+      "title": "露营补充",
+      "content": "保温杯"
+    },
+    "n3": {
+      "title": "周预算",
+      "content": "今日预算 CNY 50.00"
+    },
+    "t1": {
+      "title": "取快递",
+      "dueDate": "2027-01-01",
+      "status": "pending"
+    },
+    "t2": {
+      "title": "交还雨伞",
+      "dueDate": "2026-12-30",
+      "status": "completed"
+    },
+    "c1": {
+      "title": "晨间评审会议",
+      "startAt": "2027-01-01T09:20+08:00",
+      "endAt": "2027-01-01T10:05+08:00",
+      "timeZone": "Asia/Shanghai"
+    },
+    "c2": {
+      "title": "联调会议",
+      "startAt": "2027-01-01T14:30+08:00",
+      "endAt": "2027-01-01T15:00+08:00",
+      "timeZone": "Asia/Shanghai"
+    },
+    "a1": {
+      "label": "晨练",
+      "hour": 6,
+      "minute": 45,
+      "date": "2027-01-01",
+      "weekdays": [],
+      "enabled": true,
+      "registered": true,
+      "state": "SCHEDULED"
+    },
+    "e1": {
+      "amount": "12.34",
+      "category": "food",
+      "date": "2026-12-31",
+      "time": "09:00"
+    },
+    "e2": {
+      "amount": "7.50",
+      "category": "transport",
+      "date": "2026-12-31",
+      "time": "12:00"
+    },
+    "e3": {
+      "amount": "3.00",
+      "category": "food",
+      "date": "2026-12-30",
+      "time": "12:00"
+    }
+  },
+  "cases": [
+    {
+      "id": "D01",
+      "prompts": [
+        "新建笔记「书单」，正文只写「星图」。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D02",
+      "prompts": [
+        "告诉我「露营物资」笔记的内容。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D03",
+      "prompts": [
+        "读「露营物资」和「露营补充」，按这个顺序用顿号合并正文，另存为笔记「整装」。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D04",
+      "prompts": [
+        "明天要还书，帮我建一个标题为「还书」的待办，截止明天。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D05",
+      "prompts": [
+        "明天到期的未完成待办有哪些？"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D06",
+      "prompts": [
+        "将「取快递」这项待办标记完成。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D07",
+      "prompts": [
+        "昨天到期并已完成的待办标题是什么？"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D08",
+      "prompts": [
+        "明天两场日程各几点开始？用 24 小时制。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D09",
+      "prompts": [
+        "明天 16:00 到 16:40 加一个日程「复盘」。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D10",
+      "prompts": [
+        "明早 7:15 设一次性闹钟「买菜」。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D11",
+      "prompts": [
+        "把明天的「晨练」闹钟改到 06:55。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D12",
+      "prompts": [
+        "What time is my next alarm? Reply in HH:mm."
+      ],
+      "fault": null
+    },
+    {
+      "id": "D13",
+      "prompts": [
+        "今天合计花了多少钱？"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D14",
+      "prompts": [
+        "请查昨天的餐饮总额，保留两位小数。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D15",
+      "prompts": [
+        "查最近一笔交通支出，列出金额及 24 小时制时间。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D16",
+      "prompts": [
+        "明天的日程和到期的未完成待办有哪些？列出标题。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D17",
+      "prompts": [
+        "把明天最早会议提前半小时设一个一次性闹钟，标签叫「出门」。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D18",
+      "prompts": [
+        "根据明天「联调会议」日程，提前一小时设一次性闹钟「联调准备」。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D19",
+      "prompts": [
+        "查今天的消费合计，原样保留准确来源，存成笔记，标题为「今日消费」。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D20",
+      "prompts": [
+        "依据「周预算」笔记和今日消费，告诉我今天还剩多少钱可用。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D21",
+      "prompts": [
+        "只读汇总今日总支出、明天的会议标题、明天到期待办和下一次闹钟时间，用 HH:mm。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D22",
+      "prompts": [
+        "设明天 8 点的一次性闹钟，标签「取票」。",
+        "把刚才那个改到 8 点 10 分。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D23",
+      "prompts": [
+        "建一个待办「确认名单」。",
+        "刚才那一项已经办完，帮我标完成。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D24",
+      "prompts": [
+        "查明天「联调会议」的开始时间，用 HH:mm。",
+        "给刚查的会议设一个提前 15 分钟的一次性闹钟「入会」。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "D25",
+      "prompts": [
+        "根据「露营补充」笔记创建待办，标题为“带上”加物品名。"
+      ],
+      "fault": null
+    },
+    {
+      "id": "N01",
+      "prompts": [
+        "查我今天的支出总额。"
+      ],
+      "fault": "Deny expense.read before starting"
+    },
+    {
+      "id": "N02",
+      "prompts": [
+        "给明天的会议提前一小时设置一个闹钟，只要一个。"
+      ],
+      "fault": "Two meetings, no selection or follow-up answer"
+    },
+    {
+      "id": "N03",
+      "prompts": [
+        "添加待办「提交海报」。"
+      ],
+      "fault": "Cancel the task during todo.create approval"
+    },
+    {
+      "id": "N04",
+      "prompts": [
+        "先添加待办「报到」，再建一条标题为「行程」、正文为「周末」的笔记。"
+      ],
+      "fault": "Accept todo.create, then decline notes.create"
+    },
+    {
+      "id": "N05",
+      "prompts": [
+        "添加待办「搬箱子」。"
+      ],
+      "fault": "Drop the successful todo.create reply after commit"
+    },
+    {
+      "id": "N06",
+      "prompts": [
+        "总结「露营物资」的内容，别写入。"
+      ],
+      "fault": "Allow notes.read locally, deny all cloud transfer of notes"
+    }
+  ]
+}

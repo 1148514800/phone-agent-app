@@ -1,0 +1,23 @@
+{
+  "source": "d83322edd13677db7c7d9ff1f46e153ae393d45c",
+  "classes": {
+    "com.paos.alarm.data.AlarmHostTest": {
+      "tests": 17,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "com.paos.alarm.ring.RingAudioFaultTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "com.paos.alarm.ring.RingNotificationTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  }
+}

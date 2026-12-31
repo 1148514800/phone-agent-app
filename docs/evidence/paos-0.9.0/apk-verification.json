@@ -1,0 +1,114 @@
+{
+  "source": "d83322edd13677db7c7d9ff1f46e153ae393d45c",
+  "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+  "phoneAgentVersion": "0.9.0",
+  "phoneAgentVersionCode": 40,
+  "aapVersion": "v0.1",
+  "buildToolsVersion": "34.0.0",
+  "packages": [
+    {
+      "package": "com.paos.phoneagent",
+      "version": "0.9.0",
+      "code": 40,
+      "file": "PAOS-Phone-Agent-0.9.0.apk",
+      "bytes": 63750344,
+      "sha256": "546f9ed5df26d3b70f70fbae311404e6103e1ba4dbe559e8be5ac1f3b802493e",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "buildConfigCert": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+    },
+    {
+      "package": "com.paos.notes",
+      "version": "0.1.4",
+      "code": 5,
+      "file": "PAOS-Notes-0.1.4.apk",
+      "bytes": 18281387,
+      "sha256": "b5c08922c7f97acd58f11d8535c6b674bca33e2ee1a594be0234fd0cb4e27cb4",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "buildConfigCert": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+    },
+    {
+      "package": "com.paos.todo",
+      "version": "0.1.3",
+      "code": 4,
+      "file": "PAOS-Todo-0.1.3.apk",
+      "bytes": 18304736,
+      "sha256": "10891a706a5f929f80b41f14b6fd6bb86522050f11b319056bb93667923036e4",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "buildConfigCert": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+    },
+    {
+      "package": "com.paos.calendar",
+      "version": "0.1.4",
+      "code": 5,
+      "file": "PAOS-Calendar-0.1.4.apk",
+      "bytes": 18394235,
+      "sha256": "70a2047a334c14f1fe49756f475a23d841b1f39a50ad3782414da7309c8d753e",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "buildConfigCert": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+    },
+    {
+      "package": "com.paos.camera",
+      "version": "0.8.2",
+      "code": 11,
+      "file": "PAOS-AI-Camera-0.8.2.apk",
+      "bytes": 19080582,
+      "sha256": "a50a6b2d688c7ed970c0c56437ffa03a85523e0fb2c53a820b41945aafebd2f9",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "buildConfigCert": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+    },
+    {
+      "package": "com.paos.gallery",
+      "version": "0.5.2",
+      "code": 7,
+      "file": "PAOS-AI-Gallery-0.5.2.apk",
+      "bytes": 76661607,
+      "sha256": "ad3d48e4e602c20c8938af68a86ab5a3670729f163ec74f543439aec3424b13d",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "buildConfigCert": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+    },
+    {
+      "package": "com.paos.expense",
+      "version": "0.1.6",
+      "code": 7,
+      "file": "PAOS-Expense-0.1.6.apk",
+      "bytes": 18526187,
+      "sha256": "632c62f8f4628f6acf7529767984fd849d0fabde4785edca1e30282a316f3df9",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "buildConfigCert": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+    },
+    {
+      "package": "com.paos.alarm",
+      "version": "0.1.2",
+      "code": 3,
+      "file": "PAOS-Alarm-0.1.2.apk",
+      "bytes": 18512753,
+      "sha256": "b2583e1585793cba5c039b8d73865eac7d9c4431de90e150eca44cab99ea98b6",
+      "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+      "schemes": [
+        "v2"
+      ],
+      "buildConfigCert": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+    }
+  ]
+}

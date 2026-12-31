@@ -1,0 +1,19 @@
+{
+  "source": "d83322edd13677db7c7d9ff1f46e153ae393d45c",
+  "ENTRY_PILOT": true,
+  "includedInSuite": false,
+  "apk": {
+    "package": "com.paos.expense",
+    "version": "0.1.6",
+    "code": 7,
+    "file": "PAOS-Expense-Isolated-Synthetic-0.1.6.apk",
+    "bytes": 18338750,
+    "sha256": "942e8030f88b15efce12b76e37670936ef3ab25926b738335ae564a41bd484c4",
+    "signer": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91",
+    "schemes": [
+      "v2"
+    ],
+    "buildConfigCert": "724c231dd0eac8f52aa33efa84fad92e86135ebef8ab8489c3b7aefc4520cd91"
+  },
+  "ordinaryUpgradeGate": "PILOT_OR_UNVERIFIED_EXPENSE"
+}

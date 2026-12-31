@@ -1,0 +1,44 @@
+{
+  "source": "d83322edd13677db7c7d9ff1f46e153ae393d45c",
+  "branch": "codex/paos-0.9.0",
+  "parent": "fa8cdec8f3e3fcd92e32995a02cedcc6c0b45ca9",
+  "ordinary": {
+    "name": "PAOS-0.9.0-debug-suite.zip",
+    "bytes": 251516889,
+    "sha256": "7d5c65926ca513ea8b4df8e4c21c1728018ab09f609863e3a47a6eb21e5597da",
+    "ENTRY_PILOT": false
+  },
+  "instrumentation": {
+    "executed": false,
+    "apks": [
+      {
+        "name": "alarm-debug-androidTest.apk",
+        "bytes": 1175567,
+        "sha256": "ab85d040c564b965c117193ccb090c60c34d844b3203eef6e87138bdc64cb96b"
+      },
+      {
+        "name": "camera-debug-androidTest.apk",
+        "bytes": 1183043,
+        "sha256": "7d3a6c2e30e3f46a1a0c5635c141a33b74be5d81951cc22711d06e26d04fd903"
+      },
+      {
+        "name": "expense-debug-androidTest.apk",
+        "bytes": 1160163,
+        "sha256": "26b22a2dab4a4c7cf3292c8290009eb7666fd9cc739da013bef10debf9f0cd7c"
+      },
+      {
+        "name": "gallery-debug-androidTest.apk",
+        "bytes": 1153287,
+        "sha256": "a9f651c00fc1f49b4f2557de1121ab783d5bc1cbb7ece43692d252e876dbb339"
+      },
+      {
+        "name": "phone-agent-debug-androidTest.apk",
+        "bytes": 1893482,
+        "sha256": "a4ba930e80f047bb432ea068813ec618eb57c2399e1808884bd0add56139fa56"
+      }
+    ]
+  },
+  "gradle": "BUILD SUCCESSFUL in 4m 20s",
+  "realDevice": "NOT_CONNECTED",
+  "providerCalls": 0
+}
