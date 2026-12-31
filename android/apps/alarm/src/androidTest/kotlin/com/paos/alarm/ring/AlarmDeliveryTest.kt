@@ -78,6 +78,7 @@ class AlarmDeliveryTest {
             assertEquals(setOf(once.id, daily.id), queue.map { it.alarmId }.toSet())
             queue.forEach { assertEquals(at, it.triggerAt) }
             var previous: PendingIntent? = null
+            var snoozeRequestedAt: Long? = null
             for (event in queue) {
                 await("exclusive output and notification for the current head") {
                     val current = notification()
@@ -86,7 +87,11 @@ class AlarmDeliveryTest {
                         app.engine.ringing.value.firstOrNull()?.token == event.token &&
                         repo.get(event.alarmId)?.startedAt != null && activePlayers() == 1
                 }
-                val started = checkNotNull(repo.get(event.alarmId)?.startedAt)
+                val row = checkNotNull(repo.get(event.alarmId))
+                val started = checkNotNull(row.startedAt)
+                assertEquals(event.token, row.active)
+                assertEquals(event.receivedAt, row.receivedAt)
+                assertTrue(event.receivedAt in at..started)
                 println("PAOS_TIMING planned=$at received=${event.receivedAt} playback=$started offsetMs=${started - at}")
                 val visible = checkNotNull(notification())
                 assertFalse(visible.extras.getCharSequence(Notification.EXTRA_TITLE).toString().contains(onceSpec.label))
@@ -96,6 +101,7 @@ class AlarmDeliveryTest {
                 // Real, immutable notification PendingIntents. Delivery order is not guaranteed.
                 previous = visible.actions[0].actionIntent
                 val action = visible.actions[if (event.alarmId == once.id) 1 else 0].actionIntent
+                if (event.alarmId == once.id) snoozeRequestedAt = SystemClock.elapsedRealtime()
                 action.send()
                 await("notification action to commit") { app.engine.ringing.value.none { it.token == event.token } }
                 println("PAOS_END planned=$at endMs=${System.currentTimeMillis()} snoozed=${event.alarmId == once.id}")
@@ -119,6 +125,8 @@ class AlarmDeliveryTest {
             // Wait in real elapsed time. Only Android delivers the second occurrence.
             val expected = checkNotNull(snoozed.nextAt)
             val elapsedDeadline = checkNotNull(snoozed.snoozeElapsed)
+            val requestedAt = checkNotNull(snoozeRequestedAt)
+            assertTrue("Snooze was scheduled too early", elapsedDeadline - requestedAt >= 300_000L)
             val until = elapsedDeadline - SystemClock.elapsedRealtime()
             if (until > 1_000) delay(until - 1_000)
             await("real five minute snooze delivery", 100_000L) {
@@ -129,6 +137,8 @@ class AlarmDeliveryTest {
             assertTrue(SystemClock.elapsedRealtime() >= elapsedDeadline)
             assertEquals(snoozed.event, active.active)
             assertEquals("RINGING", active.state)
+            assertTrue(checkNotNull(active.receivedAt) <= checkNotNull(active.startedAt))
+            println("PAOS_SNOOZE_ELAPSED request=$requestedAt due=$elapsedDeadline observed=${SystemClock.elapsedRealtime()}")
             println("PAOS_SNOOZE_RECEIVED planned=$expected received=${active.receivedAt} playback=${active.startedAt}")
             val snoozeNotification = checkNotNull(notification())
             assertNotEquals(previous, snoozeNotification.actions[0].actionIntent)
@@ -139,6 +149,7 @@ class AlarmDeliveryTest {
             val ended = checkNotNull(repo.get(once.id))
             assertFalse(ended.spec.enabled)
             assertEquals("COMPLETED", ended.state)
+            assertEquals("COMPLETED", ended.lastOutcome)
             assertFalse(wakeHeld())
             println("PAOS_SNOOZE planned=$expected received=${active.receivedAt} playback=${active.startedAt} endMs=${System.currentTimeMillis()}")
             println("PAOS_DELIVERY_OK receivedMs=${queue.map { it.receivedAt - at }} snoozed=true repeated=true")

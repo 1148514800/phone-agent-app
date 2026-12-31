@@ -89,6 +89,9 @@
     <string name="chat_welcome_body">Ask a general question or ask me to work with your connected PAOS apps (such as Notes and Todo) and paired devices. Write actions always require your explicit confirmation first.</string>
     <string name="chat_input_placeholder">Ask a question or describe a task…</string>
     <string name="chat_tool_section_header">Tool Call (Verified by Local Gateway)</string>
+    <string name="expense_pending">This expense may already be saved. Check the original entry before adding another.</string>
+    <string name="expense_check_entry">Check original entry</string>
+    <string name="pending_simple">Check %1$s for the result before making another change.</string>
     <string name="chat_pending_write_warning">Outcome Unknown (%1$s • key=%2$s). New writes are paused until resolved to prevent duplicate execution.</string>
     <string name="chat_btn_safe_retry">Safe Retry</string>
     <string name="chat_btn_mark_resolved">Mark Resolved</string>

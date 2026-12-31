@@ -178,15 +178,45 @@ def verify_delivery(device, report):
     verify_snapshot(device, report)
 
 
+def timestamp(data, key):
+    value = data.get(key)
+    require(type(value) is int and value > 0, f"Missing or invalid {key}")
+    return value
+
+
 def verify_snapshot(device, report):
-    due = report["scheduledMs"]
-    report.update(device.fixture(report, "snapshot"))
-    require(report["triggerMs"] == due, "Wrong occurrence delivered")
-    report["receiveOffsetMs"] = report["receivedMs"] - due
-    require(report["playbackStarted"] and report["playerStartedMs"], "No confirmed player start")
-    report["playerStartOffsetMs"] = report["playerStartedMs"] - due
-    require(due <= report["receivedMs"] <= report["playerStartedMs"] <= report["completionObservedMs"],
-            "Inconsistent occurrence times")
+    # Do not let a Room read substitute for an observation from the running process.
+    due = timestamp(report, "scheduledMs")
+    snapshot = device.fixture(report, "snapshot")
+    require(report.get("alarmId") and snapshot.get("alarmId") == report["alarmId"] and
+            timestamp(snapshot, "triggerMs") == due, "Wrong occurrence delivered")
+    require(snapshot.get("completed") is True and snapshot.get("state") == "COMPLETED" and
+            snapshot.get("lastOutcome") == "COMPLETED", "Not a completed audio dismissal")
+    received = timestamp(snapshot, "receivedMs")
+    started = timestamp(snapshot, "playerStartedMs")
+    control_audio = timestamp(report, "controlPlayerObservedMs")
+    tapped = timestamp(report, "dismissRequestedMs")
+    completed = timestamp(report, "completionObservedMs")
+    released = timestamp(report, "releaseObservedMs")
+    require(report.get("playbackStarted") is True and
+            due <= received <= started <= control_audio <= tapped <= completed <= released,
+            "Missing playback or inconsistent occurrence, action and release times")
+    if report["mode"] == "reclaim":
+        for field in ("backgroundVerified", "processGone", "registeredAfterExit", "ringServiceObserved", "isForeground"):
+            require(report.get(field) is True, f"Missing {field}")
+        old, new = report.get("oldPid"), report.get("deliveryPid")
+        require(type(old) is int and type(new) is int and min(old, new) > 1 and old != new, "No new Alarm process")
+        gone = timestamp(report, "goneObservedMs")
+        before = timestamp(report, "preDeliveryCheckMs")
+        foreground = timestamp(report, "foregroundObservedMs")
+        audio = timestamp(report, "activePlayerObservedMs")
+        # AudioManager may expose the live player before its async start callback reaches Room.
+        require(gone <= before < due <= foreground <= audio <= control_audio and received <= audio,
+                "Incomplete independent cold-start evidence")
+    report.update({key: snapshot[key] for key in
+                   ("triggerMs", "receivedMs", "playerStartedMs", "completed", "state", "lastOutcome")})
+    report.update(receiveOffsetMs=received - due, playerStartOffsetMs=started - due,
+                  releaseAfterDismissMs=released - tapped)
 
 
 def main():
@@ -213,11 +243,6 @@ def main():
     try:
         if options.mode == "reclaim":
             report.update(device.fixture(report, "reclaim"))
-            require(report["isForeground"] and report["processGone"] and report["registeredAfterExit"]
-                    and report["oldPid"] != report["deliveryPid"], "System delivery not established")
-            require(report.get("activePlayerObservedMs") and
-                    report["scheduledMs"] <= report["activePlayerObservedMs"] <= report["dismissRequestedMs"],
-                    "No independently observed alarm audio")
             verify_snapshot(device, report)
         else:
             report.update(device.fixture(report, "prepare"))
@@ -243,7 +268,8 @@ def main():
         report["failure"] = str(exc)
     finally:
         try:
-            report.update(device.fixture(report, "cleanup"))
+            require(device.fixture(report, "cleanup").get("clean") is True, "Cleanup not confirmed")
+            report["clean"] = True
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
             report.update(result="FAIL", cleanupFailure=str(exc))
         print(json.dumps(report, sort_keys=True), flush=True)

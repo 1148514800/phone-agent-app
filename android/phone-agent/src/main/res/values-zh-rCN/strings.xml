@@ -87,6 +87,9 @@
     <string name="chat_welcome_body">你可以直接提问，或让我协同操作已授权的 PAOS 应用（如笔记、待办）与已配对设备。所有写入操作均须先经你明确确认。</string>
     <string name="chat_input_placeholder">问个问题，或说说要做的事…</string>
     <string name="chat_tool_section_header">工具调用（本地网关已校验）</string>
+    <string name="expense_pending">这笔消费可能已经入账。请先核对原记录，避免重复记账。</string>
+    <string name="expense_check_entry">核对原记录</string>
+    <string name="pending_simple">请先在 %1$s 中核对上次操作结果，再继续更改。</string>
     <string name="chat_pending_write_warning">执行结果未知（%1$s • key=%2$s）。为避免重复写入，新的写入操作已暂停，请先处理。</string>
     <string name="chat_btn_safe_retry">安全重试</string>
     <string name="chat_btn_mark_resolved">标记为已处理</string>

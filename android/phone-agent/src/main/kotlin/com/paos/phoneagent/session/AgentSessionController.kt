@@ -2921,7 +2921,8 @@ class AgentSessionController(
                 }
                 refreshRecoverableCheckpoint()
             } else if (restoredPendingWrite.value == summary) {
-                _lastError.value = "尚未核实，请检查读取授权和本机账本。 / Entry still unverified. Check read permission and ledger."
+                _lastError.value = if (isZhLocaleProvider()) "尚未核实，请检查读取授权和本机账本。"
+                    else "Entry still unverified. Check read permission and the local ledger."
             }
         }
     }

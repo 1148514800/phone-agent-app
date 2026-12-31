@@ -9,6 +9,9 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import kotlin.math.roundToInt
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Process
@@ -98,6 +101,15 @@ internal fun receiptBitmap(raw: ByteArray): Bitmap? {
     opts.inJustDecodeBounds = false
     opts.inSampleSize = 1
     while (edge > MAX_EDGE * opts.inSampleSize) opts.inSampleSize *= 2
+    // Long strips just over a sampling boundary lost nearly half their useful resolution.
+    // Decode one level finer only within the existing 1920² pixel budget, then filter to fit.
+    val finer = opts.inSampleSize / 2
+    if (finer > 0 && edge < MAX_EDGE * opts.inSampleSize &&
+        edge >= 2 * minOf(opts.outWidth,opts.outHeight)) {
+        val w = (opts.outWidth + finer - 1L) / finer
+        val h = (opts.outHeight + finer - 1L) / finer
+        if (w * h <= MAX_EDGE * MAX_EDGE) opts.inSampleSize = finer
+    }
     val image = BitmapFactory.decodeByteArray(raw, 0, raw.size, opts) ?: return null
     val orientation = runCatching {
         ExifInterface(raw.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
@@ -115,7 +127,13 @@ internal fun receiptBitmap(raw: ByteArray): Bitmap? {
     }
     val rotated = Bitmap.createBitmap(image, 0, 0, image.width, image.height, matrix, false)
     // Rebuild pixels even for opaque HDR input. Do not propagate source metadata or gain maps.
-    val opaque = Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
-    Canvas(opaque).apply { drawColor(Color.WHITE); drawBitmap(rotated, 0f, 0f, null) }
+    val scale = minOf(1.0, MAX_EDGE.toDouble() / maxOf(rotated.width,rotated.height))
+    val w = (rotated.width * scale).roundToInt().coerceIn(1,MAX_EDGE)
+    val h = (rotated.height * scale).roundToInt().coerceIn(1,MAX_EDGE)
+    val opaque = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    Canvas(opaque).apply {
+        drawColor(Color.WHITE)
+        drawBitmap(rotated,null,Rect(0,0,w,h),Paint(Paint.FILTER_BITMAP_FLAG))
+    }
     return opaque.copy(Bitmap.Config.ARGB_8888, false)
 }

@@ -121,6 +121,20 @@ class ReceiptMediaHostTest {
         assertEquals(Color.WHITE, bitmap.getPixel(0, 0))
     }
 
+    @Test fun longReceiptDoesNotLoseHalfItsHeightAtSamplerBoundary() {
+        for (height in listOf(1920,1928,3840,3848,7680)) {
+            val source = Bitmap.createBitmap(640,height,Bitmap.Config.ARGB_8888)
+            val bytes = ByteArrayOutputStream().also {
+                check(source.compress(Bitmap.CompressFormat.PNG,100,it))
+            }.toByteArray()
+            source.recycle()
+            val preview = checkNotNull(receiptBitmap(bytes))
+            assertEquals(1920,preview.height)
+            assertTrue(kotlin.math.abs(preview.width - 1920f*640/height) <= 1)
+            preview.recycle()
+        }
+    }
+
     private fun pixels(): ByteArray = ByteArrayOutputStream().use { out ->
         Bitmap.createBitmap(3000, 64, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out)
         out.toByteArray()

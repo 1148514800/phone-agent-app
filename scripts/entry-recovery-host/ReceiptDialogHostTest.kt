@@ -35,6 +35,25 @@ class ReceiptDialogHostTest {
     private fun node(key: String) = ui.onNodeWithTag("receipt_$key")
     private fun edit(key: String, value: String) = node(key).performScrollTo().performTextReplacement(value)
 
+    @Test fun manualTransferUsesOnlyEditedFieldsAndNeverRequestsAnAgentWrite() {
+        val thumbnail = Bitmap.createBitmap(40,60,Bitmap.Config.ARGB_8888)
+        val sent = mutableListOf<Map<String,String>>()
+        ui.setContent {
+            ReceiptReviewDialog("review",thumbnail,active.value,null,false,
+                { cancelled++ },{ f,w -> answers += f to w },onManual = { sent += it })
+        }
+        edit("amount","45")
+        edit("merchant","Updated")
+        node("manual").performScrollTo().performClick()
+        node("manual").assertIsNotEnabled()
+        node("request").assertDoesNotExist()
+        check(sent.single()["amount"] == "45.00" && sent.single()["merchant"] == "Updated" && answers.isEmpty())
+        active.value = paid.copy(sha256="d".repeat(64),observedCurrencies=setOf("CNY","USD"))
+        node("manual").assertDoesNotExist()
+        active.value = paid.copy(sha256="e".repeat(64),status="refunded")
+        node("manual").assertDoesNotExist()
+    }
+
     @Test fun readOnlyCanEditAndReviewWithoutRequestingEntry() {
         show(false)
         node("preview").assertExists()

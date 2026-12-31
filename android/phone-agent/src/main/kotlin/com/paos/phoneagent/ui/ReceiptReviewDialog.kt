@@ -44,7 +44,8 @@ internal fun ReceiptReviewDialog(
     pilot: Boolean,
     onCancel: () -> Unit,
     onReviewed: (Map<String, String>, Boolean) -> Unit,
-    ledgerZone: String? = null
+    ledgerZone: String? = null,
+    onManual: ((Map<String,String>) -> Unit)? = null
 ) = key(id, draft.sha256) {
     val config = LocalConfiguration.current
     val zh = config.locales[0].language == "zh"
@@ -95,10 +96,12 @@ internal fun ReceiptReviewDialog(
         answered = true
         onCancel()
     }
-    fun review(requestEntry: Boolean) {
-        if (answered || values != fields || !valid || (requestEntry && !eligible)) return
+    val manual = onManual != null && !pilot && draft.canReviewFor(currency)
+    fun review(requestEntry: Boolean, transfer: Boolean = false) {
+        if (answered || values != fields || !valid || (requestEntry && !eligible) || (transfer && !manual)) return
         answered = true
-        onReviewed(fields + ("amount" to checkNotNull(amount)), requestEntry)
+        val confirmed = fields + ("amount" to checkNotNull(amount))
+        if (transfer) checkNotNull(onManual)(confirmed) else onReviewed(confirmed, requestEntry)
     }
 
     AlertDialog(
@@ -182,12 +185,17 @@ internal fun ReceiptReviewDialog(
                     (currency != ledgerCurrency || !draft.canReviewFor(ledgerCurrency))) {
                     Text(tr("无法匹配 $ledgerCurrency 账本，仅核对草稿，不换汇",
                         "Cannot match the $ledgerCurrency ledger. Review only, no conversion."))
+                } else if (manual) {
+                    Text(tr("仅传核对后的字段，不传图片。请在记账中确认保存。",
+                        "Only the reviewed fields are shared. Confirm in Expense to save."))
+                    OutlinedButton({ review(false,true) },Modifier.fillMaxWidth().testTag("receipt_manual"),
+                        enabled = valid && !answered) { Text(tr("在记账中填写","Open form in Expense")) }
                 } else Text(tr("仅核对草稿，不写入账本", "Review only · no ledger changes"))
             }
         },
         confirmButton = {
             if (paid) Button({ review(false) }, Modifier.testTag("receipt_done"), enabled = valid && !answered) {
-                Text(tr("完成核对", "Finish review"))
+                Text(if (manual) tr("仅完成核对","Finish without saving") else tr("完成核对", "Finish review"))
             }
         },
         dismissButton = {

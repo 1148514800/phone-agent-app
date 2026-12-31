@@ -335,6 +335,10 @@ class PhoneAgentApplication : Application() {
 
     // Phase 3.7 On-Device LLM (LiteRT-LM) & Hybrid Model Router
     private val appLifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val manualDrafts by lazy {
+        com.paos.phoneagent.receipt.ManualDrafts(appLifecycleScope,
+            { secureToolExecutor.hasUnresolvedWrite() }, { autonomousGrantLedger.epoch })
+    }
     @Volatile
     private var localModelManagerInitialized = false
     val localModelManager: LocalModelManager by lazy {

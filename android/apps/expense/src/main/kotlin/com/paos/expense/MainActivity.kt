@@ -255,11 +255,11 @@ class MainActivity : AppCompatActivity() {
     if (editing) Editor(b,dao,selected) { editing = false }
 }
 
-@Composable private fun Categories(current: Category?, choose: (Category?) -> Unit, allowAll: Boolean) {
+@Composable private fun Categories(current: Category?, choose: (Category?) -> Unit, allowAll: Boolean, enabled: Boolean = true) {
     Column {
         val options = if (allowAll) listOf(null) + Category.entries else Category.entries
         for (line in options.chunked(3)) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (item in line) FilterChip(selected = current == item, onClick = { choose(item) },
+            for (item in line) FilterChip(selected = current == item, enabled = enabled, onClick = { choose(item) },
                 label = { Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     val icon = when (item) {
                         Category.food -> Icons.Outlined.Restaurant
@@ -300,20 +300,26 @@ class MainActivity : AppCompatActivity() {
         dismissButton = { TextButton(close) { Text(tr("取消","Cancel")) } })
 }
 
-@Composable private fun Editor(book: Book, dao: Ledger, old: Expense?, close: () -> Unit) {
+@Composable internal fun Editor(
+    book: Book, dao: Ledger, old: Expense?,
+    reviewed: Expense? = null, saving: Boolean = false, send: ((Expense) -> Unit)? = null,
+    close: () -> Unit
+) {
+    val initial = old ?: reviewed
     val zone = ZoneId.of(book.zone)
     val draft = rememberSaveable { java.util.UUID.randomUUID().toString() }
-    val instant = Instant.ofEpochMilli(rememberSaveable { old?.time ?: System.currentTimeMillis() })
+    val instant = Instant.ofEpochMilli(rememberSaveable { initial?.time ?: System.currentTimeMillis() })
     val focus = remember { FocusRequester() }
     val formatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(java.time.format.ResolverStyle.STRICT)
     val original = formatter.format(instant.atZone(zone))
     var date by rememberSaveable { mutableStateOf(original) }
-    var category by rememberSaveable { mutableStateOf(old?.category ?: Category.food) }
-    var amount by rememberSaveable { mutableStateOf(old?.let { book.currency.show(it.minor) }.orEmpty()) }
-    var title by rememberSaveable { mutableStateOf(old?.title.orEmpty()) }
-    var note by rememberSaveable { mutableStateOf(old?.note.orEmpty()) }
+    var category by rememberSaveable { mutableStateOf(initial?.category ?: Category.food) }
+    var amount by rememberSaveable { mutableStateOf(initial?.let { book.currency.show(it.minor) }.orEmpty()) }
+    var title by rememberSaveable { mutableStateOf(initial?.title.orEmpty()) }
+    var note by rememberSaveable { mutableStateOf(initial?.note.orEmpty()) }
     var deleting by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    var localBusy by remember { mutableStateOf(false) }
+    val busy = localBusy || saving
     var failed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val minor = runCatching { book.currency.parse(amount) }.getOrNull()
@@ -322,17 +328,24 @@ class MainActivity : AppCompatActivity() {
             val local = LocalDateTime.parse(date, formatter)
             local.toInstant(zone.rules.getValidOffsets(local).single()).toEpochMilli()
         }
-    }.getOrNull()
+    }.getOrNull()?.takeIf { reviewed == null ||
+        Instant.ofEpochMilli(it).atZone(zone).toLocalDate() <= LocalDate.now(zone) }
+    val allowed = reviewed == null || validText(note,500) && validText(title,100)
     fun commit() {
         if (busy) return
-        busy = true
+        if (reviewed != null) {
+            requireNotNull(send)(reviewed.copy(minor=checkNotNull(minor),category=category,
+                time=checkNotNull(time),title=title.trim(),note=note.trim()))
+            return
+        }
+        localBusy = true
         scope.launch {
             try {
                 if (deleting) dao.delete(checkNotNull(old))
                 else dao.save(old,checkNotNull(minor),category,checkNotNull(time),title.trim(),note.trim(),draft)
                 close()
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { failed = true; busy = false }
+            catch (_: Exception) { failed = true; localBusy = false }
         }
     }
     val compact = LocalConfiguration.current.screenHeightDp < 480
@@ -344,29 +357,34 @@ class MainActivity : AppCompatActivity() {
             tr("记一笔","Add expense") else tr("消费详情","Expense details"))
     }), text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (reviewed != null) Text(tr("来自核对过的票据，保存后才会记入账本。",
+                "From your reviewed receipt. Tap Save to add it to the ledger."))
             if (!deleting) {
-                OutlinedTextField(amount,{ amount = it },singleLine = true,label = { Text(book.currency.name) },
+                OutlinedTextField(amount,{ amount = it },enabled = !busy,singleLine = true,label = { Text(book.currency.name) },
                     isError = amount.isNotEmpty() && minor == null, modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("amount"),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                if (old == null && !compact) LaunchedEffect(Unit) { focus.requestFocus() }
+                if (initial == null && !compact) LaunchedEffect(Unit) { focus.requestFocus() }
                 if (amount.isNotEmpty() && minor == null) Text(tr("请输入正金额，最多 ${book.currency.scale} 位小数。","Enter a positive amount with up to ${book.currency.scale} decimal places."),color = MaterialTheme.colorScheme.error)
-                Categories(category,{ category = checkNotNull(it) },false)
-                OutlinedTextField(date,{ date = it },label = { Text("YYYY-MM-DD HH:mm · $zone") }, isError = time == null, modifier = Modifier.fillMaxWidth())
-                if (time == null) Text(tr("日期时间无效或时区中存在歧义","Invalid or ambiguous date and time"),color = MaterialTheme.colorScheme.error)
-                OutlinedTextField(title,{ title = it.take(100) },modifier = Modifier.fillMaxWidth(),label = { Text(tr("标题","Title")) })
-                OutlinedTextField(note,{ note = it.take(500) },modifier = Modifier.fillMaxWidth(),label = { Text(tr("备注","Notes")) })
+                Categories(category,{ category = checkNotNull(it) },false,enabled = !busy)
+                OutlinedTextField(date,{ date = it },enabled = !busy,label = { Text("YYYY-MM-DD HH:mm · $zone") }, isError = time == null, modifier = Modifier.fillMaxWidth())
+                if (time == null) Text(tr("请核对日期、时间及账本时区","Check the date, time and ledger time zone"),color = MaterialTheme.colorScheme.error)
+                OutlinedTextField(title,{ title = it.take(100) },enabled = !busy,modifier = Modifier.fillMaxWidth(),label = { Text(tr("标题","Title")) })
+                OutlinedTextField(note,{ note = it.take(500) },enabled = !busy,modifier = Modifier.fillMaxWidth(),label = { Text(tr("备注","Notes")) })
                 if (old != null) {
                     Text(tr("创建","Created") + " · " + formatter.format(Instant.ofEpochMilli(old.created).atZone(zone)),
                         style = MaterialTheme.typography.bodySmall)
                     Text(tr("更新","Updated") + " · " + formatter.format(Instant.ofEpochMilli(old.updated).atZone(zone)),
                         style = MaterialTheme.typography.bodySmall)
-                    Text("v${old.revision} · ${old.id}", style = MaterialTheme.typography.bodySmall)
                     TextButton({ deleting = true },enabled = !busy) { Text(tr("删除","Delete"),color = MaterialTheme.colorScheme.error) }
                 }
             }
+            if (!allowed) Text(tr("请移除标题或备注中的控制字符。","Remove control characters from the title or note."),
+                color = MaterialTheme.colorScheme.error)
             if (failed) Text(tr("保存失败，输入已保留。重试或重新打开已变更的记录。","Save failed. Retry or reopen a changed entry."),color = MaterialTheme.colorScheme.error)
         }
-    }, confirmButton = { Button({ commit() },enabled = !busy && (deleting || minor != null && time != null),
+    }, confirmButton = { Button({ commit() },enabled = !busy && (deleting || minor != null && time != null && allowed),
         modifier = Modifier.testTag("commit")) { Text(if (deleting) tr("删除","Delete") else if (failed) tr("重试","Retry") else tr("保存","Save")) } },
-        dismissButton = { TextButton(close,enabled = !busy) { Text(tr("取消","Cancel")) } })
+        dismissButton = { TextButton(close,enabled = !busy,modifier = Modifier.testTag("expense_cancel")) {
+            Text(tr("取消","Cancel"))
+        } })
 }

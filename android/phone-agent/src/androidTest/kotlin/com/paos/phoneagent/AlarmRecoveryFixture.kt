@@ -138,10 +138,14 @@ class AlarmRecoveryFixture {
     }
 
     private suspend fun observeAndDismiss(soleId: String? = null): JsonObject {
+        // Only reclaim observes cold audio before any UI or Binder interaction.
+        // The other modes must still see live audio before asking to dismiss.
+        withTimeout(30_000L) { while (alarmPlayers() == 0) delay(250L) }
         val row = checkNotNull(findFixture())
         check(row.value("state") == "RINGING") { "Expected RINGING, got ${row.value("state")}" }
         val started = row.value("playbackStarted") == "true"
-        val sole = if (soleId != null && started) {
+        check(started) { "No playback receipt for the test alarm" }
+        val sole = if (soleId != null) {
             val all = call("alarm.list", buildJsonObject {})
             val entry = all.getValue("items").jsonArray.single().jsonObject
             check(all.value("totalCount") == "1" && entry.value("alarmId") == soleId &&
@@ -149,17 +153,30 @@ class AlarmRecoveryFixture {
             true
         } else false
         val tapped = withTimeout(if (sole) 90_000L else 30_000L) {
-            while (!dismissVisibleFixture(sole)) delay(350L)
-            System.currentTimeMillis()
+            var audioAt: Long
+            do {
+                check(alarmPlayers() == 1) { "Expected one live alarm player before dismissal" }
+                audioAt = System.currentTimeMillis()
+                if (dismissVisibleFixture(sole)) break
+                delay(350L)
+            } while (true)
+            buildJsonObject {
+                put("playbackStarted", started)
+                put("controlPlayerObservedMs", audioAt)
+                put("dismissRequestedMs", System.currentTimeMillis())
+            }
         }
+        report(tapped)
         val observed = withTimeout(45_000) {
             while (checkNotNull(findFixture()).value("state") != "COMPLETED") delay(250L)
             System.currentTimeMillis()
         }
+        // Starting Alarm instrumentation may stop its process. Observe release *before* that.
+        withTimeout(60_000L) { while (alarmPlayers() != 0 || ringService() != null) delay(750L) }
         return buildJsonObject {
-            put("playbackStarted", started)
-            put("dismissRequestedMs", tapped)
+            tapped.forEach { (key, value) -> put(key, value) }
             put("completionObservedMs", observed)
+            put("releaseObservedMs", System.currentTimeMillis())
         }
     }
 
@@ -312,13 +329,11 @@ class AlarmRecoveryFixture {
         check(alarmPid() == deliveryPid)
         connect("observe")
         val observed = observeAndDismiss(soleId = plan.value("alarmId"))
-        check(observed.value("playbackStarted") == "true") { "No confirmed playback start" }
-        withTimeout(60_000L) { while (alarmPlayers() != 0 || ringService() != null) delay(750L) }
         return JsonObject(played + observed)
     }
 
     private suspend fun connect(phase: String) {
-        val apps = gateway.rescanApps(timeoutMs = 120_000L)
+        val apps = gateway.ensureApps(setOf("paos.alarm"), timeoutMs = 120_000L)
         val app = apps.single {
             it.appId == "paos.alarm" && it.packageName == "com.paos.alarm" &&
                 it.status == AppConnectionStatus.CONNECTED

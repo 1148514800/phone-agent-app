@@ -275,6 +275,15 @@ private fun PhoneAgentAppRoot(
     onDeepLinkConsumed: () -> Unit
 ) {
     var selectedReceipt by remember { mutableStateOf(initialReceipt) }
+    val caller = LocalContext.current as? MainActivity
+    var returnToPhoto by rememberSaveable { mutableStateOf(false) }
+    val manualExpense = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) {
+        // A separate Camera/Gallery launch returns to the original image. Never infer a save from a result.
+        if (returnToPhoto) caller?.finish()
+        returnToPhoto = false
+    }
     val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
         if (uri != null && selectedReceipt == null) selectedReceipt = ReceiptSource.fromPicker(uri)
     }
@@ -840,7 +849,16 @@ private fun PhoneAgentAppRoot(
     selectedReceipt?.let { source ->
         val host = LocalContext.current as? MainActivity
         key(source.ref) {
-            ReceiptFlow(source) {
+            ReceiptFlow(source, handOff = { intent ->
+                returnToPhoto = source.packageName != null
+                try {
+                    manualExpense.launch(intent)
+                } catch (error: Exception) {
+                    returnToPhoto = false
+                    throw error
+                }
+                selectedReceipt = null
+            }) {
                 if (selectedReceipt === source) {
                     selectedReceipt = null
                     if (source.packageName != null) host?.finish()
@@ -1502,14 +1520,31 @@ private fun ChatHomeTab(
         // Safe same-key write retry & resolution banner when a write has OUTCOME_UNKNOWN
         val retry = pendingWriteRetry
         val restored = restoredPendingWrite
-        if (retry != null && !isRunning) {
+        // For Expense both the live and restored paths only allow checking the original record.
+        if (!isRunning && (retry?.aapToolName == "expense.create" || restored?.aapToolName == "expense.create")) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                    .testTag(if (retry != null) "card_pending_write" else "card_restored_write"),
+                colors = CardDefaults.cardColors(containerColor = paosWarningContainerColor())
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(stringResource(R.string.expense_pending), color = paosWarningContentColor())
+                    TextButton(onClick = { restored?.let(sessionController::checkEntry) },
+                        enabled = restored?.aapToolName == "expense.create",
+                        modifier = Modifier.testTag(if (retry != null) "btn_dismiss_pending_write" else "btn_dismiss_restored_write")) {
+                        Text(stringResource(R.string.expense_check_entry))
+                    }
+                }
+            }
+        } else if (retry != null && !isRunning) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).testTag("card_pending_write"),
                 colors = CardDefaults.cardColors(containerColor = paosWarningContainerColor())
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = stringResource(R.string.chat_pending_write_warning, retry.aapToolName, retry.idempotencyKey),
+                        text = if (LocalSimpleMode.current) stringResource(R.string.pending_simple, retry.trustRef.appName)
+                            else stringResource(R.string.chat_pending_write_warning, retry.aapToolName, retry.idempotencyKey),
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         color = paosWarningContentColor()
@@ -1523,12 +1558,11 @@ private fun ChatHomeTab(
                         }
                         OutlinedButton(
                             onClick = {
-                                if (restored?.aapToolName == "expense.create") sessionController.checkEntry(restored)
-                                else sessionController.dismissPendingWrite()
+                                sessionController.dismissPendingWrite()
                             },
                             modifier = Modifier.testTag("btn_dismiss_pending_write")
                         ) {
-                            Text(if (restored?.aapToolName == "expense.create") "核对原记录 / Verify" else stringResource(R.string.chat_btn_mark_resolved))
+                            Text(stringResource(R.string.chat_btn_mark_resolved))
                         }
                     }
                 }
@@ -1544,7 +1578,8 @@ private fun ChatHomeTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = stringResource(
+                        text = if (LocalSimpleMode.current) stringResource(R.string.pending_simple,restored.appName)
+                        else stringResource(
                             R.string.chat_restored_write_warning,
                             restored.aapToolName,
                             restored.idempotencyKey,
@@ -1556,12 +1591,11 @@ private fun ChatHomeTab(
                     )
                     TextButton(
                         onClick = {
-                                if (restored?.aapToolName == "expense.create") sessionController.checkEntry(restored)
-                                else sessionController.dismissPendingWrite()
+                                sessionController.dismissPendingWrite()
                             },
                         modifier = Modifier.testTag("btn_dismiss_restored_write")
                     ) {
-                        Text(if (restored?.aapToolName == "expense.create") "核对原记录 / Verify" else stringResource(R.string.chat_btn_mark_resolved))
+                        Text(stringResource(R.string.chat_btn_mark_resolved))
                     }
                 }
             }

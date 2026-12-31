@@ -29,8 +29,10 @@ class AlarmRecoveryEvidenceTest {
             // Never let a missed occurrence satisfy the standard dismissal test.
             val expected = if (args.getString("inspectMissed") == "true") "MISSED" else "COMPLETED"
             check(row.state == expected && row.active == null && row.nextAt == null && !row.spec.enabled)
-            if (expected == "MISSED") check(row.lastOutcome == "MISSED")
+            check(row.lastOutcome == expected)
             val report = buildJsonObject {
+                put("alarmId", id)
+                put("lastOutcome", row.lastOutcome)
                 put("triggerMs", checkNotNull(row.triggerAt))
                 put("receivedMs", checkNotNull(row.receivedAt))
                 put("playerStartedMs", row.startedAt)

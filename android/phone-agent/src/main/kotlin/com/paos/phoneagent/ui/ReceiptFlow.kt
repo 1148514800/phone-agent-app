@@ -22,6 +22,8 @@ import com.paos.agent.core.receipt.ReceiptDraft
 import com.paos.expense.EntryIntent
 import com.paos.expense.EntryReview
 import com.paos.phoneagent.PhoneAgentApplication
+import com.paos.phoneagent.BuildConfig
+import com.paos.transport.binder.ExpenseDraftContract as Contract
 import com.paos.phoneagent.proactive.CoordinatedRunKind
 import com.paos.phoneagent.proactive.RunAcquireResult
 import com.paos.phoneagent.receipt.*
@@ -32,7 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 private sealed interface Stage {
     class Progress(val text: String) : Stage
     class Consent(val image: ReceiptImage, val vision: ReceiptVision) : Stage
-    class Review(val image: ReceiptImage, val draft: ReceiptDraft, val book: EntryBook?) : Stage
+    class Review(val image: ReceiptImage, val draft: ReceiptDraft, val book: EntryBook?, val manualAvailable: Boolean) : Stage
     class Result(val text: String) : Stage
     data object Approving : Stage
     data object Saving : Stage
@@ -40,7 +42,7 @@ private sealed interface Stage {
 
 /** One non-restorable foreground selection. No attachment, OCR or edit enters a chat turn. */
 @Composable
-internal fun ReceiptFlow(source: ReceiptSource, close: () -> Unit) {
+internal fun ReceiptFlow(source: ReceiptSource, handOff: (android.content.Intent) -> Unit, close: () -> Unit) {
     val app = LocalContext.current.applicationContext as PhoneAgentApplication
     val zh = LocalConfiguration.current.locales[0].language == "zh"
     fun tr(c: String,e: String) = if (zh) c else e
@@ -51,6 +53,7 @@ internal fun ReceiptFlow(source: ReceiptSource, close: () -> Unit) {
     val expired = remember { AtomicBoolean(false) }
     val permission = remember { CompletableDeferred<Unit>() }
     val decision = remember { CompletableDeferred<Pair<Map<String,String>,Boolean>>() }
+    var manual by remember { mutableStateOf(false) }
     var stage by remember { mutableStateOf<Stage>(Stage.Progress(tr("正在读取票据","Opening receipt"))) }
     fun dismiss() {
         if (expired.compareAndSet(false,true)) close()
@@ -85,9 +88,30 @@ internal fun ReceiptFlow(source: ReceiptSource, close: () -> Unit) {
                 "No usable receipt. Check the image, model and access. No expense added.")
         check(live() && vision.current())
         val book = if (draft.status == "paid") session.entryEditor.book() else null
-        stage = Stage.Review(image,draft,book)
+        val available = book == null && draft.status == "paid" && withContext(Dispatchers.IO) {
+            Contract.available(app,BuildConfig.PAOS_CERT_SHA256)
+        }
+        stage = Stage.Review(image,draft,book,available)
         val (values, requestEntry) = decision.await()
         if (!live() || !vision.current() || !image.current(app)) return changed
+        if (manual) {
+            check(!requestEntry && book == null && draft.canReviewFor(values.getValue("currency")))
+            val unavailable = tr("无法打开表单，请检查记账应用是否为最新版。未记账。",
+                "Cannot open the form. Check that Expense is up to date. Nothing saved.")
+            val target = withContext(Dispatchers.IO) {
+                Contract.verified(app,Contract.PACKAGE,BuildConfig.PAOS_CERT_SHA256)
+            } ?: return unavailable
+            if (executor.hasUnresolvedWrite()) return unknown
+            if (!live() || !vision.current() || !image.current(app) || !live()) return changed
+            val id = app.manualDrafts.offer(target,values)
+            try {
+                handOff(checkNotNull(Contract.target(app,id)))
+            } catch (_: Exception) {
+                app.manualDrafts.discard(id)
+                return unavailable
+            }
+            return tr("已交给记账应用核对。","Sent to Expense for review.")
+        }
         if (!requestEntry) return tr("草稿已核对，未写入账本。","Draft reviewed. Nothing saved to the ledger.")
         if (executor.hasUnresolvedWrite()) return unknown
         if (book == null || !book.current()) return changed
@@ -149,7 +173,10 @@ internal fun ReceiptFlow(source: ReceiptSource, close: () -> Unit) {
         )
         is Stage.Review -> ReceiptReviewDialog(source.ref,view.image.preview,view.draft,
             view.book?.currency,view.book != null,::dismiss,{ fields, write -> decision.complete(fields.toMap() to write) },
-            view.book?.zone?.id)
+            view.book?.zone?.id, onManual = if (!view.manualAvailable) null else { fields ->
+                manual = true
+                decision.complete(fields.toMap() to false)
+            })
         is Stage.Progress -> AlertDialog(properties=secure,onDismissRequest=::dismiss,
             text={ Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator(Modifier.size(24.dp)); Text(view.text) } },

@@ -351,6 +351,67 @@ class AlarmHostTest {
         assertTrue(sim.registrations.isEmpty())
     }
 
+    @Test fun rebootWhileLockedAndZoneChangeRejectOldPlanAndMergeOnce() = runBlocking {
+        val original = repo.create(rule.copy(days = 0))
+        sim.registrations.clear()
+        sim.boot++
+        sim.unlocked = false
+        sim.clock = sim.clock.withZone(java.time.ZoneId.of("America/New_York"))
+        val locked = fresh()
+        locked.restoreSystemPlans()
+        val shifted = BootStore(app).get(original.id)!!.restore()
+        val due = Instant.parse("2024-02-29T12:00:00Z")
+        assertEquals(due.toEpochMilli(), shifted.nextAt)
+        assertEquals(mapOf(shifted.identity() to shifted.nextAt), sim.registrations)
+        assertNotEquals(original.event, shifted.event)
+        sim.clock = Clock.fixed(Instant.ofEpochMilli(original.nextAt!!), sim.clock.zone)
+        assertFalse(locked.fire(original.id, 1, original.event!!))
+        sim.clock = Clock.fixed(due, sim.clock.zone)
+        val token = checkNotNull(shifted.event)
+        assertTrue(locked.fire(original.id, 1, token))
+        assertNull(locked.ringing.value.single().label)
+        assertNull(locked.ringing.value.single().ringtone)
+        locked.reportAudio(token, "FALLBACK_PLAYING")
+        assertTrue(locked.finish(token, "DISMISS"))
+        sim.unlocked = true
+        val restored = AlarmRepository(db, fresh())
+        restored.reconcile()
+        val row = checkNotNull(restored.get(original.id))
+        assertEquals(original.spec.copy(enabled = false), row.spec)
+        assertEquals("COMPLETED", row.state)
+        assertEquals(shifted.nextAt, row.startedAt)
+        restored.reconcile()
+        assertEquals(row, restored.get(original.id))
+        assertFalse(fresh().fire(original.id, 1, token))
+        assertTrue(sim.registrations.isEmpty())
+    }
+
+    @Test fun coldQueueIgnoresOutOfTurnAudioAndDistinguishesVibration() = runBlocking {
+        val first = repo.create(rule.copy(days = 0))
+        val second = repo.create(rule.copy(days = 0))
+        sim.advance(first)
+        val cold = fresh()
+        val a = checkNotNull(first.event)
+        val b = checkNotNull(second.event)
+        assertTrue(cold.fire(first.id, 1, a))
+        assertTrue(cold.fire(second.id, 1, b))
+        cold.reportAudio(b, "PLAYING")
+        assertNull(db.alarms().get(second.id)?.startedAt)
+        cold.reportAudio(a, "VIBRATION_ONLY")
+        assertTrue(cold.finish(a, "DISMISS"))
+        cold.reportAudio(a, "PLAYING")
+        val ended = checkNotNull(db.alarms().get(first.id))
+        assertEquals("COMPLETED", ended.state)
+        assertEquals("VIBRATION_ONLY", ended.lastOutcome)
+        assertNull(ended.startedAt)
+        assertNull(db.alarms().get(second.id)?.startedAt)
+        cold.reportAudio(b, "PLAYING")
+        assertTrue(cold.finish(b, "DISMISS"))
+        assertEquals(second.nextAt, db.alarms().get(second.id)?.startedAt)
+        assertFalse(cold.finish(a, "DISMISS"))
+        assertTrue(cold.ringing.value.isEmpty())
+    }
+
     @Test fun alarmClockShadowRegistersAndCancels() = runBlocking {
         val manager = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)

@@ -3,6 +3,10 @@
     <!-- Expense requires ZERO dangerous permissions, NO Internet,
          NO Accessibility Service, NO Root, and NO QUERY_ALL_PACKAGES. -->
 
+    <queries>
+        <package android:name="com.paos.phoneagent" />
+    </queries>
+
     <application
         android:icon="@mipmap/ic_launcher"
         android:name=".ExpenseApplication"
@@ -21,6 +25,17 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ManualExpenseActivity"
+            android:exported="true"
+            android:permission="com.paos.permission.BIND_AGENT_APP"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="com.paos.action.REVIEW_MANUAL_EXPENSE" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 

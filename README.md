@@ -1,14 +1,14 @@
 # Personal Agent OS (PAOS) — `phone-agent-app`
 
-**Phone Agent v0.8.5 · versionCode 39 · AAP v0.1**
+**Phone Agent v0.9.0 · versionCode 40 · AAP v0.1**
 
 Phone Agent coordinates seven independent Android apps. At startup it checks installed service identities. A greeting or a self-contained translation can run without binding a business app. Asking for the next alarm prepares Alarm. A request involving a meeting, an alarm and a to-do can prepare Calendar, Alarm and Todo together. Ambiguous requests, older components without an app ID constraint and explicit full refreshes may need broader discovery.
 
 A saved record, an external action and a verified user goal have separate outcomes. If a write loses its receipt, check the original operation in the owning app before trying again. Local app access and cloud sharing remain independent.
 
-[PAOS Expense 0.1.5](docs/EXPENSE.md) stores one offline ledger. Choose its currency before the first query. In Apps, grant `expense.read` for local access. Cloud sharing requires separate consent. Expense exposes only list, get and summary. Export is a private plaintext JSON file. Restore is limited to empty ledgers.
+[PAOS Expense 0.1.6](docs/EXPENSE.md) stores one offline ledger. Choose its currency before the first query. In Apps, grant `expense.read` for local access. Cloud sharing requires separate consent. Expense exposes only list, get and summary. Export is a private plaintext JSON file. Restore is limited to empty ledgers.
 
-[0.8.5 receipt pilot](docs/PAOS_0_8_5_REPORT.md) adds a single-photo review in Camera capture details, Gallery photo details and the Phone Agent chat toolbar. The assistant previews one selected image locally and asks before sending it to a configured HTTPS vision model. All visible text may be disclosed. No image is sent to Expense. The standard suite supports draft review only. A separate synthetic pilot requires explicit opt-in, ledger access and final approval per entry. The two Expense builds share a package ID. Never install the pilot over a personal ledger. Room schema 3 cannot be directly downgraded to an older schema.
+[0.9.0 trial candidate](docs/PAOS_0_9_0_REPORT.md) supports single-photo review in Camera capture details, Gallery photo details and the Phone Agent chat toolbar. The assistant previews one selected image locally and asks before sending it to a configured HTTPS vision model. All visible text may be disclosed. No image is sent to Expense. After review you can open an editable Expense form. Only tapping Save in Expense adds a record. Agent write access remains unavailable in the standard suite. A separate synthetic pilot requires explicit opt-in, ledger access and final approval per entry. The two Expense builds share a package ID. Never install the pilot over a personal ledger. Room schema 3 cannot be directly downgraded to an older schema.
 
 [0.8.4 engineering candidate](docs/PAOS_0_8_4_REPORT.md) preserves the read-only AAP in the standard Expense APK. In the [isolated pilot](docs/PAOS_0_8_4_GATE.md), writing starts disabled and each entry requires explicit approval. Recovery checks the original record and commits task evidence before releasing the pending write. The pilot shares the standard package ID. Keep it off devices containing real financial records.
 
@@ -61,9 +61,9 @@ phone-agent-app/
 │   ├── agent-sdk/                   # AgentAppRegistry & AgentAapService base Service
 │   ├── app-locale/                  # Lightweight shared per-app i18n helper & Compose language pickers
 │   ├── phone-gateway/               # Discovery, AndroidKeyStore identity, PhoneNetworkServer (mTLS), GatewayAgentToolExecutor
-│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.8.5, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
+│   ├── phone-agent/                 # Independent Phone Agent APK (com.paos.phoneagent, v0.9.0, 5 Tabs: Chat/Apps/Tasks/Memory/Settings + Autonomous Plan Card + Encrypted Operation Ledger & Checkpoints + Unified Permission Center + Execution Authority Modes + Simple Mode)
 │   └── apps/
-│       ├── expense/                 # PAOS Expense (com.paos.expense, v0.1.5, offline, read-only AAP)
+│       ├── expense/                 # PAOS Expense (com.paos.expense, v0.1.6, offline, read-only AAP)
 │       ├── notes/                   # Independent Offline Notes APK (com.paos.notes, v0.1.4, zero INTERNET)
 │       ├── todo/                    # Independent Offline Todo APK (com.paos.todo, v0.1.3, zero INTERNET)
 │       ├── calendar/                # Independent Offline Calendar APK (com.paos.calendar, v0.1.4, zero INTERNET / system calendar perms)
@@ -101,8 +101,8 @@ All project-specific dependencies (Temurin JDK 17, Android SDK 35, Command-line 
 ```
 
 Built artifacts:
-- **Phone Agent (`v0.8.5`, `versionCode=39`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
-- **Expense (`v0.1.5`, `versionCode=6`, offline)**: `android/apps/expense/build/outputs/apk/debug/expense-debug.apk`
+- **Phone Agent (`v0.9.0`, `versionCode=40`)**: `android/phone-agent/build/outputs/apk/debug/phone-agent-debug.apk`
+- **Expense (`v0.1.6`, `versionCode=7`, offline)**: `android/apps/expense/build/outputs/apk/debug/expense-debug.apk`
 - **Notes (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/notes/build/outputs/apk/debug/notes-debug.apk`
 - **Todo (`v0.1.3`, `versionCode=4`, offline)**: `android/apps/todo/build/outputs/apk/debug/todo-debug.apk`
 - **Calendar (`v0.1.4`, `versionCode=5`, offline)**: `android/apps/calendar/build/outputs/apk/debug/calendar-debug.apk`

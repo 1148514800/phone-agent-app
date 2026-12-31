@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import com.paos.transport.binder.ExpenseDraftContract as Draft
 import com.paos.gateway.AppConnectionStatus
 
 /** Read-only recheck for deferred local writes. The caller cannot select another app's grants. */
@@ -13,6 +14,12 @@ class GrantCheckProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val app = context!!.applicationContext as PhoneAgentApplication
         val pkg = callingPackage ?: return Bundle.EMPTY
+        if (method == Draft.TAKE || method == Draft.CHECK) {
+            if (pkg != Draft.PACKAGE || extras != null) return Bundle.EMPTY
+            val caller = Draft.verified(app,pkg,BuildConfig.PAOS_CERT_SHA256) ?: return Bundle.EMPTY
+            if (caller.identity.uid != Binder.getCallingUid()) return Bundle.EMPTY
+            return app.manualDrafts.access(method,arg,caller)
+        }
         if (method != "check" || app.packageManager.checkSignatures(android.os.Process.myUid(),
                 Binder.getCallingUid()) != PackageManager.SIGNATURE_MATCH) return Bundle.EMPTY
         val route = app.gateway.apps.value.singleOrNull {
